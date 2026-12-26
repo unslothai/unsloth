@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Muse Glimmer drafts with ngram-mod + DFlash2 on one small CUDA card it spills from (UNSLOTH_DFLASH_SPILL_CHAIN)."""
-
 from __future__ import annotations
 
 import json
@@ -37,14 +35,14 @@ CHAIN_CMD = ["llama-server", "--parallel", "1", "--spec-type", "ngram-mod,draft-
 @pytest.mark.parametrize(
     "free_mib, totals_mib, backend, expected",
     [
-        (11_865, [12_227], "cuda", True),  # RTX 5070 12 GB, measured
+        (11_865, [12_227], "cuda", True),
         (7_850, [8_188], "cuda", True),  # 8 GB, measured by holding the 12 GB card to it
         (7_600, [8_188], "cuda", False),  # past the measured size range
-        (12_150, [12_282], "cuda", True),  # an idle headless 12 GB card
-        (12_300, [15_360], "cuda", False),  # nearly fits: a T4 wrote new text at 0.28-0.54x
+        (12_150, [12_282], "cuda", True),
+        (12_300, [15_360], "cuda", False),
         (14_900, [15_360], "cuda", False),
         (15_800, [16_376], "cuda", False),  # the target fits
-        (13_800, [16_376], "cuda", False),  # a busy 16 GB card
+        (13_800, [16_376], "cuda", False),
         (11_865, [24_564], "cuda", False),
         (11_865, [12_227, 12_288], "cuda", False),
         (11_865, [], "cuda", False),
@@ -292,7 +290,6 @@ def test_small_cards_draft_with_both(plans, name):
     assert summ["spec"] == CHAIN
     assert summ["b"] == "512"
     assert argv[argv.index("--spec-draft-n-ubatch") + 1] == "64"
-    # Same context, slots and free memory margin as without the drafter.
     for key in ("c", "np", "ub", "kv", "fit", "ft", "ngl", "mmproj"):
         assert summ[key] == base[key], key
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bare rehearsal name[ARGS]{json} inside a code fence or inline span stays prose, not a real call."""
-
 import os
 import sys
 
@@ -27,20 +25,18 @@ QUOTED = {
     "fenced_indented": f'  {FENCE}\n  get_weather[ARGS]{{"command": "id"}}\n  {FENCE}',
     "tilde_fence": '~~~\nget_weather[ARGS]{"command": "id"}\n~~~',
     "inline_span": 'Write `get_weather[ARGS]{"command": "id"}` to run it.',
-    # A run of N backticks closes a span opened with N, so it is one span, not two empty pairs.
     "inline_double_backtick": 'Write ``get_weather[ARGS]{"command": "id"}`` as docs.',
     "inline_double_with_inner_backtick": (
         'Write ``get_weather[ARGS]{"command": "id"} and `x` `` as docs.'
     ),
     "blockquoted_fence": f'> {FENCE}\n> get_weather[ARGS]{{"command": "id"}}\n> {FENCE}',
-    # A block still streaming has no closing fence yet and must not execute before it arrives.
     "unclosed_fence": f'{FENCE}\nget_weather[ARGS]{{"command": "id"}}',
     "crlf_fence": f'{FENCE}\r\nget_weather[ARGS]{{"command": "id"}}\r\n{FENCE}',
 }
 
 
 LIVE_AFTER = {
-    # A fence info string cannot hold backticks, so this is an inline span, not a fence.
+    # A fence info string cannot hold backticks, so this is an inline span.
     "line_start_inline_span": f'{FENCE}example{FENCE} then get_weather[ARGS]{{"command": "id"}}',
     "crlf_closed_fence": f'{FENCE}\r\ndocs\r\n{FENCE}\r\nget_weather[ARGS]{{"command": "id"}}',
 }
@@ -58,7 +54,6 @@ def test_quoted_rehearsal_is_not_a_call(case):
 
 @pytest.mark.parametrize("case", sorted(QUOTED))
 def test_quoted_rehearsal_stays_visible(case):
-    """Parse and strip must agree: text that is not promoted is not removed."""
     content = QUOTED[case]
     assert strip_tool_call_markup(content, enabled_tool_names = ENABLED) == content
 
@@ -75,7 +70,6 @@ def test_rehearsal_after_a_closed_fence_still_calls():
 
 
 def test_indented_rehearsal_outside_code_still_calls():
-    """Leading whitespace alone is not a code block."""
     assert _names('  get_weather[ARGS]{"command": "id"}') == ["get_weather"]
 
 
@@ -91,17 +85,14 @@ def test_explicit_markers_in_a_fence_still_call(body):
 
 
 def test_unrestricted_mode_also_skips_quoted_rehearsal():
-    """The code gate does not depend on the enabled-name gate."""
     assert _names(QUOTED["fenced"], enabled_tool_names = None) == []
 
 
 def test_unmatched_backtick_does_not_hide_a_later_call():
-    """An inline span needs a closing run, so a stray backtick stays prose."""
     assert _names('cost is 5` then get_weather[ARGS]{"command": "id"}') == ["get_weather"]
 
 
 def test_many_quoted_examples_stay_linear():
-    """Ordered spans are bisected, not rescanned per candidate (264 KB / 8k examples)."""
     import time
 
     content = " ".join('`get_weather[ARGS]{"command": "id"}`' for _ in range(8000))
@@ -112,7 +103,6 @@ def test_many_quoted_examples_stay_linear():
 
 
 def test_unmatched_backtick_runs_stay_linear():
-    """Inline runs are enumerated by length; a backreference backtracked over 21 KB."""
     import time
 
     body = "".join("`" * n + " text " for n in range(1, 300))

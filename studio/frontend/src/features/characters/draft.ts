@@ -4,7 +4,7 @@
 import type { CharacterPatch } from "./api";
 import type { AssistantSettings, Character, CharacterDraft, CharacterVoice } from "./types";
 
-// Mirrors the server's limits (cards.py), so the editor refuses what the save would reject.
+// Mirrors the server's limits (cards.py).
 export const MAX_TAGS = 64;
 export const MAX_TAG_CHARS = 100;
 export const MAX_ALTERNATE_GREETINGS = 64;
@@ -14,7 +14,7 @@ export const MAX_ASSISTANT_STARTERS = 8;
 export const MAX_STARTER_CHARS = 500;
 export const MAX_CONTEXT_MESSAGES = 200;
 
-/** Clipped to the server's cap without leaving half a surrogate pair at the cut. */
+/** Never leaves half a surrogate pair at the cut. */
 export function clipField(text: string): string {
   if (text.length <= MAX_FIELD_CHARS) return text;
   const end = /[\uD800-\uDBFF]/.test(text[MAX_FIELD_CHARS - 1]) ? MAX_FIELD_CHARS - 1 : MAX_FIELD_CHARS;
@@ -59,7 +59,6 @@ export function draftOf(character: Character): CharacterDraft {
   };
 }
 
-/** Adds comma-separated tags, skipping ones already there in any letter case. */
 export function addTags(tags: string[], raw: string): string[] {
   const seen = new Set(tags.map((tag) => tag.toLowerCase()));
   const next = [...tags];
@@ -72,7 +71,6 @@ export function addTags(tags: string[], raw: string): string[] {
   return next.length === tags.length ? tags : next.slice(0, MAX_TAGS);
 }
 
-/** The text sent with every turn, for the editor's token estimate. */
 export function permanentPromptText(draft: CharacterDraft): string {
   return [
     draft.description,
@@ -82,7 +80,7 @@ export function permanentPromptText(draft: CharacterDraft): string {
     draft.systemPrompt,
     draft.postHistoryInstructions,
     draft.depthPrompt?.prompt ?? "",
-    // Always-on lore rides every turn too; keyword entries only when they fire.
+    // Keyword lore is left out: it is sent only when it fires.
     ...(draft.characterBook?.entries ?? [])
       .filter((entry) => entry.constant && entry.enabled !== false)
       .map((entry) => entry.content ?? ""),
@@ -92,7 +90,7 @@ export function permanentPromptText(draft: CharacterDraft): string {
     .join("\n");
 }
 
-/** The create/update body; an empty note or book is cleared rather than saved empty. */
+/** An empty note or book is cleared rather than saved empty. */
 export function toSavePayload(draft: CharacterDraft): {
   fields: CharacterPatch & { name: string };
   clear: NonNullable<CharacterPatch["clear"]>;
@@ -152,7 +150,6 @@ export function cleanAssistant(assistant: AssistantSettings): AssistantSettings 
   };
 }
 
-/** Whether a voice sets anything, so an all-default one is cleared instead of saved. */
 export function hasVoice(voice: CharacterVoice | null | undefined): voice is CharacterVoice {
   return Boolean(
     voice &&
@@ -160,7 +157,6 @@ export function hasVoice(voice: CharacterVoice | null | undefined): voice is Cha
   );
 }
 
-/** Rounds into [min, max]; anything unparsable becomes `fallback`. */
 export function clampNumber(value: number, min = -Infinity, max = Infinity, fallback = Number.isFinite(min) ? min : 0): number {
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.round(value)));

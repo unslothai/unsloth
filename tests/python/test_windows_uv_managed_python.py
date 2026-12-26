@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Windows prefers uv-managed CPython and preserves the requested version and architecture.
-A system 3.12 must never silently replace a requested 3.13 (the cu130 torch route).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -30,10 +26,7 @@ needs_pwsh = pytest.mark.skipif(not POWERSHELLS, reason = "PowerShell is unavail
 X64 = "cpython-3.13-windows-x86_64-none"
 ARM = "cpython-3.13-windows-aarch64-none"
 
-# Records every call; `find` answers with the fake interpreter only for keys in FAKE_UV_FACTS,
-# after writing the facts that interpreter will report. FAKE_UV_FIND_ERROR fails `find` with
-# that message until the build in FAKE_UV_FIXED_BY is reinstalled; FAKE_UV_REINSTALL_FAILS lists
-# builds whose reinstall fails.
+# Fake uv: `find` succeeds only for keys in FAKE_UV_FACTS; FAKE_UV_* variables inject failures.
 FAKE_UV = r"""
 Add-Content -LiteralPath $env:FAKE_UV_LOG -Value ($args -join ' ')
 $facts = if ($env:FAKE_UV_FACTS) { $env:FAKE_UV_FACTS | ConvertFrom-Json } else { $null }

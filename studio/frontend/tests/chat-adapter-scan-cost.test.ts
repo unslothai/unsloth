@@ -352,8 +352,6 @@ test("the adapter strips the trailing fragment through the bounded scan", () => 
 });
 
 test("the reply only grows through the one call that keeps the trackers in step", () => {
-  // The tracker, placeholder watch and incremental parse are fed deltas, so every append must
-  // go through appendCumulative.
   const source = withoutComments(ADAPTER);
 
   const appends = source.match(/cumulativeText\s*\+=/g) ?? [];
@@ -409,8 +407,7 @@ function regionOf(from: string, to: string, maxChars = 75_000): string {
 }
 
 test("the arrival loop touches the reply only in ways that cannot flatten it", () => {
-  // `text += delta` builds a cons string; any char access or partial slice flattens it, copying
-  // the whole reply. Hence an allow list of buffer uses inside the loop.
+  // Char access or slicing flattens the `+=` cons string, copying the whole reply.
   const loop = regionOf(
     "for await (const chunk of stream) {",
     "} catch (streamError) {",

@@ -3,7 +3,6 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-// How often each update notification may appear (Settings -> General -> Notifications).
 export const NOTIFICATION_FREQUENCIES = [
   "always",
   "daily",
@@ -30,7 +29,6 @@ const PERIOD_MS: Partial<Record<NotificationFrequency, number>> = {
   monthly: 30 * DAY_MS,
 };
 
-// whisper.cpp and audio.cpp only matter to speech and Audio users, so they ask less often.
 const DEFAULT_FREQUENCY: Partial<
   Record<NotificationChannel, NotificationFrequency>
 > = {
@@ -40,7 +38,6 @@ const DEFAULT_FREQUENCY: Partial<
 // setTimeout overflows past 2^31 - 1 ms.
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
-// These were on/off switches; only "false" was ever stored, and it means off.
 const LEGACY_SWITCH_KEYS: Partial<Record<NotificationChannel, string>> = {
   llama: "unsloth_show_llama_update_banner",
   whisper: "unsloth_show_whisper_update_banner",
@@ -52,7 +49,6 @@ const frequencyKey = (channel: NotificationChannel) =>
 const lastShownKey = (channel: NotificationChannel) =>
   `unsloth_${channel}_notification_last_shown`;
 
-/** Every key this module owns, for "Reset all local preferences". */
 export const NOTIFICATION_PREF_KEYS: readonly string[] = [
   ...NOTIFICATION_CHANNELS.flatMap((c) => [frequencyKey(c), lastShownKey(c)]),
   ...Object.values(LEGACY_SWITCH_KEYS),
@@ -114,7 +110,6 @@ export function markNotificationShown(
   for (const listener of listeners) listener();
 }
 
-/** Whether a notification last shown at `lastShown` may appear again at `now`. */
 export function notificationDue(
   frequency: NotificationFrequency,
   lastShown: number | null,
@@ -122,7 +117,7 @@ export function notificationDue(
 ): boolean {
   if (frequency === "off") return false;
   const period = PERIOD_MS[frequency];
-  // A clock moved backwards reads as due rather than silencing it for good.
+  // A clock moved backwards reads as due, not silenced for good.
   return (
     period == null ||
     lastShown == null ||
@@ -151,7 +146,6 @@ export function useNotificationFrequency(
   );
 }
 
-/** Whether `channel` may show now; re-renders when its quiet period ends. */
 export function useNotificationDue(channel: NotificationChannel): boolean {
   const frequency = useNotificationFrequency(channel);
   const lastShown = useSyncExternalStore(subscribe, () =>
@@ -159,7 +153,7 @@ export function useNotificationDue(channel: NotificationChannel): boolean {
   );
   const [tick, setTick] = useState(0);
   const due = notificationDue(frequency, lastShown, Date.now());
-  // `tick` re-arms the timer after a capped wake-up, which a monthly wait needs.
+  // `tick` re-arms the timer after a capped wake-up.
   useEffect(() => {
     const period = PERIOD_MS[frequency];
     if (tick < 0 || due || period == null || lastShown == null) return;
@@ -178,7 +172,7 @@ function subscribeVisibility(listener: () => void): () => void {
   return () => document.removeEventListener("visibilitychange", listener);
 }
 
-/** Whether the user can see this tab; a hidden tab must not use up the quiet period. */
+/** A hidden tab must not use up the quiet period. */
 export function useDocumentVisible(): boolean {
   return useSyncExternalStore(
     subscribeVisibility,
@@ -187,10 +181,6 @@ export function useDocumentVisible(): boolean {
   );
 }
 
-/**
- * Whether a notification that wanted to show may show; opening it in a visible tab records the
- * time, and it stays open until wanted drops (dismiss, snooze, update) or the channel is off.
- */
 export function useNotificationGate(
   channel: NotificationChannel,
   wanted: boolean,
@@ -206,7 +196,7 @@ export function useNotificationGate(
       markNotificationShown(channel);
       setHeldFor(channel);
     } else if ((!wanted || frequency === "off") && heldFor !== null) {
-      // Off releases the hold, so a later quiet period applies from the last showing.
+      // Off releases the hold, so a later quiet period counts from the last showing.
       setHeldFor(null);
     }
   }, [open, held, visible, wanted, heldFor, channel, frequency]);

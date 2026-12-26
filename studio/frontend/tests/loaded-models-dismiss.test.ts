@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Dismissal and the Settings toggle must use separate flags: a load reopens a dismissed card.
+// Dismissal and toggle need separate flags: a load reopens a dismissed card.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -122,7 +122,6 @@ test("the card carries a close button, and a load brings it back", () => {
   );
 });
 
-// Requested icon: hugeicons sparkle (single), not SparklesIcon or lib/sparkles-icon.
 test("the card is badged with the single sparkle, not the brain", () => {
   assert.match(LOADED_MODELS_INDICATOR, /icon=\{SparkleIcon\}/);
   assert.match(LOADED_MODELS_INDICATOR, /from "@\/lib\/sparkle-icon"/);
@@ -142,7 +141,7 @@ test("a row ejects with the eject glyph, the header closes with an X", () => {
   assert.match(header, /icon=\{Cancel01Icon\}/);
 });
 
-// Tracking must respect the auth gate, or /login polls protected endpoints every 5s.
+// Without the auth gate, /login polls protected endpoints.
 test("recording follows the route and auth gate, but not the dismissal", () => {
   assert.match(
     LOADED_MODELS_INDICATOR,
@@ -163,7 +162,6 @@ test("recording follows the route and auth gate, but not the dismissal", () => {
     /\n\s*showIndicator,\n/,
     "the preference alone is what polled /login",
   );
-  // Dismissal stays out, or a closed card could never reopen.
   assert.doesNotMatch(call, /dismissed/);
 });
 

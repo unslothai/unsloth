@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Projects page reloads open project rows on history events. A streamed reply's chunk saves
-// wait for a lull, but must not push back a rename or delete that lands mid-stream.
+// Chunk saves wait for a lull but must not delay a mid-stream rename or delete.
 
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";

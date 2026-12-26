@@ -19,7 +19,7 @@ export function isRtfAttachmentName(filename: string): boolean {
   return filename.toLowerCase().endsWith(RTF_ATTACHMENT_EXTENSIONS);
 }
 
-// RAG_DOCUMENT_UPLOAD_ACCEPT minus browser-read types and the lists above; spelled out so this module stays a chat-barrel leaf.
+// RAG upload types minus browser-read ones and the lists above; spelled out to stay a chat-barrel leaf.
 export const SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS = [
   ".doc,.docm,.dotx,.dotm,.xls,.xlt,.xltx,.xltm,.ppt,.pps,.pptm,.potx,.potm,.ppsx,.ppsm",
   ".odp,.ott,.ots,.otp,.msg,.eml,.mht,.mhtml,.epub,.xhtml,.xht",
@@ -34,15 +34,13 @@ export function isServerDocumentAttachmentName(name: string): boolean {
   );
 }
 
-/** Types the backend parser reads: a sent one holds the extracted text, not the file. */
 export function isServerReadAttachmentName(name: string): boolean {
   return (
     isServerDocumentAttachmentName(name) || isOpenDocumentAttachmentName(name) || isRtfAttachmentName(name)
   );
 }
 
-// Matched by extension only: their MIME types are missing or shared with unrelated files.
-// Keep in sync with TOOL_ONLY_ATTACHMENT_EXTS in native_path_policy.rs.
+// Sync with native_path_policy.rs TOOL_ONLY_ATTACHMENT_EXTS.
 export const TOOL_ONLY_ATTACHMENT_EXTENSIONS = [
   ".parquet,.feather,.arrow,.orc,.dta,.sas7bdat,.xpt,.mat,.npy,.npz,.safetensors",
   ".sqlite,.sqlite3,.db,.gpkg,.mbtiles,.duckdb",
@@ -51,6 +49,20 @@ export const TOOL_ONLY_ATTACHMENT_EXTENSIONS = [
   ".stl,.3mf,.ply,.glb,.kmz,.ttf,.otf,.ttc,.woff",
   ".psd,.ico,.icns,.cur,.tga,.dds,.pcx,.ppm,.pgm,.pbm,.pnm,.qoi,.jp2,.j2k,.xbm,.xpm,.sgi,.fits",
 ].join(",");
+
+const toolOnlyFiles = new WeakSet<File>();
+
+export function markToolOnlyFile(file: File): void {
+  toolOnlyFiles.add(file);
+}
+
+export function isToolOnlyFile(file: File): boolean {
+  return toolOnlyFiles.has(file);
+}
+
+export function temporaryChatRefusal(name: string): string {
+  return `Temporary chats save no files, so the python tool cannot open ${name}.`;
+}
 
 export function isToolOnlyAttachmentName(name: string): boolean {
   const lower = name.toLowerCase();

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Secret-env scrubbing and WSL2 ROCm lib dirs for managed ggml servers; synced with
-install_llama_prebuilt.py; must stay importable with only the backend root on sys.path."""
+"""Synced with install_llama_prebuilt.py; must import with only backend root on sys.path."""
 
 from __future__ import annotations
 
@@ -28,7 +27,7 @@ SECRET_ENV_EXACT = frozenset(
         "SSH_AUTH_SOCK",
     }
 )
-# Case-insensitive substring markers for names we do not enumerate (no bare "KEY").
+# A bare "KEY" marker is left out on purpose.
 SECRET_ENV_MARKERS = (
     "TOKEN",
     "SECRET",
@@ -39,7 +38,7 @@ SECRET_ENV_MARKERS = (
     "PRIVATE_KEY",
     "API_KEY",
 )
-# Proxy / index URLs embed creds in their value; the offline server never needs them.
+# Proxy/index URLs embed creds.
 SECRET_ENV_URL_NAMES = frozenset(
     {
         "HTTP_PROXY",
@@ -54,7 +53,6 @@ SECRET_ENV_URL_NAMES = frozenset(
         "UV_EXTRA_INDEX_URL",
     }
 )
-# Also drop values with URL userinfo creds (scheme://user:secret@host).
 URL_USERINFO_RE = re.compile(r"://[^/@\s]+@")
 
 
@@ -68,7 +66,6 @@ def is_secret_env_name(name: str) -> bool:
 
 
 def scrub_env(env: Mapping[str, str]) -> dict[str, str]:
-    """Copy of ``env`` without secret-bearing names or URL-userinfo values."""
     return {
         k: v
         for k, v in env.items()
@@ -76,7 +73,7 @@ def scrub_env(env: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-# Credential-store pointers (HF_HOME, ~/.netrc, XDG config) are dropped, not repointed; mirrors the cred list in core/inference/tools.py.
+# Dropped, not repointed; mirrors the cred list in core/inference/tools.py.
 CRED_LOCATION_ENV_NAMES = frozenset(
     {
         "HF_HOME",
@@ -98,12 +95,11 @@ CRED_LOCATION_ENV_NAMES = frozenset(
         "HOMEPATH",
     }
 )
-# Home dirs are repointed (not dropped): loaders and SDKs expect them present
+# Repointed, not dropped: loaders and SDKs expect home dirs to be present.
 HOME_ENV_NAMES = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 
 
 def isolate_home(env: dict[str, str], scratch_dir: str) -> dict[str, str]:
-    """Repoint home vars to scratch_dir; drop cred pointers so a rogue server can't read creds."""
     os.makedirs(scratch_dir, exist_ok = True)
     for name in HOME_ENV_NAMES:
         if name in env:
@@ -114,7 +110,6 @@ def isolate_home(env: dict[str, str], scratch_dir: str) -> dict[str, str]:
 
 
 def wsl_system_rocm_lib_dirs() -> list[str]:
-    """ROCm lib dirs to load before a bundle's HIP on WSL2; no-op off WSL (needs /dev/dxg)."""
     try:
         if not os.path.exists("/dev/dxg"):
             return []

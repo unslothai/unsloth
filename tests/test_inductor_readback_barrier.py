@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""fix_inductor_reduction_readback_race: backport of pytorch/pytorch#190519 for torch < 2.14."""
+"""Backport of pytorch/pytorch#190519 for torch < 2.14."""
 
 import importlib.util
 import os
@@ -167,7 +154,7 @@ def test_skips_a_torch_that_already_has_the_barrier(monkeypatch):
 
 
 def test_torch_without_custom_graph_pass_skips_the_fx_graph_cache():
-    # torch 2.4 / 2.5 config is a plain module; newer torch lets TORCHINDUCTOR_FX_GRAPH_CACHE override writes.
+    # This mimics torch 2.4 / 2.5, where config is a plain module.
     config = types.SimpleNamespace(fx_graph_cache = True, post_grad_custom_post_pass = None)
     fixes = _load_fixes("unsloth_import_fixes_readback_old")
     fixes._key_inductor_caches_on_readback_barrier(config, None)
@@ -253,7 +240,6 @@ def _install_with(monkeypatch, existing):
 
 
 def test_a_user_custom_graph_pass_keys_the_cache_on_the_barrier_too(monkeypatch):
-    """A pre-set CustomGraphPass must carry the marker in its uuid and still run."""
     from torch._inductor.custom_graph_pass import CustomGraphPass
 
     user = _user_pass_class()()
@@ -266,7 +252,6 @@ def test_a_user_custom_graph_pass_keys_the_cache_on_the_barrier_too(monkeypatch)
     graph = object()
     keyed(graph)
     assert user.calls == [(graph, (), {})]
-    # Idempotent: no re-wrap.
     fixes._key_inductor_caches_on_readback_barrier(inductor_config, CustomGraphPass)
     assert inductor_config.post_grad_custom_post_pass is keyed
 
@@ -327,7 +312,6 @@ _CACHE_RUNNER = textwrap.dedent(
 
 
 def test_a_warm_cache_from_before_the_fix_is_not_served_with_a_user_pass(tmp_path):
-    """End to end on CPU (the key, not the kernel): a cache warmed without the fix must miss."""
     pytest.importorskip("torch._inductor.custom_graph_pass")
     import json
 
@@ -361,7 +345,7 @@ def test_a_warm_cache_from_before_the_fix_is_not_served_with_a_user_pass(tmp_pat
 
 
 def test_a_wrapped_user_pass_that_later_opts_out_of_caching_still_bypasses(monkeypatch):
-    """torch's contract: uuid() -> None skips the FX cache. The wrapper must forward that."""
+    """torch skips the FX cache when uuid() returns None."""
     from torch._inductor.custom_graph_pass import CustomGraphPass
 
     user = _user_pass_class()()
@@ -413,7 +397,6 @@ _OPT_OUT_RUNNER = textwrap.dedent(
 
 
 def test_a_cache_opted_out_user_pass_is_never_served_a_stale_graph(tmp_path):
-    """End to end on CPU: after uuid() -> None, a changed pass must recompile, not hit the cache."""
     pytest.importorskip("torch._inductor.custom_graph_pass")
     import json
 

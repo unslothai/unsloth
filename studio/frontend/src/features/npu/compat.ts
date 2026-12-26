@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No path aliases here, so node:test can import it directly.
+// No path aliases: node:test imports this file.
 
 import type { TranslationKey } from "../../i18n/messages.ts";
 
-/** One row of GET /api/npu/compat: a GGUF architecture and shape FastFlowLM runs. */
 export interface NpuCompatShape {
   architecture: string;
   layers: number;
@@ -13,7 +12,6 @@ export interface NpuCompatShape {
   experts: number;
   checkpoints: string[];
   names: string[];
-  /** FastFlowLM's size keys ("1.7b", "e4b", "35b-a3b"), matched against repo names. */
   sizes: string[];
   runs: boolean;
   converts: boolean;
@@ -24,7 +22,7 @@ export interface NpuCompat {
   converter_known: boolean;
   converter: {
     architectures: string[];
-    /** general.basename prefixes the converter also matches. */
+    /** Converter also matches these basename prefixes. */
     basenames: string[];
     qwen35_shapes: number[][];
   } | null;
@@ -41,16 +39,15 @@ export const NPU_TAG_TEXT: Record<NpuTag, TranslationKey> = {
   unsupported: "composerModelPicker.npu.tags.unsupported",
 };
 
-/** A FastFlowLM catalog model: FastFlowLM ships it. */
 export const NPU_CATALOG_TAG: NpuTag = "runs";
 
 export interface NpuFit {
-  /** null when the installed FastFlowLM or converter could not be read. */
+  /** null if FastFlowLM or converter is unreadable. */
   tag: NpuTag | null;
   note: string | null;
 }
 
-// A size key standing alone in a name: "4b" in "Qwen3-4B-Instruct", not in "Qwen3-14B".
+// Standalone match: "4b" must not match "14B".
 function namesSize(name: string, size: string): boolean {
   for (let at = name.indexOf(size); at >= 0; at = name.indexOf(size, at + 1)) {
     const before = name[at - 1] ?? "";
@@ -62,7 +59,6 @@ function namesSize(name: string, size: string): boolean {
 
 const NAMED_SIZE = /(?:^|[^a-z0-9.])e?\d+(?:\.\d+)?b(?![a-z0-9])/;
 
-/** Each name passed (repo id, file path) without its folders. */
 function baseNames(name: string): string[] {
   return name
     .trim()
@@ -76,7 +72,6 @@ function list(names: string[]): string {
     : (names[0] ?? "");
 }
 
-/** The tag for a GGUF model of this architecture; `name` is its repo id or file path. */
 export function npuFit(
   compat: NpuCompat | null | undefined,
   architecture: string | null | undefined,
@@ -108,7 +103,6 @@ export function npuFit(
         };
   }
   if (shapes.length > 0 && !sized) {
-    // No size in the name: only the converter's size check after download settles it.
     return converts
       ? { tag: "convertRuns", note: `Only these ${arch} sizes run on the NPU: ${list(runNames)}.` }
       : {

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO video prompts repeat num_generations times; the bank layout keeps one copy of each distinct
-prompt's videos. Every tensor a forward sees must be bit-identical to the flat layout."""
+"""The video bank keeps one copy per distinct prompt; forward tensors must match the flat layout bitwise."""
 
 import types
 
@@ -15,7 +14,7 @@ if not hasattr(zoo, "grpo_video_bank_supported"):
 
 
 class _Processor:
-    """Video v of prompt pid: grid (1, 2, 2 * (v + 1)), rows filled with distinct values."""
+    """Video v of prompt pid has grid (1, 2, 2 * (v + 1))."""
 
     def apply_chat_template(self, conversation, **kwargs):
         grids, rows, seconds = [], [], []
@@ -66,7 +65,7 @@ def _both(prompts, monkeypatch):
 CASES = {
     # num_generations = 4, grouped like TRL's RepeatSampler
     "grouped_g4": [(1, 1)] * 4 + [(2, 2)] * 4 + [(3, 1)] * 4,
-    # a prompt with two videos and one without any, interleaved order (non-contiguous bank rows)
+    # Interleaved prompts with 2 or 0 videos give non-contiguous bank rows.
     "interleaved_mixed": [(1, 2), (2, 0), (3, 1), (1, 2), (2, 0), (3, 1)],
     "g8_single_prompt": [(5, 1)] * 8,
 }
@@ -120,7 +119,6 @@ def test_buffer_split_shuffle_unsplit_bit_identical(case, seed, monkeypatch):
         split = _unsloth_grpo_split_vision_by_sample(trl_utils.split_pixel_values_by_grid(batch))
         assert isinstance(split.get("video_bank_rows", []), list)
         if name == "bank":
-            # Views of the one bank copy, not per-sample copies.
             base = bank["pixel_values_videos"].untyped_storage().data_ptr()
             assert all(
                 t.numel() == 0 or t.untyped_storage().data_ptr() == base
@@ -136,13 +134,11 @@ def test_buffer_split_shuffle_unsplit_bit_identical(case, seed, monkeypatch):
     bank_ptr = bank["pixel_values_videos"].untyped_storage().data_ptr()
     for a, b in zip(steps["flat"], steps["bank"]):
         assert "video_bank_rows" not in a
-        # every step references the one bank, no per-step copy
         assert b["pixel_values_videos"].untyped_storage().data_ptr() == bank_ptr
         assert b["video_bank_rows"].shape[0] == b["video_grid_thw"].shape[0]
         b_cmp = {k: v for k, v in b.items() if k not in ("pixel_values_videos", "video_bank_rows")}
         a_cmp = {k: v for k, v in a.items() if k != "pixel_values_videos"}
         _assert_same(a_cmp, b_cmp)
-        # what grpo_accumulated_loss forwards, per chunk of every size
         n = a["prompt_ids"].shape[0]
         for size in (1, 2, n):
             for x, y in zip(zoo.grpo_vision_chunks(a, n, size), zoo.grpo_vision_chunks(b, n, size)):

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""GRPO scores with real logits from the model's own head call when the head is hooked.
-
-The hidden-states scorers read lm_head.weight directly and never call the head, so its forward / backward hooks
-and torch's global module hooks would never see it."""
+"""The hidden-states scorers never call the head, so its hooks and global hooks miss it."""
 
 from __future__ import annotations
 
@@ -26,8 +23,6 @@ HIDDEN, VOCAB = 8, 16
 
 
 class _TinyLM(torch.nn.Module):
-    """Honours UNSLOTH_RETURN_HIDDEN_STATES like Unsloth's generated forwards: hidden states, else its own head."""
-
     def __init__(
         self,
         hidden = HIDDEN,
@@ -132,7 +127,6 @@ def test_global_module_hooks_fall_back(register):
     ],
 )
 def test_internal_hooks_keep_hidden_states(owner):
-    """Hooks the scorers already account for (ZeRO-3 gather, FSDP2 unshard, Unsloth's own) keep the fused route."""
     model = _TinyLM()
     model.lm_head.register_forward_pre_hook(_owned_by(owner))
     model.lm_head.register_forward_hook(_owned_by(owner))
@@ -152,7 +146,7 @@ def test_accelerate_device_hook_keeps_hidden_states():
 
 
 def test_head_that_accelerate_keeps_in_ram_falls_back():
-    """device_map = "auto" on a card that is too small: between calls the weight is an empty meta tensor."""
+    """device_map="auto" on a too-small card leaves an empty meta weight between calls."""
     hooks = pytest.importorskip("accelerate.hooks")
     model = _TinyLM()
     expected = model.lm_head(torch.ones(1, HIDDEN))
@@ -166,7 +160,7 @@ def test_head_that_accelerate_keeps_in_ram_falls_back():
 
 
 def test_square_head_keeps_hidden_states():
-    """vocab_size == hidden_size: the width dispatch could not tell real logits from hidden states."""
+    """vocab_size == hidden_size: width dispatch cannot tell logits from hidden states."""
     model = _TinyLM(hidden = VOCAB, vocab = VOCAB)
     model.lm_head.register_forward_hook(lambda m, i, o: None)
     assert rl._unsloth_grpo_head_hooked(model) is False
@@ -176,7 +170,7 @@ def test_models_without_an_output_head_are_left_alone():
     assert rl._unsloth_grpo_head_hooked(torch.nn.Linear(2, 2)) is False
 
 
-# zoo's grpo_accumulated_loss as unsloth embeds it: one hidden-states request, one width dispatch.
+# Mirrors zoo's grpo_accumulated_loss: one hidden-states request, one width dispatch.
 _ZOO_SHAPED = """
 def grpo_accumulated_loss(trainer, input_ids):
     _prior = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
@@ -231,7 +225,7 @@ def test_gradient_path_runs_a_hooked_head_and_its_backward_hook():
     )
     hooked = function(trainer, input_ids)
     hooked.sum().backward()
-    assert model.hidden_state_calls == 1  # no new hidden-states forward
+    assert model.hidden_state_calls == 1
     assert seen == {"forward": 1, "backward": 1}
     torch.testing.assert_close(hooked, unhooked)
     assert os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES") is None
@@ -254,7 +248,7 @@ def _lora_head_model():
 
 
 def test_gradient_path_scores_and_trains_an_unmerged_head_adapter():
-    """On a PEFT LoRA head .weight is the base weight: the hidden-states scorer drops the adapter generate() used."""
+    """On a PEFT LoRA head, .weight is only the base weight, without the adapter."""
     function = _patched_gradient_function(_ZOO_SHAPED)
     model = _lora_head_model()
     trainer = type("Trainer", (), {"model": model})()
@@ -278,7 +272,7 @@ def test_merged_disabled_and_fast_inference_head_adapters_keep_hidden_states():
     model = _lora_head_model()
     model.lm_head.enable_adapters(False)
     assert rl._unsloth_grpo_head_hooked(model) is False
-    # vLLM samples without a head LoRA, which get_peft_model warns stays untrained under fast inference.
+    # vLLM samples without a head LoRA, which stays untrained under fast inference.
     model = _lora_head_model()
     model.vllm_engine = object()
     assert rl._unsloth_grpo_head_hooked(model) is False
@@ -332,7 +326,7 @@ def test_nograd_path_requests_hidden_states_only_for_an_unhooked_head():
     assert [ast.unparse(node.value) for node in checks] == [
         "_unsloth_grpo_head_hooked(unwrapped_model)"
     ]
-    # A write-back of the value read on entry restores the caller's setting (#19699); it is not a request.
+    # Writing back the value read on entry restores the caller's setting (#19699).
     snapshots = {
         ast.unparse(node.targets[0])
         for node in ast.walk(function)
@@ -354,7 +348,6 @@ def test_nograd_path_requests_hidden_states_only_for_an_unhooked_head():
 
 
 def test_nograd_prefix_grouper_is_off_for_a_hooked_head():
-    """PrefixGrouper's extract_logps always projects with lm_head.weight."""
     function = _nograd_function_ast()
     gates = [
         node
@@ -413,7 +406,7 @@ def _fake_quantized_model():
 
 
 def test_fake_quantized_head_scores_its_own_forward():
-    """QAT fake quant on lm_head runs in forward(): reading lm_head.weight scores logits the model never computes."""
+    """QAT fake quant runs in lm_head.forward(), so lm_head.weight scores the wrong logits."""
     function = _patched_gradient_function(_ZOO_SHAPED)
     model = _fake_quantized_model()
     assert rl._unsloth_grpo_head_hooked(model) is True

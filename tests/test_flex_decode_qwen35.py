@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.5 / Qwen3.6 (qwen3_5, qwen3_5_moe) greedy generate() with one-token steps on Unsloth's flex decode equals
-SDPA decode: gated full-attention layers (output gate, partial rotary, q / k norm) between Gated DeltaNet layers,
-GQA, the MoE block, batch 1 and a left-padded ragged batch. Same float64 stand-in as test_flex_decode_gemma4 (zoo's
-flex decode replaced by eager flex_attention over the same mask semantics), so any difference is a routing or mask
-error, not rounding."""
-
 import pytest
 import torch
 
@@ -17,7 +11,6 @@ if "linear_attention" not in getattr(
     "LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING",
     {"linear_attention": 1},
 ):
-    # Early 5.x: generate() builds no mask for linear-attention layers, so a Qwen3.5 static-cache call cannot run.
     pytest.skip(
         "transformers without linear_attention masks for generate()", allow_module_level = True
     )
@@ -29,8 +22,7 @@ from tests.test_flex_decode_gemma4 import _generate, _inputs, flex  # noqa: F401
 
 
 def _torch_linear_attention(monkeypatch):
-    # The CPU float64 stand-in must not reach FLA / causal-conv1d Triton kernels where those packages are installed
-    # (GPU hosts): transformers picks them by import, not by device, and they reject CPU tensors.
+    # FLA / causal-conv1d Triton kernels picked at import reject CPU tensors.
     import importlib
     for name in ("qwen3_5", "qwen3_5_moe"):
         module = importlib.import_module(f"transformers.models.{name}.modeling_{name}")
@@ -46,7 +38,7 @@ def _torch_linear_attention(monkeypatch):
 
 
 def _native_torch_moe(monkeypatch):
-    # The float64 stand-in needs the per-expert loop: a CUDA host selects grouped_mm (half / fp32 only) process-wide.
+    # A CUDA host selects grouped_mm, which is half / fp32 only.
     import sys
     monkeypatch.setenv("UNSLOTH_MOE_BACKEND", "native_torch")
     for module in list(sys.modules.values()):
@@ -104,7 +96,7 @@ def _qwen(moe):
 @pytest.mark.parametrize("moe", [False, True], ids = ["qwen3_5", "qwen3_5_moe"])
 @pytest.mark.parametrize("batch", [1, 4])
 def test_qwen35_flex_decode_matches_sdpa(flex, monkeypatch, moe, batch, zoo_mask):
-    # Regression: a mask keeping a reference to the live counter saw one slot too many.
+    # A mask referencing the live counter saw one slot too many.
     if zoo_mask:
         zoo = pytest.importorskip("unsloth_zoo.flex_attention.decode")
         monkeypatch.setattr(FD, "decode_block_mask", zoo.decode_block_mask)

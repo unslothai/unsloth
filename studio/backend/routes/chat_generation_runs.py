@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Authenticated API for resumable, server-owned Studio chat generations."""
-
 from __future__ import annotations
 
 import os
@@ -42,7 +40,7 @@ router = APIRouter()
 
 
 def _encode_json(value: Any) -> str:
-    """The SSE frame encoding; chat_generation_runs_db stores event payloads with the same options."""
+    """chat_generation_runs_db must store event payloads with these same JSON options."""
     return json.dumps(value, ensure_ascii = False, separators = (",", ":"))
 
 
@@ -114,11 +112,9 @@ class CreateChatGenerationRun(BaseModel):
     assistantMessageId: str = Field(min_length = 1, max_length = 256)
     requestPayload: dict[str, Any]
     researchSettings: dict[str, Any] | None = None
-    # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
-    # while (state/unattended_runs.py) rather than letting it finish in the background.
+    # Cancel the run once no tab has followed it for a while.
     stopWhenUnattended: bool = False
-    # In a character chat, who speaks in this reply. Stored on the reply when the run is made,
-    # so it survives a stop, a reload or a run that finishes with no tab open.
+    # Stored on the reply at run creation, so it survives stops and reloads.
     assistantRoleplay: Optional[AssistantRoleplay] = None
 
 
@@ -177,13 +173,12 @@ def _contains_sensitive_key(value: object) -> bool:
     return False
 
 
-# A policy signal, like the media refusal: the UI retries this turn on the live stream.
+# The UI retries this turn on the live stream on this detail.
 EXTERNAL_LEGACY_DETAIL = "This connection's chat runs use the legacy streaming path"
 
 
 def _admit_saved_connection(raw: dict[str, Any], request: Request | None) -> None:
-    """A run persists its request, so only a connection whose key the installation holds runs
-    durably; a key or headers sent from the browser stay on the live stream."""
+    """Runs persist requests, so browser-sent keys or headers stay on the live stream."""
     provider_id = raw.get("provider_id")
     external_model = raw.get("external_model")
     if (
@@ -218,7 +213,7 @@ def _admit_saved_connection(raw: dict[str, Any], request: Request | None) -> Non
         or answers_decisions_only(provider["provider_type"], provider.get("api_type"))
     ):
         raise HTTPException(status_code = 400, detail = EXTERNAL_LEGACY_DETAIL)
-    # The proxy's subscription gate is narrower than the saved-key one: an `unsloth start` key passes the latter.
+    # The proxy's subscription gate is stricter: `unsloth start` keys pass the saved-key gate.
     via_agent_key = _request_has_api_key(request) and not _request_is_saved_credential_workflow(
         request
     )
@@ -254,7 +249,7 @@ def _sanitize_request(
             status_code = 422,
             detail = safe_validation_errors(exc.errors()),
         ) from exc
-    # Without this an unservable part is queued at 202 and fails where the caller cannot see it.
+    # Otherwise an unservable part is queued at 202 and fails unseen by the caller.
     from routes.inference import (
         _admit_tool_access,
         _messages_have_embedded_image,
@@ -308,18 +303,17 @@ def _sanitize_request(
         )
     if rejection := _request_video_rejection(request):
         raise HTTPException(status_code = rejection[0], detail = rejection[1])
-    # UNSLOTH_STUDIO_DURABLE_TOOL_TURNS=0 hands the legacy stream the tool policy and checkpoint recall.
     from routes.inference import _checkpoint_recall_may_enable_tools, _effective_enable_tools
 
     request = request.model_copy(update = {"thread_id": payload.threadId})
 
-    # Default ON (env scoping proved unreliable across launchers); UNSLOTH_STUDIO_DURABLE_TOOL_TURNS=0 restores the legacy refusal.
+    # Default on, because env scoping proved unreliable across launchers.
     _durable_tools = os.environ.get("UNSLOTH_STUDIO_DURABLE_TOOL_TURNS", "1").strip().lower() in (
         "1",
         "true",
         "yes",
     )
-    # The guard must wrap the whole or-chain: `A and B or C` parses as `(A and B) or C`.
+    # Parenthesize the or-chain: `A and B or C` parses as `(A and B) or C`.
     if not _durable_tools and (
         raw.get("tools")
         or request.enable_tools is True
@@ -333,10 +327,10 @@ def _sanitize_request(
         )
     if (request.n or 1) != 1:
         raise HTTPException(status_code = 400, detail = "Durable chat runs require n=1")
-    # Only the client's own sampling: a dumped default replays as set (top_k=20 to any provider).
+    # External: dump only client-set fields, or defaults like top_k=20 reach the provider.
     sanitized = request.model_dump(mode = "json", exclude_none = True, exclude_unset = external)
     if request.permission_mode == "off" and not request._off_confirm_opt_out:
-        # Persisted False would read as an explicit opt-out and skip the no-sandbox confirm gate.
+        # A persisted False reads as explicit opt-out and skips the no-sandbox confirm gate.
         sanitized.pop("confirm_tool_calls", None)
     for field in ("encrypted_api_key",) if external else _EXTERNAL_ROUTING_FIELDS:
         sanitized.pop(field, None)
@@ -397,14 +391,12 @@ def _require_run(run_id: str) -> dict[str, Any]:
 
 
 def _require_run_exists(run_id: str) -> None:
-    """_require_run's 404 without reading or parsing the stored request."""
     if db.get_run_state(run_id) is None:
         raise HTTPException(status_code = 404, detail = "Chat generation run not found")
 
 
 def cancel_account_run(request: Request, run_id: str, *, supervisor_name: str) -> None:
-    """Signal only the caller's registration: another account may legitimately reuse a bare
-    cancel ID, so it is never stashed."""
+    """Never stash the cancel: another account may legitimately reuse a bare cancel ID."""
     if policy.installation_has_managed_accounts():
         active_generations.cancel_run(run_id, account_id = current_account_id())
         if supervisor_name == "chat_generation_supervisor":
@@ -419,7 +411,6 @@ def cancel_account_run(request: Request, run_id: str, *, supervisor_name: str) -
 
 
 def _watch_unattended(request: Request, run_id: str) -> None:
-    """Cancel ``run_id`` the way the cancel route does once no tab is following it."""
     account = current_account()
 
     def settled() -> bool:
@@ -445,13 +436,12 @@ def _watch_unattended(request: Request, run_id: str) -> None:
                 supervisor_name = "chat_generation_supervisor",
             )
 
-    # The id the events stream stamps, under the same account it stamps it with.
+    # Must match the account id the events stream stamps.
     unattended_runs.watch(run_id, current_account_id() or "", settled = settled, cancel = cancel)
 
 
 def _require_available_supervisor_run_id(run_id: str) -> None:
-    """A legacy supervisor keys tasks by bare ID, and start() no-ops on a held id, so a foreign
-    active slot must be refused or an admitted owner run would never be scheduled."""
+    """Legacy start() no-ops on a held bare ID, so refuse a foreign active slot."""
     if policy.installation_has_managed_accounts():
         for entry in active_generations.snapshot():
             if entry["run_id"] == run_id:
@@ -482,7 +472,7 @@ async def create_chat_generation_run(
     current_subject: str = Depends(get_current_subject),
 ):
     sanitized = _sanitize_request(payload, request)
-    # Large attachments can stall other requests if hashed on the event loop.
+    # Hashing large attachments on the event loop can stall other requests.
     media = await asyncio.to_thread(detach_embedded_media, sanitized)
     from routes.inference import CHAT_MODEL_HEADER, _request_has_api_key, _request_used_api_key
 
@@ -591,7 +581,7 @@ async def chat_generation_events(
     async def stream():
         nonlocal cursor
         loop = asyncio.get_running_loop()
-        # A settled run has nothing to replay; don't hold an event-wait worker for it.
+        # A settled, fully replayed run must not hold an event-wait worker.
         opening = await asyncio.to_thread(db.get_run_state, run_id)
         if opening is None:
             return
@@ -618,8 +608,7 @@ async def chat_generation_events(
             for event in events:
                 cursor = int(event["seq"])
                 event_type = event["type"]
-                # Spliced, not re-encoded: the stored payload is already this encoder's output, so the
-                # bytes match json.dumps of the parsed event dict with the same key order.
+                # Spliced, not re-encoded: bytes must match json.dumps of the event dict, same key order.
                 encoded = (
                     f'{{"seq":{cursor},"type":{_encode_json(event_type)},'
                     f'"payload":{event["payloadJson"]},"createdAt":{int(event["createdAt"])}'
@@ -634,12 +623,11 @@ async def chat_generation_events(
             if await request.is_disconnected():
                 return
             if not events:
-                # Carries the progress stamp so followers can detect a wedged run; comment framing keeps
-                # the producer's SSEDecoder ignoring it.
+                # Stamp reveals a wedged run; SSE comment framing keeps the producer's SSEDecoder ignoring it.
                 yield f": keep-alive {int(snapshot['updatedAt'])}\n\n"
 
     async def stream_while_attended():
-        """Marks this follower as gone, so a cleanly closed tab stops counting as attended at once."""
+        """A cleanly closed tab stops counting as attended at once."""
         try:
             async for frame in stream():
                 yield frame

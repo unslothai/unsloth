@@ -16,12 +16,9 @@ from hub.utils.host_paths import redact_paths_in_text
 from studio_mcp import problems
 from studio_mcp.forward import parse_json
 
-# Route errors sometimes tell a browser client which route to call next ("Call POST /models/load
-# first."). The path scrub turns that route into <path>, and an MCP agent cannot call routes anyway.
 _ROUTE_CLAUSE = re.compile(
     r"\s*\b(?:Call|Use|See) (?:GET|POST|PUT|PATCH|DELETE) /[\w/{}.:-]*(?: first)?\.(?=\s|$)"
 )
-# The load and unload routes offer a force_cancel_active flag the MCP tools do not have.
 _FORCE_CANCEL_CLAUSE = re.compile(r",? or retry with force_cancel_active(?=[.\s]|$)")
 _FORCE_CANCEL_SENTENCE = re.compile(r"\s*[^.]*\bforce_cancel_active\b[^.]*\.?")
 
@@ -45,7 +42,6 @@ _TAG_VALUE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 MEMORY_HINT = "Pass allow_oversized=true to try anyway."
 
-# llama-server's startup output, as core/inference/llama_cpp.py _with_startup_diagnostics frames it.
 _LLAMA_OUTPUT = "\n\nllama-server output:\n"
 _LLAMA_LOG = "\n\nFull log:"
 _LLAMA_ERRORS = "\n\nllama-server errors:\n"
@@ -96,7 +92,6 @@ def tool_error(
     if hint:
         text = f"{text} {hint}"
     code = tag.split(" ", 1)[0] if tag else ""
-    # A message the route already led with its own [code] tag keeps just that one.
     if code and _TAG_CODE.match(code) and not text.startswith(f"[{code}"):
         text = f"[{tag}] {text}"
     return ToolError(text)
@@ -157,7 +152,6 @@ def _describe(
 ) -> tuple[Optional[str], str, Optional[str]]:
     """(tag, message, own hint). An own hint replaces the tool's status hint. ``tools`` are the
     caller's, so a hint names only tools it has; None reads them from the current caller."""
-    # Scrubbed before the hints go on: the redactor drops everything after a path it finds.
     retry_after = headers.get("retry-after")
     busy = _gpu_busy(body)
     if busy is not None:
@@ -183,7 +177,6 @@ def _describe(
                 return tag, f"Another speech-to-text download is running.{hint}", ""
     elif isinstance(envelope, dict):
         message = _text(envelope.get("message"))
-        # /v1 validation is a 400 whose envelope names the offending field.
         code = envelope.get("code")
         if status == 400 and envelope.get("param"):
             return _tag(code), f"Invalid arguments: {_scrub(message)}", None
@@ -207,7 +200,6 @@ def _describe(
         and isinstance(detail, dict)
         and "active_generations" in (detail.get("error"), code)
     ):
-        # The route's thread_ids are browser conversation ids; an agent cancels only its own chats.
         problem = problems.Problem("active_generations", {"running": detail.get("running")})
     if problem is None and status == 400 and _refusal(headers) == MEMORY_REFUSAL:
         return _tag("memory_estimate"), f"{scrubbed} {MEMORY_HINT}", None
@@ -215,7 +207,6 @@ def _describe(
         if status == 503 and retry_after:
             suffix += f" Retry after {retry_after} s."
         return _tag(code), suffix, None
-    # Retrying a multi_model_always refusal cannot help, so it never gets the 503 retry line.
     if status == 503 and retry_after and problem.code != "multi_model_always":
         suffix += f" Retry after {retry_after} s."
     fields = (
@@ -239,11 +230,9 @@ def raise_for_payload(payload: Any) -> Any:
     if isinstance(payload, dict):
         deferred = payload.get(_DEFERRED_ERROR_KEY)
         if deferred is not None:
-            # /load and /unload commit a 200 to keep a tunnel open, then report a late failure here.
             deferred = deferred if isinstance(deferred, dict) else {"detail": deferred}
             status = deferred.get("status_code")
             status = status if isinstance(status, int) else 500
-            # Headers are lost on a padded answer unless the route copied them in.
             sent = deferred.get("headers")
             sent = sent if isinstance(sent, dict) else {}
             headers = {str(key).lower(): str(value) for key, value in sent.items()}
@@ -284,7 +273,6 @@ def raise_for_route(
     return raise_for_payload(payload)
 
 
-# Audio failures carry a code (detail.code on /api, error.code on /v1); each gets what to do next.
 def _audio_failure(body: Any) -> Optional[dict]:
     if not isinstance(body, dict):
         return None
@@ -322,6 +310,5 @@ def raise_for_audio(resp: httpx.Response, *, hints: Optional[Mapping[int, str]] 
     try:
         return raise_for_route(resp, hints = {**(hints or {}), resp.status_code: audio_hint(body)})
     except ToolError as exc:
-        # The /v1 envelope repeats the code after the message; the tag already names it.
         text = str(exc).replace(f" ({code})", "", 1)
         raise ToolError(text if text.startswith("[") else f"[{code}] {text}") from None

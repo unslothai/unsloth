@@ -3,9 +3,8 @@
 
 import { useEffect, useState } from "react";
 
-/** An object URL for a blob, revoked when the blob changes or the component unmounts. */
 export function useObjectUrl(blob: Blob | null | undefined): string | null {
-  // Effect state, not a memo: StrictMode would revoke a memoized URL and blank the image.
+  // Not useMemo: StrictMode.
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     if (!blob) {

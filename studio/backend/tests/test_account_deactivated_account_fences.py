@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Key fences on account_scope(), since deactivating the last account drops the active count to one."""
+"""Fences key on account_scope(): deactivating the last account drops the active count to one."""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ ALICE = AccountContext("a" * 32, "alice")
 
 @pytest.fixture
 def deactivatable(monkeypatch, tmp_path):
-    """A one-managed-account install whose only managed account can be deactivated."""
     multi = {"value": True}
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: multi["value"])
@@ -66,7 +65,6 @@ def client_for(account):
 
 
 def test_owner_unload_refuses_a_deactivated_accounts_live_generation(deactivatable):
-    """Once the sole account is deactivated, unload's fence and generation refusal go blind."""
     event = threading.Event()
     with run_as(ALICE, active_generations.ActiveGeneration, event, model = "org/alice-private"):
         deactivatable["value"] = False
@@ -83,8 +81,6 @@ def test_owner_unload_refuses_a_deactivated_accounts_live_generation(deactivatab
 
 
 def test_swap_gate_still_sees_a_deactivated_accounts_generation(deactivatable):
-    """The refusal-only half of the same gate, called directly: account_scope() counts
-    zero owner generations and returns before require_no_foreign_generations()."""
     event = threading.Event()
     with run_as(ALICE, active_generations.ActiveGeneration, event, model = "org/alice-private"):
         deactivatable["value"] = False
@@ -101,7 +97,7 @@ def test_swap_gate_still_sees_a_deactivated_accounts_generation(deactivatable):
 
 
 def test_owner_idle_fence_stays_on_for_a_deactivated_accounts_work(deactivatable):
-    """require_idle_other_accounts / foreign_work_active are ownership fences, not login mode."""
+    """These are ownership fences, not login mode."""
     event = threading.Event()
     with run_as(ALICE, active_generations.ActiveGeneration, event, model = "org/alice-private"):
         deactivatable["value"] = False
@@ -115,8 +111,7 @@ def test_owner_idle_fence_stays_on_for_a_deactivated_accounts_work(deactivatable
 async def test_owner_run_cannot_take_a_deactivated_accounts_supervisor_slot(
     deactivatable, monkeypatch
 ):
-    """Item 3971721497: the supervisor keys tasks by bare run id, so an owner run reusing
-    a live foreign id commits a queued row that supervisor.start() then silently drops."""
+    """The supervisor keys tasks by bare run id, so supervisor.start() silently drops a reused id."""
     event = threading.Event()
     with run_as(
         ALICE,
@@ -171,7 +166,6 @@ async def test_owner_run_cannot_take_a_deactivated_accounts_supervisor_slot(
 
 
 def test_supervisor_run_id_fence_stays_on_after_deactivation(deactivatable):
-    """The gate on its own, so the failure is readable without the route harness."""
     event = threading.Event()
     with run_as(
         ALICE,

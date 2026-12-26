@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Full Finetuning precision 'int8' (Core float8_training = 'int8'): request validation, the worker hand-off,
-the load kwargs, and the /api/system capability flag. Hermetic: Core and nvidia-smi are stubbed."""
-
 from __future__ import annotations
 
 import ast
@@ -117,8 +114,6 @@ def test_platform_refusals(monkeypatch):
 
 @pytest.fixture
 def core(monkeypatch):
-    """A stub Core whose resolve_float8_training knows 'int8' when ``has_int8`` is set."""
-
     # The trainer imports the real Core first; only the lazy float8_training lookup sees the stub.
     with stubbed_unsloth():
         import core.training.trainer  # noqa: F401
@@ -220,7 +215,7 @@ def _smi(
 @pytest.mark.parametrize(
     ("stdout", "expected"),
     [
-        ("7.5\n", False),  # T4: no bfloat16, a full finetune upcasts to float32
+        ("7.5\n", False),  # T4: no bfloat16
         ("8.0\n", True),  # A100
         ("8.6\n", True),  # RTX 3090
         ("12.0\n", True),  # RTX 5090

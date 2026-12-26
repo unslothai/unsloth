@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Layout-portable resume with Unsloth's AdamW4bit (optim = "adamw_4bit_unsloth"), CPU: its 4-bit m / v codes are
-written as float32 exp_avg / exp_avg_sq shaped like the parameter (they used to be refused as "not shaped like its
-parameter", so expert / pipeline parallel and 1-GPU <-> distributed resumes skipped or failed), and load back into
-4-bit state, from the portable file and from one GPU's own optimizer.pt."""
-
 import importlib.util
 import os
 import sys

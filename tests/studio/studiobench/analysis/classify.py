@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Classifies main-thread tasks from trace evidence; there is no catch-all for unexplained work."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -19,7 +17,7 @@ RAF = "raf"
 IDLE = "idle"
 GC = "gc"
 BROWSER_INTERNAL = "browser_internal"
-# Mostly the devtools pipe delivering `Runtime.evaluate`: our own cost, kept visible.
+# AGENT_IPC is mostly devtools `Runtime.evaluate`: our own cost, kept visible.
 AGENT_IPC = "agent_ipc"
 UNCLASSIFIED = "unclassified"
 
@@ -36,7 +34,7 @@ ORIGINS = (
     UNCLASSIFIED,
 )
 
-# Reported, never subtracted: a correction you cannot see you cannot check.
+# Harness origins are reported, never subtracted.
 HARNESS_ORIGINS = (AGENT_IPC,)
 
 UNCLASSIFIED_FAIL_PCT = 2.0
@@ -174,7 +172,6 @@ _QUEUE_NAME_RULES: tuple[tuple[str, str], ...] = (
 
 
 def scheduler_labels(task: Task) -> dict[str, str]:
-    """Blink's own task types from the scheduler category; empty when that category was not captured."""
     for t in walk_within_task(task):
         if t.name != "ThreadControllerImpl::RunTask":
             continue
@@ -265,7 +262,6 @@ class Classification:
         return [c for c in self.tasks if c.origin == origin]
 
     def windows_of(self, origin: str) -> list[tuple[int, int]]:
-        """(start, end) microsecond windows, for slicing a CPU profile."""
         return [(c.task.ts, c.task.end) for c in self.tasks_of(origin)]
 
 
@@ -308,8 +304,7 @@ def classify_task(task: Task) -> ClassifiedTask:
             queue_name = queue_name,
         )
 
-    # 0. Blink's own task type outranks everything. A V8 queue without JS is GC/compile bookkeeping;
-    # a compositor task with nested input dispatch is input.
+    # Blink's task type outranks everything, but nested input dispatch still makes the task input.
     if task_type:
         if types & _INPUT_EVENT_TYPES:
             return done(
@@ -322,13 +317,12 @@ def classify_task(task: Task) -> ClassifiedTask:
                     continue
                 return done(origin, f"task_type:{task_type}")
 
-    # 1. Input first: input latency is what a user feels.
     if types & _INPUT_EVENT_TYPES:
         return done(INPUT, f"EventDispatch:{sorted(types & _INPUT_EVENT_TYPES)[0]}")
     if "main_thread_event_queue.cc" in src_file:
         return done(INPUT, "posted_from:main_thread_event_queue")
 
-    # 2. GC before anything that can contain it, e.g. a timer task running incremental marking.
+    # GC is checked before timers and the like, which can contain it (incremental marking).
     gc_names = {
         n
         for n in names
@@ -339,15 +333,12 @@ def classify_task(task: Task) -> ClassifiedTask:
     if gc_names and not ran_js:
         return done(GC, f"nested:{sorted(gc_names)[0]}")
 
-    # 3. Rendering lifecycle.
     if names & _RAF_EVENTS or "ScheduledActionSendBeginMainFrame" in src_func:
         return done(RAF, "frame_lifecycle")
 
-    # 4. Idle.
     if any(m in src_func or m in task.name for m in _IDLE_MARKERS) or "RunIdleTask" in names:
         return done(IDLE, "idle_queue")
 
-    # 5. Timers.
     if "TimerFire" in names:
         return done(TIMER, "nested:TimerFire")
     if "dom_timer.cc" in src_file:
@@ -359,7 +350,6 @@ def classify_task(task: Task) -> ClassifiedTask:
     if types & _NETWORK_EVENT_TYPES and "connector.cc" in src_file:
         return done(NETWORK, f"EventDispatch:{sorted(types & _NETWORK_EVENT_TYPES)[0]}")
 
-    # 7. Message channel (React scheduler): page script ran and nothing network-shaped happened.
     if ran_js and (
         "connector.cc" in src_file
         or "message_port" in src_file
@@ -367,13 +357,11 @@ def classify_task(task: Task) -> ClassifiedTask:
     ):
         return done(MESSAGE_CHANNEL, "mojo_pipe_running_page_script")
 
-    # 8. Devtools IPC running page script: measurement cost, never subtracted.
     if ran_js and any(
         f in src_file for f in ("ipc_mojo_bootstrap.cc", "simple_watcher.cc", "mojo_bootstrap")
     ):
         return done(AGENT_IPC, f"posted_from:{src_file.rsplit('/', 1)[-1]}")
 
-    # 9. Browser bookkeeping, only when no page script ran.
     if not ran_js and any(f in src_file for f in _BROWSER_INTERNAL_FILES):
         return done(BROWSER_INTERNAL, f"posted_from:{src_file.rsplit('/', 1)[-1]}")
 
@@ -381,7 +369,6 @@ def classify_task(task: Task) -> ClassifiedTask:
         if needle in src_file and (not func_needle or func_needle in src_func):
             return done(origin, f"posted_from:{needle}")
 
-    # 10. Last resort: the queue the task sat on.
     for needle, origin in _QUEUE_NAME_RULES:
         if needle == queue_name:
             if origin == GC and ran_js:
@@ -412,7 +399,6 @@ def cross_check_task_duration(
     cdp_task_duration_s: float,
     tolerance: float = 0.05,
 ) -> dict[str, Any]:
-    """Trace RunTask sum must match Performance.getMetrics TaskDuration, else nothing derived is safe."""
     trace_s = classification.total_us / 1e6
     if cdp_task_duration_s <= 0:
         raise CellFailure("task_duration_zero", "Performance.getMetrics reported TaskDuration <= 0")

@@ -200,6 +200,20 @@ def _reject_json_constant(constant: str) -> float:
     raise ValueError(f"Invalid JSON constant: {constant}")
 
 
+def _json_numpy_default(value: Any) -> Any:
+    try:
+        import numpy as np
+    except ImportError:
+        pass
+    else:
+        if isinstance(value, (np.ndarray, np.generic)):
+            converted = value.tolist()
+            # Extended-precision scalars can stay NumPy scalars after conversion.
+            if not isinstance(converted, np.generic):
+                return converted
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _validate_text_format(*, value: Any, format_kind: str) -> dict[str, Any]:
     if format_kind == "json":
         return _validate_json_text(value)
@@ -218,7 +232,7 @@ def _validate_json_text(value: Any) -> dict[str, Any]:
         except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             return _invalid_result(str(exc))
     try:
-        json.dumps(payload, allow_nan = False)
+        json.dumps(payload, allow_nan = False, default = _json_numpy_default)
     except (TypeError, ValueError) as exc:
         return _invalid_result(str(exc))
     return _valid_result()

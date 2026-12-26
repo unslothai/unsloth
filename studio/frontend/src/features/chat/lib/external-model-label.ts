@@ -5,7 +5,6 @@ import { connectionModelLabel } from "../claude-agent";
 import { parseExternalModelId } from "../external-providers";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 
-/** Model label of an `external::<conn>::<model>` selection (raw id is percent-encoded), else null. */
 export function externalModelLabel(
   id: string | null | undefined,
 ): string | null {
@@ -17,7 +16,7 @@ export function externalModelLabel(
   return connectionModelLabel(provider?.providerType, parsed.modelId);
 }
 
-/** Short label for a compare pane id; parses external ids first so they do not show whole. */
+/** Parses external ids so they don't show whole. */
 export function compareModelDisplayName(id: string): string {
   const selection = parseExternalModelId(id);
   if (selection) {

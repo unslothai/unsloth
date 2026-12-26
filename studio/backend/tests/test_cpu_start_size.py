@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load that renders on the CPU starts text-to-image at 512x512; the same model on any card, Vulkan included,
-keeps 1024x1024, and a size the request names always stands."""
-
 from __future__ import annotations
 
 import asyncio
@@ -52,7 +49,7 @@ def _no_switch(monkeypatch):
     "build, expected", [("cpu", {"width": 512, "height": 512}), ("vulkan", None)]
 )
 def test_a_real_load_on_a_cpu_torch_answers_by_where_it_renders(monkeypatch, build, expected):
-    """Both hosts look the same to the page (PyTorch sees no card); only the load knows the Vulkan one."""
+    """PyTorch sees no card on either host; only the load knows the Vulkan one."""
     backend = SdCppDiffusionBackend(
         engine = types.SimpleNamespace(binary = "/b/sd-cli", version = lambda **_: "x")
     )

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The SSE progress stream must follow the live progress step during
-non-finite-loss stretches (loss reported as null) instead of replaying the
-last finite step/loss pair from the metric histories, which skip NaN steps."""
+"""SSE must follow the live step when loss is non-finite; metric histories skip NaN steps."""
 
 import asyncio
 import json
@@ -41,7 +39,7 @@ class _Progress:
 
 
 class _FakeBackend:
-    """Fake backend: finite history stops at step 2, live progress at step 5 with NaN loss."""
+    """Finite history stops at step 2; live progress is at step 5 with NaN loss."""
 
     def __init__(self, active_polls = 2):
         self.current_job_id = "job-1"
@@ -123,7 +121,6 @@ def test_inactive_stream_completes_with_live_step_and_null_loss(monkeypatch):
 
 
 def test_disconnect_while_active_does_not_emit_complete(monkeypatch):
-    # A dropped client must not get a terminal "complete" frame.
     backend = _FakeBackend(active_polls = 5)
     monkeypatch.setattr(rt, "get_training_backend", lambda: backend)
 

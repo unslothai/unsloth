@@ -10,9 +10,11 @@ import {
   imageBox,
   zoomPosition,
 } from "../src/features/chat-background/artwork-geometry.ts";
+import { blurPixels } from "../src/features/chat-background/canvas-blur.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const ARTWORK = readSrc("features/chat-background/artwork.tsx");
+const BLUR_WORKER = readSrc("features/chat-background/canvas-blur.worker.ts");
 const BACKGROUND = readSrc("features/chat-background/background.tsx");
 
 test("the baked box is where CSS paints a no-repeat background for every sizing", () => {
@@ -66,6 +68,65 @@ test("a wide blur bakes at a lower resolution, a narrow one at the device pixel 
   assert.equal(bakeScale(100, 3), 0.25, "never below a quarter of a CSS pixel");
 });
 
+/** A `w` x `h` picture blurred in script; `get` reads one pixel. */
+function blurred(
+  w: number,
+  h: number,
+  sigma: number,
+  at: (x: number, y: number) => number[],
+) {
+  const px = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) px.set(at(x, y), (y * w + x) * 4);
+  }
+  blurPixels(px, w, h, sigma);
+  return (x: number, y: number) => [...px.slice((y * w + x) * 4, (y * w + x) * 4 + 4)];
+}
+
+/** Share of a Gaussian of deviation `sigma` below `x`. */
+function below(x: number, sigma: number) {
+  let sum = 0;
+  for (let t = -6 * sigma; t < x; t += sigma / 200) {
+    sum += Math.exp((-t * t) / (2 * sigma * sigma)) / 200;
+  }
+  return sum / Math.sqrt(2 * Math.PI);
+}
+
+test("the script blur is a Gaussian of exactly the asked width, narrow or wide, both ways", () => {
+  for (const sigma of [1, 1.5, 2, 3, 5, 8]) {
+    const side = (v: number) => (v < 60 ? [0, 0, 0, 255] : [255, 255, 255, 255]);
+    const across = blurred(120, 60, sigma, (x) => side(x));
+    const down = blurred(60, 120, sigma, (_, y) => side(y));
+    for (let v = Math.round(60 - 3 * sigma); v < 60 + 3 * sigma; v++) {
+      const want = 255 * below(v + 0.5 - 60, sigma);
+      assert.ok(
+        Math.abs(across(v, 30)[0] - want) < 5,
+        `sigma ${sigma} at ${v}: ${across(v, 30)[0]} against ${want.toFixed(1)}`,
+      );
+      assert.equal(down(30, v)[0], across(v, 30)[0]);
+      assert.ok(across(v, 30)[0] >= across(v - 1, 30)[0], "it only rises");
+    }
+  }
+});
+
+test("the script blur keeps flat colour and fades to transparent at the border, as filter: blur() does", () => {
+  const get = blurred(160, 160, 8, () => [200, 100, 50, 255]);
+  assert.deepEqual(get(80, 80), [200, 100, 50, 255]);
+  const edge = get(0, 80);
+  assert.ok(Math.abs(edge[3] - 134) < 4, `half see-through at the border: ${edge[3]}`);
+  assert.ok(Math.abs(edge[0] - 200) <= 2, "without turning dark");
+});
+
+test("a see-through part gives no colour of its own to what is beside it", () => {
+  const get = blurred(80, 40, 4, (x) => (x < 40 ? [255, 0, 0, 0] : [0, 0, 255, 255]));
+  assert.deepEqual(get(40, 20).slice(0, 3), [0, 0, 255]);
+});
+
+test("the script blur works on a picture smaller than the blur", () => {
+  const [r, , , a] = blurred(1, 1, 8, () => [255, 255, 255, 255])(0, 0);
+  assert.ok(a <= 2 && (a === 0 || r === 255), `${r} ${a}`);
+});
+
 test("the live blur filter shows only until the bitmap for the current inputs is baked", () => {
   assert.match(ARTWORK, /const ready = baked !== null && baked\.key === key;/);
   assert.match(
@@ -91,8 +152,12 @@ test("the live blur filter shows only until the bitmap for the current inputs is
   assert.match(
     ARTWORK,
     /"filter" in CanvasRenderingContext2D\.prototype/,
-    "older WebKit without a canvas filter gets the downscale path",
+    "WebKit has no canvas filter and blurs in a worker",
   );
+  assert.match(ARTWORK, /return bakeInWorker\(\{[^}]*sigma: blur \* k \}, signal\);/);
+  assert.match(ARTWORK, /signal\.addEventListener\("abort", cancel\);/);
+  assert.match(ARTWORK, /worker\.terminate\(\);/, "a cancelled bake stops at once");
+  assert.match(BLUR_WORKER, /canvas\.convertToBlob\(/, "the PNG is encoded off the page's thread");
   assert.match(
     ARTWORK,
     /URL\.revokeObjectURL\(bakedUrl\.current\)/,

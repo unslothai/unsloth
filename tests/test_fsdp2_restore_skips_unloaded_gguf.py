@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""FSDP2 sharding of a model without packed GGUF layers must not import gguf_packed: that pulls in unsloth.kernels and
-unsloth_zoo's device probe, which raises on the CPU-only ranks the distributed tests (and CPU users) run."""
+"""Must not import gguf_packed: unsloth_zoo's device probe raises on CPU-only ranks."""
 
 import os
 import subprocess

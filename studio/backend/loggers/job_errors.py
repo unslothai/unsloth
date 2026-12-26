@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Write job diagnostics to the parent process log used by Settings > Logs."""
-
 from contextlib import suppress
 from typing import Optional
 
@@ -13,7 +11,7 @@ logger = get_logger(__name__)
 
 
 def _field(value: str) -> str:
-    # Mask the whole value before truncation, including credentials spanning the cutoff.
+    # Redact before truncating, or a cut credential leaks.
     return redact_log_text(str(value))[:8192]
 
 
@@ -24,8 +22,7 @@ def log_job_error(
     *,
     stack: Optional[str] = None,
 ) -> None:
-    # Reporting must never interrupt a terminal event or replace the original HTTP response.
-    # Include formatting and redaction in the guard; do not retry a failed write with raw data.
+    # Reporting must never raise; never retry a failed write with raw data.
     with suppress(Exception):
         details = {"stack": _field(stack)} if stack else {}
         logger.error(

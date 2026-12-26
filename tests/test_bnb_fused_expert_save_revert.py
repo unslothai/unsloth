@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""save_pretrained of a model whose fused expert stacks zoo quantized in place (bare Params4bit) under a model
-converter (Inkling 2: NVFP4 dequantize + Interleave of `w13_weight` into `gate_up_proj`). transformers reverses
-that converter on save, on the packed bytes and on the QuantState entries beside them, which raises or writes
-garbage. The patched revert skips it: the stack is written in the model's layout under the model's own name (the
-renames still reverted), which zoo's pre-quantized expert loaders read back. A dense stack keeps its converter."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -31,9 +25,6 @@ def _modules():
 
 
 def _inkling2_transformers(cml):
-    """The fused stack these tests model is Inkling 2's, which needs transformers >= 5.24 (unsloth/models/inkling2.py),
-    the first release with its expert dequantizer. On the pyproject pin (5.18) transformers' own revert still
-    matches `experts.gate_up_proj` against `experts.gate_up_proj_bias` and fails inside transformers."""
     if not hasattr(cml, "Inkling2LoopDequantizeExperts"):
         pytest.skip(
             "Inkling 2 layouts need transformers >= 5.24 (no Inkling2LoopDequantizeExperts here)"
@@ -47,7 +38,7 @@ def _unwrapped(fn):
 
 
 def _params4bit(value, module):
-    """A 3-D expert stack as zoo's Bnb4bitQuantize patch leaves it (nf4, double quantized, packed [n, 1])."""
+    """Mimics zoo's Bnb4bitQuantize patch: nf4, double quantized, packed [n, 1]."""
     data, state = bnb.functional.quantize_4bit(
         value.contiguous(), blocksize = 64, compress_statistics = True, quant_type = "nf4"
     )
@@ -149,7 +140,6 @@ def test_patched_revert_writes_the_packed_stack_in_model_layout():
         f"{stack}.quant_state.bitsandbytes__nf4",
     } <= set(saved)
 
-    # The saved entries rebuild bitwise the same 4-bit stack.
     param = model.model.language_model.experts.gate_up_proj
     stats = {k[len(stack) + 1 :]: v for k, v in saved.items() if k.startswith(stack + ".")}
     state = bnb.functional.QuantState.from_dict(stats, device = "cpu")
@@ -181,7 +171,7 @@ def _packed_saved(saved, state_dict, prefix):
 
 
 def test_a_dense_sibling_sharing_the_stack_prefix_does_not_keep_the_converter():
-    # transformers matches a target on a name boundary: `experts.gate_up_proj` is not `experts.gate_up_proj_bias`.
+    # transformers matches targets on name boundaries: gate_up_proj is not gate_up_proj_bias.
     cml = _modules()
     _inkling2_transformers(cml)
     fix_transformers_bnb_prequantized_save()
@@ -200,9 +190,7 @@ def test_an_aliased_packed_stack_is_skipped_under_every_name():
     fix_transformers_bnb_prequantized_save()
     model = _Model(quantized = True)
     model.shared = torch.nn.Module()
-    model.shared.experts = (
-        model.model.language_model.experts
-    )  # one module, two names in the state dict
+    model.shared.experts = model.model.language_model.experts
     model._weight_conversions = _conversions(cml)
     state_dict = _state_dict(model)
     alias = "shared.experts.gate_up_proj"
@@ -213,8 +201,6 @@ def test_an_aliased_packed_stack_is_skipped_under_every_name():
 
 
 def test_a_supplied_dense_state_dict_keeps_the_converter():
-    # A packed live model saved from a dense state dict (dequantized by the caller): those tensors are dense, so
-    # they go back to the checkpoint layout, as transformers writes them.
     cml = _modules()
     fix_transformers_bnb_prequantized_save()
     patched = cml.revert_weight_conversion

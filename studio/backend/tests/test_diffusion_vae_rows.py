@@ -212,8 +212,6 @@ def test_oom_on_one_row_retries_that_row_tiled():
 
 
 def test_oom_on_every_row_frees_the_card_once_and_restores_once(monkeypatch):
-    """One recovery scope spans the chunks: a later chunk's OOM reuses the freed card instead of restoring the
-    whole pipeline after each chunk and freeing it again."""
     sessions: list = []
     real = O.DecodeSession
 
@@ -255,8 +253,7 @@ def test_oom_on_every_row_frees_the_card_once_and_restores_once(monkeypatch):
 
 
 def test_free_memory_dropping_mid_batch_keeps_the_chosen_chunks(monkeypatch):
-    """Each chunk decodes inside the batch's scope: it never re-reads free memory and re-splits (which
-    double-counted the rows)."""
+    """Chunks must not re-read free memory and re-split, which double-counted the rows."""
     vae = _vae()
     z = _z(4, side = 32)
     one = R.row_mib(vae, z[:1])

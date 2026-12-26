@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Swaps host paths for stable opaque refs under sk-unsloth keys; encoding only, not authorization."""
-
 from __future__ import annotations
 
 import hmac
@@ -17,7 +15,6 @@ from functools import lru_cache
 from hashlib import sha256
 from typing import Any, Iterable, Mapping, Optional
 
-# One list, so a new route cannot introduce a path field the drift test misses.
 HOST_PATH_SCALAR_FIELDS = frozenset(
     {
         "cache_path",
@@ -31,10 +28,12 @@ HOST_PATH_SCALAR_FIELDS = frozenset(
         "dataset_local_path",
         "dataset_path",
         "tensorboard_dir",
+        "docker_ephemeral_home",
+        "docker_ephemeral_skills",
     }
 )
 
-# Referenced, not blanked: a blanked snapshot pin is falsy and resume re-resolves newer weights.
+# Referenced, not blanked: a blank snapshot pin makes resume fetch newer weights.
 HOST_PATH_HANDLE_FIELDS = frozenset(
     {
         "output_dir",
@@ -45,7 +44,6 @@ HOST_PATH_HANDLE_FIELDS = frozenset(
     }
 )
 
-# Scrubbed, not blanked: the only account of WHY a run failed.
 HOST_PATH_TEXT_FIELDS = frozenset(
     {
         "error_message",
@@ -57,10 +55,8 @@ HOST_PATH_TEXT_FIELDS = frozenset(
     }
 )
 
-# Same text per entry: run warnings quote file paths, which the singular fields above never reach.
 HOST_PATH_TEXT_LIST_FIELDS = frozenset({"warnings", "errors", "details_lines"})
 
-# Emptied, not referenced: scan ROOTS carry layout and nothing actionable.
 HOST_PATH_LIST_FIELDS = frozenset(
     {
         "exact_paths",
@@ -70,16 +66,17 @@ HOST_PATH_LIST_FIELDS = frozenset(
         "scanned_dirs",
         "output_dirs",
         "dataset_paths",
+        "docker_ephemeral_projects",
+        "docker_model_volumes",
     }
 )
 
-# Referenced entry by entry: emptying leaves a resumable checkpoint with no dataset to resume on.
+# Referenced per entry: emptying these lists would leave a resumable checkpoint with no dataset.
 HOST_PATH_HANDLE_LIST_FIELDS = frozenset({"local_datasets", "local_eval_datasets"})
 
-# A path on the inventory objects and a repo id elsewhere, so never redacted by field name alone.
+# "path" is a repo id outside inventory objects, so never redact it by name alone.
 HOST_PATH_AMBIGUOUS_FIELD = "path"
 
-# Decided by a SIBLING: a repo id for most adapters, a path for a locally trained one.
 HOST_PATH_CONDITIONAL_FIELD = "base_model"
 HOST_PATH_CONDITIONAL_SOURCE_FIELD = "base_model_source"
 HOST_PATH_CONDITIONAL_SOURCE_LOCAL = "local"
@@ -89,7 +86,6 @@ def _conditional_path_is_local(payload: Mapping) -> bool:
     return payload.get(HOST_PATH_CONDITIONAL_SOURCE_FIELD) == HOST_PATH_CONDITIONAL_SOURCE_LOCAL
 
 
-# id, load_id and inventory_id hold paths, so blanking path alone hides nothing; others go by VALUE.
 HOST_PATH_IDENTITY_FIELDS = (
     "id",
     "load_id",
@@ -101,11 +97,10 @@ HOST_PATH_IDENTITY_FIELDS = (
     "base_repo",
 )
 HOST_PATH_IDENTITY_LIST_FIELDS = ("loaded", "loading", "serving", "serving_checkpoints")
-# The subset a LOCAL row is named by, referenced on source alone; the others only on value.
 HOST_PATH_ROW_IDENTITY_FIELDS = ("id", "load_id")
 HOST_PATH_ENCODED_IDENTITY_FIELD = "inventory_id"
 HOST_PATH_ROW_SOURCE_FIELD = "source"
-# `hf_cache` is absent: those rows are named by repo id, and otherwise value decides.
+# hf_cache is absent: its rows are named by repo id.
 HOST_PATH_LOCAL_SOURCES = frozenset(
     {"models_dir", "lmstudio", "omlx", "ollama", "hermes", "custom", "unsloth"}
 )
@@ -116,7 +111,6 @@ def _row_identity_is_a_path(payload: Mapping) -> bool:
 
 
 def _identity_value_is_a_path(value: Any) -> bool:
-    """Whatever the row's source says: a copy outside the active cache pins a row to a path."""
     return isinstance(value, str) and bool(value) and _looks_absolute(value)
 
 
@@ -127,7 +121,6 @@ def _referenced_identity(value: Any) -> Any:
 
 
 def _referenced_inventory_id(value: Any) -> Any:
-    """`<source>:<format>:<identity>[:<variant>]`; the shape is kept because clients split on it."""
     if not isinstance(value, str) or not value:
         return value
     parts = value.split(":")
@@ -137,24 +130,23 @@ def _referenced_inventory_id(value: Any) -> Any:
     return ":".join(parts)
 
 
-# Sibling written beside a redacted scalar, so a client keeps the identity the path gave it.
 CACHE_REFERENCE_FIELD = "cache_ref"
 
 _REFERENCE_PREFIX = "ref:"
 
-# Per-process, so a reference cannot be brute-forced from guessed home directories.
+# Per-process key, so refs cannot be brute-forced from guessed home directories.
 _REFERENCE_KEY = secrets.token_bytes(32)
 
 
 def host_paths_visible(via_api_key: Any) -> bool:
-    """Non-bool means no HTTP request: an in-process call gets a truthy unresolved ``Depends``."""
+    """Non-bool means an in-process call, where Depends is unresolved and truthy."""
     if not isinstance(via_api_key, bool):
         return True
     return not via_api_key
 
 
 _REFERENCE_LIMIT = 8192
-# Evicted by age: count-based eviction drops entries of the response being built.
+# Evict by age: count-based eviction drops refs of the response being built.
 _REFERENCE_PIN_SECONDS = 120.0
 _REFERENCE_CEILING = 65536
 _reference_paths: "OrderedDict[str, tuple[str, float]]" = OrderedDict()
@@ -182,7 +174,6 @@ def cache_reference(value: Any) -> Optional[str]:
     return reference
 
 
-# Per REQUEST, so one caller's substitutions cannot reach another's response.
 _request_handles: "ContextVar[Optional[dict[str, str]]]" = ContextVar(
     "unsloth_request_inventory_handles", default = None
 )
@@ -201,14 +192,14 @@ def note_resolved_handle(handle: str, path: str) -> None:
 
 
 def restore_inventory_handles(payload: Any) -> Any:
-    """A substring swap, not a field list: the path also appears in labels and error details."""
+    """Substring swap: the path also appears in labels and error details."""
     known = _request_handles.get()
     if not known:
         return payload
     return _restore(payload, known)
 
 
-# Exact types only: a subclass may carry model_dump or be a Mapping, so it takes the full walk.
+# Exact types only: a subclass may carry model_dump or be a Mapping.
 _REDACT_PASSTHROUGH_TYPES = frozenset({type(None), bool, int, float, str})
 # str is absent: _restore rewrites handles inside text.
 _RESTORE_PASSTHROUGH_TYPES = frozenset({type(None), bool, int, float})
@@ -229,7 +220,7 @@ def _restore(payload: Any, known: "dict[str, str]") -> Any:
         ]
         if not isinstance(payload, tuple):
             return restored
-        # NamedTuple takes fields positionally; try/except would explode a plain ('abc',) into chars.
+        # Check _fields: try-splatting would explode a plain ('abc',) into chars.
         if hasattr(payload, "_fields"):
             try:
                 return type(payload)(*restored)
@@ -241,7 +232,7 @@ def _restore(payload: Any, known: "dict[str, str]") -> Any:
             return tuple(restored)
     if isinstance(payload, str):
         text = payload
-        # Longest first, so a path that is a prefix of another does not claim its text.
+        # Longest first, so a prefix path does not claim a longer path's text.
         for path in sorted(known, key = len, reverse = True):
             if path in text:
                 text = _swap_at_boundaries(text, path, known[path])
@@ -249,7 +240,7 @@ def _restore(payload: Any, known: "dict[str, str]") -> Any:
     return payload
 
 
-# Component must end at a boundary, or /x/foo-private is rewritten as ref:<digest>-private.
+# Match must end at a boundary, or /x/foo-private is half rewritten.
 _HANDLE_LEFT_BOUNDARY = r"(?<![\w:/.\\])"
 _HANDLE_RIGHT_BOUNDARY = r"(?![^\s\\/\n\":;,=])"
 
@@ -268,7 +259,7 @@ def _swap_at_boundaries(text: str, path: str, handle: str) -> str:
 
 
 def resolve_host_path_reference(value: Any) -> Optional[str]:
-    """Not an authorization decision: callers stay subject to the checks a named path gets."""
+    """Not an authorization decision: callers still apply the checks a named path gets."""
     text = _as_text(value)
     if not text or not text.startswith(_REFERENCE_PREFIX):
         return None
@@ -283,7 +274,6 @@ def redact_host_paths(
     via_api_key: bool,
     echo: Iterable[Any] = (),
 ) -> Any:
-    """``echo`` holds values THIS CALLER supplied, returned as written; see ``_echoed``."""
     if host_paths_visible(via_api_key):
         return payload
     return _redact(payload, redact_ambiguous_path = False, echo = _echo_set(echo))
@@ -310,7 +300,6 @@ def response_leaks_host_path(
     *,
     ignore: Iterable[str] = (),
 ) -> Optional[str]:
-    """For tests and the drift gate. ``ignore`` makes keeping a path explicit at each call."""
     needles = [text for text in (_as_text(root) for root in roots) if text]
     return _find_leak(payload, needles, ambiguous_is_path = True, ignore = frozenset(ignore))
 
@@ -335,7 +324,7 @@ def _redact(
     if isinstance(payload, Mapping):
         out: dict[Any, Any] = {}
         reference: Optional[str] = None
-        # Read before the walk: the sibling that decides it may come after it in the dump.
+        # Read before the walk: the deciding sibling may come later.
         base_model_is_local = _conditional_path_is_local(payload)
         identity_is_a_path = redact_ambiguous_path and _row_identity_is_a_path(payload)
         for key, value in payload.items():
@@ -364,7 +353,6 @@ def _redact(
                 out[key] = value if _echoed(value, echo) else _referenced_identity(value)
                 continue
             if key in HOST_PATH_HANDLE_FIELDS:
-                # Only where the value really is a path: a relative output dir names no layout.
                 out[key] = (
                     _referenced_identity(value)
                     if _identity_value_is_a_path(value) and not _echoed(value, echo)
@@ -408,7 +396,7 @@ def _redact(
                 ]
                 continue
             out[key] = _redact(value, redact_ambiguous_path = redact_ambiguous_path, echo = echo)
-        # After the walk: the field is declared on the models, so the dump's None would win.
+        # After the walk, or the dump's None would overwrite the reference.
         if reference is not None and not out.get(CACHE_REFERENCE_FIELD):
             out[CACHE_REFERENCE_FIELD] = reference
         return out
@@ -421,7 +409,6 @@ def _redact(
         ]
         if not isinstance(payload, tuple):
             return redacted
-        # A NamedTuple's constructor takes the fields one by one, so a list rebuild raises.
         if hasattr(payload, "_fields"):
             try:
                 return type(payload)(*redacted)
@@ -486,48 +473,43 @@ def short_path_for_log(value: Any) -> str:
     text = _as_text(value)
     if not text:
         return ""
-    # A RELATIVE path is returned as written: `.../models/repo` invents a parent it lacks.
     if not _is_absolute_for_log(text):
         return text
     parts = [part for part in text.replace("\\", "/").split("/") if part]
     if len(parts) <= 2:
-        # Rebuilding turned `/srv/cache` into `srv/cache`.
         return text
     return ".../" + "/".join(parts[-2:])
 
 
 def _is_absolute_for_log(text: str) -> bool:
-    """Judged as WRITTEN, not against this host's OS: a Windows path read on Linux is still one."""
     return bool(text.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", text))
 
 
-# Quotes, whitespace, punctuation and = end a path, so two paths on one line stay separate.
 _PATH_COMPONENT = r"[^\s\\/\n\":;,=](?:[^\\/\n\":;,=]*[^\s\\/\n\":;,=])?"
 
 _ABSOLUTE_PATH_RE = re.compile(
-    # Lookbehind keeps URLs and ratios like 3/4 intact; components use a terminator denylist.
+    # Lookbehind keeps URLs and ratios like 3/4 intact.
     r"(?<![\w:/.])(?:\\\\[^\\/\s]+[\\/]|[A-Za-z]:[\\/]|/)"
     r"(?:" + _PATH_COMPONENT + r"[\\/])*" + _PATH_COMPONENT
 )
 
 
-# file:// URIs matched separately; the lookbehind deliberately refuses ':/' to keep https intact.
 _FILE_URI_RE = re.compile(
     r"(?<![\w.-])(?:file|filesystem):/{2,3}(?:localhost)?/?(?:[A-Za-z]:[\\/])?"
     r"(?:" + _PATH_COMPONENT + r"[\\/])*" + _PATH_COMPONENT
 )
 
 
-# Strip only scheme and authority: a lost leading slash makes short_path_for_log return it whole.
+# Keep the leading slash, or short_path_for_log returns the path whole.
 _FILE_URI_PREFIX_RE = re.compile(r"^(?:file|filesystem)://(?:localhost)?")
 
 
 def scrub_paths(text: Any) -> str:
-    """Shorten every absolute path inside a log message. Not a security control: the log is local."""
+    """Not a security control: the log is local."""
     message = text if isinstance(text, str) else ("" if text is None else str(text))
     if not message:
         return ""
-    # Scheme first: short_path_for_log would return a whole "file:" URI unshortened.
+    # File URIs first: short_path_for_log returns a whole file: URI unshortened.
     message = _FILE_URI_RE.sub(
         lambda match: short_path_for_log(_FILE_URI_PREFIX_RE.sub("", match.group(0))), message
     )
@@ -550,7 +532,7 @@ _REDACTED_TAIL_RE = re.compile(
 
 
 def redact_paths_in_text(text: Any) -> str:
-    """Removed, not shortened: the component ``scrub_paths`` keeps is layout once text leaves."""
+    """Paths are removed entirely: even a shortened tail reveals layout."""
     message = text if isinstance(text, str) else ("" if text is None else str(text))
     if not message:
         return ""
@@ -559,7 +541,6 @@ def redact_paths_in_text(text: Any) -> str:
 
 
 def redact_inventory_error_detail(detail: Any, *, via_api_key: bool) -> Any:
-    """The response redactors only see a payload that was BUILT; a raising route comes here."""
     if host_paths_visible(via_api_key):
         return detail
     if isinstance(detail, str):
@@ -575,7 +556,6 @@ def redact_inventory_error_detail(detail: Any, *, via_api_key: bool) -> Any:
         ]
         if not isinstance(detail, tuple):
             return redacted
-        # Handing a NamedTuple a list raises TypeError mid-error-path, turning the refusal into a 500.
         if hasattr(detail, "_fields"):
             try:
                 return type(detail)(*redacted)
@@ -589,7 +569,6 @@ def redact_inventory_error_detail(detail: Any, *, via_api_key: bool) -> Any:
 
 
 def redact_load_progress(progress: Any, *, via_api_key: bool) -> Any:
-    """Worker str(exc) can name the resolved path; redact it when the handle map is empty."""
     if not isinstance(progress, Mapping):
         return progress
     if host_paths_visible(via_api_key) or not progress.get("error"):
@@ -598,12 +577,11 @@ def redact_load_progress(progress: Any, *, via_api_key: bool) -> Any:
 
 
 def raised_inventory_detail(detail: Any, *, via_api_key: bool) -> Any:
-    """Raised payloads skip route wrappers: restore caller-owned handles first, then redact."""
+    """Raised payloads skip route wrappers: restore handles first, then redact."""
     return redact_inventory_error_detail(restore_inventory_handles(detail), via_api_key = via_api_key)
 
 
 def _dump_model(payload: Any) -> Optional[dict]:
-    """A pydantic response object as a plain dict, or ``None``. Duck-typed: imported beneath."""
     dump = getattr(payload, "model_dump", None)
     if dump is None or isinstance(payload, type) or isinstance(payload, Mapping):
         return None

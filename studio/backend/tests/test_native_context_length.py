@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The raw GGUF _context_length must never be overwritten by VRAM-capping logic."""
-
 import io
 import json
 import re
@@ -66,7 +64,6 @@ from models.inference import LoadResponse, InferenceStatusResponse
 
 
 def _write_kv(buf: io.BytesIO, key: str, value, vtype: int) -> None:
-    """Append a single GGUF KV pair to *buf*."""
     key_bytes = key.encode("utf-8")
     buf.write(struct.pack("<Q", len(key_bytes)))
     buf.write(key_bytes)
@@ -92,7 +89,6 @@ def make_gguf(
     arch_first: bool = True,
     filename: str = "test.gguf",
 ) -> str:
-    """Create a minimal valid GGUF v3 binary in *tmp_path*."""
     buf = io.BytesIO()
     buf.write(struct.pack("<I", 0x46554747))
     buf.write(struct.pack("<I", 3))
@@ -119,45 +115,36 @@ def make_gguf(
 
 @pytest.fixture
 def backend():
-    """Create a fresh LlamaCppBackend with side effects disabled."""
     with patch.object(LlamaCppBackend, "_kill_orphaned_servers"):
         with patch("atexit.register"):
             return LlamaCppBackend()
 
 
 class TestNativeContextLengthProperty:
-    """Tests the new `native_context_length` property on LlamaCppBackend."""
-
     def test_none_on_fresh_backend(self, backend):
-        """Returns None when no model loaded."""
         assert backend.native_context_length is None
 
     def test_returns_raw_gguf_value(self, backend):
-        """Directly returns _context_length when set."""
         backend._context_length = 131072
         assert backend.native_context_length == 131072
 
     def test_not_capped_by_effective(self, backend):
-        """native_context_length ignores _effective_context_length."""
         backend._context_length = 131072
         backend._effective_context_length = 32768
         assert backend.native_context_length == 131072
 
     def test_not_capped_by_max(self, backend):
-        """native_context_length ignores _max_context_length."""
         backend._context_length = 131072
         backend._max_context_length = 65536
         assert backend.native_context_length == 131072
 
     def test_none_after_unload(self, backend):
-        """After unload_model(), returns None."""
         backend._context_length = 131072
         assert backend.native_context_length == 131072
         backend.unload_model()
         assert backend.native_context_length is None
 
     def test_after_gguf_parse(self, tmp_path, backend):
-        """Synthetic GGUF with context_length=16384 populates the property."""
         path = make_gguf(
             tmp_path,
             "llama",
@@ -167,7 +154,6 @@ class TestNativeContextLengthProperty:
         assert backend.native_context_length == 16384
 
     def test_resets_between_parses(self, tmp_path, backend):
-        """Second GGUF without context_length resets native to None."""
         path_a = make_gguf(
             tmp_path,
             "llama",
@@ -188,17 +174,13 @@ class TestNativeContextLengthProperty:
 
 
 class TestContextValueSeparation:
-    """_context_length is never overwritten by VRAM logic."""
-
     def test_preserved_after_effective_set(self, backend):
-        """Setting _effective_context_length does not change _context_length."""
         backend._context_length = 131072
         backend._effective_context_length = 32768
         assert backend._context_length == 131072
         assert backend.native_context_length == 131072
 
     def test_ordering_when_capped(self, backend):
-        """native >= max >= effective holds when VRAM-capped."""
         backend._context_length = 131072
         backend._max_context_length = 65536
         backend._effective_context_length = 32768
@@ -206,14 +188,12 @@ class TestContextValueSeparation:
         assert backend.max_context_length >= backend.context_length
 
     def test_all_equal_when_uncapped(self, backend):
-        """All three equal when no VRAM constraint."""
         backend._context_length = 8192
         assert backend.native_context_length == 8192
         assert backend.max_context_length == 8192
         assert backend.context_length == 8192
 
     def test_fit_context_does_not_modify(self, backend):
-        """_fit_context_to_vram() does not touch _context_length."""
         backend._context_length = 131072
         backend._n_layers = 32
         backend._n_kv_heads = 8
@@ -231,22 +211,17 @@ class TestContextValueSeparation:
         assert result <= 131072
 
     def test_native_gt_context_when_capped(self, backend):
-        """native_context_length > context_length after VRAM capping."""
         backend._context_length = 131072
         backend._effective_context_length = 16384
         assert backend.native_context_length > backend.context_length
 
 
 class TestPydanticModels:
-    """Tests native_context_length field on Pydantic models."""
-
     def test_load_response_has_field(self):
-        """Field exists in LoadResponse.model_fields."""
         assert "native_context_length" in LoadResponse.model_fields
         assert "context_length" in LoadResponse.model_fields
 
     def test_load_response_defaults_none(self):
-        """Omitting native_context_length defaults to None."""
         resp = LoadResponse(
             status = "loaded",
             model = "test",
@@ -256,7 +231,6 @@ class TestPydanticModels:
         assert resp.native_context_length is None
 
     def test_load_response_accepts_int(self):
-        """native_context_length=131072 stores correctly."""
         resp = LoadResponse(
             status = "loaded",
             model = "test",
@@ -267,7 +241,6 @@ class TestPydanticModels:
         assert resp.native_context_length == 131072
 
     def test_load_response_json_null(self):
-        """None serializes to JSON null."""
         resp = LoadResponse(
             status = "loaded",
             model = "test",
@@ -278,7 +251,6 @@ class TestPydanticModels:
         assert data["native_context_length"] is None
 
     def test_load_response_json_int(self):
-        """131072 serializes to JSON number."""
         resp = LoadResponse(
             status = "loaded",
             model = "test",
@@ -290,27 +262,22 @@ class TestPydanticModels:
         assert data["native_context_length"] == 131072
 
     def test_status_response_has_field(self):
-        """Field exists in InferenceStatusResponse.model_fields."""
         assert "native_context_length" in InferenceStatusResponse.model_fields
         assert "context_length" in InferenceStatusResponse.model_fields
 
     def test_status_response_has_chat_template_field(self):
-        """Status includes chat_template so the UI can rehydrate after refresh."""
         assert "chat_template" in InferenceStatusResponse.model_fields
 
     def test_status_response_defaults_none(self):
-        """Omitting native_context_length defaults to None."""
         resp = InferenceStatusResponse()
         assert resp.native_context_length is None
 
     def test_status_response_chat_template_roundtrip(self):
-        """chat_template serializes and validates as part of status."""
         resp = InferenceStatusResponse(chat_template = "{{ messages }}")
         roundtripped = InferenceStatusResponse.model_validate_json(resp.model_dump_json())
         assert roundtripped.chat_template == "{{ messages }}"
 
     def test_roundtrip_preserves_value(self):
-        """model_validate_json(model_dump_json()) round-trips."""
         resp = LoadResponse(
             status = "loaded",
             model = "test",
@@ -322,7 +289,6 @@ class TestPydanticModels:
         assert roundtripped.native_context_length == 131072
 
     def test_context_length_roundtrip(self):
-        """Runtime context_length serializes for non-GGUF/hub models."""
         resp = LoadResponse(
             status = "loaded",
             model = "test",
@@ -335,16 +301,12 @@ class TestPydanticModels:
 
 
 class TestRouteCompleteness:
-    """All response construction sites in routes/inference.py include native_context_length."""
-
     @pytest.fixture(autouse = True)
     def _load_source(self):
-        """Read routes/inference.py source once."""
         routes_path = Path(__file__).resolve().parent.parent / "routes" / "inference.py"
         self._source = routes_path.read_text(encoding = "utf-8")
 
     def _find_construction_blocks(self, class_name: str) -> list[str]:
-        """Extract all code blocks that construct a given response class."""
         blocks = []
         idx = 0
         while True:
@@ -366,7 +328,6 @@ class TestRouteCompleteness:
         return blocks
 
     def test_gguf_load_responses_have_field(self):
-        """Every GGUF LoadResponse (is_gguf = True) includes native_context_length."""
         blocks = self._find_construction_blocks("LoadResponse")
         gguf_blocks = [b for b in blocks if "is_gguf = True" in b or "is_gguf=True" in b]
         assert (
@@ -379,7 +340,7 @@ class TestRouteCompleteness:
         assert "for name in _InferenceRuntimeFields.model_fields" in self._source
 
     def test_non_gguf_load_responses_report_the_native_window(self):
-        """Non-GGUF LoadResponse must set native_context_length, or the control blanks on a None default."""
+        """Non-GGUF LoadResponse needs native_context_length, or the None default blanks the control."""
         blocks = self._find_construction_blocks("LoadResponse")
         npu = [b for b in blocks if "is_npu = True" in b]
         non_gguf = [
@@ -400,7 +361,6 @@ class TestRouteCompleteness:
             assert "max_context_length = resident.max_context_length" in block, block[:200]
 
     def test_non_gguf_load_responses_set_runtime_context_length(self):
-        """Non-GGUF LoadResponse blocks report runtime context_length."""
         blocks = self._find_construction_blocks("LoadResponse")
         non_gguf = [b for b in blocks if "is_gguf = True" not in b and "is_gguf=True" not in b]
         assert non_gguf, "Expected at least one non-GGUF LoadResponse block"
@@ -410,7 +370,6 @@ class TestRouteCompleteness:
             ), f"Non-GGUF LoadResponse should set context_length:\n{block[:200]}"
 
     def test_status_path(self):
-        """InferenceStatusResponse built from llama_backend must carry the runtime fields, however bound."""
         blocks = self._find_construction_blocks("InferenceStatusResponse")
         found = False
         for block in blocks:
@@ -430,7 +389,6 @@ class TestRouteCompleteness:
         assert "for name in _InferenceRuntimeFields.model_fields" in self._source
 
     def test_non_gguf_status_path_reports_runtime_context_length(self):
-        """Non-GGUF InferenceStatusResponse reports context_length from model_info."""
         blocks = self._find_construction_blocks("InferenceStatusResponse")
         found = False
         for block in blocks:
@@ -440,47 +398,38 @@ class TestRouteCompleteness:
         assert found, "No non-GGUF InferenceStatusResponse block with context_length"
 
     def test_openai_models_listing_reports_context_length(self):
-        """/v1/models includes context_length when the backend knows it."""
         assert 'entry["context_length"]' in self._source
         assert 'model_info.get("context_length")' in self._source
 
 
 class TestNativeContextEdgeCases:
-    """Edge cases for native_context_length."""
-
     def test_context_length_zero(self, tmp_path, backend):
-        """GGUF context_length=0 returns 0, not None."""
         path = make_gguf(tmp_path, "llama", [("context_length", 0, 4)])
         backend._read_gguf_metadata(path)
         assert backend.native_context_length == 0
 
     def test_context_length_uint32_max(self, tmp_path, backend):
-        """2^32 - 1 survives without truncation."""
         val = 2**32 - 1
         path = make_gguf(tmp_path, "llama", [("context_length", val, 4)])
         backend._read_gguf_metadata(path)
         assert backend.native_context_length == val
 
     def test_context_length_uint64(self, tmp_path, backend):
-        """UINT64 type context_length parsed correctly."""
         val = 2**33
         path = make_gguf(tmp_path, "llama", [("context_length", val, 10)])
         backend._read_gguf_metadata(path)
         assert backend.native_context_length == val
 
     def test_no_context_length_in_gguf(self, tmp_path, backend):
-        """GGUF without context_length key yields None."""
         path = make_gguf(tmp_path, "llama", [("block_count", 32, 4)])
         backend._read_gguf_metadata(path)
         assert backend.native_context_length is None
 
     def test_native_equals_context_when_uncapped(self, backend):
-        """Both equal when no VRAM cap applied."""
         backend._context_length = 8192
         assert backend.native_context_length == backend.context_length
 
     def test_native_survives_parse_then_cap(self, tmp_path, backend):
-        """Parse then set effective cap: native unchanged."""
         path = make_gguf(
             tmp_path,
             "llama",
@@ -501,16 +450,12 @@ class TestNativeContextEdgeCases:
 
 
 class TestCrossPlatform:
-    """Binary I/O and serialization correctness across platforms."""
-
     def test_le_uint64_context_length(self, tmp_path, backend):
-        """Little-endian UINT64 parsed correctly."""
         path = make_gguf(tmp_path, "llama", [("context_length", 16384, 10)])
         backend._read_gguf_metadata(path)
         assert backend.native_context_length == 16384
 
     def test_gguf_magic_le_byte_order(self, tmp_path):
-        """Magic 0x46554747 matches GGUF spec (little-endian 'GGUF')."""
         path = tmp_path / "magic_check.gguf"
         buf = io.BytesIO()
         buf.write(struct.pack("<I", 0x46554747))
@@ -518,7 +463,6 @@ class TestCrossPlatform:
         assert raw == b"GGUF"
 
     def test_json_serialization_deterministic(self):
-        """model_dump_json() is consistent across calls."""
         resp = LoadResponse(
             status = "loaded",
             model = "test",

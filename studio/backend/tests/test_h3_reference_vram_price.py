@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A MiniMax-H3 reference clip leaves the denoiser room for the references: they are rows of its sequence like the clip
-itself, and a 1080p reference video has 2.8 times the rows of the default clip."""
-
 import base64
 import dataclasses
 import io
@@ -25,7 +22,7 @@ from test_h3_video_carve_out_host_ram import _Admitted  # noqa: E402
 from test_video_backend import fake_runtime  # noqa: E402,F401
 
 SWITCH = "UNSLOTH_H3_REFERENCE_VRAM_PRICE"
-# Allocated bytes per packed row, INT8, from #20206's peaks (0.029 to 0.030 GB per million pixel-frames).
+# Allocated bytes per packed row, INT8, from #20206's peaks.
 ROW_GB = 100e3 / 1e9
 # (latent frames, blocks of the conditioner) of a clip
 LATENTS = {124: (37, 6), 243: (72, 11)}
@@ -51,8 +48,6 @@ def _refs(**kw):
 
 
 class _Encoder:
-    """The text encoder's share: it takes what the whole denoiser leaves (RTX 5090: 2.2 GB for the default clip)."""
-
     held = 0
 
     def resident_bytes(self):
@@ -79,7 +74,7 @@ def _plan(
     residency = None,
     **request,
 ):
-    """``generate`` up to its last memory check: (blocks kept on the card, GB left beside them)."""
+    """Returns (blocks kept on the card, GB left beside them)."""
     if residency is None:
         residency = _Residency(on_card = 39)
         residency.te_share = _Encoder()
@@ -130,14 +125,12 @@ def test_an_uploaded_video_is_priced_through_the_real_decode(fake_runtime, monke
             out.mux(stream.encode(picture))
         out.mux(stream.encode())
     blob = base64.b64encode(buffer.getvalue()).decode()
-    # two 2.5 s clips at 1280x736: 23,000 rows on top of the default clip's 15,000
     kept, _ = _plan(monkeypatch, reference_videos = [{"video": blob}] * 2)
     assert 30 <= kept < 39
 
 
 def test_a_clip_without_pictures_keeps_its_plan(fake_runtime, monkeypatch):
-    assert _plan(monkeypatch, _refs())[0] == 39  # the RTX 3090's log for the default clip
-    # small stills barely count
+    assert _plan(monkeypatch, _refs())[0] == 39
     stills = _refs(images = [Image.new("RGB", (640, 640))])
     assert _plan(monkeypatch, stills)[0] in (38, 39)
 
@@ -150,15 +143,13 @@ def test_the_switch_restores_the_old_plan(fake_runtime, monkeypatch):
 
 
 def test_frames_the_encoders_drop_do_not_refuse_a_clip(fake_runtime, monkeypatch):
-    """Of 120 and of 121 frames both encoders read the same first 107."""
-
     def plan(n):
         refs = _refs(videos = [_video(n)] * 3)
         return _plan(monkeypatch, refs, usable_gb = 15.5, residency = _Residency(on_card = 17))
 
     assert plan(121) == plan(120)
     with pytest.raises(RuntimeError, match = "with these references"):
-        plan(124)  # the next length both read in full
+        plan(124)
 
 
 def test_references_no_card_of_this_size_can_hold_are_refused_first(fake_runtime, monkeypatch):
@@ -191,7 +182,7 @@ def test_only_the_denoise_carries_the_references():
             864, 480, 124, te_streamed_gb = 3.0, reference_volume = volume, **kw
         )
 
-    assert need(10.0) == need(0.0)  # below what the decode asks for anyway
+    assert need(10.0) == need(0.0)
     assert need(300.0) > need(0.0)
     # only what cannot fit is refused; the plan keeps the usual slack
     assert need(300.0, fragmentation = False) < need(300.0) - residency_mod.H3_PHASE_OVERHEAD_GB

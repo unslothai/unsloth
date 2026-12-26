@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Golden-fixture tests for scripts/notebook_validator.py: each rule fires on a broken install cell."""
 
 from __future__ import annotations
 
@@ -15,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 import notebook_validator as nv  # noqa: E402
 
-# Inline subset of Colab GPU pip-freeze (CI uses scripts/data/colab_pip_freeze.gpu.txt).
+# Subset of the Colab GPU pip freeze.
 COLAB_2026_05 = {
     "torch": "2.10.0+cu128",
     "torchao": "0.10.0",
@@ -98,7 +97,6 @@ def test_r_inst_004_silent_when_torch_2_7_with_torchcodec_0_5():
 
 
 def test_r_inst_005_fires_no_deps_transformers_55_without_tokenizers_pin(monkeypatch):
-    """PR #264: --no-deps transformers==5.5.0 leaves Colab tokenizers in place; breaks if Colab ships tokenizers > 0.23.0."""
     cell = """%%capture
 !pip install --no-deps transformers==5.5.0
 """
@@ -134,7 +132,6 @@ def test_r_inst_005_silent_when_no_deps_pins_tokenizers(monkeypatch):
 
 
 def test_r_inst_005_silent_without_no_deps(monkeypatch):
-    """Without --no-deps, pip resolves tokenizers transitively; rule must NOT fire (false-positive case from e.g. Whisper.ipynb)."""
     cell = """%%capture
 !pip install transformers==4.51.3
 """
@@ -202,11 +199,11 @@ def test_environment_classifier(path, expected):
 def _live_notebooks_dir(candidates: list[Path] | None = None) -> Path | None:
     if candidates is None:
         candidates = [
-            Path(__file__).resolve().parents[3] / "notebooks",  # workspace sibling
+            Path(__file__).resolve().parents[3] / "notebooks",
             Path("/mnt/disks/unslothai/ubuntu/workspace_12/notebooks"),
         ]
     for p in candidates:
-        # is_file() only swallows ENOENT/ENOTDIR; EACCES raises on Python <= 3.13 (gh-101357).
+        # is_file() raises on EACCES on Python <= 3.13 (gh-101357).
         try:
             if (p / "update_all_notebooks.py").is_file():
                 return p
@@ -220,7 +217,6 @@ def _live_notebooks_dir(candidates: list[Path] | None = None) -> Path | None:
     reason = "unslothai/notebooks not cloned at sibling path",
 )
 def test_exceptions_passes_on_head():
-    """L1.2 must be silent on live unslothai/notebooks HEAD; a fire means a DONT_UPDATE_EXCEPTIONS notebook lost its policy clause or the clause set is stale."""
     findings = nv.rule_l12_exceptions_coverage(_live_notebooks_dir())
     assert findings == [], findings
 
@@ -230,9 +226,7 @@ def test_exceptions_passes_on_head():
     reason = "unslothai/notebooks not cloned at sibling path",
 )
 def test_lint_smoke_no_module_errors():
-    """The lint subcommand walks every nb/kaggle without crashing (findings are fine)."""
     import subprocess
-
     rc = subprocess.run(
         [
             sys.executable,
@@ -253,7 +247,7 @@ def test_lint_smoke_no_module_errors():
 
 
 def test_live_notebooks_dir_skips_an_unreadable_candidate(tmp_path):
-    """An unreadable candidate dir must count as absent: skipif calls _live_notebooks_dir at import time."""
+    """skipif calls _live_notebooks_dir at import time, so it must not raise."""
     blocked_parent = tmp_path / "blocked"
     blocked = blocked_parent / "notebooks"
     blocked.mkdir(parents = True)

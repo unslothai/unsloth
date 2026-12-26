@@ -109,6 +109,7 @@ export const ptBR = {
     revealFolder: "Mostrar na pasta",
     pathCopied: "Caminho copiado",
     contentsCopied: "Conteúdo copiado",
+    versionNotKept: "A versão de {name} desta resposta não foi guardada. Esta é a que está agora na pasta do projeto.",
     openFailed: "Não foi possível abrir {name}.",
     revealFailed: "Não foi possível mostrar {name} na pasta.",
   },
@@ -3855,6 +3856,8 @@ export const ptBR = {
             matplotlib: "Cache de fontes do Matplotlib",
             vllm: "Cache do vLLM",
             unslothCompiled: "Módulos compilados do Unsloth",
+            mlxDiffusion: "Modelos de imagem convertidos para Mac",
+            unslothFp8: "Modelos convertidos para FP8",
             hfXet: "Cache de transferência do Hugging Face",
             hfAssets: "Cache de recursos do Hugging Face",
             hfDatasets: "Cache de conjuntos de dados do Hugging Face",
@@ -4250,6 +4253,8 @@ export const ptBR = {
         size: "{used} / {max} KB",
         save: "Salvar",
         saved: "Memória salva",
+        changedElsewhere: "Este texto foi alterado em outro lugar, por isso o seu não foi salvo. O texto salvo está abaixo. Salve novamente para substituí-lo pelo seu ou cancele para mantê-lo.",
+        savedText: "Texto salvo",
         loadError: "Falha ao carregar a memória.",
         saveError: "Falha ao salvar a memória.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md memória lembrar personalização perfil notas",
@@ -4950,6 +4955,8 @@ export const ptBR = {
         dockerCopyData: "Para mantê-los, copie-os para um novo volume antes de passar para a imagem mais recente. O comando para o Unsloth primeiro. Os arquivos salvos em outras pastas do contêiner não são copiados. No Windows, execute-o no Prompt de Comando (cmd), porque o PowerShell pode corromper a cópia:",
         dockerCopyDataCommand: "Comando de cópia do Docker",
         dockerPullThenAddVolume: "Depois baixe a imagem mais recente, remova o contêiner e inicie-o novamente com o mesmo comando docker run, adicionando a opção de volume abaixo:",
+        dockerModelsNotKept: "Os modelos baixados não estão em um volume nomeado nem em uma pasta do host, então serão perdidos quando este contêiner for removido. A opção de volume abaixo mantém os modelos que você baixar a partir de então. O volume começa vazio e não traz de volta os que você tem agora.",
+        dockerPullAndAddVolume: "Para passar para a imagem mais recente, baixe-a, depois remova o contêiner e inicie-o novamente com o mesmo comando docker run e os mesmos volumes, adicionando a opção de volume abaixo:",
         dockerVolumeOption: "Opção de volume do docker run",
         desktopReady: "Atualizações do aplicativo de desktop",
         desktopReadyDescription:
@@ -6268,7 +6275,7 @@ export const ptBR = {
       presencePenalty: "Penalidade de presença",
       modelDefaultHint: "Desativado usa a configuração do próprio chat.",
       webFetch: "Ler páginas da web",
-      webFetchHint: "Permite que novos chats abram e leiam links.",
+      webFetchHint: "Permite que novos chats abram e leiam links. Ativa Pesquisar se o modelo precisar.",
       deepResearch: "Pesquisa aprofundada",
       deepResearchHint: "Ativa a Pesquisa aprofundada em novos chats.",
       settings: "Configurações",
@@ -7691,6 +7698,7 @@ export const ptBR = {
     skippedUpdates: "Atualizações de {components} puladas por enquanto",
     vulkanFaster: "Mais de 10% mais rápido",
     noRestart: "Não é preciso reiniciar",
+    takenBack: "{component} {version} tem uma falha e foi retirada. A atualização volta para {target}.",
     downloadSize: "Download de {size}",
     backendChange: "Backend {change}",
     updating: "Atualizando {component}...",
@@ -8197,6 +8205,10 @@ export const ptBR = {
         "Nenhum sidecar DFlash correspondente foi encontrado. Coloque o dflash-*.gguf dele ao lado do modelo e recarregue o modelo.",
       dflashNotFoundRemote:
         "Não foi possível baixar o sidecar DFlash, então este modelo está rodando sem decodificação especulativa. Verifique a rede ou o acesso ao Hugging Face e recarregue-o.",
+      drafterNotPublished:
+        "O repositório deste modelo não tem um drafter {drafter}, então ele está rodando sem decodificação especulativa. Escolha Auto ou outro método de decodificação especulativa.",
+      mtpNotInModel:
+        "Este modelo não tem cabeça MTP nem drafter MTP, então o MTP não é usado. Escolha Auto ou outro método de decodificação especulativa.",
       mtpNotFoundLocal:
         "Este modelo local é compatível com MTP, mas nenhum arquivo de drafter correspondente foi encontrado. Coloque o mtp-*.gguf dele ao lado do modelo ou na pasta MTP e recarregue o modelo.",
       mtpNotFoundRemote:
@@ -8754,6 +8766,7 @@ export const ptBR = {
       fastVerifyHint: "Acelera a decodificação especulativa com verificações mais rápidas dos tokens do drafter. As respostas podem mudar um pouco em relação à decodificação comum, da mesma forma em toda execução. Só vale quando um drafter é carregado; alterar recarrega o modelo.",
       ggufHint: "Geração mais rápida. Automático escolhe a melhor estratégia para o modelo e a plataforma, ou escolha uma para forçá-la. DSpark e DFlash baixam um sidecar de drafter (cerca de 11 GB e 1,5 GB) e trocam VRAM por velocidade; MTP e ngram não mudam a saída.",
       ggufDraftTokensHint: "Máximo de tokens de rascunho por etapa. Deixe em branco para o padrão (2 ou 3, conforme a estratégia e o dispositivo).",
+      noDrafter: "Este modelo não tem um drafter {drafter}.",
     },
     npu: {
       powerSaver: "Economia de energia",
@@ -9704,11 +9717,13 @@ export const ptBR = {
         contextWindow: "A resposta preencheu a janela de contexto do modelo.",
         empty: "O modelo retornou uma resposta vazia.",
         quoteCut: "Esta resposta pode ter terminado antes da hora.",
+        repeating: "Interrompido porque o modelo repetia sempre o mesmo texto.",
       },
       remedy: {
         contextWindow: "Comece um novo chat, ou encurte este, para continuar.",
         empty: "Tente de novo ou escolha outro modelo.",
         quoteCut: "O modelo pode ter emitido um token especial ao citá-lo. Escreva tokens especiais com um espaço dentro, como < |im_end|> ou < end_of_turn>, peça ao modelo para fazer o mesmo e tente de novo.",
+        repeating: "A resposta até aqui foi mantida. Tente novamente ou reduza o esforço de raciocínio.",
       },
     },
     infoHint: {
@@ -9771,6 +9786,27 @@ export const ptBR = {
     newFolder: "Nova pasta",
     folderName: "Nome da pasta",
     confirm: "Usar esta pasta",
+  },
+  recipePackages: {
+    title: "Preparando o Data Recipes",
+    body: "O Data Recipes precisa de mais alguns pacotes. Isso acontece só uma vez e leva cerca de meio minuto; depois, sua receita continua.",
+    preparing: "Preparando...",
+    waiting: "Aguardando o término de outra instalação...",
+    downloading: "Baixando {packages}...",
+    installing: "Instalando...",
+    failedTitle: "Não foi possível preparar o Data Recipes",
+    offline: "O Unsloth não conseguiu acessar o servidor de pacotes. Verifique sua conexão com a internet.",
+    diskFull: "Não há espaço livre suficiente no disco.",
+    failed: "A instalação não terminou. Os detalhes estão no log do servidor.",
+    retry: "Tentar novamente",
+    notInstalled: "Os pacotes do Data Recipes ainda não estão instalados.",
+  },
+  recipeCommand: {
+    title: "Executar o comando desta receita?",
+    body: "Esta receita foi importada e inicia um servidor MCP local: o comando abaixo é executado no computador que roda o Unsloth, fora do sandbox. Execute-o somente se você confiar na origem da receita.",
+    env: "Variáveis de ambiente: {names}",
+    run: "Executar",
+    refused: "O comando da receita importada não foi aprovado.",
   },
   projectDialog: {
     removeItem: "Remover {name}",

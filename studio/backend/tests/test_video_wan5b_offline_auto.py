@@ -1,21 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Wan2.2 TI2V-5B Auto on a resident card: bf16 online, but an offline install whose cache holds only the hosted
-INT8 DiT (staged by the older Auto) keeps loading that INT8 checkpoint instead of failing on missing dense shards."""
 
 import faulthandler
 import socket
@@ -40,7 +24,6 @@ _REAL_VIDEO_FETCH_REPO = __import__(
 
 @pytest.fixture(autouse = True)
 def _hermetic(monkeypatch):
-    """Hermetic: Hub lookups are pinned, sockets refuse, and a hang dumps stacks after 60 s."""
     import huggingface_hub
     from huggingface_hub import constants
 
@@ -77,7 +60,6 @@ def _hermetic(monkeypatch):
 
 
 def _cache(monkeypatch, *, int8: bool, dense) -> None:
-    """The hub cache as the loader sees it: the hosted INT8 DiT repo and/or the dense transformer shards."""
     monkeypatch.setattr(
         DiffusionBackend,
         "_hub_file_is_cached",
@@ -129,7 +111,7 @@ def test_offline_dense_cached_auto_keeps_bf16(monkeypatch):
 
 @pytest.mark.usefixtures("fake_runtime")
 def test_offline_dense_cached_under_resolved_repo_auto_keeps_bf16(monkeypatch):
-    # The dense shards sit only in the unsloth mirror the load resolves the base to, not under the upstream id.
+    # The dense shards sit only in the unsloth mirror the base resolves to.
     import core.inference.video as V
 
     monkeypatch.setattr(
@@ -146,7 +128,7 @@ def test_offline_dense_cached_under_resolved_repo_auto_keeps_bf16(monkeypatch):
 
 @pytest.mark.usefixtures("fake_runtime")
 def test_offline_no_mirror_dense_only_in_mirror_falls_back_to_int8(monkeypatch):
-    # UNSLOTH_DIFFUSION_NO_MIRROR=1: dense shards cached only in the mirror are unusable, so the cached int8 loads.
+    # With UNSLOTH_DIFFUSION_NO_MIRROR=1, dense shards cached only in the mirror are unusable.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     spy = _spoof(monkeypatch, tier_gib = 48)
     _cache(monkeypatch, int8 = True, dense = {MIRROR})
@@ -158,8 +140,7 @@ def test_offline_no_mirror_dense_only_in_mirror_falls_back_to_int8(monkeypatch):
 
 @pytest.mark.usefixtures("fake_runtime")
 def test_offline_dense_only_in_unselected_mirror_falls_back_to_int8(monkeypatch):
-    # Upstream companions cached without a transformer, the dense transformer only in the mirror: _video_fetch_repo
-    # assembles from the more complete upstream, which has no dense weights, so the cached int8 loads.
+    # _video_fetch_repo picks the more complete upstream, which has no dense weights.
     import core.inference.video as V
 
     monkeypatch.setattr(V, "_video_fetch_repo", _REAL_VIDEO_FETCH_REPO)
@@ -183,7 +164,7 @@ def test_offline_dense_only_in_unselected_mirror_falls_back_to_int8(monkeypatch)
 
 @pytest.mark.usefixtures("fake_runtime")
 def test_online_no_cache_auto_plans_bf16(monkeypatch):
-    # Online is _can_download() True; the Hub itself stays unreachable, so only the plan is checked, not a load.
+    # The Hub stays unreachable, so only the plan is checked, not a load.
     from core.inference import video as V
     from core.inference.video_families import detect_video_family
 
@@ -222,8 +203,6 @@ A14B = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
 @pytest.mark.parametrize("dense", [False, True])
 @pytest.mark.usefixtures("fake_runtime")
 def test_a14b_offline_auto_at_80_keeps_a_cached_int8_pair_only_without_dense(monkeypatch, dense):
-    # Wan2.2 T2V-A14B on 80 GiB: Auto is bf16 where the pair stays resident, but an offline install whose cache
-    # holds only the hosted INT8 pair (staged by the older Auto) keeps loading it instead of failing.
     spy = _spoof(monkeypatch, tier_gib = 80)
     _cache(monkeypatch, int8 = True, dense = dense)
     _assemble(monkeypatch, dense = dense, offline = True)

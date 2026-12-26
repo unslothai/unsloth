@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import json
 import os
 import shutil
@@ -65,8 +66,7 @@ def _ensure_harness():
 def _run(script: str):
     _require_node()
     _ensure_harness()
-    # Unique name: a shared run.mts let xdist workers run each other's script. Not a per-call
-    # dir: these scripts import sources by a path relative to TEMP.
+    # Unique per xdist worker; imports are TEMP-relative.
     script_path = TEMP / f"run_{uuid.uuid4().hex}.mts"
     script_path.write_text(script, encoding = "utf-8")
     env = dict(os.environ, NODE_NO_WARNINGS = "1")

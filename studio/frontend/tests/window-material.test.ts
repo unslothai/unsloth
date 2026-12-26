@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -669,8 +670,7 @@ test("glass strength scales the blur and the fill of every glass surface, with n
 	assert.doesNotMatch(css, /max\(var\(--glass-blur\), \d+px\)/);
 	assert.doesNotMatch(css, /\+ 5px \+ var\(--glass-repaint/);
 	assert.doesNotMatch(css, /calc\(var\(--glass-blur\) \+ 8px\)/);
-	// Every backdrop blur on a glass surface reads the strength, except the clear (Transparent) theme's,
-	// and sticky headers, which frost their own panel's scrolled content rather than the wallpaper.
+	// Sticky headers are exempt: they frost panel content, not wallpaper.
 	const off: string[] = [];
 	for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
 		if (!/data-glass(?!-clear)/.test(selector) || /data-glass-clear|\.sticky|data-config-header-row|data-pinned-footer|data-glass-motion/.test(selector)) continue;
@@ -699,8 +699,7 @@ const glassCss = readFileSync(new URL("../src/index.css", import.meta.url), "utf
 const glassRootVar = (name: string) =>
 	new RegExp(`html\\[data-glass\\] \\{[^}]*--${name}: ([^;]+);`).exec(glassCss)?.[1] ?? assert.fail(`no --${name}`);
 
-// Evaluates a glass blur() argument from index.css at a slider value and material base blur (no repaint nudge).
-// Unset (as material.ts leaves them at 50%), --glass-level and --glass-strength take their CSS fallbacks.
+// Unset: the glass vars take CSS fallbacks, as at 50%.
 function glassBlurPx(expr: string, slider: number, base = 10, unset = false): number {
 	const env: Record<string, number> = { "glass-blur-base": base, "glass-repaint": 0 };
 	if (!unset) Object.assign(env, { "glass-level": slider / 100, "glass-strength": glassStrengthVars(slider).blur });

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Integrated GPUs skip pinned host memory (VRAM is RAM); unclassifiable devices count as discrete"""
+"""Integrated GPUs skip pinned host memory (VRAM is host RAM); unclassifiable devices count as discrete."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _classify(torch: Any, index: int) -> Optional[bool]:
 
 
 def device_integrated_status(device: Any = None) -> Optional[bool]:
-    """True integrated, False discrete, None unknown (no GPU, a non-CUDA device, an unreadable property). Never raises."""
+    """None means unknown; never raises."""
     try:
         import torch
 
@@ -58,12 +58,10 @@ def device_integrated_status(device: Any = None) -> Optional[bool]:
 
 
 def device_is_integrated(device: Any = None) -> bool:
-    """Never raises: no GPU, a non-CUDA device or an unreadable property answers False (discrete)."""
     return device_integrated_status(device) is True
 
 
 def xpu_is_integrated() -> bool:
-    """Whether the current XPU is a Core Ultra Arc iGPU, by PCI id. Never raises."""
     try:
         import torch
 
@@ -79,7 +77,6 @@ def xpu_is_integrated() -> bool:
 
 
 def cuda_is_integrated(device: Any = None) -> bool:
-    """Integrated NVIDIA GPU (DGX Spark, Jetson); False on ROCm (APUs classified apart) and on any error."""
     try:
         import torch
 
@@ -93,7 +90,6 @@ def cuda_is_integrated(device: Any = None) -> bool:
 
 
 def rocm_is_integrated(device: Any = None) -> bool:
-    """ROCm integrated GPU (Strix Halo / gfx1151 and other APUs: VRAM is host RAM); False on CUDA and on any error."""
     try:
         import torch
 
@@ -156,7 +152,6 @@ def _loaded_windows_modules(prefix: str) -> list:
 
 
 def _resolve_get_last_error() -> Any:
-    """``cudaGetLastError`` (``hipGetLastError`` on ROCm) of the runtime torch already loaded."""
     import ctypes
     import sys
 
@@ -201,13 +196,11 @@ def _resolve_get_last_error() -> Any:
         fn = getattr(ctypes.CDLL(path), sym, None)
         if fn is not None:
             return fn
-    # no /proc (or a static runtime): torch usually loads the runtime globally
     return getattr(ctypes.CDLL(None), sym, None)
 
 
 def consume_cuda_error() -> None:
-    """Clear this thread's pending CUDA / HIP runtime error after a handled failure (a refused
-    ``cudaHostRegister``): left pending, the thread's next kernel launch raises it. Never raises."""
+    """Clears this thread's pending CUDA/HIP error, which its next kernel launch would raise; never raises."""
     global _get_last_error
     try:
         if _get_last_error is None:

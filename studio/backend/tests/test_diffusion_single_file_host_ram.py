@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A single-file DiT widened on load beyond free host RAM is refused before widening (it used to OOM
-the app); files already at the compute dtype stay memory-mapped and are never refused."""
-
 from __future__ import annotations
 
 import re
@@ -58,7 +55,7 @@ def _write(tmp_path, kind):
 def krea2(monkeypatch):
     cls = _class("Krea2Transformer2DModel")
     monkeypatch.setattr(cls, "load_config", classmethod(lambda c, *a, **k: dict(KREA2_CFG)))
-    # The tiny model widens a few KB; price every byte so the real check runs on it.
+    # The tiny model widens a few KB; price every byte so the real check runs.
     monkeypatch.setattr(conv, "HOST_RAM_CHECK_MIN_MIB", 0, raising = False)
     monkeypatch.delenv(small_host.HOST_RAM_CHECK_ENV, raising = False)
     return cls
@@ -114,7 +111,6 @@ def test_same_files_load_when_the_host_has_room(tmp_path, monkeypatch, krea2):
 
 
 def test_bf16_file_stays_mapped_and_is_never_refused(tmp_path, monkeypatch, krea2):
-    """A bf16 file at a bf16 compute dtype writes no new host memory (only the fp32-kept norms)."""
     path, _ = _write(tmp_path, "bf16")
     need = conv.converted_host_bytes(
         str(path), torch.bfloat16, keep_fp32 = krea2._keep_in_fp32_modules
@@ -145,7 +141,6 @@ def test_kill_switch_and_unreadable_ram_never_refuse(tmp_path, monkeypatch, krea
 
 
 def _spy_need(monkeypatch):
-    """The header estimate each load checks up front, recorded."""
     seen = []
     real = conv.HostRamBudget.check
 
@@ -158,8 +153,7 @@ def _spy_need(monkeypatch):
 
 
 def test_fp16_pipeline_counts_the_deferred_dequantization(tmp_path, monkeypatch, krea2):
-    """fp16 with ``_keep_in_fp32_modules`` defers the dtype choice until after key conversion, but
-    with no fp8 runtime (always the case off bf16) every fp8 layer is still expanded to fp16."""
+    """With no fp8 runtime (always off bf16), every fp8 layer is still expanded to fp16."""
     path, widened = _write(tmp_path, "fp8_scaled")
     scan = cq.refuse_comfy_quant(str(path))
     seen = _spy_need(monkeypatch)
@@ -173,7 +167,6 @@ def test_fp16_pipeline_counts_the_deferred_dequantization(tmp_path, monkeypatch,
         fp8_backend = None,
     )
     assert model.transformer_blocks[0].attn.to_q.weight.dtype == torch.float16
-    # Everything else in the file is bf16, widened to fp16 (or fp32 for the kept norms) as well.
     keep = krea2._keep_in_fp32_modules
     rest = sum(
         v.numel() * (4 if any(m in k.split(".") for m in keep) else 2)
@@ -184,7 +177,6 @@ def test_fp16_pipeline_counts_the_deferred_dequantization(tmp_path, monkeypatch,
 
 
 def test_fnuz_float8_weights_are_priced_as_widened(tmp_path):
-    """ROCm FNUZ float8 tensors are widened by ``value.to(want)`` like any other float8."""
     model = _tiny("Krea2Transformer2DModel", KREA2_CFG)
     tensors = {}
     for key, value in krea2_original(model.state_dict()).items():
@@ -200,7 +192,6 @@ def test_fnuz_float8_weights_are_priced_as_widened(tmp_path):
 
 @pytest.mark.parametrize("kind", ["fp8", "fp8_scaled"])
 def test_kill_switch_charges_nothing(tmp_path, monkeypatch, krea2, kind):
-    """``UNSLOTH_DIFFUSION_HOST_RAM_CHECK=0`` installs no budget, so no helper charges one."""
     path, _ = _write(tmp_path, kind)
     charged = []
     monkeypatch.setattr(conv.HostRamBudget, "charge", lambda self, n: charged.append(n))
@@ -224,8 +215,6 @@ def test_kill_switch_charges_nothing(tmp_path, monkeypatch, krea2, kind):
 def test_a_file_that_fits_only_stored_loads_with_fp8_storage_and_is_refused_widened(
     tmp_path, monkeypatch, krea2, kind
 ):
-    """fp8 storage stays memory-mapped and is priced at stored bytes plus fp32 row scales; with
-    UNSLOTH_DIFFUSION_FP8_STORAGE=0 the load widens and is refused."""
     path, _ = _write(tmp_path, kind)
     keep = krea2._keep_in_fp32_modules
     # Price in bytes, no reserve: the tiny model's needs are a few KB apart.
@@ -290,8 +279,6 @@ def _budget(
 
 @pytest.mark.parametrize("available_gib", [28.5, 29.0, 30.0, 30.3])
 def test_big_host_loads_what_the_fp8_storage_rule_widens(tmp_path, monkeypatch, available_gib):
-    """64 GB host, Krea 2 (~24 GB widened), 28-30.4 GB free: the fp8-storage rule widens (the widened load fits its
-    reserve), so the single-file refusal must not reserve more and refuse the load the rule just chose."""
     monkeypatch.delenv(cq.FP8_STORAGE_ENV, raising = False)
     available = int(available_gib * _GIB)
     cuda = type("T", (), {"device": "cuda", "dtype": torch.bfloat16})()
@@ -302,14 +289,14 @@ def test_big_host_loads_what_the_fp8_storage_rule_widens(tmp_path, monkeypatch, 
     chosen = cq.fp8_widen_chosen(cuda, widened_mib = _KREA2_WIDENED_MIB, host_available_mib = available)
     assert chosen is True
     budget = _budget(tmp_path, monkeypatch, 64 * _GIB, available, fp8_widen_chosen = chosen)
-    budget.check(_KREA2_WIDENED_MIB * conv._MIB)  # no refusal
+    budget.check(_KREA2_WIDENED_MIB * conv._MIB)
 
 
 @pytest.mark.parametrize("available_gib", [28.5, 29.0, 30.0, 30.3])
 def test_big_host_keeps_the_proportional_reserve_without_an_fp8_widen_choice(
     tmp_path, monkeypatch, available_gib
 ):
-    """Without fp8 storage the load keeps the 10% reserve of issue 14510 and is refused."""
+    """Issue 14510: the 10% reserve applies without fp8 storage."""
     budget = _budget(tmp_path, monkeypatch, 64 * _GIB, int(available_gib * _GIB))
     assert (
         budget.reserve_mib
@@ -326,7 +313,6 @@ def test_fp8_widen_chosen_only_when_the_rule_had_the_choice(monkeypatch):
     mps = type("T", (), {"device": "mps", "dtype": torch.bfloat16})()
     room = dict(widened_mib = _KREA2_WIDENED_MIB, host_available_mib = 29 * _GIB)
     assert cq.fp8_widen_chosen(cuda, **room) is True
-    # no fp8 storage option: LoRA, offload forces storage, unknown sizes, crowded host (stores instead)
     assert cq.fp8_widen_chosen(cuda, lora = True, **room) is False
     assert cq.fp8_widen_chosen(mps, **room) is True
     assert cq.fp8_widen_chosen(cuda, offload = True, **room) is False
@@ -353,7 +339,6 @@ def _reserve_seen(monkeypatch):
 
 
 def test_loaders_cap_the_reserve_only_for_an_fp8_widen_choice(tmp_path, monkeypatch, krea2):
-    """Both single-file loaders refuse against the capped reserve only when the planner chose to widen fp8."""
     total = 64 * _GIB
     proportional = small_host.host_reserve_mib(total)
     _host(monkeypatch, 60 * _GIB, total)
@@ -378,18 +363,16 @@ def test_loaders_cap_the_reserve_only_for_an_fp8_widen_choice(tmp_path, monkeypa
 
 
 def test_reserves_cannot_drift(monkeypatch):
-    """The single-file refusal never reserves more than the fp8-storage rule keeps free when it widens."""
     for total in (8 * _GIB, 16 * _GIB, 31 * _GIB, 40 * _GIB, 64 * _GIB, 256 * _GIB, 2048 * _GIB):
         assert small_host.single_file_host_reserve_mib(total) <= cq.FP8_STORAGE_HOST_RESERVE_MIB
     assert cq.FP8_STORAGE_HOST_RESERVE_MIB == small_host.FP8_STORAGE_HOST_RESERVE_MIB
 
 
 def test_big_host_still_refuses_a_load_that_cannot_fit(tmp_path, monkeypatch):
-    """Too little free RAM for even the cheapest path is still refused before any read."""
     budget = _budget(tmp_path, monkeypatch, 64 * _GIB, 20 * _GIB)
     with pytest.raises(RuntimeError, match = "Not enough system RAM"):
         budget.check(_KREA2_WIDENED_MIB * conv._MIB)
-    # fp8-stored (~12 GB) fits 20 GB free with the reserve; the same stored need is refused at 15 GB free
+    # fp8-stored is ~12 GB.
     budget.check(12 * _GIB * conv._MIB)
     budget = _budget(tmp_path, monkeypatch, 64 * _GIB, 15 * _GIB)
     with pytest.raises(RuntimeError, match = "Not enough system RAM"):
@@ -398,7 +381,6 @@ def test_big_host_still_refuses_a_load_that_cannot_fit(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("total_gib", [8, 16, 24, 31])
 def test_small_host_reserve_unchanged(tmp_path, monkeypatch, total_gib):
-    """Hosts up to 40 GB keep the small-host reserve max(3 GB, 10%) on the single-file refusal."""
     total = total_gib * _GIB
     reserve = max(3072, int(total * 0.10))
     assert small_host.host_reserve_mib(total) == reserve

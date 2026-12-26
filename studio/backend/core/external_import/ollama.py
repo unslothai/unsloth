@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ollama's desktop app (Windows and macOS only): ``db.sqlite`` beside its settings. The CLI keeps
-only typed prompts, so there is nothing to import from it. Chats land in Recents."""
+"""Ollama desktop app (Windows and macOS only) db.sqlite; the CLI keeps only typed prompts."""
 
 from __future__ import annotations
 

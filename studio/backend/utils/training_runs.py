@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Helpers for naming and describing Unsloth training runs."""
-
 from __future__ import annotations
 
 import math
@@ -16,10 +14,10 @@ _PROJECT_MARKER = "__project-"
 _PROJECT_MARKER_ESCAPE = f"{_PROJECT_MARKER}-"
 _UNSLOTH_ORG_PREFIX = "unsloth_"
 
-# re.ASCII: \d otherwise matches every Unicode decimal digit.
+# re.ASCII: \d otherwise matches any Unicode digit.
 _RUN_DIR_TIMESTAMP = re.compile(r"\A\d{6,}(?:[-_]\d{2,})?\Z", re.ASCII)
 
-# Transcribed validate_repo_id (stdlib-only); re.ASCII matches the Hub's own REPO_ID_REGEX.
+# Transcribes validate_repo_id (stdlib-only); re.ASCII matches the Hub's REPO_ID_REGEX.
 _REPO_NAME = re.compile(r"\A(?!.*(?:--|\.\.))(?![-.])[\w.-]{1,96}(?<![-.])\Z", re.ASCII)
 
 
@@ -49,7 +47,6 @@ def _appended_project_marker_index(segment: str) -> int:
 
 
 def normalize_project_name(project_name: Any) -> Optional[str]:
-    """Return a trimmed project name, or None when empty/invalid."""
     if not isinstance(project_name, str):
         return None
     normalized = " ".join(project_name.strip().split())
@@ -57,7 +54,6 @@ def normalize_project_name(project_name: Any) -> Optional[str]:
 
 
 def slugify_project_name(project_name: Any) -> Optional[str]:
-    """Convert a project name into a filesystem-safe suffix."""
     normalized = normalize_project_name(project_name)
     if normalized is None:
         return None
@@ -97,7 +93,7 @@ def build_default_output_dir_name(
 
 def model_segment_from_default_output_dir_name(output_dir_name: str) -> Optional[str]:
     parts = str(output_dir_name or "").rsplit("_", 1)
-    # isascii() first: str.isdigit() accepts every Unicode decimal digit.
+    # str.isdigit() accepts any Unicode digit, so check isascii() first.
     if len(parts) != 2 or not (parts[1].isascii() and parts[1].isdigit()):
         return None
     model_segment = parts[0]
@@ -109,7 +105,7 @@ def model_segment_from_default_output_dir_name(output_dir_name: str) -> Optional
 
 
 def _model_segment_from_run_dir_name(output_dir_name: str) -> Optional[str]:
-    """Looser than the strict inverse because it also reads run folders we did not write."""
+    """Looser than the strict inverse: it also reads run folders we did not write."""
     head, separator, last_segment = str(output_dir_name or "").rpartition("_")
     if not separator or not _RUN_DIR_TIMESTAMP.match(last_segment):
         return None
@@ -120,7 +116,7 @@ def _model_segment_from_run_dir_name(output_dir_name: str) -> Optional[str]:
 
 
 def base_model_from_run_dir_name(dir_name: str) -> Optional[str]:
-    """Returns None rather than guess: a truncated id like unsloth/llama_3 is valid but wrong."""
+    """Returns None over guessing: a truncated id can be valid but wrong."""
     model_segment = _model_segment_from_run_dir_name(dir_name)
     if model_segment is None or not model_segment.startswith(_UNSLOTH_ORG_PREFIX):
         return None
@@ -137,7 +133,7 @@ def extract_project_name(config: Any) -> Optional[str]:
 
 
 def drop_non_finite(value: Any) -> Any:
-    """Starlette renders with allow_nan = False, so stored NaN or Infinity would 500 the view."""
+    """Starlette renders with allow_nan=False, so NaN or Infinity would 500."""
     if isinstance(value, bool):
         return value
     if isinstance(value, float) and not math.isfinite(value):

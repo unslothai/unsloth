@@ -1,6 +1,4 @@
-"""Tests _embeddings_are_tied in vision.py: offload_embedding must detect a shared
-embed_tokens/lm_head weight so the loader can refuse to offload tied embeddings
-(offloading would strand the output projection on CPU). No GPU needed."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast, os
 import torch

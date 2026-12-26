@@ -62,21 +62,16 @@ from tests.studio.studiobench.scoring.from_payload import (  # noqa: E402
     latest_attempt_rows,
 )
 
-# Declared unstable set, each with a mechanism; `--null` replaces it with the measured set.
 UNSTABLE_ACTIONS = frozenset(P.UNSTABLE_ACTIONS)
 
-#: Matched as literal strings, not imported, because payloads may come from other checkouts.
-# From `runtime/readiness.py`.
+# Literal strings, not imports: payloads may come from other checkouts.
 WINDOWED_GATE = "windowed_readiness:"
 MODE_WINDOWED = "windowed"
 
-#: Written by `record_completeness_gate` when the arm may have lost messages.
 COMPLETENESS_GATE = "thread_complete"
 
-# Written when the thread lost its pin through the stream; unmounted replies render nothing.
 FOLLOW_GATE = "follows_the_stream"
 
-#: A gate that only qualifies one column (`timer_clamp`) is deliberately NOT here.
 INVALIDATING_GATES: tuple[str, ...] = (COMPLETENESS_GATE, FOLLOW_GATE)
 
 _GATE_LABEL: dict[str, str] = {
@@ -88,38 +83,13 @@ _GATE_REASON: dict[str, str] = {
     FOLLOW_GATE: "the arm stopped following the streamed reply",
 }
 
-#: Scored per pair, never per payload: small rungs can be fully mounted beside windowed large ones.
 WINDOWED = "windowed"
 STRUCTURAL = "structural"
 
-#: Consulted by name: an arm that died before any action row is otherwise never asked about.
 ARMS = ("base", "treatment")
 
 
 class Outcome(int):
-    """An exit code that carries WHICH PAIRS it was reached over.
-
-    `--min-compared` used to be a parameter of `report()` alone, and `report()` sits below `main`'s
-    structural early return. A run with no fully mounted pair -- every pair windowed, or a forced
-    `--mode visible` / `--mode behaviour` -- therefore applied no coverage floor at all, and the
-    workflow's `--min-compared 16` passed on one matched capture. Two blank pages have identical
-    digests, so that floor is the guard against the easiest possible false green.
-
-    AN `int` SUBCLASS, DELIBERATELY. PLEASE DO NOT SIMPLIFY THIS BACK TO A PLAIN RETURN. `main` does
-    `worst = max(worst, ...)` and the selftests assert `== 0`/`== 1`/`== 2`/`== 3` directly against
-    `report`, `visible_report` and `behaviour_report` in several dozen places. A tuple or dataclass
-    would mean rewriting all of those in bulk to say what they already say, and this change is
-    precisely about a gate nobody re-derived.
-
-    PAIR KEYS RATHER THAN A COUNT: `--mode auto` scores the same windowed pairs on the visible
-    region AND on the invariants, so summing would double them and let a floor of 16 pass on 8.
-
-    The key is `(action, shard, cell)`. `latest_attempt_rows` has already reduced a cell to one
-    attempt by the time `collect` builds these, so the session term dropped from `cell` cannot merge
-    two live observations; if it ever did, the union would UNDER-count, which is a loud false red
-    rather than a quiet false green.
-    """
-
     compared: frozenset[tuple[str, str, str]]
     seen: frozenset[tuple[str, str, str]]
 
@@ -136,29 +106,12 @@ class Outcome(int):
 
     @property
     def total(self) -> int:
-        """Pairs this report was offered, compared or not: the floor message's denominator."""
         return len(self.seen)
 
 
 def _floored(
     worst: int, compared: dict[str, set[tuple]], seen: dict[str, set[tuple]], min_compared: int
 ) -> int:
-    """`main`'s application of the coverage floor, once per payload pattern it scored.
-
-    UNIONED ACROSS MODES, not checked per mode. One film's coverage is split three ways -- visible
-    region, invariants, structural digest -- and a floor applied inside each report separately fails
-    a run that compared plenty. `Outcome` says why the pairs are unioned rather than added.
-
-    PER PATTERN, not per invocation, and that is the other half of the same rule. The three modes
-    are one film seen three ways; two positional payloads are two films. Pooling those lets each
-    satisfy the other's floor, so two payloads comparing 8 pairs apiece cleared `--min-compared 16`
-    and a nearly empty film was hidden by coverage from an unrelated one on the same command line.
-    `ui_parity normal_run windowed_run` is a supported invocation -- see the mode decision, which
-    already rejected per-invocation as too coarse for exactly this shape.
-
-    RAISED, NEVER LOWERED. A shortfall can only make the verdict worse: a run that already found a
-    difference keeps that finding and gains the reason its coverage is too thin to trust either way.
-    """
     for pattern in sorted(compared):
         shortfall = coverage_shortfall(
             len(compared[pattern]), len(seen.get(pattern) or ()), min_compared
@@ -171,7 +124,6 @@ def _floored(
 
 
 def _keys(results: list[tuple]) -> frozenset[tuple[str, str, str]]:
-    """The `(action, shard, cell)` key of every pair a report was offered. See `Outcome`."""
     return frozenset((action, shard, cell) for action, shard, cell, _r in results)
 
 
@@ -205,51 +157,11 @@ def arm_of(cell_id: str) -> str:
 
 
 def rung_of(cell_id: str) -> str:
-    """The RUNG segment of a cell id: `r100K.base.rep0` -> `r100K`.
-
-    THE SCOPE A MEASURED NOISE FLOOR IS ALLOWED TO BE APPLIED AT, and half of a pair's identity.
-    Not the shard: a null control is its own output directory, so a shard-scoped floor would match
-    nothing in the payload it was measured for. Not the rep either: reps are repetitions of one
-    configuration, and pooling them is what turns a single flake into the several observations a
-    floor has to be built from.
-    """
+    """A null control is its own output directory, so floors are scoped by rung."""
     return cell_id.split(".", 1)[0]
 
 
 def incomplete_cells(paths: list[Path]) -> dict[str, str]:
-    """{cell_id: why} for every cell that FAILED one of the gates in `INVALIDATING_GATES`.
-
-    THE PAYLOAD ALREADY KNOWS. `probe_thread_completeness` scrolls the whole thread before the
-    film and `record_completeness_gate` writes the verdict against the cell, so a windowed arm
-    that has really lost part of the conversation says so in its own payload. Nothing in this file
-    read it, and the reports below then scored every action row of that cell: the visible region
-    is a window on the end of the thread and a store that kept its first and last pages still
-    fills it, so the pair matched, `matched` grew, and `--mode auto` exited 0 on a run whose own
-    self-check had recorded conversation loss.
-
-    A gate row with no `cell_id` is ignored here rather than applied run-wide. Only the per-cell
-    writer emits this name, and attributing a nameless one to every cell would let one malformed
-    row silence a whole payload -- the mirror of the defect being fixed.
-
-    AND ONLY THE ATTEMPT THAT SURVIVED. `--resume` re-runs a cell that did not complete under the
-    SAME `cell_id`, because `make_cell_id` is deterministic, so a payload can hold a failed gate
-    from the attempt that died and a passing one from the retry that worked. `latest_attempt_rows`
-    already drops the superseded attempt everywhere else, but its `ATTEMPT_ROW_TYPES` is
-    `{cell, action, window}` and a gate is none of those, so scanning raw rows here kept the dead
-    attempt's failure forever: `collect` then stamped `_incomplete` on the RETRY's action rows and
-    `_refused` withheld a verdict from a cell that had been successfully re-measured. An attempt is
-    `(cell_id, session_id)`, and the winner is named FROM THE SAME ATTEMPT-KEYED ROW TYPES
-    `latest_attempt_rows` reads rather than from the terminal `cell` row alone. That row is written
-    in `CellRunner.run`'s `finally`, which a SIGKILL or an OOM kill never reaches, while the
-    Recorder has already fsynced every gate and action row before it. So a resume hard-killed
-    inside a cell left the OLDER, completed session named as the winner: the new attempt's own
-    failed gate was discarded here while `latest_attempt_rows` kept that same attempt's action
-    rows, and `collect` scored a cell whose own self-check had recorded conversation loss with no
-    `_incomplete` stamp on it -- a visible and behavioural pass, and exit 0, over exactly the
-    payload this function exists to refuse. A gate with no session id is still honoured, for the
-    same reason that function keeps unstamped rows: a payload written before the recorder stamped
-    them cannot be split into attempts, and ignoring it would lose a real refusal.
-    """
     out: dict[str, str] = {}
     for path in paths:
         payload = rows(path)
@@ -270,7 +182,6 @@ def incomplete_cells(paths: list[Path]) -> dict[str, str]:
             if keep is not None and r.get("session_id") not in (None, keep):
                 continue
             detail = r.get("detail") if isinstance(r.get("detail"), dict) else {}
-            # Not measured is not failed; `gate_detail_is_unmeasured` is the shared definition.
             if gate_detail_is_unmeasured(detail):
                 continue
             if cid in out:
@@ -283,7 +194,6 @@ def incomplete_cells(paths: list[Path]) -> dict[str, str]:
 
 
 def _refused(sides: dict) -> str:
-    """Why this pair carries no UI verdict, or `""`. See `incomplete_cells`."""
     for _label, row in sorted(sides.items()):
         why = row.get("_incomplete")
         if why:
@@ -296,71 +206,21 @@ def collect(
     select: Optional[set] = None,
     require_complete: bool = False,
 ) -> dict:
-    """{(shard, rung, rep, session, action): {arm: action row}} plus a tally of what was captured.
-
-    THE RUNG IS PART OF THE IDENTITY. A standard-tier run walks 1K, 10K and 100K inside one
-    repetition, so keying on the repetition alone makes every action collide two rungs deep and
-    only the last one read survives. A stable action that rendered differently at 1K was then
-    overwritten by the matching 100K row and the gate reported success.
-
-    THE SESSION IS PART OF IT FOR THE SAME REASON, and one shard is not one session. `--resume`
-    re-runs a pair under a new session id, appending into the same shard directory, and it can
-    stop again partway: a resume that re-ran the base arm and died before its partner leaves the
-    payload holding one arm under the old session and the other under the new one. Keyed on the
-    repetition alone those two arms pair, and the comparison is then across sessions:
-    `sweep/floor_table.paired` and `scoring/ab.py` both refuse exactly that, the first for the ~8%
-    session-to-session drift it charges to whichever arm was re-run, and this one because the
-    digests are of two different browser sessions. A pair that differs only for that reason is
-    counted by `derive_unstable` as evidence that the action is unstable, and two of them at one
-    rung silence a real DOM regression at that rung for good.
-
-    A payload recorded before session ids existed has `""` on both arms and pairs exactly as before.
-
-    A SUPERSEDED ATTEMPT IS NOT AN OBSERVATION, so `latest_attempt_rows` drops it before any of
-    that pairing happens. `runtime/ab.skippable_cells` skips a `(rung, rep)` pair only when EVERY
-    arm of it completed, and re-runs BOTH arms otherwise, so an interruption leaves the payload
-    holding a full base/treatment pair under the dead session AND another under the retry's. The
-    scene emits its action rows before `stream:drain`, so a cell that dies draining has already
-    written every digest it captured: keyed by session alone those two pairs are two comparable
-    observations of ONE logical repetition, and the first of them compares a completed arm against
-    an arm that was on its way down.
-
-    That is the shape `derive_unstable` is least able to survive. One differing superseded pair
-    plus one matching replacement is exactly `min_observations`, so the action is marked unstable
-    at that rung on the strength of a reading the run itself threw away, a real DOM regression
-    there prints under "expected to vary", and the command exits 0. `readings_by_arm` filters the
-    same rows for the same reason on the timing side, and `sweep/floor_table.cell_metrics` gets it
-    for free by keying completed cells on the cell id -- this was the one path left reading both.
-
-    A row whose parity is missing or failed is KEPT, as the failed capture it is. Dropping it here
-    would delete the evidence that the surface went unmeasured, and the comparison layer needs to
-    see the failure in order to call the pair not comparable.
-
-    The WHOLE ROW is carried, not just its digest, because `ran` is part of what the comparison
-    means: a matching digest on an action that never ran is not coverage of that action.
-
-    `select`, when given, restricts the result to those pair keys. It is how one payload gets its
-    windowed pairs scored on the visible region and its fully mounted pairs scored structurally in
-    the same invocation, without either report seeing pairs the other one owns.
-    """
+    """Rung and session stay in the key, or rungs overwrite and sessions mix."""
     out: dict[tuple, dict] = collections.defaultdict(dict)
     attempted = missing = 0
-    # `gate_failures` (failed gates, rows kept) and `dropped_incomplete` (rows of cells with no
-    # `cell` row, only under `require_complete`) must stay separate.
     dropped_incomplete = 0
     no_cell_rows = 0
     for path in paths:
         shard = path.parent.name
         gate_failures = incomplete_cells([path])
         raw_rows = rows(path)
-        # Unfinished cells: dropped on the null (would narrow excuses), kept on the result.
         kept_rows = latest_attempt_rows(raw_rows)
         completed = {
             r.get("cell_id")
             for r in kept_rows
             if r.get("row_type") == "cell" and r.get("completed")
         }
-        # No `cell` rows means an older recorder or a fixture; fall back, but count and report it.
         has_cell_rows = any(r.get("row_type") == "cell" for r in raw_rows)
         if not has_cell_rows:
             no_cell_rows += 1
@@ -371,7 +231,6 @@ def collect(
             rep = cid.rsplit(".", 1)[-1]
             sid = str(r.get("session_id") or "")
             key = (shard, rung_of(cid), rep, sid, r.get("action"))
-            # Before the tally, so a selected report counts only the pairs it scored.
             if select is not None and key not in select:
                 continue
             if require_complete and has_cell_rows and r.get("cell_id") not in completed:
@@ -382,7 +241,6 @@ def collect(
                 attempted += 1
             else:
                 missing += 1
-            # Stamped, not dropped, or the pair would look like an action that never ran.
             if cid in gate_failures:
                 r = dict(r)
                 r["_incomplete"] = gate_failures[cid]
@@ -399,22 +257,6 @@ def collect(
 def declared_windowed(
     paths: list[Path],
 ) -> tuple[dict[tuple[str, str], str], dict[tuple[str, str], str]]:
-    """What the RUN SAID about windowing: ({(shard, cell_id): why}, {(shard, arm): why}).
-
-    The declaration is the fallback for a pair the measurement cannot answer, and only that. It is
-    never allowed to override a capture that did succeed, because the arm named by `--windowed-arm`
-    still mounts its whole thread at the small rungs and those pairs are owed a structural digest.
-
-    SCOPED TO THE SHARD THAT DECLARED IT, for the same reason `incomplete_cells` is read per path.
-    One glob pools separate runs -- that is what `outputs/sbench_*` is for -- and `cell_id` and arm
-    label repeat identically in every one of them, so keying on those alone let a
-    `--windowed-arm treatment` declaration from one run become the fallback for an unmeasured pair
-    in an ordinary run beside it. The ordinary run's pairs were then scored on the visible region
-    and on behavioural invariants, the structural digest they were owed never ran, and a plain DOM
-    regression in a payload that declared nothing exited 0 because of a flag passed to a different
-    run. A payload recorded before `mounted_messages` existed carries no mount measurement at all,
-    so every one of its pairs takes that fallback.
-    """
     cells: dict[tuple[str, str], str] = {}
     arms: dict[tuple[str, str], str] = {}
     for path in paths:
@@ -438,13 +280,7 @@ def declared_windowed(
 
 
 def _mount_measured(parity: Optional[dict]) -> bool:
-    """Did this capture actually MEASURE how much of the thread was mounted?
-
-    `thread_total > 0` is part of it. A capture that reports 0 of 0 has not observed a thread at
-    all -- on the real 100K film, 20 of the treatment arm's rows read 0 of 0 after `model_change`
-    took the viewport to nothing -- and `windowed_mount` answers False for it, which would score a
-    declared-windowed arm structurally on the strength of a capture that saw no messages.
-    """
+    """A 0 thread_total measured nothing; the treatment could be scored structurally."""
     if not isinstance(parity, dict) or not parity.get("parity_attempted"):
         return False
     mounted, total = parity.get("mounted_messages"), parity.get("thread_total")
@@ -454,13 +290,6 @@ def _mount_measured(parity: Optional[dict]) -> bool:
 
 
 def _cell_id_for(sides: dict, arm: str) -> str:
-    """This pair's cell id ON `arm`, derived when that arm recorded no row.
-
-    `make_cell_id` writes `r{rung}.{arm}.rep{n}`, so the counterpart of a row that IS present is
-    the same id with the arm segment swapped. Without this an arm that never reached the film has
-    no cell id to look up in the per-cell declarations, and the only declaration left is the
-    run-wide one from `--windowed-arm`.
-    """
     row = sides.get(arm)
     if isinstance(row, dict) and row.get("cell_id"):
         return str(row["cell_id"])
@@ -473,23 +302,7 @@ def _cell_id_for(sides: dict, arm: str) -> str:
 
 
 def decide_modes(paths: list[Path]) -> dict[tuple, tuple[str, str]]:
-    """{(shard, rung, rep, session, action): (mode, why)} -- how each pair is scored, and why.
-
-    MEASURED FIRST, DECLARED ONLY AS A FALLBACK.
-
-      measured windowed    either arm's capture says it mounted fewer messages than the thread
-                           holds. This is the reading the tool has always used.
-      measured full        both arms measured their mount and neither is windowing, so the pair is
-                           owed the structural digest whatever the rest of the payload does.
-      neither              no usable mount measurement on this pair -- the slot was missed, or the
-                           parity probe failed, or the capture saw no thread at all -- so the run's
-                           own declaration decides it.
-
-    THE FALLBACK IS THE POINT. A declared windowed run in which every capture failed used to scan
-    clean, `--mode auto` picked the digest, every pair came out NOT_EXERCISED or NOT_COMPARABLE,
-    and `report()` returned 0 because its no-result guard only covered NOT_APPLICABLE. An entirely
-    unmeasured run reported a green structural result.
-    """
+    """Declared windowing applies only to unmeasured pairs, e.g. when the slot was missed."""
     cells, arms = declared_windowed(paths)
     decided: dict[tuple, tuple[str, str]] = {}
     for key, sides in collect(paths)["pairs"].items():
@@ -507,7 +320,6 @@ def decide_modes(paths: list[Path]) -> dict[tuple, tuple[str, str]]:
         if len(sides) == 2 and all(_mount_measured(r.get("parity")) for r in sides.values()):
             decided[key] = (STRUCTURAL, "")
             continue
-        # Check either expected arm, including one with no rows, using only this pair's shard.
         why = ""
         shard = key[0]
         for label in ARMS:
@@ -528,13 +340,6 @@ def decide_modes(paths: list[Path]) -> dict[tuple, tuple[str, str]]:
 
 
 def any_windowed(paths: list[Path]) -> Optional[str]:
-    """Did either arm of this payload mount a WINDOW of the thread rather than all of it?
-
-    Measured from `mounted_messages` and `thread_total` where those exist, and falling back on the
-    run's own declaration for pairs where they do not. Detection alone was not enough: it answers
-    "no window here" identically for a payload that mounted everything and for one whose captures
-    all failed, and the second of those is an unmeasured run being scored as a fully mounted one.
-    """
     for _key, (mode, why) in sorted(decide_modes(paths).items()):
         if mode == WINDOWED:
             return why
@@ -542,26 +347,12 @@ def any_windowed(paths: list[Path]) -> Optional[str]:
 
 
 def build_differences(results: list[tuple], min_reps: int) -> dict[str, list[tuple]]:
-    """The two shapes that are a difference between the BUILDS and leave no capture to differ.
-
-    Shared by `visible_report` and `behaviour_report` so the windowed verdict cannot come to a
-    different opinion in its two halves, and held to exactly the bar `report` holds the structural
-    path to: `racy_execution` exempts the not-run reasons that are a lost race rather than a missing
-    control, and `corroborated` demands the same repetition count, keyed on the arm the finding
-    names so two repetitions blaming opposite arms cannot corroborate each other.
-
-    Not folded into the visible or behavioural verdict itself. A digest or an invariant that agrees
-    is a true statement about what was on screen; that it was reached on a build where the button no
-    longer works is a second, separate statement, and merging them would let the noise floor
-    measured for one silence the other.
-    """
     one_sided: list[tuple] = []
     racy: list[tuple] = []
     expect_bad: list[tuple] = []
     for action, shard, cell, r in results:
         if r.get("one_sided"):
             entry = (action, shard, cell, [r.get("idle_detail") or ""], r["one_sided"])
-            # Keyed on the recorded reason, not the action name; see `report`.
             if P.racy_execution(action, r.get("idle_reason") or ""):
                 racy.append(entry)
             else:
@@ -582,7 +373,6 @@ def build_differences(results: list[tuple], min_reps: int) -> dict[str, list[tup
 
 
 def print_build_differences(found: dict[str, list[tuple]], min_reps: int) -> bool:
-    """Print what `build_differences` found; True when something in it fails the run."""
     if found["one_sided"]:
         print(
             "\n  RAN ON ONE ARM ONLY -- the action could be performed on one build and not the"
@@ -626,15 +416,6 @@ def behaviour_report(
     select: Optional[set] = None,
     min_reps: int = 1,
 ) -> Outcome:
-    """The windowed arm's report: behavioural invariants instead of a structural digest.
-
-    Printed with the reason it is being printed, every time. The one way this could mislead is by
-    quietly replacing a strict check with a looser one, so the banner says outright which question
-    is no longer being asked.
-
-    `select` scores only those pair keys, which is how a payload's windowed pairs are reported here
-    while its fully mounted ones go to the structural digest they are owed.
-    """
     got = collect(paths, select)
     results = []
     for (shard, rung, rep, sid, action), sides in sorted(got["pairs"].items()):
@@ -660,7 +441,6 @@ def behaviour_report(
             )
             continue
         out = B.compare_behaviour(sides["base"], sides["treatment"])
-        # `compare_behaviour` cannot see a not-performed or failed-assertion action, so ask separately.
         idle_ = P.execution_verdict(sides["base"], sides["treatment"])
         out["one_sided"] = (idle_ or {}).get("one_sided") or ""
         out["idle_reason"] = (idle_ or {}).get("idle_reason") or ""
@@ -672,9 +452,7 @@ def behaviour_report(
 
     print(f"\n{label}  (BEHAVIOURAL MODE)")
     print(f"  CLAIM: {P.CLAIM_BEHAVIOURAL}.")
-    # Through the helper so the template placeholders are filled in.
     print(f"  POLICY: {P.behaviour_policy(B.MIN_CLIPBOARD_COVERAGE, B.MAX_CLIPBOARD_COVERAGE)}.")
-    # Only claim windowing if true: a null control is scored in forced behavioural mode.
     if windowed:
         print(
             "  One arm of this payload mounts a window of the thread, so the structural DOM digest"
@@ -746,15 +524,12 @@ def behaviour_report(
         names = sorted({a for a, _s, _c, _v in idle})
         print(f"\n  NOT EXERCISED: {', '.join(names)}")
 
-    # An all-BROKEN payload also has `matched == 0`; do not then claim nothing was evaluated.
     if matched == 0 and not broken:
-        # Nothing validated is not nothing wrong; behavioural mode replaces the digest here.
         print(
             "\n  NOTHING WAS COMPARED. Not one behavioural invariant was evaluated on any pair, "
             "so this run carries no UI verdict -- neither a pass nor a failure. Treat it as an "
             "absent result and find out why the actions did not run."
         )
-    # A real regression outranks the could-not-tell exit code.
     if broken or build_failed:
         return Outcome(1, frozenset(compared), _keys(results))
     if matched == 0:
@@ -763,44 +538,9 @@ def behaviour_report(
 
 
 def visible_unstable_set(null_paths: list[Path] | None) -> frozenset[tuple[str, str]]:
-    """(rung, action) pairs whose VISIBLE REGION differs between two runs of the SAME build.
-
-    A floor, measured rather than assumed, and it has to be measured separately from the digest's
-    because the two ask different questions. Observed on a 100K base-vs-base control: 13 of 64
-    action pairs differed inside the viewport, against 5 for the virtualization arm the control was
-    run for. Without this the arm under test scores WORSE than an identical pair of builds and the
-    verdict is not merely weak, it is backwards.
-
-    The mechanism is the same one the digest already normalises around and does not fully catch:
-    the rows differ at identical character counts (`7609->7609c`), which is a volatile attribute
-    rather than changed content.
-
-    KEYED BY RUNG AS WELL AS BY ACTION, AND EARNED AT THAT KEY. A bare action name was both too
-    broad and too cheap: ONE differing null-control pair silenced that action for every cell and
-    every rung. A payload legitimately holds several rungs -- the windowed readiness gate is
-    written to permit an arm to mount everything at 1K and a window at 100K -- so transient visible
-    noise on the null's 100K `model_change` pair suppressed a reproducible visible regression on
-    the target's 1K `model_change` pair, and `visible_report` exited 0 over it.
-
-    The rung is where the instability lives. How much thread there is, and where the film's slots
-    land against it, is what makes an action differ against itself; that is the same argument
-    `tier_of` already makes about the film's spacing, applied one level down. `P.derive_unstable`
-    then supplies the observation count, so an entry needs more than one reading at the key it will
-    be applied at.
-
-    WHERE THIS DIVERGES FROM THE STRUCTURAL FLOOR, deliberately. `unstable_set` keys on the action
-    alone -- but it is UNIONED with the declared `P.UNSTABLE_ACTIONS`, where every entry carries a
-    written mechanism, and its derived half already refuses to call anything unstable on a single
-    reading. The visible floor has no declared set behind it, so being derived is the only claim it
-    can make, and a claim with no mechanism attached has to be earned at the scope it silences.
-
-    None of this reaches the SEVERE verdicts: `visible_report` never routes an arm whose viewport
-    ended empty into the floor, whatever the floor is keyed by.
-    """
     if not null_paths:
         return frozenset()
-    # Only finished cells, as in `unstable_set`/`audit_null`, or an unfinished differing capture
-    # plus one match reaches `min_observations`.
+    # Finished cells only, or one match can reach min_observations.
     results, _got = compare_all_with(
         null_paths, P.compare_visible, "visible", require_complete = True
     )
@@ -824,16 +564,6 @@ def visible_report(
     min_reps: int = 1,
     declared_ui_change: bool = False,
 ) -> Outcome:
-    """VISIBLE-REGION PARITY. The verdict the off-screen exemption asks for.
-
-    Policy: all changes preserve UI and UX idempotency, except that a difference may be accepted
-    deliberately when performance improves dramatically, and a difference that exists only OFF
-    SCREEN is fine by definition. The structural digest cannot express the second exemption -- it
-    digests the thread on screen and off, so it fails every deferred-off-screen technique by
-    construction -- so this scores the claim the policy actually cares about.
-
-    `select` scores only those pair keys; see `decide_modes`.
-    """
     results, _got = compare_all_with(paths, P.compare_visible, "visible", select)
 
     print(f"\n{label}  (VISIBLE-REGION MODE)")
@@ -852,7 +582,6 @@ def visible_report(
     found = build_differences(results, min_reps)
     compared: set[tuple[str, str, str]] = set()
     differing, unstable_bad, blind, idle, matched = [], [], [], [], 0
-    # Messages unmounted by capture time cannot be digested; print the residue for every verdict.
     residue = []
     for action, shard, cell, r in results:
         if r.get("not_digested"):
@@ -862,7 +591,6 @@ def visible_report(
         elif r["verdict"] == P.NOT_COMPARABLE:
             blind.append((action, shard, cell, r))
         elif r["verdict"] == P.DIFFER:
-            # A severe difference never goes to the noise floor, and the floor is checked at this rung.
             noise = (rung_of_cell(cell), action) in unstable and not r.get("severe")
             (unstable_bad if noise else differing).append((action, shard, cell, r))
             compared.add((action, shard, cell))
@@ -925,7 +653,6 @@ def visible_report(
             "  so an unfloored count here can rank a real arm below two copies of the same build."
         )
     else:
-        # Print the rung of each floor entry: it only silences that rung.
         keys = sorted(unstable)
         shown = ", ".join(f"{rung or '?'} {action}" for rung, action in keys[:12])
         print(
@@ -937,13 +664,10 @@ def visible_report(
     build_failed = print_build_differences(found, min_reps)
 
     if matched == 0 and not differing:
-        # Nothing compared is not nothing wrong; must not exit 0.
         print(
             "\n  NOTHING WAS COMPARED. Not one action pair yielded a visible-region verdict, so\n"
             "  this run carries no UI verdict at all -- neither a pass nor a failure."
         )
-    # See the same three lines in `behaviour_report` and `report`: the diagnosis prints, then a
-    # failure outranks a refusal.
     if build_failed or (differing and not declared_ui_change):
         return Outcome(1, frozenset(compared), _keys(results))
     if differing:
@@ -963,25 +687,6 @@ def compare_all_with(
     select: Optional[set] = None,
     require_complete: bool = False,
 ) -> tuple[list[tuple], dict]:
-    """[(action, shard, cell, result)] using `compare` over payload sub-object `key`.
-
-    `require_complete` drops the action rows of a cell that never wrote its terminal `cell` row;
-    see `collect`, which states why that is right on a null control and wrong on a result.
-
-    THE ACTION'S OUTCOME TRAVELS WITH ITS CAPTURE, and it did not use to: this path built its result
-    from `compare()` plus one boolean, `_ran`, so the two shapes that are a difference between the
-    BUILDS rather than between two DOMs were erased before any report saw them. An action performed
-    on one arm only collapsed into the same "did not run" bucket as a missed slot, which counts as
-    lost coverage and not as a finding; an action that ran on both and failed its OWN assertion on
-    one -- `stop_generation` on a head where Stop no longer ends the stream -- left no trace, the two
-    viewports looking the same.
-
-    Survivable on the structural path, where `compare_rows` has always asked both questions. Not
-    here: on a windowed arm THESE reports are the entire UI verdict, the digest being
-    `not_applicable` by construction and `stop_generation` having no behavioural invariant, so in
-    `--mode auto` a passing invariant on some other action carried the run to exit 0. Both questions
-    now go to `analysis/parity.py`'s own functions, the ones `compare_rows` calls.
-    """
     got = collect(paths, select, require_complete = require_complete)
     results = []
     for (shard, rung, rep, sid, action), sides in sorted(got["pairs"].items()):
@@ -1016,7 +721,6 @@ def compare_all_with(
         out = compare(sides["base"].get(key), sides["treatment"].get(key))
         out["_ran"] = ran
         idle = P.execution_verdict(sides["base"], sides["treatment"])
-        # `one_sided` is empty for both a missed slot and the symmetric case, else the arm that ran.
         out["one_sided"] = (idle or {}).get("one_sided") or ""
         out["idle_reason"] = (idle or {}).get("idle_reason") or ""
         out["idle_detail"] = (idle or {}).get("reason") or ""
@@ -1032,18 +736,11 @@ def compare_all(
     select: Optional[set] = None,
     require_complete: bool = False,
 ) -> tuple[list[tuple], dict]:
-    """[(action, shard, cell, compare-result)] over every base/treatment pair found.
-
-    `cell` is `rung rep`, so the two rungs of one repetition stay two observations.
-
-    `select` scores only those pair keys; see `decide_modes`.
-    """
     got = collect(paths, select, require_complete = require_complete)
     results = []
     for (shard, rung, rep, sid, action), sides in sorted(got["pairs"].items()):
         cell = f"{rung} {rep}"
         if "base" not in sides or "treatment" not in sides:
-            # Ran on one arm only is itself a difference; resumed runs land here with two session ids.
             results.append(
                 (
                     action,
@@ -1078,7 +775,6 @@ def compare_all(
             )
             continue
         out = P.compare_rows(sides["base"], sides["treatment"])
-        # Kept so `swapped_between_arms` can find the same renderings on opposite arms.
         out["outcomes"] = (
             rendering_of(sides["base"].get("parity")),
             rendering_of(sides["treatment"].get("parity")),
@@ -1088,17 +784,10 @@ def compare_all(
 
 
 def rung_of_cell(cell: str) -> str:
-    """The rung half of a `compare_all` cell label, which is built as `f"{rung} {rep}"`."""
     return cell.split(" ", 1)[0]
 
 
 def is_unstable(unstable: frozenset, action: str, cell: str) -> bool:
-    """Is this action expected to vary AT THIS RUNG?
-
-    Two kinds of entry live in the same set. A bare action name is a DECLARED entry and holds at
-    every rung, because its mechanism is a property of the action. A `(rung, action)` tuple is a
-    MEASURED entry and holds only at the rung it was measured at.
-    """
     return action in unstable or (rung_of_cell(cell), action) in unstable
 
 
@@ -1107,65 +796,12 @@ def unstable_label(entry) -> str:
 
 
 def compared_actions(paths: list[Path]) -> set[str]:
-    """Actions the result put a real verdict on. Not the ones it scheduled."""
     results, _ = compare_all(paths)
     return {a for a, _s, _c, r in results if r["verdict"] in (P.MATCH, P.DIFFER)}
 
 
 def actions_needing_an_excuse(paths: list[Path], min_reps: int) -> set[tuple[str, str]]:
-    """(rung, action) entries of the result whose verdict the unstable set actually decides.
-
-    SCOPED TO WHAT THE EXCUSE CHANGES, which is narrower than what the result compared, and the
-    difference between a gate that is satisfiable and one that is not. Requiring the null to
-    decide every action the result COMPARED sounds conservative and is not reachable: it demands
-    a flawless null control. `derive_unstable` needs two comparable observations, an observation
-    needs BOTH arms to reach the slot, and the arms miss slots independently, so with `--reps 2`
-    there is no slack anywhere -- one missed slot on one arm in one repetition blinds that action
-    for good. Measured on the run that raised this: 3 of 18 actions were lost per cell, and 3 of
-    the 14 actions the result compared came back undecided in the null. Compounded over 14
-    actions a clean sweep is not something a contended runner produces, so the audit failed a
-    wave whose verdict, when finally run by hand, was a clean pass with zero stable differences.
-
-    So the question is not which actions were compared but which ones the unstable set is load
-    bearing for, and there are exactly two shapes. A CORROBORATED differing action is scored as a
-    regression unless the unstable set excuses it. A CORROBORATED one-arm-only action is scored
-    the same way, for the same reason. Everything else -- a match, or a difference seen in one
-    repetition only -- is already reported without counting, so the unstable set cannot move it
-    and the null owes it no opinion. `min_reps` is threaded through rather than assumed because
-    the verdict's own threshold is what decides corroboration, and an audit scoped by a different
-    number is auditing a verdict nobody is going to run.
-
-    The safety direction is unchanged. Anything the unstable set can excuse still has to be
-    MEASURED before it excuses it, so an undecided action that would have been waved through on
-    the declared list still fails the audit. What no longer fails it is an action nothing was
-    going to ask the null about.
-
-    KEYED BY (RUNG, ACTION), because that is what `derive_unstable` decides and what
-    `unstable_set` measures. Reducing the scope to bare action names re-widened it across the
-    ladder: a result differing at 1K would demand the null decide that action at 100K too, where
-    the result matched and no excuse was ever consulted, so one missed observation at an
-    unrelated rung failed the audit again. The rung is part of the identity here for the same
-    reason it is part of it there -- instability is a property of the rung, not only the action.
-
-    THE SAME PREDICATES `report` USES, on both axes, or this scopes a verdict nobody runs. Two
-    ways it drifted, and both fail the job rather than pass it, which is why they are worth as
-    much care as the excusing direction:
-
-      RACY_EXECUTION. `report` does not count a one-arm-only result for the three actions whose
-      ABILITY to run is a race, so no excuse can move their verdict and the null owes them
-      nothing. Scoped anyway, the null observing the same legitimate stream-timing race made
-      `audit_null` return 1 and the workflow fail on stream timing.
-
-      THE DIRECTION. `report` carries the live arm in the corroboration key, so a pair that blames
-      opposite arms across the two repetitions is UNCORROBORATED and cannot move the verdict.
-      Built here as bare four-element tuples it corroborated, entered the scope, and an undecided
-      null then failed a job whose verdict would have been 0.
-
-    The rule for this function is simply: scope is what the verdict's FATAL set turns on. Anything
-    the verdict already declines to count is a question nobody is going to ask.
-    """
     results, _ = compare_all(paths)
-    # `report` never counts swapped pairs, so no excuse can move them either.
     swapped = swapped_between_arms(results, min_reps)
     differing = [
         e for i, e in enumerate(results) if e[3]["verdict"] == P.DIFFER and i not in swapped
@@ -1187,46 +823,6 @@ def audit_null(
     allow_undecided: frozenset = frozenset(),
     scope: set[str] | None = None,
 ) -> tuple[int, dict]:
-    """Did this base-vs-base run DECIDE the actions it exercised? Not: did it find any.
-
-    A caller that is about to score a result against `--null` needs to know that the null control
-    was capable of an opinion, because `unstable_set` falls back to the declared list when it was
-    not, and prints the words "UNSTABLE SET DERIVED" either way. The obvious check -- require at
-    least one measured `action@rung` entry -- is WRONG, and wrong in the worst direction: a null
-    control in which every action reached `min_observations` and NONE of them differed is the best
-    null control obtainable, and it emits no entries at all, because `derive_unstable` only sets
-    `unstable` when something differed. That check fails exactly when the machine is quietest and
-    the measurement is at its best, which trains everyone to re-run the job on its good days. Four
-    consecutive nulls measured on CI runners here produced 11, 9, 10 and 0 stable differences, so
-    the zero is not a hypothetical.
-
-    So the question asked is whether each (rung, action) is DECIDED -- `undetermined` is
-    `observations < min_observations`, which is the thing that actually breaks the derivation --
-    and the number that differed is reported rather than required.
-
-    UNDECIDED IS NOT ALWAYS A DEFECT. `derive_unstable` counts a pair that was not comparable or
-    not exercised as blind rather than as an observation, so an action this fixture cannot perform
-    at all -- `image_upload`, whose attachments button Unsloth never mounts without a model -- is
-    permanently undecided for an honest reason. Those names are excused by `allow_undecided`, and
-    every one of them is a hole, so they are printed.
-
-    ONE REFUSAL IS NOT BLIND, and it is the one that made this audit unsatisfiable on the packed
-    rungs. A pair whose scaffold, overlays, message set and every SETTLED row agreed, with only
-    the subtree of a still-arriving reply left over, counts as an observation of non-difference
-    (`parity.SETTLED_MATCH`). How many decided entries rest on it is reported rather than folded
-    away, because it is the weaker claim: the settled thread was read, the live tail was not.
-
-    SCOPED TO WHAT THE EXCUSE CHANGES, when a scope is given, and this is the difference between
-    a gate that means something and one no runner can satisfy. The null control exists to excuse
-    the result's noise, so the only actions it owes an opinion on are the ones an excuse would
-    move: `actions_needing_an_excuse` builds that set and the reasoning lives there. Scoping to
-    what the result merely COMPARED was the first attempt and it was still unsatisfiable -- with
-    `--reps 2` a single missed slot on one arm blinds an action permanently, and the run that
-    raised this lost 3 of 18 actions per cell, leaving 3 of the 14 compared actions undecided on
-    a wave whose verdict was a clean pass.
-
-    Returns `(exit code, report)`. 0 decided, 1 undecided beyond the excused names, 2 no data.
-    """
     results, _got = compare_all(paths, require_complete = True)
     if not results:
         return 2, {"reason": "no parity data", "decided": [], "undecided": [], "differed": []}
@@ -1236,12 +832,10 @@ def audit_null(
         by_rung[rung_of_cell(cell)].append((action, r))
 
     decided, undecided, differed, excused, out_of_scope = [], [], [], [], []
-    # Decided only by settled-match refusals; the live tail was never read.
     on_settled = []
     for rung, pairs in sorted(by_rung.items()):
         for action, row in sorted(P.derive_unstable(pairs).items()):
             entry = (rung, action)
-            # Out of scope is not excused: excused is a hole in an asked question.
             if scope is not None and entry not in scope:
                 out_of_scope.append(entry)
                 continue
@@ -1254,8 +848,7 @@ def audit_null(
             if row["unstable"]:
                 differed.append(entry)
 
-    # A scoped (rung, action) the null never measured is UNDECIDED and also MISSING, or a declared
-    # name could silently excuse a real result difference.
+    # An unmeasured scoped entry is undecided, not decided.
     missing = []
     if scope is not None:
         seen = set(decided) | set(undecided) | set(excused)
@@ -1272,11 +865,9 @@ def audit_null(
         "missing": missing,
         "decided_on_settled_thread": on_settled,
     }
-    # An empty scope (computed from the result) asks nothing, so it passes.
     if scope is not None and not scope:
         report_["reason"] = "the result needs no excuse from this null control"
         return 0, report_
-    # Everything excused means nothing was measured; do not pass it.
     if not decided:
         report_["reason"] = "no (rung, action) reached min_observations"
         return 1, report_
@@ -1291,7 +882,6 @@ def audit_null(
 
 
 def print_null_audit(rc: int, report_: dict, allow_undecided: frozenset) -> None:
-    """The audit, said out loud, including the case where it passes with nothing measured."""
     label = {0: "DECIDED", 1: "UNDECIDED", 2: "NO DATA"}[rc]
     print(f"\nNULL CONTROL AUDIT: {label}")
     if rc == 2:
@@ -1349,25 +939,6 @@ def print_null_audit(rc: int, report_: dict, allow_undecided: frozenset) -> None
 
 
 def unstable_set(paths: list[Path] | None) -> tuple[frozenset, dict, dict]:
-    """The unstable set to score with, derived from a null control when one is supplied.
-
-    DERIVED BEATS DECLARED, and the declared set is kept as the cross-check rather than thrown
-    away: an entry that the null control never saw differ is costing real signal, and an action
-    that differs against itself without being declared is producing noise. Both are printed.
-
-    DERIVED PER RUNG, because instability is a property of the rung and not only of the action.
-    `collect()` already keeps the rung in a pair's identity, and the reason it has to is the same
-    reason this does: the mechanisms in `UNSTABLE_ACTIONS` are races between a scripted slot and a
-    stream, and how that race lands depends on how much thread the rung mounted. The tool's own
-    rung ladder says so out loud -- at 10K "the UI work disappears underneath the scene's own
-    scripted timings", at 100K it does not.
-
-    Pooling the rungs is not a smaller version of this. It is the failure mode the whole `--null`
-    mechanism exists to avoid: one differing observation at 100K, which `derive_unstable` would
-    call undetermined on its own, borrows the observation COUNT of the 1K and 10K pairs, clears
-    `min_observations`, and silences that action at every rung. A genuine DOM regression at 1K then
-    prints under "expected to vary" and the command exits 0.
-    """
     if not paths:
         return frozenset(UNSTABLE_ACTIONS), {}, {}
     results, _ = compare_all(paths, require_complete = True)
@@ -1381,39 +952,14 @@ def unstable_set(paths: list[Path] | None) -> tuple[frozenset, dict, dict]:
             derived[f"{action}@{rung}"] = row
             if row["unstable"]:
                 measured.add((rung, action))
-    # Pooled on purpose: it audits the declared list, whose entries claim every rung. Advisory.
     checks = P.cross_check(
         P.derive_unstable([(a, r) for a, _s, _c, r in results]), UNSTABLE_ACTIONS
     )
-    # Union, not replacement: an unreachable action must not flip from declared unstable to stable.
+    # Union: an unreachable action must not flip from unstable to stable.
     return frozenset(measured) | frozenset(UNSTABLE_ACTIONS), derived, checks
 
 
 def in_arm_repeatability(paths: list[Path]) -> tuple[set, set]:
-    """A base-vs-base null taken ON THE RUNNER BEING SCORED, at no extra cost.
-
-    Returns `(unstable, stable)` as `(rung, action)` sets. An action seen in fewer than two
-    repetitions of side A is in NEITHER: undecided is not stable.
-
-    WHY THIS EXISTS. The excuse set is measured by a different job. GitHub gives each matrix
-    entry its own runner, and it does not start them together: across four consecutive waves of
-    this workflow the two arms drew different runner ids every time, and the stagger between
-    their start times ran from 1 second to 6 minutes 30. So the exemptions the verdict applies
-    are a property of a machine and a moment that the result never touched, and the instability
-    mechanisms they describe are timing races -- the one class of thing that does not transfer.
-    The null cannot notice this: it is one machine measuring itself, and it agrees with itself.
-
-    WHAT SIDE A GIVES US FOR FREE. The result arm is merge_base vs head, so side A is the SAME
-    build in every repetition. Comparing side A at rep0 against side A at rep1 is therefore a
-    base-vs-base comparison in the same session, on the same runner, minutes from the digests it
-    is going to excuse. No extra install, no extra film, no change to what the job schedules.
-
-    WHY IT IS THE RIGHT ANALOGUE, checked rather than argued. The cross-job null derives its set
-    across ARMS within a repetition; this derives across REPETITIONS within an arm. On the null
-    control's own payload, where both constructs can be computed, they name the same three
-    actions at r100K -- keystroke, reasoning_toggle, scroll_during_generation -- so the axis is
-    not what the measurement is picking up.
-    """
     got = collect(paths, require_complete = True)
     side_a: dict[tuple, dict] = collections.defaultdict(dict)
     for (shard, rung, rep, sid, action), sides in got["pairs"].items():
@@ -1430,7 +976,6 @@ def in_arm_repeatability(paths: list[Path]) -> tuple[set, set]:
             P.compare(by_rep[reps[0]].get("parity"), by_rep[r].get("parity"))["verdict"]
             for r in reps[1:]
         ]
-        # A failed capture is blind, not agreement.
         if any(v == P.DIFFER for v in verdicts):
             unstable.add((rung, action))
         elif all(v == P.MATCH for v in verdicts):
@@ -1441,23 +986,6 @@ def in_arm_repeatability(paths: list[Path]) -> tuple[set, set]:
 def confine_to_runner(
     unstable: frozenset, local_unstable: set, local_stable: set
 ) -> tuple[frozenset, list]:
-    """Drop an IMPORTED exemption the scored runner positively contradicts. Returns (set, dropped).
-
-    ONE-SIDED ON PURPOSE, and the asymmetry is the whole safety argument. An exemption is removed
-    only when this runner measured that (rung, action) and found it REPEATABLE -- two matching
-    observations of one build. An action the local signal could not decide keeps its exemption,
-    because "we did not look" must never read as "it is stable"; that is the direction which turns
-    a quiet moment into a red job, and the false-alarm data this gate was tuned on says a null
-    quieter than the result it scores is the failure mode that actually happens.
-
-    So the only findings this can newly surface are ones where the scored runner ran the action
-    twice against one build, got the same DOM both times, and then got a different DOM from head
-    in both repetitions. That is not a race. That is a build difference.
-
-    The DECLARED entries -- plain action names rather than `(rung, action)` -- are never touched.
-    They are a standing claim about the app, not a measurement of a machine, so a machine cannot
-    contradict them.
-    """
     kept, dropped = set(), []
     for entry in unstable:
         if not isinstance(entry, tuple):
@@ -1471,49 +999,17 @@ def confine_to_runner(
 
 
 def corroborated(entries: list[tuple], min_reps: int) -> tuple[list[tuple], list[tuple]]:
-    """Split stable differences into those that REPEATED and those seen in one repetition only.
-
-    A build renders the same way every time it renders. So a real UI change differs in EVERY
-    repetition of an action, and a difference that shows up in one repetition and not the other
-    is, by that fact alone, not a property of the build.
-
-    This is the discriminator the false-alarm data pointed at rather than one chosen on taste.
-    Over 132 scored pairs of base-vs-base films, every false alarm was a single-repetition
-    difference; the injected-element probe -- one `<span>` added inside the thread root, which is
-    as real as a UI change gets -- differed in every repetition of five separate actions.
-
-    WHAT IT COSTS, said plainly: a genuine change that can only render in one repetition is
-    demoted to a warning. That is a change whose visibility depends on state the film reaches
-    once, and the repetitions are not independent runs of a fresh app but two passes in one
-    session, so this is not free. It is printed as UNCORROBORATED rather than dropped, so the
-    reading survives even when the verdict does not rest on it.
-
-    THE DIRECTION IS PART OF THE CLAIM, where there is one. An entry may carry a fifth element
-    naming the arm it is about: which arm went idle, or which arm's assertion failed. Two
-    repetitions that disagree about WHICH BUILD failed are not one finding seen twice, they are a
-    race that landed on either side, and grouping them only by action and rung let the pair reach
-    `firm` and report "the two builds did not behave the same way" while its own two lines named
-    opposite arms. Keyed on the direction they separate, and each side is then a single
-    repetition, so both print as UNCORROBORATED and the verdict does not rest on them.
-
-    A four-element entry has no direction and groups exactly as before. A digest difference has
-    no failing side, but it can still have a direction: two repetitions holding the same two
-    renderings on opposite arms. `swapped_between_arms` takes those out before this runs.
-    """
     by_action: dict[tuple, list[tuple]] = collections.defaultdict(list)
     for entry in entries:
         direction = entry[4] if len(entry) > 4 else None
         by_action[(entry[0], rung_of_cell(entry[2]), direction)].append(entry)
     firm, weak = [], []
     for group in by_action.values():
-        # Keyed by repetition, not shard, so one film in two shards cannot corroborate itself.
         reps = {e[2] for e in group}
         (firm if len(reps) >= min_reps else weak).extend(group)
     return firm, weak
 
 
-#: Deliberately wider than `compare`, since an omitted field can only make renderings look
-#: equal. `shot` and `shot_scroll_top` name the arm, so they are excluded.
 RENDERING_FIELDS: tuple[str, ...] = (
     "root_kind",
     "digest",
@@ -1534,12 +1030,6 @@ RENDERING_FIELDS: tuple[str, ...] = (
 
 
 def rendering_of(capture: Optional[dict]) -> Optional[str]:
-    """One arm's capture reduced to an exact, comparable identity, or `None` when it has none.
-
-    `None` for a capture with no `digest` -- a failed probe, or a payload recorded before the
-    digest existed -- and `swapped_between_arms` then has nothing to match, so the pair is scored
-    exactly as it was before that function existed.
-    """
     if not isinstance(capture, dict) or not capture.get("digest"):
         return None
     fields = {k: capture.get(k) for k in RENDERING_FIELDS}
@@ -1547,34 +1037,6 @@ def rendering_of(capture: Optional[dict]) -> Optional[str]:
 
 
 def swapped_between_arms(results: list[tuple], min_reps: int) -> frozenset[int]:
-    """Indices into `results` of differing pairs another repetition saw with the ARMS SWAPPED.
-
-    A DIGEST DIFFERENCE CAN HAVE A DIRECTION TOO. `corroborated` separates two one-arm failures
-    that blame opposite arms, and treats a digest difference as having no side. Measured on #11756
-    (run 35949769378) that is not so: `thread_reopen` and `delete_message` differed in both
-    repetitions at r100K, rep0 as (base R1, head R2) and rep1 as (base R2, head R1), byte for byte
-    the same two renderings. The action just before them, `image_upload`, has an 800ms slot, and
-    in the cells where it ran its attachment chip was still in the composer, which is inside the
-    thread root, two actions later (+2012 and +2022 characters of scaffold). Which cells reached
-    that slot was a race: base missed, head ran, head missed, base ran. Each build rendered BOTH
-    states, so the difference is not a property of either, and two repetitions of it are one race
-    seen from each side rather than one finding seen twice.
-
-    EXACT, NOT A SIGN. A pair is excused only when another repetition of the same action at the
-    same rung holds its two renderings, entire, on the opposite arms (`rendering_of`). A treatment
-    that changes anything else in the thread moves at least one of the four renderings, so the
-    swap no longer lines up and the pair is scored as before. A size-sign heuristic would excuse
-    that too, and is not used.
-
-    WHAT IT COSTS: a change that makes EACH build render the other's state in some repetition is
-    indistinguishable from this race at this repetition count and is demoted to UNCORROBORATED,
-    printed rather than dropped, exactly like a difference seen in one repetition.
-
-    Off at `min_reps <= 1`, where every difference counts by request. A repetition is its cell
-    label, as in `corroborated`, so a pair cannot excuse itself and one repetition recorded in two
-    shards cannot supply its own partner. Pairs are matched ONE-TO-ONE: a reversal excuses exactly
-    one observation in the other direction, and whatever is left is scored as before.
-    """
     if min_reps <= 1:
         return frozenset()
     groups: dict[tuple[str, str], list[tuple[int, str, str, str]]] = collections.defaultdict(list)
@@ -1585,7 +1047,6 @@ def swapped_between_arms(results: list[tuple], min_reps: int) -> frozenset[int]:
         if base is None or treat is None or base == treat:
             continue
         groups[(action, rung_of_cell(cell))].append((i, cell, base, treat))
-    # One-to-one by repetition; a rep recorded in both directions is ambiguous, never excused.
     out: set[int] = set()
     for group in groups.values():
         by_cell: dict[str, dict[tuple[str, str], list[int]]] = collections.defaultdict(
@@ -1621,18 +1082,8 @@ def report(
     min_compared: int = 0,
     declared_ui_change: bool = False,
 ) -> Outcome:
-    """THREAD-STRUCTURE PARITY. `select` scores only those pair keys; see `decide_modes`.
-
-    `unstable` holds both kinds of entry `is_unstable` reads: a bare action name, which is a
-    declared entry and holds at every rung, and a `(rung, action)` tuple, which was measured and
-    holds only at the rung it was measured at.
-
-    `min_reps` is the corroboration threshold and `min_compared` the coverage floor; see
-    `corroborated` and the coverage check below.
-    """
     results, got = compare_all(paths, select)
     if not results:
-        # Say when nothing was compared instead of "No mismatches found".
         print(
             f"\n{label}: NO PARITY DATA in {len(paths)} payload(s). "
             f"{got['missing']} action rows carried no digest. "
@@ -1649,27 +1100,23 @@ def report(
     swapped = swapped_between_arms(results, min_reps)
     swapped_bad: list[tuple] = []
     for i, (action, shard, cell, r) in enumerate(results):
-        # Collected before the verdict branches and outside the digest exemption: an action can fail
-        # its own assertion on one arm (e.g. `stop_generation`). The fifth element is the direction.
         if r.get("expect_regressed"):
             expect_bad.append(
                 (action, shard, cell, [r.get("expect_reason", "")], r["expect_regressed"])
             )
         if r["verdict"] == P.NOT_APPLICABLE:
-            # Must stay below the assertion collection: this branch `continue`s.
+            # Stay below the assertion collection: this branch `continue`s.
             inapplicable.append((action, shard, cell, [r.get("reason", "")]))
             continue
         if r["verdict"] == P.NOT_EXERCISED:
             entry = (action, shard, cell, [r.get("reason", "")], r.get("one_sided") or None)
             if r.get("one_sided"):
-                # Ran on one build and could not on the other: same corroboration bar as a digest difference,
-                # exempted only by `RACY_EXECUTION` on the recorded reason.
                 _racy = P.racy_execution(action, r.get("idle_reason") or "")
                 (one_sided_unstable if _racy else one_sided).append(entry)
             else:
                 idle.append(entry)
             continue
-        # Collected before the structural refusal: the style probe is independent and sees CSS changes.
+        # Collected before the structural refusal: the style probe is independent.
         if r.get("style_verdict") == P.DIFFER:
             style_bad.append((action, shard, cell, [r.get("style_reason", "")]))
         if r["verdict"] == P.NOT_COMPARABLE:
@@ -1684,12 +1131,10 @@ def report(
         if is_unstable(unstable, action, cell):
             unstable_bad.append(entry)
         elif i in swapped:
-            # See `swapped_between_arms`; never corroborates.
             swapped_bad.append(entry)
         else:
             stable_bad.append(entry)
 
-    # Split before printing so the headline count matches the exit code.
     stable_bad, uncorroborated = corroborated(stable_bad, min_reps)
     one_sided, one_sided_weak = corroborated(one_sided, min_reps)
     expect_bad, expect_weak = corroborated(expect_bad, min_reps)
@@ -1759,7 +1204,6 @@ def report(
         f"pointer-events)"
     )
 
-    # Checked, so the coverage floor and the summary count the same set.
     scored = matched + len(stable_bad) + len(uncorroborated) + len(swapped_bad) + len(unstable_bad)
     assert len(compared) == scored, (len(compared), scored)
     shortfall = coverage_shortfall(scored, len(results), min_compared)
@@ -1808,14 +1252,12 @@ def report(
         for action, shard, cell, why, *_dir in one_sided_unstable[:8]:
             print(f"    {action:<26} {shard} {cell}: {why[0]}")
 
-    # Demoted (uncorroborated) differences are still comparisons.
     decided = matched + len(uncorroborated) + len(swapped_bad) + len(one_sided_weak)
     if stable_bad:
         print("\n  UI PARITY DIFFERENCES ON STABLE ACTIONS -- these need explaining:")
         for action, shard, cell, moved in stable_bad:
             print(f"    {action:<26} {shard} {cell}: {', '.join(moved[:4])}")
     elif decided == 0:
-        # No pair produced a digest verdict: must not print like a pass.
         print(
             f"\n  NOTHING WAS COMPARED. Not one of the {len(results)} pair(s) here yielded a "
             f"structural verdict ({len(inapplicable)} windowed, {len(blind)} not comparable, "
@@ -1874,7 +1316,6 @@ def report(
         print("\n  (reported, not counted) actions that vary between runs of any build:")
         for action, shard, cell, moved in unstable_bad[:8]:
             print(f"    {action:<26} {shard} {cell}: {', '.join(moved[:3])}")
-    # One-sided fails like a differing digest (none to compare); expect_bad is gathered first.
     if one_sided or expect_bad or (stable_bad and not declared_ui_change):
         return Outcome(1, frozenset(compared), _keys(results))
     if stable_bad:
@@ -1883,22 +1324,12 @@ def report(
             "rendering differences above are reported, not failed. Behaviour differences still fail."
         )
 
-    # Outcome 2 (empty payload) must not exit 0 and turn CI green; checked after the failure return;
-    # declared differences count too, as a wrapper change can differ on every pair.
     if decided == 0 and not stable_bad:
         return Outcome(2, frozenset(compared), _keys(results))
     return Outcome(0, frozenset(compared), _keys(results))
 
 
 def tier_of(paths: list[Path]) -> set[str]:
-    """The tier(s) a payload was recorded at, from its own run_meta row.
-
-    Instability is a property of the FILM, not only of the action. On the fast film `copy_markdown`
-    opens 2.7 s after a `send_turn` and lands inside that turn's stream, so it differs against
-    itself; on the standard film the same action opens 26 s later against a finished reply. An
-    unstable set derived from one tier and applied to another would silence a real signal at one
-    end and admit noise at the other, so the mismatch is said out loud rather than assumed away.
-    """
     tiers: set[str] = set()
     for path in paths:
         for r in rows(path):
@@ -1908,24 +1339,6 @@ def tier_of(paths: list[Path]) -> set[str]:
 
 
 def one_tier(paths: list[Path], label: str) -> set[str]:
-    """The ONE tier `paths` were recorded at, refusing a set that holds more than one.
-
-    The recorder appends, so a second run into the same `--out` leaves both films in one payload
-    and `tier_of` reports both tiers. Comparing the two SETS is not enough on its own: when the
-    null control and the payload have each been re-run at the other tier they hold the same two
-    tiers, the sets are equal, and the mismatch warning below never fires.
-
-    Equal is not the same as comparable here, because the harm is inside one set. `fast` and
-    `standard` both walk 100K, so the two films' 100K pairs land on one rung in `unstable_set`,
-    and `derive_unstable` counts them together: one differing observation from the fast film plus
-    one matching observation from the standard film reads as two observations of one action, which
-    is exactly `min_observations`, so the action is marked unstable at 100K. A real DOM regression
-    at 100K in the payload then prints under "expected to vary" and the command exits 0.
-
-    `sweep/floor_table.load` already refuses the same file for the same reason on the timing side.
-    This is that refusal on the parity side, and it has to happen BEFORE the set is derived rather
-    than after, because by then the pooling has already happened.
-    """
     tiers = tier_of(paths)
     if len(tiers) > 1:
         raise SystemExit(
@@ -1938,7 +1351,6 @@ def one_tier(paths: list[Path], label: str) -> set[str]:
 
 
 def corpus_of(paths: list[Path]) -> set[str]:
-    """The corpus hash(es) a payload was recorded against, from its own run_meta row."""
     out: set[str] = set()
     for path in paths:
         for r in rows(path):
@@ -1948,24 +1360,6 @@ def corpus_of(paths: list[Path]) -> set[str]:
 
 
 def one_corpus(paths: list[Path], label: str) -> set[str]:
-    """The ONE corpus `paths` were recorded against, refusing a set that holds more than one.
-
-    `one_tier` refuses two FILMS pooled into one reading; this refuses two CORPORA, and the harm
-    is the same shape one level down. `derive_unstable` needs two observations of a (rung, action)
-    before it will decide anything, and it counts observations without asking which thread they
-    came from. So two runs that are each a single repetition -- neither of which can decide
-    anything on its own -- pool into two observations and report DECIDED, on the strength of two
-    different films of two different threads. An action that is stable on one corpus and races on
-    the other is then classified from whichever pairing happened to land, and the result is scored
-    against a set that was never measured on the corpus it is being applied to.
-
-    A glob is the usual way in: `outputs/null-*` matching shards from two corpus revisions, or one
-    append-only payload holding both. `sweep/floor_table.load` already refuses exactly this on the
-    timing side, and the audit must not be the softer of the two.
-
-    A payload recorded before corpus hashes existed declares none and is not refused, since there
-    is nothing to disagree about.
-    """
     corpora = corpus_of(paths)
     if len(corpora) > 1:
         raise SystemExit(
@@ -1981,29 +1375,6 @@ def one_corpus(paths: list[Path], label: str) -> set[str]:
 def cross_side_mismatch(
     tiers: set[str], null_tiers: set[str], corpora: set[str], null_corpora: set[str]
 ) -> str:
-    """Why the null control cannot be applied to this payload, or "" if it can.
-
-    `one_tier` and `one_corpus` each refuse a pool INSIDE one side. This refuses a mismatch ACROSS
-    the two sides, which is the same harm arriving by a different door: both sides can be perfectly
-    single-tier and single-corpus and still have measured different things.
-
-    The tier axis used to print a warning and then score anyway, which is the worst of the two
-    options. The warning's own words were that the set does not transfer, and a set that does not
-    transfer is not a weaker excuse than a real one, it is an arbitrary one. `fast` and `standard`
-    both walk 100K, so a race measured on the fast film lands on exactly the rung key a standard
-    film's regression would be scored under, prints beneath "expected to vary", and the command
-    exits 0.
-
-    The corpus axis has never been checked across sides at all, and it is the more likely of the
-    two to happen quietly: a corpus revision lands, the result is re-recorded against it, and an
-    older null control is still sitting in the directory the workflow globs. Which actions race is
-    a property of the thread the film drove, so that null's set describes a thread the payload
-    never rendered.
-
-    An empty set on either side means the recorder predates that field; there is nothing to
-    disagree about, so it is not refused. The caller exits 2 on a non-empty return: this is the
-    tool declining to answer, not a parity failure.
-    """
     for axis, mine, theirs in (
         ("tier", tiers, null_tiers),
         ("corpus", corpora, null_corpora),
@@ -2038,7 +1409,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--mode",
-        # `structural` and `behavior` are aliases users may type from the header and PR template.
         choices = ("auto", "digest", "structural", "visible", "behaviour", "behavior"),
         default = "auto",
         help = (
@@ -2105,12 +1475,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     args.mode = {"structural": "digest", "behavior": "behaviour"}.get(args.mode, args.mode)
 
-    # Decide the mode per action pair before deriving the unstable set.
     plan: list[dict] = []
     for pattern in args.payloads:
         paths = shards_of(pattern)
         if not paths:
-            # Kept with no pairs so the structural loop reports the unmatched pattern and exits 2.
             plan.append({"pattern": pattern, "paths": [], "windowed": set(), "structural": None})
             continue
         if args.mode == "digest":
@@ -2135,7 +1503,7 @@ def main(argv: list[str] | None = None) -> int:
                 "pattern": pattern,
                 "paths": paths,
                 "windowed": windowed,
-                # None, not empty, when there are no pairs, so `report` reaches NO PARITY DATA.
+                # None, not empty, so `report` reaches NO PARITY DATA.
                 "structural": (set(decided) - windowed) if decided else None,
                 "why": next((w for _k, (m, w) in sorted(decided.items()) if m == WINDOWED), ""),
             }
@@ -2143,7 +1511,6 @@ def main(argv: list[str] | None = None) -> int:
 
     worst = 0
     scored_windowed = 0
-    # A set per pattern: `--mode auto` scores windowed pairs twice, and the floor is per film.
     compared_pairs: dict[str, set[tuple]] = {}
     seen_pairs: dict[str, set[tuple]] = {}
 
@@ -2172,15 +1539,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"{len(struct)} fully mounted pair(s) are scored structurally further down."
             )
         for key in sorted(win)[:8]:
-            # The session term is identity, not part of the display name.
             print(f"    windowed:   {key[0]} {key[1]} {key[2]} {key[4]}")
         if len(win) > 8:
             print(f"    ... and {len(win) - 8} more windowed pair(s)")
         scored_windowed += len(win)
-        # Reset per pattern: two patterns are two films.
         windowed_compared: Optional[frozenset[tuple]] = None
         windowed_seen: set[tuple] = set()
-        # Both, in this order: visible parity catches what users see, behaviour what a viewport cannot.
         if args.mode in ("auto", "visible"):
             if vis_unstable is None:
                 vis_null: list[Path] = []
@@ -2189,8 +1553,6 @@ def main(argv: list[str] | None = None) -> int:
                 vis_unstable = visible_unstable_set(vis_null)
                 vis_null_tiers = one_tier(vis_null, "null control")
                 vis_null_corpora = one_corpus(vis_null, "null control")
-            # A floor from another tier or corpus is refused, whether the null is mixed (`one_tier`,
-            # `one_corpus`) or consistent but from another film (`cross_side_mismatch`).
             floor = vis_unstable
             mismatch = cross_side_mismatch(
                 one_tier(paths, "payload"),
@@ -2225,17 +1587,14 @@ def main(argv: list[str] | None = None) -> int:
                 min_reps = args.min_reps,
             )
             worst = max(worst, int(beh))
-            # Only under `--mode behaviour`; under `auto` it adds nothing to the numerator.
             if windowed_compared is None:
                 windowed_compared = frozenset(beh.compared)
             windowed_seen |= set(beh.seen)
-        # Not unioned: both windowed modes judge the same pairs, so in `auto` the numerator is the
-        # visible verdict. Not intersected either, since few actions declare behavioural invariants.
         if windowed_compared is not None:
             compared_pairs.setdefault(pattern, set()).update(windowed_compared)
             seen_pairs.setdefault(pattern, set()).update(windowed_seen)
 
-    # Before the structural early return, which `--mode visible`/`behaviour` always take.
+    # Audit before the structural early return, which windowed modes take.
     if args.audit_null:
         allow = frozenset(a.strip() for a in args.allow_undecided.split(",") if a.strip())
         scope = None
@@ -2268,7 +1627,6 @@ def main(argv: list[str] | None = None) -> int:
             worst = max(worst, rc)
         return worst
 
-    # `--min-compared` is a coverage floor, so it is checked via `coverage_shortfall` on both exits.
     remaining = [e for e in plan if e["structural"] is None or e["structural"]]
     if not remaining:
         return _floored(worst, compared_pairs, seen_pairs, args.min_compared)
@@ -2300,7 +1658,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         print("  pass --null OUTDIR of a base-vs-base run to derive it instead.")
 
-    # `null_tiers` comes from `one_tier`; do not reassign it, nor reset `worst` (keeps windowed failures).
     scored_structural = 0
     for entry in remaining:
         pattern, paths, select = entry["pattern"], entry["paths"], entry["structural"]
@@ -2309,14 +1666,12 @@ def main(argv: list[str] | None = None) -> int:
             worst = max(worst, 2)
             continue
         tiers = one_tier(paths, "payload")
-        # Refused, not warned: a warning above a verdict is read as a verdict.
         corpora = one_corpus(paths, "payload")
         mismatch = cross_side_mismatch(tiers, null_tiers, corpora, null_corpora)
         if mismatch:
             print(f"\n  REFUSING to score {pattern}: {mismatch}")
             worst = max(worst, 2)
             continue
-        # Confined to this runner and only downward: drop exemptions side A contradicts, keep undecided.
         effective = unstable
         if derived:
             local_unstable, local_stable = in_arm_repeatability(paths)
@@ -2330,19 +1685,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
         label = f"UI PARITY: {pattern}"
         if select is not None and entry["windowed"]:
-            # Name the covered pairs so a partial section is not read as covering the whole payload.
             label += (
                 f"  ({len(select)} fully mounted pair(s) of "
                 f"{len(select) + len(entry['windowed'])})"
             )
         scored_structural += len(select) if select is not None else 0
-        # BOTH SIDES OF THE MERGE, and the argument list is why this had to be read rather than chosen:
-        # `select` is the FOURTH positional and the incoming call omitted it, which would have bound
-        # `args.min_reps` to `select` and left the coverage floor at 0. `min_compared` is deliberately NOT
-        # passed down any more: a floor applied inside each report is checked per report, so a run
-        # comparing nine windowed and nine structural pairs would fail a floor of sixteen twice over.
-        # `args.min_compared` was the argument that went missing.
-        # `report` (`elif decided == 0`) and `visible_report` (`and not not_run`) each check their own.
+        # No `min_compared` here: a per-report floor would split the coverage count.
         struct = report(
             paths,
             label,

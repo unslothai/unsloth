@@ -121,8 +121,7 @@ QWEN38_SPILLED_CMD = [
     "512",
 ]
 
-# The #671 compact fetch pin rides on Qwen4 --moe-cache-mib auto launches; it is covered in
-# test_moe_compact_fetch.py and held off here so each test sees only the pin it targets.
+# Compact fetch is off so each test sees only its own pin.
 NO_COMPACT = {"UNSLOTH_MOE_COMPACT_FETCH": "0"}
 
 

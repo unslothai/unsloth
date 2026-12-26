@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each installing job needs its own pip cache key; sharing one leaves jobs unsaved and unprunable."""
+"""Jobs sharing a pip cache key are left unsaved and unprunable."""
 
 import re
 import pathlib
@@ -15,9 +15,7 @@ WORKFLOWS = sorted((REPO / ".github" / "workflows").glob("*.yml"))
 RESTORE_SUFFIX = "actions/pip-cache-restore"
 SAVE_SUFFIX = "actions/pip-cache-save"
 
-# Jobs that restore another job's entry and never save. Only safe when the install
-# is identical, so a borrower's extras cannot exist; consolidated-zoo runs the same
-# core-cpu-setup on the same matrix, asserted by test_zoo_suite_parallel_isolation.py.
+# Restore-only jobs are safe only if their install is identical to the cache owner's.
 READ_ONLY_BORROWERS = {
     "consolidated-tests-ci.yml:consolidated-zoo": "consolidated",
 }
@@ -30,12 +28,11 @@ def _jobs(path):
 
 
 def _restores(steps):
-    # Suffix match: jobs checking out into a subdirectory say ./unsloth/.github/...
+    # Suffix match: subdirectory checkouts say ./unsloth/.github/...
     return [s for s in steps if str(s.get("uses", "")).endswith(RESTORE_SUFFIX)]
 
 
 def test_call_sites_exist():
-    # A suffix that matches nothing would make every assertion below vacuous.
     found = sum(len(_restores(steps)) for p in WORKFLOWS for _, steps in _jobs(p))
     assert found >= 5, f"only {found} pip-cache-restore call sites found; this test is stale"
 

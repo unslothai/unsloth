@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Kernel install helpers importable without torch; CLI installs wheels only, with --no-deps."""
+"""Must stay importable without torch."""
 
 from __future__ import annotations
 
@@ -41,8 +41,6 @@ from utils.wheel_utils import (
 
 @dataclass(frozen = True)
 class PinnedKernel:
-    """A kernel installed from a pinned release: prebuilt wheel first, else `pypi_name==version`."""
-
     import_name: str
     display_name: str
     pypi_name: str
@@ -86,8 +84,6 @@ def install_prebuilt(
     on_failed: Callable[[str, Any], None],
     **install_kwargs: Any,
 ) -> str:
-    """Install and verify a prebuilt wheel: "installed", "rejected" (installed, `verify()` failed)
-    or "failed". `install_kwargs` are forwarded as given so each caller keeps its own installer flags."""
     for installer, result in install(wheel_url, python_executable = sys.executable, **install_kwargs):
         if getattr(result, "returncode", 1) == 0:
             # A wheel can install yet not load (CUDA/ABI or arch mismatch), so the exit code is no proof.
@@ -109,8 +105,7 @@ def hipcc_gcc_install_dir() -> str | None:
 
 
 def source_build_command(spec: str, *, use_uv: bool, is_hip: bool, reinstall: bool) -> list[str]:
-    """`--no-build-isolation --no-deps` install of *spec* against the resident torch; the cache is
-    skipped on HIP (uv) or always (pip) so stale partial build artifacts are never reused."""
+    """The cache is skipped on HIP (uv) or always (pip) so stale partial builds are never reused."""
     if use_uv:
         cmd = [
             "uv",
@@ -141,12 +136,10 @@ def source_build_command(spec: str, *, use_uv: bool, is_hip: bool, reinstall: bo
     return cmd
 
 
-# Overall deadline for a ROCm / HIP source build (10-30 min).
 SOURCE_BUILD_TIMEOUT = 1800
 
 
 def _cuda_source_build_timeout() -> int:
-    """UNSLOTH_SOURCE_BUILD_TIMEOUT (seconds, > 0) when set, else 7200."""
     raw = os.environ.get("UNSLOTH_SOURCE_BUILD_TIMEOUT", "").strip()
     try:
         value = int(float(raw)) if raw else 0
@@ -155,11 +148,9 @@ def _cuda_source_build_timeout() -> int:
     return value if value > 0 else 7200
 
 
-# Overall CUDA source build deadline, far looser than HIP's; a slow build (causal-conv1d on aarch64
-# can compile over an hour) must not be aborted; read at import so the lock wait covers it.
+# A slow CUDA build must not be aborted; read at import so the lock wait covers it.
 SOURCE_BUILD_TIMEOUT_CUDA = _cuda_source_build_timeout()
-# The real runner, captured at import: a caller handing in anything else (a test double, or
-# subprocess.run patched over) gets exactly that called.
+# Captured at import: any other runner (test double, patched subprocess.run) is called as is.
 _SUBPROCESS_RUN = subprocess.run
 
 
@@ -169,9 +160,7 @@ def run_process_tree(
     run: Callable[..., Any] = _SUBPROCESS_RUN,
     **kwargs: Any,
 ) -> subprocess.CompletedProcess:
-    """``run(cmd, **kwargs)``, but when *run* is the real ``subprocess.run`` a ``timeout`` stops the
-    whole process tree (pip / uv and the nvcc / hipcc / ninja they start), not just its leader,
-    which ``subprocess.run`` alone would leave compiling. Raises ``TimeoutExpired`` as run does."""
+    """With the real subprocess.run, a timeout must stop the whole tree, or nvcc / hipcc / ninja keep compiling."""
     timeout = kwargs.pop("timeout", None)
     if run is not _SUBPROCESS_RUN or timeout is None:
         if timeout is not None:
@@ -214,7 +203,6 @@ def _kill_process_tree(process: subprocess.Popen) -> None:
         pass
 
 
-# Waits out the longer source build deadline for another process's lock, then gives up.
 KERNEL_LOCK_WAIT = max(SOURCE_BUILD_TIMEOUT, SOURCE_BUILD_TIMEOUT_CUDA) + 600
 _LOCK_CONTENDED = frozenset(
     code
@@ -229,14 +217,11 @@ _LOCK_CONTENDED = frozenset(
 )
 
 
-# How long an optional kernel waits for another process's install before loading without it.
 OPTIONAL_KERNEL_LOCK_WAIT = 120
 
 
 def _kernel_lock_path(name: str) -> str:
-    """The one lock file for installing *name* into this environment, shared by every entry point
-    that installs or removes it (Studio workers, setup, ``unsloth install-kernels``): beside the
-    environment when it is writable, else one per environment in the temp folder."""
+    """One lock per kernel and environment, shared by every entry point that installs or removes that kernel."""
     import hashlib
     import tempfile
 
@@ -265,11 +250,7 @@ def kernel_install_lock(
     wait_seconds: float = KERNEL_LOCK_WAIT,
     beat_seconds: float = 60.0,
 ) -> Iterator[bool]:
-    """Hold the cross-process lock for installing kernel *name* into this environment, covering the
-    whole precheck / install / verify / cleanup transaction. Yields True when held, False when it
-    is not: another process kept it past *wait_seconds*, or the lock cannot be opened or taken at
-    all. Either way the caller installs nothing rather than race a peer unguarded. *on_wait* is
-    called when the wait starts and every *beat_seconds* while it lasts."""
+    """Yields False when the lock is unavailable; the caller must then install nothing."""
     import time
 
     try:
@@ -331,21 +312,16 @@ def kernel_install_lock(
 def source_build_run_kwargs(
     *, is_hip: bool, gcc_install_dir: Callable[[], str | None]
 ) -> tuple[dict[str, Any], str | None]:
-    """subprocess.run kwargs for a source build, and the gcc dir added to HIPCC_COMPILE_FLAGS_APPEND
-    (None when nothing was added). ROCm builds take 10-30 min and are bounded at
-    SOURCE_BUILD_TIMEOUT (1800 s); CUDA builds at SOURCE_BUILD_TIMEOUT_CUDA (7200 s, or
-    UNSLOTH_SOURCE_BUILD_TIMEOUT), loose enough for a slow aarch64 causal-conv1d build."""
     kwargs: dict[str, Any] = {
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "text": True,
-        # pip and the compilers it drives write UTF-8 down this pipe; the Windows ANSI codepage would mojibake or raise over a fine install.
+        # pip and compilers write UTF-8; the Windows ANSI codepage would mojibake or raise.
         "encoding": "utf-8",
         "errors": "replace",
         "env": utf8_child_env(),
     }
-    # An overall deadline for every source build (run it through run_process_tree so a timeout
-    # also stops the compilers pip / uv started): HIP's, or the far looser CUDA one.
+    # Run through run_process_tree so a timeout also stops the compilers.
     kwargs["timeout"] = SOURCE_BUILD_TIMEOUT if is_hip else SOURCE_BUILD_TIMEOUT_CUDA
     if not is_hip:
         return kwargs, None
@@ -367,24 +343,16 @@ def uninstall_command(
     use_uv: bool,
     uv_needs_system: bool = False,
 ) -> list[str]:
-    """Uninstall *distribution* from ``sys.executable``. uv gets --python as well as --system:
-    --system alone would remove from the system Python and leave the venv copy behind."""
+    """uv needs --python with --system, else it removes from system Python and leaves the venv copy."""
     if use_uv:
         system = ["--system"] if uv_needs_system else []
         return ["uv", "pip", "uninstall", *system, "--python", sys.executable, distribution]
     return [sys.executable, "-m", "pip", "uninstall", "-y", distribution]
 
 
-# `unsloth install-kernels` from here on.
-
-# name -> (pip distribution, check that loads the compiled extension). The package imports are no
-# proof: `import causal_conv1d` never loads it, and `import mamba_ssm` fails on einops under --no-deps.
-# Install order: mamba_ssm's fast path imports causal_conv1d.
+# `import mamba_ssm` fails on einops under --no-deps; causal_conv1d must install before mamba_ssm.
 KERNELS = {
-    # The same steps as `import unsloth`: xFormers 0.0.36+ registers its extension fine without
-    # mslk, yet then has no memory_efficient_attention. An mslk built for another torch passes that
-    # too (xformers retries it python-only), yet `import unsloth` hides it, so the mslk xformers
-    # declares must load first, as it does there.
+    # As in `import unsloth`, the mslk xformers declares must load first, or a broken install passes.
     "xformers": (
         "xformers",
         "import re, importlib.metadata\n"
@@ -411,8 +379,7 @@ _CHECKED_MODULE = {
 
 
 def _load_check(name: str) -> str:
-    """KERNELS[name]'s check, exiting 1 before the ~2 s torch import when no path finds its module
-    (torch adds no path or finder). A raising find_spec leaves it to the check."""
+    """Exits 1 before the slow torch import if the module is absent; a raising find_spec runs the check."""
     return (
         "import importlib.util, sys\n"
         "try:\n"
@@ -441,9 +408,7 @@ def resolve_wheel_url(name: str, env: dict[str, str] | None) -> str | None:
     return _PINNED[name].wheel_url(env)
 
 
-# FlashAttention 2 needs sm80. mamba_ssm's Triton kernels also run on sm70 / sm75 with Triton 3.4+
-# (torch 2.8+), the same rule unsloth_zoo's patch_mamba_ssm_pre_ampere_fallback applies, which
-# turns the fast path off anywhere else, so the wheel would go unused there.
+# mamba_ssm also runs on sm70 / sm75 with Triton 3.4+, matching unsloth_zoo's pre-Ampere patch.
 _GPU_GATED = ("flash_attn", "mamba_ssm")
 _MAMBA_SM75_MIN_TRITON = (3, 4)
 _CAPABILITY: dict = {}
@@ -453,7 +418,7 @@ _TRITON: dict = {}
 
 
 def _triton_version(run: Callable[..., subprocess.CompletedProcess]) -> tuple[int, int] | None:
-    """Read from the triton module, not the distribution, since other providers ship the same import."""
+    """Read from the module, not the distribution: other providers ship the same import."""
     if run not in _TRITON:
         try:
             result = run(
@@ -475,7 +440,6 @@ def _triton_version(run: Callable[..., subprocess.CompletedProcess]) -> tuple[in
 def _pre_ampere_skip_reason(
     name: str, capability: tuple[int, int], run: Callable[..., subprocess.CompletedProcess]
 ) -> str | None:
-    """Why a kernel stays off a pre-sm80 GPU, or None when unsloth_zoo uses it there."""
     if name != "mamba_ssm":
         return "needs sm80 or newer"
     forced = os.environ.get("UNSLOTH_MAMBA_PRE_AMPERE_FAST", "").strip()
@@ -491,7 +455,6 @@ def _pre_ampere_skip_reason(
 
 
 def _gpu_capability(run: Callable[..., subprocess.CompletedProcess]) -> tuple[int, int] | None:
-    """The best compute capability across the visible GPUs, or None. Probed once per runner."""
     if run not in _CAPABILITY:
         _CAPABILITY[run] = _probe_gpu_capability(run)
     return _CAPABILITY[run]
@@ -500,8 +463,7 @@ def _gpu_capability(run: Callable[..., subprocess.CompletedProcess]) -> tuple[in
 def gpu_below_flash_attn_floor(
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> bool:
-    """Whether the best visible CUDA GPU is below sm80, where FlashAttention 2 is left off (a T4 is
-    sm75); no visible GPU answers False, as an image build installs before its GPU exists."""
+    """No visible GPU answers False, as an image build installs before its GPU exists."""
     capability = _gpu_capability(run)
     # ROCm reports a gfx version, not an sm, as its capability: the floor is NVIDIA's.
     return capability is not None and capability < (8, 0) and not _torch_is_hip(run)
@@ -511,7 +473,6 @@ _HIP: dict = {}
 
 
 def _torch_is_hip(run: Callable[..., subprocess.CompletedProcess]) -> bool:
-    """Whether torch is a ROCm build. Probed once per runner, and only below sm80."""
     if run not in _HIP:
         try:
             result = run(
@@ -570,7 +531,7 @@ def _installed_version(distribution: str) -> str | None:
 
 
 def _outside_venv() -> bool:
-    # Colab and other system interpreters: uv refuses them without --system.
+    # uv refuses system interpreters such as Colab without --system.
     return sys.prefix == sys.base_prefix
 
 
@@ -589,7 +550,6 @@ def _install_mslk(
     run: Callable[..., subprocess.CompletedProcess],
     exists: Callable[[str], bool | None],
 ) -> bool:
-    """Install the PyTorch-index mslk for this torch when xformers needs it; True once installed."""
     if not _xformers_requires_mslk():
         return False
     url = mslk_wheel_url(env)
@@ -621,7 +581,6 @@ def install_kernel(
     install_without_gpu: bool = False,
     skipped: list[str] | None = None,
 ) -> int:
-    # install_without_gpu installs with no visible GPU; skipped kernels go to *skipped*.
     distribution = KERNELS[name][0]
     check = _load_check(name)
 
@@ -631,20 +590,17 @@ def install_kernel(
             skipped.append(name)
         return 0
 
-    # A copy that already loads succeeds whatever the wheel, GPU and network checks say.
     if not dry_run and _installed_version(distribution) is not None and _loads(check, run):
         print(f"Unsloth: {name} already installed and loads.")
         return 0
-    # A dry run only prints the URL it would install, so it runs offline too.
+    # A dry run only prints the URL, so it runs offline too.
     if not dry_run and package_installs_offline_env():
         return skip(
             f"Unsloth: not installing {name} while offline "
             "(UV_OFFLINE / HF_HUB_OFFLINE / TRANSFORMERS_OFFLINE)."
         )
-    # A callable env is probed only here, so a kernel that already loads costs no torch probe.
     if callable(env):
         env = env()
-    # An installed xformers missing only mslk is repaired in place rather than replaced.
     if (
         name == "xformers"
         and not dry_run
@@ -689,7 +645,7 @@ def install_kernel(
                 "SDK, else its Triton-only wheel); other models use the torch fallback."
             )
         return skip(f"Unsloth: no prebuilt {name} for {torch_desc}; using the torch fallback.")
-    # mamba_ssm imports triton at load; on Windows that is triton-windows, which its metadata cannot name.
+    # On Windows, triton is triton-windows, which mamba_ssm's metadata cannot name.
     if name == "mamba_ssm" and sys.platform == "win32" and not _loads("import triton", run):
         return skip(
             "Unsloth: skipping mamba_ssm, which needs Triton on Windows; "
@@ -728,7 +684,7 @@ def install_kernel(
             )
             return 1
         if outcome == "rejected":
-            # A wheel that imports but whose extension cannot load would be picked up and crash later.
+            # A wheel whose extension cannot load would be picked up and crash later.
             removed = (
                 "removed it"
                 if _uninstall(distribution, run)

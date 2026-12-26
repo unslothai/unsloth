@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""A packed row whose flash varlen backward would overflow int32 runs in whole-document groups."""
 
 import pytest
 import torch
@@ -37,7 +22,6 @@ def _reference_varlen(
     softcap = 0.0,
     **kwargs,
 ):
-    """Causal per-document attention with tanh logit softcapping, (T, H, D) in and out."""
     outs = []
     bounds = cu_q.tolist()
     for start, stop in zip(bounds[:-1], bounds[1:]):
@@ -68,7 +52,7 @@ def _setup(monkeypatch, limit, calls):
     monkeypatch.setattr(ad, "build_sdpa_packed_attention_mask", lambda *a, **k: None)
     monkeypatch.setattr(ad, "_VARLEN_INT32_GUARD_DISABLED", False)
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", True)
-    # Lower the limit so a CPU-sized row overflows exactly like a 2**31 one would.
+    # Lower the limit so a CPU-sized row overflows like a 2**31 one.
     monkeypatch.setattr(ad, "_INT32_ELEMENTS", limit)
     ad._VARLEN_INT32_WARNED[0] = False
     packing_utils.clear_packed_caches()
@@ -110,7 +94,7 @@ def _config(softcap):
 
 
 LENGTHS, PAD = [5, 1, 7, 3, 3, 9, 2, 4, 6, 1], 3
-# The whole row: (52 + 128 * 11) * 2 * 32 = 93,440 elements; a group of a few documents fits 40,000.
+# Whole row is 93,440 elements; a group of a few documents fits 40,000.
 LIMIT = 40_000
 
 
@@ -121,13 +105,12 @@ def test_overflowing_row_runs_flash_in_groups_matching_the_whole_row(monkeypatch
     (q, k, v), context = _row(LENGTHS, PAD)
     stats = getattr(ad, "VARLEN_INT32_SPLIT_STATS", {"split": 0})
     before = stats["split"]
-    # Before: softcap raised, and every other model was rerouted to SDPA.
     out = ad.run_attention(config = _config(softcap), context = context, Q = q, K = k, V = v)
     assert "sdpa" not in calls and len(calls) > 1
     assert stats["split"] == before + 1
     assert all(elements < LIMIT for elements in calls)
 
-    # Reference: one unsplit varlen call over the same row, pad tail as its own segment.
+    # Reference: one unsplit varlen call, pad tail as its own segment.
     q2, k2, v2 = (x.detach().clone().requires_grad_() for x in (q, k, v))
     total = q.shape[-2]
     cu, _ = packing_utils.cover_padded_cu_seqlens(context.seq_info, total)
@@ -175,8 +158,7 @@ def test_row_under_the_limit_is_one_flash_call(monkeypatch):
 
 @pytest.mark.parametrize("n_docs, calls_expected", [(8126, 1), (8127, 2)])
 def test_real_limit_boundary(monkeypatch, n_docs, calls_expected):
-    """At the real 2**31 limit: 16 heads x 128, one-token documents and a pad tail over 8192 rows.
-    8127 documents + tail is exactly 2**31 elements (the first faulting size): it splits."""
+    """8127 one-token docs + pad tail is exactly 2**31 elements, the first faulting size."""
     calls = []
     _setup(monkeypatch, 2**31, calls)
     monkeypatch.setattr(

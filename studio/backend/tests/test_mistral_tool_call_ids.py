@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mistral templates raise unless every tool-call id is nine alphanumerics; the replayed history must satisfy them."""
+"""Mistral templates raise unless every tool-call id is nine alphanumerics."""
 
 import re
 
@@ -167,5 +167,5 @@ def test_a_named_template_is_judged_by_the_body_that_renders():
     named = {"default": chatml, "tool_use": MISTRAL_TEMPLATE}
     tools = [{"type": "function", "function": {"name": "web_search", "parameters": {}}}]
     assert model_markup(named, tools = tools).nine_char_tool_call_ids
-    # The default body renders a no-tools turn, and it has no length check to satisfy.
+    # The default body renders a no-tools turn, which has no length check.
     assert not model_markup(named).nine_char_tool_call_ids

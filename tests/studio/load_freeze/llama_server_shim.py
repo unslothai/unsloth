@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Fake llama-server: tok_*/detok_* knobs inject failure modes for the audio-type probe."""
 
 from __future__ import annotations

@@ -292,8 +292,7 @@ test("restoring a reflowed body above the reader keeps the first visible row in 
   });
   w.near(above.root, false);
   assert.equal(above.parked(), true);
-  // The chat narrowed while `above` was parked: reconnected, its body is 60px taller than the
-  // placeholder height it kept, so everything below it moves down by that much.
+  // Reconnected, `above` is 60px taller than its placeholder.
   visible.root.top = 50;
   Object.defineProperty(visible.root, "isConnected", { value: true });
   visible.root.getBoundingClientRect = () => {

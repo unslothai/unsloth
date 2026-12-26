@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Training forward and dX match bitsandbytes bit for bit; decode GEMV is judged against fp64"""
-
 import os
 import subprocess
 import sys
@@ -10,7 +8,7 @@ import sys
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 pytestmark = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
@@ -240,8 +238,7 @@ def test_compiled_no_breaks_bit_exact(dtype):
     assert int(sum(du.counters["graph_break"].values())) == 0, dict(du.counters["graph_break"])
     ref = res[0]
     if dtype is torch.float32:
-        # Inductor splits fp32 addmm into mm + bias add, which rounds unlike cuBLAS; compare to
-        # compiled plain F.linear.
+        # Inductor splits fp32 addmm into mm + bias add, unlike cuBLAS, so compare to compiled F.linear.
         W = bnb_f.dequantize_4bit(lin.weight.data, lin.weight.quant_state).to(dtype)
 
         def stock(x):
@@ -274,7 +271,6 @@ def test_install_is_idempotent_and_chains():
 
 
 def test_default_gate():
-    # bitsandbytes < 0.50 (no fused 4-bit GEMM): on for every CUDA GPU sm75+.
     for caps in (
         [(7, 5)],
         [(8, 0)],
@@ -285,7 +281,6 @@ def test_default_gate():
         [(8, 0), (7, 5)],
     ):
         assert O._default_on(caps, False, False), caps
-    # bitsandbytes >= 0.50: only where every GPU is sm100 / sm120.
     for caps in ([(10, 0)], [(10, 3)], [(12, 0)], [(12, 1)], [(10, 0), (12, 0)]):
         assert O._default_on(caps, True, False), caps
     for caps in ([(7, 5)], [(8, 0)], [(8, 6)], [(8, 9)], [(9, 0)], [(10, 0), (8, 0)]):
@@ -310,7 +305,6 @@ def test_default_gate():
     ],
 )
 def test_fused_bnb_keeps_its_fused_shapes(rows, pick, to_bnb, monkeypatch):
-    # bitsandbytes >= 0.50 keeps the 2..1536-row shapes its fused 4-bit GEMM takes.
     monkeypatch.setattr(O, "_BNB_FUSED", True)
     monkeypatch.setattr(O, "_BNB_FUSED_MAX_ROWS", 1536)
     asked = []
@@ -331,7 +325,7 @@ def test_fused_bnb_keeps_its_fused_shapes(rows, pick, to_bnb, monkeypatch):
     calls.clear()
     _call(lin, x, True).sum().backward()
     assert bool(calls) is to_bnb
-    assert len(asked) == (1 < rows <= 1536)  # asked once per layer and row count, then cached
+    assert len(asked) == (1 < rows <= 1536)
 
 
 def test_fused_bnb_heuristic_is_found():
@@ -339,7 +333,7 @@ def test_fused_bnb_heuristic_is_found():
         pytest.skip("bitsandbytes < 0.50 has no fused 4-bit GEMM")
     pick, max_rows = O._bnb_fused_heuristic()
     assert callable(pick) and max_rows >= 1
-    assert pick(0, torch.bfloat16, 2, 4096, 4096) is True  # its floor: always fused at <= 4 rows
+    assert pick(0, torch.bfloat16, 2, 4096, 4096) is True
     assert O._BNB_PICK is not None or not O._BNB_FUSED
 
 
@@ -415,7 +409,7 @@ def test_untraced_torch_defers_to_bitsandbytes_when_compiled(dtype, monkeypatch)
     if not O._BNB_OPS:
         pytest.skip("bitsandbytes without registered ops (0.45.5) runs one opaque call instead")
     if dtype is torch.bfloat16 and torch.cuda.get_device_capability()[0] < 8:
-        # Inductor's _check_triton_bf16_support raises SkipFrame on sm75: the frame runs eager.
+        # Inductor skips bf16 frames on sm75, so nothing is compiled there.
         pytest.skip("Inductor skips bf16 frames below sm80, so nothing is compiled")
     monkeypatch.setattr(O, "_TRACE", False)
     lin = _layer(512, 256, dtype)
@@ -455,12 +449,8 @@ def test_compiled_dynamic_decode_through_module_no_breaks():
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("rows", [1, 2 * 1025])
 def test_float_packed_storage_runs_the_override_bit_exact(dtype, rows, monkeypatch):
-    """FSDP2 stores the packed NF4 bytes in the compute dtype (`bnb_4bit_quant_storage`) so it can
-    shard them; the all-gathered weight is the same bytes typed as that dtype. The override must still
-    run on it (not fall back to bitsandbytes) and give bitsandbytes' result on the uint8 layer."""
     lin = _layer(1000, 576, dtype)
     ref = _layer(1000, 576, dtype)
-    # What fsdp2_qlora.params4bit_to_float_storage does: same bytes, float element type.
     lin.weight.data = lin.weight.data.reshape(-1).view(dtype).reshape(-1, 1)
     lin.weight.quant_storage = dtype
     assert torch.equal(lin.weight.data.reshape(-1).view(torch.uint8), ref.weight.data.reshape(-1))
@@ -493,9 +483,6 @@ def test_float_packed_storage_runs_the_override_bit_exact(dtype, rows, monkeypat
 
 @needs_override
 def test_float_packed_gate_reads_the_weight_not_a_global(monkeypatch):
-    """The float-packed route is chosen from the weight itself (float dtype, contiguous (N, 1)), never
-    from a process-global flag that Dynamo would guard on. A uint8 weight takes exactly the previous
-    path, and a float weight of any other shape is left to bitsandbytes."""
     assert not hasattr(O._U, "_FSDP2_QLORA_PREPARED")
     lin = _layer(1000, 576, torch.bfloat16)
     lin.weight.data = lin.weight.data.reshape(-1).view(torch.bfloat16).reshape(-1, 1)

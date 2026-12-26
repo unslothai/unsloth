@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Account-wide cap of five concurrent macOS jobs: push triggers to main need a `paths:` filter."""
-
 import re
 from pathlib import Path
 
@@ -16,7 +14,7 @@ MACOS = re.compile(r"macos[-\w.]*", re.I)
 
 
 def _on(doc):
-    """The `on:` mapping, which PyYAML parses as the boolean True."""
+    """PyYAML parses the `on:` key as boolean True."""
     return doc.get(True) if True in doc else doc.get("on")
 
 
@@ -24,7 +22,7 @@ _SELECTED_MATRIX = re.compile(r"fromJSON\(\s*needs\.([\w-]+)\.outputs\.([\w-]+)\
 
 
 def _matrix(job, doc) -> dict:
-    """All legs are returned, PR subset or not, because this asks which images a job can allocate."""
+    """All matrix legs count, PR subset or not, since any image may be allocated."""
     matrix = (job.get("strategy") or {}).get("matrix") or {}
     if isinstance(matrix, dict):
         return matrix
@@ -41,7 +39,7 @@ def _matrix(job, doc) -> dict:
 
 
 def _job_runs_on_macos(job, doc = None) -> bool:
-    """Reads runs-on (through any matrix), not the whole job: a macOS name in a step allocates no runner."""
+    """Read runs-on only: a macOS name in a step allocates no runner."""
     runs_on = job.get("runs-on")
     values = runs_on if isinstance(runs_on, list) else [runs_on]
     for value in values:
@@ -61,7 +59,6 @@ def _job_runs_on_macos(job, doc = None) -> bool:
 
 
 def _macos_workflows():
-    """Workflows with at least one macOS leg."""
     for path in sorted(WORKFLOWS.glob("*.yml")):
         text = path.read_text(encoding = "utf-8")
         doc = yaml.safe_load(text)
@@ -72,7 +69,6 @@ def _macos_workflows():
 
 
 def test_the_scan_finds_the_macos_workflows_it_claims_to():
-    """A scan that matched nothing would pass every check below."""
     names = {name for name, _, _ in _macos_workflows()}
     for expected in (
         "studio-mac-ui-smoke.yml",
@@ -113,7 +109,7 @@ def test_no_macos_workflow_runs_on_every_push_to_main():
     ],
 )
 def test_the_push_filter_matches_the_pull_request_filter(name):
-    """Push and pull_request paths must match: a narrower push list silently drops the post-merge check."""
+    """A narrower push path list silently drops the post-merge check."""
     doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding = "utf-8"))
     on = _on(doc) or {}
     pr_paths = (on.get("pull_request") or {}).get("paths")
@@ -128,9 +124,7 @@ def test_the_push_filter_matches_the_pull_request_filter(name):
 
 
 def _covered(path: str, patterns) -> bool:
-    """Whether ``path`` matches any Actions path filter in ``patterns``."""
     import fnmatch
-
     for pattern in patterns:
         if pattern == path or fnmatch.fnmatch(path, pattern):
             return True
@@ -149,7 +143,6 @@ def _covered(path: str, patterns) -> bool:
     ],
 )
 def test_every_helper_a_workflow_executes_is_in_its_trigger(name):
-    """Every file a `run:` step executes must be in the trigger, or editing it skips the workflow."""
     doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding = "utf-8"))
     on = _on(doc) or {}
     runs = "\n".join(
@@ -187,7 +180,7 @@ def test_every_helper_a_workflow_executes_is_in_its_trigger(name):
     ],
 )
 def test_a_listed_python_input_brings_its_sibling_imports(name):
-    """A listed script needs its same-directory imports too; a full closure is most of the repo."""
+    """Only same-directory imports are required; a full closure is most of the repo."""
     import ast
 
     doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding = "utf-8"))
@@ -220,8 +213,6 @@ def test_a_listed_python_input_brings_its_sibling_imports(name):
 
 
 def test_a_commit_that_touches_nothing_relevant_starts_no_macos_job():
-    """A README-only commit starts no macOS job; the matcher handles literals, dir/** and single *
-    globs, and `!` exclusions with GitHub's last-matching-pattern rule."""
     import fnmatch
 
     def matches(path, pattern):
@@ -248,8 +239,7 @@ def test_a_commit_that_touches_nothing_relevant_starts_no_macos_job():
     )
 
 
-# Images GitHub still schedules. macos-14 is deliberately absent (being retired). Remove
-# an image when GitHub announces its retirement.
+# macos-14 is deliberately absent (being retired); remove images as GitHub retires them.
 LIVE_MACOS_IMAGES = {
     "macos-15",
     "macos-15-intel",
@@ -260,7 +250,6 @@ LIVE_MACOS_IMAGES = {
 
 
 def _macos_labels():
-    """Every concrete macOS image any job can be scheduled onto, with its origin."""
     found = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
         doc = yaml.safe_load(path.read_text(encoding = "utf-8"))
@@ -269,17 +258,15 @@ def _macos_labels():
         for jid, job in doc["jobs"].items():
             if not isinstance(job, dict):
                 continue
-            # A retired image can hide in a matrix `include:` too.
             blob = str(job.get("runs-on", ""))
             blob += str(_matrix(job, doc) if isinstance(job.get("strategy"), dict) else "")
-            # Only image names: release-desktop's `macos-aarch64` is a Rust target, not a runner.
+            # `macos-aarch64` is a Rust target, not a runner.
             for label in re.findall(r"\bmacos-(?:latest|\d+(?:-intel)?)\b", blob, re.I):
                 found.append((path.name, jid, label.lower()))
     return found
 
 
 def test_no_job_targets_a_retired_macos_image() -> None:
-    """Retired macOS images must be recorded here, because a comment about a retirement never fails."""
     labels = _macos_labels()
     assert labels, "no macOS labels found at all; this guard would pass vacuously"
 

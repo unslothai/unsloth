@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MPS zero-buffer causal pad on Qwen-Image VAE convs (one-frame, no-cache calls only), kept under the single-frame
-pass. Runs on CPU; the MPS test runs only where MPS is available."""
-
 from __future__ import annotations
 
 import types

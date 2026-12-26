@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The torch warm's GIL-heavy stages start only after the first HTTP response has gone out.
-
-import torch and the CUDA probe hold the GIL for whole C calls, so a liveness or desktop-login probe that lands
-during one waits it out and the desktop's 2 s port probe can miss. The warm thread still starts in the
-lifespan (torch_warm_in_progress reads as before); only its stages wait for the gate."""
+"""import torch and the CUDA probe hold the GIL, so early probes could miss the desktop's 2 s timeout."""
 
 from __future__ import annotations
 
@@ -31,7 +27,6 @@ def _gate_middleware(app, event):
 
 @pytest.fixture
 def recorded(monkeypatch):
-    """A fresh warm latch with one stage that records when it ran."""
     monkeypatch.setattr(warmup, "_thread", None, raising = False)
     monkeypatch.setattr(warmup, "_thread_epoch", None, raising = False)
     monkeypatch.setattr(
@@ -48,7 +43,7 @@ def test_a_gated_warm_is_in_progress_but_runs_no_stage_until_the_gate_opens(reco
     gate = threading.Event()
     assert warmup.start_background_warm(gate = gate) is True
 
-    # The marker the desktop watchdog keys its startup grace on is up from the start, as before.
+    # The desktop watchdog keys its startup grace on this marker.
     status = warmup.warm_status()
     assert status["started"] and status["alive"] and not status["finished"]
     time.sleep(0.3)
@@ -69,7 +64,6 @@ def test_the_warm_starts_anyway_when_no_request_arrives(recorded, monkeypatch, c
 
 
 def test_an_ungated_warm_starts_at_once(recorded, monkeypatch):
-    """Control: callers that pass no gate (and the code before the gate existed) warm immediately."""
     monkeypatch.setattr(warmup, "START_GATE_MAX_WAIT_S", 60.0, raising = False)
     assert warmup.start_background_warm() is True
     assert warmup.join_background_warm(30) is True
@@ -154,7 +148,6 @@ def test_lifespan_and_websocket_scopes_do_not_open_the_gate():
 
 
 def test_a_real_request_reaches_the_client_before_the_warm_stage_runs(recorded, monkeypatch):
-    """End to end over Starlette: the stage's start time is after the client already has the reply."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -177,7 +170,7 @@ def test_a_real_request_reaches_the_client_before_the_warm_stage_runs(recorded, 
         answered = time.monotonic()
         assert warmup.join_background_warm(30) is True
     assert len(recorded) == 1
-    # The stage starts once the body is sent; the client may read it a hair later, so allow scheduling slack.
+    # The client may read slightly after the body is sent, so allow scheduling slack.
     assert recorded[0] >= answered - 0.5
 
 

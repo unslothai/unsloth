@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Import before structlog/rich to seed platform's cache; Anaconda's sys.version breaks _sys_version()."""
+"""Import before structlog/rich: Anaconda's sys.version breaks platform."""
 
 import platform
 import re
@@ -13,7 +13,6 @@ def _seed_sys_version_cache() -> None:
 
     cleaned = re.sub(r"\s*\|[^|]*\|\s*", " ", raw).strip()
 
-    # Pipe-strip can leave two consecutive (...) groups; drop the second.
     cleaned = re.sub(r"(\([^)]*\))\s+\([^)]*\)", r"\1", cleaned)
 
     if "|" in cleaned:

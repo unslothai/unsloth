@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The HNSW tier answers only at the reader's epoch, keeps appends in its exact delta, and falls back to vec0 on
-deletes, re-embeds and a missing wheel."""
-
 import os
 import sqlite3
 from contextlib import closing

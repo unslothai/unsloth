@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A float32 model under bfloat16 autocast runs the fused LoRA kernels, like a bfloat16 model.
-
-A model loaded in float32 trains under bfloat16 autocast when bf16 = True, or with neither flag on a
-bf16 GPU (rl.py picks it). Its float32 activations used to send every projection to PEFT's forward,
-which adds the LoRA term to a base output autocast already rounded to bfloat16: a LoRA update under half
-a bfloat16 ulp of that output is lost. Early in training lora_B is that small (lora_B starts at zero, and
-Adam moves it by about lr per step), so the run learned far slower than both float32 and a bfloat16 load
-(SFT on Qwen3-0.6B, lr 2e-5: loss 6.273 vs 6.245 after the first step). The fused kernels round base +
-LoRA once, so the update survives. These tests pin that the fused path runs, that it is bitwise the
-bfloat16 model's, and that a tiny LoRA update reaches the output.
-"""
-
 from __future__ import annotations
 
 import copy
@@ -37,7 +25,7 @@ if has_real_cuda():
 
 def _fp32_block(device, b_value = None):
     model, block = _peft_block(device, torch.float32, 0.0)
-    # What patch_peft_model marks on the attention / MLP modules of a float32 model.
+    # patch_peft_model marks this on attention / MLP modules of a float32 model.
     block.__dict__[fast_lora._BF16_AUTOCAST_ONLY] = True
     if b_value is not None:
         gen = torch.Generator().manual_seed(5)
@@ -50,7 +38,6 @@ def _fp32_block(device, b_value = None):
 
 
 def _bf16_base_copy(model):
-    # What a bfloat16 load trains: bfloat16 frozen bases, float32 LoRA weights.
     model = copy.deepcopy(model)
     block = model.base_model.model
     block.__dict__.pop(fast_lora._BF16_AUTOCAST_ONLY, None)
@@ -99,8 +86,7 @@ def test_fp32_model_under_bf16_autocast_matches_bf16_model(monkeypatch, device, 
 
 
 def _inplace_addmm_rounds_once(device):
-    # Fused order adds the base GEMM in place after LoRA (C.addmm_(X, W)); small updates survive
-    # only where BLAS adds C before rounding to bf16: CPU, ROCm, T4/L4/A100 cuBLAS, not B200.
+    # In-place addmm_ keeps small updates only if BLAS adds C before rounding to bf16.
     gen = torch.Generator().manual_seed(0)
     X = torch.randn(512, 64, generator = gen).to(device, torch.bfloat16)
     W = (torch.randn(64, 64, generator = gen) / 8).to(device, torch.bfloat16)
@@ -115,11 +101,9 @@ def test_small_lora_update_reaches_output(device, path):
         pytest.skip("bfloat16 autocast needs a GPU with bfloat16 support")
     if not _inplace_addmm_rounds_once(device):
         pytest.skip("this BLAS rounds X @ W to bf16 before an in-place addmm_ adds C")
-    # bf16 rounding before adding LoRA keeps ~5% of a 2e-5 Adam step; rounding once keeps all.
     model, block = _fp32_block(device, b_value = 2e-5)
     gen = torch.Generator().manual_seed(1)
-    # 8192 tokens: the kept fraction is a regression over bf16 rounding noise. Through SwiGLU at 512 tokens
-    # even an exact one-rounding-per-GEMM emulation spans 0.77 to 1.10 over seeds; at 8192 it stays in 0.96 to 1.04.
+    # The kept-fraction regression over bf16 rounding noise is too spread at 512 tokens.
     X = torch.randn(1024, 8, H, generator = gen).to(device)
     fn = PATHS[path][0](block)
     with torch.no_grad(), torch.autocast(device, dtype = torch.bfloat16):
@@ -130,7 +114,7 @@ def test_small_lora_update_reaches_output(device, path):
     off = off if isinstance(off, tuple) else (off,)
     names = {"o": ["o_proj"], "qkv": ["q_proj", "k_proj", "v_proj"], "mlp": None}[path]
     if names is None:
-        # MLP: the LoRA delta is not linear in lora_B through SwiGLU; compare against float64.
+        # The MLP LoRA delta is not linear in lora_B, so compare against float64.
         with torch.no_grad():
             m64 = copy.deepcopy(model).double()
             b64 = m64.base_model.model
@@ -173,7 +157,6 @@ def _peft_run(fn, model, X0, autocast_dtype):
 def test_fp32_model_without_bf16_autocast_keeps_peft_forward(
     monkeypatch, device, path, autocast_dtype
 ):
-    # float32 training (no autocast) and float16 autocast run PEFT's forward, bitwise, as before.
     if (
         autocast_dtype is torch.float16
         and device == "cpu"
@@ -196,7 +179,6 @@ def test_fp32_model_without_bf16_autocast_keeps_peft_forward(
 
 @pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if has_real_cuda() else []))
 def test_other_fp32_mismatches_still_run_peft(monkeypatch, device):
-    # A trainable float32 base keeps PEFT's forward (its gradient), as before.
     model, block = _fp32_block(device)
     block.o_proj.base_layer.weight.requires_grad_(True)
     X = torch.randn(2, 5, H, device = device)
@@ -209,7 +191,7 @@ def test_other_fp32_mismatches_still_run_peft(monkeypatch, device):
     assert fast_lora._autocast_master_dtype(block, (block.o_proj,), X) is None
     with torch.autocast(device, dtype = torch.bfloat16):
         assert fast_lora._autocast_master_dtype(block, (block.o_proj,), X) is torch.bfloat16
-        # bfloat16 activations into float32 bases: cast only on a module patch_peft_model marked.
+        # bf16 input into float32 bases casts only on a module patch_peft_model marked.
         assert (
             fast_lora._autocast_master_dtype(block, (block.o_proj,), X.bfloat16()) is torch.bfloat16
         )

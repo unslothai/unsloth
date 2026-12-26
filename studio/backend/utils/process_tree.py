@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Descendants via /proc/<pid>/task/<tid>/children, not psutil's recursive children() scan."""
-
 import os
 import sys
 from typing import Optional
@@ -11,12 +9,11 @@ _PROC = "/proc"
 
 
 def linux_descendant_pids(pid: int) -> Optional[list[int]]:
-    """Live descendant pids, or None if unsupported or failing; the caller then asks psutil."""
+    """None means the caller must ask psutil."""
     if not sys.platform.startswith("linux"):
         return None
     try:
         root_tasks = os.listdir(f"{_PROC}/{pid}/task")
-        # Unsupported kernel: the file is absent for a live task.
         if not root_tasks or not os.path.exists(f"{_PROC}/{pid}/task/{root_tasks[0]}/children"):
             return None
         found: list[int] = []
@@ -33,7 +30,7 @@ def linux_descendant_pids(pid: int) -> Optional[list[int]]:
                     with open(f"{_PROC}/{parent}/task/{tid}/children", "rb") as handle:
                         listed = handle.read().split()
                 except (FileNotFoundError, ProcessLookupError):
-                    # Exiting threads reparent children; a walk may miss them, so use psutil.
+                    # Exiting threads reparent children, which a walk may miss.
                     return None
                 for raw in listed:
                     child = int(raw)

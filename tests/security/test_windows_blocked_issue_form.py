@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Windows-blocked issue form must keep its product, detection and AMSI fields required."""
-
 from __future__ import annotations
 
 import re
@@ -12,16 +10,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-# The shared runner, not a direct subprocess: xdist workers share one pwsh startup cache,
-# so a startup crash would show up as this test failing.
-# tests/studio/test_pwsh_calls_use_the_shared_runner.py enforces this.
+# Use the shared pwsh runner: xdist workers share one pwsh startup cache, and startup can crash.
 from unsloth_pwsh_runner import run_pwsh
 
 
 REPO = Path(__file__).resolve().parents[2]
 FORM = REPO / ".github" / "ISSUE_TEMPLATE" / "install-blocked-windows.yml"
 
-# Fields a false-positive report cannot be made without, plus the blocking-mechanism error id.
 REQUIRED_FIELD_IDS = ("av-product", "detection-name", "error-text", "probe")
 
 
@@ -34,7 +29,6 @@ def _fields() -> dict:
 
 
 def _snippet() -> str:
-    """The PowerShell the form asks the reporter to run."""
     for item in _form()["body"]:
         description = (item.get("attributes") or {}).get("description") or ""
         match = re.search(r"```powershell\n(.*?)```", description, re.S)
@@ -70,7 +64,6 @@ def test_the_fields_a_vendor_needs_stay_required(field_id: str) -> None:
 
 
 def test_the_collection_script_survived_the_yaml() -> None:
-    """A folded scalar joins lines and would ship a one-line, unusable script."""
     snippet = _snippet()
     assert snippet.count("\n") > 20, (
         "the collection script has collapsed to almost nothing. Its `description` must use a "
@@ -88,7 +81,6 @@ def test_the_collection_script_survived_the_yaml() -> None:
 
 
 def test_the_collection_script_parses() -> None:
-    """Parsed, not eyeballed. It is pasted verbatim by people who are already stuck."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -121,7 +113,6 @@ def test_the_collection_script_parses() -> None:
 
 
 def test_the_collection_script_only_reads() -> None:
-    """The collection script must only read: no downloads, no execution of fetched code, no writes."""
     snippet = _snippet()
     for banned, why in (
         ("Invoke-WebRequest", "a diagnostic must not download"),
@@ -140,7 +131,6 @@ def test_the_collection_script_only_reads() -> None:
 
 
 def test_the_labels_the_form_declares_are_real() -> None:
-    """GitHub drops unknown labels silently, so each label the form declares must be in the known list."""
     KNOWN_REPOSITORY_LABELS = {"bug", "windows", "antivirus-false-positive"}
     declared = set(_form().get("labels") or [])
     assert declared, "the form declares no labels, so nothing routes it to triage"
@@ -153,7 +143,6 @@ def test_the_labels_the_form_declares_are_real() -> None:
 
 
 def test_every_line_that_can_carry_a_path_is_redacted() -> None:
-    """Probe output in a public issue must be redacted at print time, not left to the reporter."""
     snippet = _snippet()
     assert "function Hide-Personal" in snippet, (
         "the collection script no longer defines the redaction helper, so the profile directory and "
@@ -172,7 +161,6 @@ def test_every_line_that_can_carry_a_path_is_redacted() -> None:
 
 
 def test_the_form_does_not_promise_more_privacy_than_it_delivers() -> None:
-    """The form must not claim the script touches no personal data, since it prints detection paths."""
     description = _fields()["probe"]["attributes"]["description"]
     assert "touches no personal data" not in description, (
         "the form claims again that the collection script touches no personal data, but it prints "
@@ -184,7 +172,6 @@ def test_the_form_does_not_promise_more_privacy_than_it_delivers() -> None:
 
 
 def test_the_defender_event_fields_survive_a_real_message(tmp_path: Path) -> None:
-    """Defender indents its detail lines, so extraction must match indented Field: value lines."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -230,7 +217,6 @@ def test_the_defender_event_fields_survive_a_real_message(tmp_path: Path) -> Non
 
 
 def test_a_localised_defender_message_still_reports_its_details(tmp_path: Path) -> None:
-    """Localised Defender labels miss, so a count-based fallback prints the whole redacted message."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -271,7 +257,7 @@ def test_a_localised_defender_message_still_reports_its_details(tmp_path: Path) 
 
 
 def test_the_screenshot_field_is_not_a_rendered_textarea() -> None:
-    """A render: textarea wraps attachments in a code fence, so screenshots need an unrendered field."""
+    """A `render:` textarea would wrap attachments in a code fence."""
     fields = _fields()
     assert "screenshot" in fields, (
         "there is no screenshot field, so a reporter whose failure was a dialog has nowhere to put "
@@ -288,7 +274,6 @@ def test_the_screenshot_field_is_not_a_rendered_textarea() -> None:
 
 
 def test_the_required_error_field_warns_about_its_own_paths() -> None:
-    """The error-text field can carry user-profile paths, so it must warn that the issue is public."""
     description = _fields()["error-text"]["attributes"]["description"]
     assert "public" in description.lower(), (
         "the error field does not mention that the issue is public, though it is required and "
@@ -297,7 +282,6 @@ def test_the_required_error_field_warns_about_its_own_paths() -> None:
 
 
 def test_every_field_that_asks_for_a_path_says_the_issue_is_public() -> None:
-    """Every field that asks for a path, including file-path, must say the issue is public."""
     fields = _fields()
     for name in ("error-text", "probe", "file-path"):
         attributes = fields[name]["attributes"]
@@ -314,7 +298,6 @@ def test_every_field_that_asks_for_a_path_says_the_issue_is_public() -> None:
 
 
 def _hide_personal_source() -> str:
-    """Just the Hide-Personal function, lifted out of the shipped snippet."""
     snippet = _snippet()
     start = snippet.index("function Hide-Personal")
     depth = 0
@@ -346,7 +329,7 @@ def _hide_personal_source() -> str:
 def test_redaction_only_fires_on_a_real_account_component(
     tmp_path: Path, username: str, line: str, expected: str
 ) -> None:
-    """Account-name redaction must match whole path components, so a user named win spares Windows."""
+    """Account names match whole path components only, so a user named win spares Windows."""
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("pwsh is unavailable")
@@ -376,7 +359,7 @@ def test_redaction_only_fires_on_a_real_account_component(
 
 
 def test_the_probe_does_not_change_the_callers_error_preference() -> None:
-    """Probe body runs in a script block so $ErrorActionPreference cannot leak into the user's session."""
+    """The script block keeps $ErrorActionPreference from leaking into the user's session."""
     snippet = _snippet().strip()
     assert snippet.startswith("& {"), (
         "the probe no longer runs inside a script block, so the preference it sets leaks into the "

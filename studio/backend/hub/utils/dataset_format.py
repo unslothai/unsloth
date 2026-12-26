@@ -43,8 +43,7 @@ def check_dataset_format(dataset, is_vlm: bool = False) -> dict:
     }
 
     if is_plain_text_dataset(dataset):
-        # Before the VLM branch: text-only data trains as raw text on a vision model too.
-        # Media flags off: a name match (a "speech" column) would route an audio model to its audio path.
+        # Media flags off, else name matches misroute audio models.
         return {
             "requires_manual_mapping": False,
             "detected_format": "raw",
@@ -172,8 +171,7 @@ _ROLE_MAP = {
 
 
 def _normalize_role_alias(role: Any) -> str:
-    """Match aliases the way the trainer does: `role.strip().lower()`, as
-    `standardize_data_formats` compares them (unslothai/unsloth-zoo#1225)."""
+    """Match aliases as the trainer does (unsloth-zoo#1225)."""
     if role is None:
         return ""
     return str(role).strip().lower()

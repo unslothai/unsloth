@@ -4,22 +4,17 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-// Fired after any write, so every mounted copy of these rows re-reads.
 export const AUTO_SWITCH_UPDATED_EVENT = "unsloth-auto-switch-updated";
 
 export type OpenAIAutoSwitchSettings = {
   enabled: boolean;
   autoUnloadIdleSeconds: number;
   defaultEnabled: boolean;
-  // True when idle unload will really run (e.g. UNSLOTH_MODEL_IDLE_TTL set with the toggle off).
   idleUnloadActive: boolean;
   autoUnloadKeepKv: boolean;
-  // Stored independently of `enabled` but gated on it.
   autoDownloadModel: boolean;
   autoUnloadApiOnly: boolean;
-  // Separate from the chat TTL and off by default.
   mediaAutoUnloadIdleSeconds: number;
-  // Lets the UI say a veto (residency) is holding a saved TTL off.
   mediaIdleUnloadActive: boolean;
   mediaAutoSwitchModel: boolean;
 };
@@ -48,7 +43,6 @@ type ApiOpenAIAutoSwitchSettings = {
 
 let cachedSettings: OpenAIAutoSwitchSettings | null = null;
 let inFlightSettings: Promise<OpenAIAutoSwitchSettings> | null = null;
-// A caller arriving after an invalidation must not adopt a request issued before it.
 let inFlightGeneration = -1;
 
 function fromApi(
@@ -78,7 +72,6 @@ async function fetchOpenAIAutoSwitchSettings(): Promise<OpenAIAutoSwitchSettings
   return fromApi(await res.json());
 }
 
-// A response in flight across an invalidation must not refill the cache.
 let cacheGeneration = 0;
 
 const settingsListeners = new Set<
@@ -104,13 +97,11 @@ function cacheSettings(settings: OpenAIAutoSwitchSettings, generation: number) {
   return settings;
 }
 
-/** Called by the Model Memory endpoint, since residency changes `idleUnloadActive`. */
 export function invalidateOpenAIAutoSwitchSettings() {
   cachedSettings = null;
   cacheGeneration += 1;
 }
 
-// Retries converge quickly; the bound only stops a write storm from spinning.
 const MAX_REREADS = 3;
 
 function startRead(generation: number) {
@@ -137,12 +128,10 @@ export async function loadOpenAIAutoSwitchSettings() {
     if (generation === cacheGeneration) {
       return cacheSettings(settings, generation);
     }
-    // The response predates the write and callers apply it directly, so refetch instead.
   }
   return settings as OpenAIAutoSwitchSettings;
 }
 
-/** A partial write: omitted fields, `enabled` included, keep their stored value. */
 export type OpenAIAutoSwitchUpdate = {
   enabled?: boolean;
   autoUnloadIdleSeconds?: number;
@@ -173,7 +162,6 @@ export async function updateOpenAIAutoSwitchSettings(
       body[key] = value;
     }
   }
-  // Read before the request: a residency write landing mid-flight makes our own reply stale.
   const generation = cacheGeneration;
   const res = await authFetch("/api/settings/openai-auto-switch", {
     method: "PUT",
@@ -190,7 +178,6 @@ export async function updateOpenAIAutoSwitchSettings(
   }
   const settings = fromApi(await res.json());
   if (generation !== cacheGeneration) {
-    // A Model Memory write landed mid-PUT; caching this reply would pin a stale idleUnloadActive.
     return loadOpenAIAutoSwitchSettings();
   }
   return cacheSettings(settings, generation);

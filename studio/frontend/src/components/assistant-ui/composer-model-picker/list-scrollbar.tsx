@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A floating thumb over a list with its own scrollbar hidden, so rows keep full width.
+// A floating thumb, so rows keep full width.
 
 import { cn } from "@/lib/utils";
 import { type RefObject, useEffect, useRef, useState } from "react";
@@ -19,13 +19,10 @@ export function ListScrollbar({
 }: {
   target: RefObject<HTMLDivElement | null>;
   edge?: boolean;
-  /** Thumb at right: 0, on the container's edge. */
   flush?: boolean;
-  /** Track gap at top and bottom. */
   inset?: number;
-  /** Overrides the thumb's look. */
   thumbClassName?: string;
-  /** A pinned element at the list's foot; the track ends at its top rather than running under it. */
+  /** A pinned element at the list's foot; the track ends at its top. */
   stopAt?: string;
 }) {
   const [thumb, setThumb] = useState<{
@@ -51,7 +48,7 @@ export function ListScrollbar({
         setThumb(null);
         return;
       }
-      // Pinned to the foot, so its own height is what it covers; layout size, not the open animation's scale.
+      // Uses layout height, which the open animation's scale does not affect.
       const foot = stopAt ? el.querySelector<HTMLElement>(stopAt) : null;
       const under = foot?.offsetHeight ?? 0;
       const track = el.clientHeight - under - inset * 2;

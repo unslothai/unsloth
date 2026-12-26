@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved.
 
 from dataclasses import dataclass, fields
@@ -321,9 +321,7 @@ def run_backward(
 
 
 class Qwen3MoeFusedGroupedGEMMBlock(Qwen3MoeGroupedGEMMBlock):
-    """Reference MoE block with triton grouped GEMM (the parent Qwen3MoeGroupedGEMMBlock is
-    torch-native); not for production since it saves intermediates and runs extra debug checks;
-    see grouped_gemm/reference/moe_block.py for a cleaner version."""
+    """Test-only reference block, not for production."""
 
     def __init__(
         self,

@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import contextvars
 import os
@@ -57,8 +47,7 @@ NEMOCHONK_STATS = {
 }
 
 
-# Set by a layer without a cache; decode steps with one are recorded as CUDA graphs and keep the separate operations.
-# Not an argument: the parallel wrappers of the experts refuse a call with another one.
+# Set by a layer without a cache. Not an argument: the experts' parallel wrappers refuse an extra one.
 _NO_CACHE = contextvars.ContextVar("nemochonk_no_cache", default = False)
 
 _ATTENTION_LORA = ("q_proj", "k_proj", "v_proj", "o_proj")
@@ -317,7 +306,8 @@ class NemoChonkLinearAttention(nn.Module):
             output_state = cache is not None,
         )
         if cache is not None:
-            cache.layers_state[self.layer_idx] = (qkv[..., 1 - self.kernel :], state)
+            # A copy: a slice would keep the qkv of the whole prompt alive until the next token.
+            cache.layers_state[self.layer_idx] = (qkv[..., 1 - self.kernel :].clone(), state)
         out = out.reshape(b, t, h * self.dv).to(x.dtype) * F.silu(self.output_gate(x))
         return self.o_proj(self.o_norm(out))
 
@@ -500,15 +490,20 @@ class NemoChonkExperts(nn.Module):
         packed = getattr(config, "unsloth_experts_format", None) == "mxfp4"
         # Stacks merged with a trained LoRA are plain tensors next to packed ones (convert.dense_expert_stacks).
         dense = getattr(config, "unsloth_dense_expert_stacks", None) or ()
+        # Not zeros(): an offload plan builds the model on meta and only catches empty().
         for name, rows, cols in (("gate_up", I, H), ("down", H, I)):
             if not packed or f"model.layers.{layer_idx}.mlp.experts.{name}_proj" in dense:
-                self.register_parameter(f"{name}_proj", nn.Parameter(torch.zeros(E, rows, cols)))
+                self.register_parameter(
+                    f"{name}_proj", nn.Parameter(torch.empty(E, rows, cols).zero_())
+                )
                 continue
             for kind, shape in (
                 ("blocks", (E, rows, cols // 32, 16)),
                 ("scales", (E, rows, cols // 32)),
             ):
-                raw = nn.Parameter(torch.zeros(shape, dtype = torch.uint8), requires_grad = False)
+                raw = nn.Parameter(
+                    torch.empty(shape, dtype = torch.uint8).zero_(), requires_grad = False
+                )
                 self.register_parameter(f"{name}_{kind}", raw)
         if packed:
             self._register_state_dict_hook(_packed_state_dict_hook)
@@ -533,6 +528,8 @@ class NemoChonkExperts(nn.Module):
             )
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
+            if getattr(blocks, "_unsloth_pp_placeholder", False):
+                param._unsloth_pp_placeholder = True
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             self.register_parameter(f"{name}_proj", param)
@@ -626,6 +623,11 @@ class NemoChonkMoE(nn.Module):
         routed = self.experts(self.latent_down_proj(flat), index, weights)
         routed = self.latent_up_proj(self.latent_norm(routed)).view(x.shape)
         return self.shared_experts(x) + routed
+
+
+def _pipeline_stage(module):
+    ctx = getattr(module.__dict__.get("_unsloth_pp_stage"), "ctx", None)
+    return ctx if ctx is not None and ctx.active else None
 
 
 class NemoChonkDecoderLayer(GradientCheckpointingLayer):
@@ -840,6 +842,10 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
+    @staticmethod
+    def _unsloth_pp_carry(config):
+        return [((config.num_residual_streams, config.hidden_size), None)]
+
     def get_input_embeddings(self):
         return self.embed_tokens
 
@@ -1000,15 +1006,29 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
             output_hidden_states = output_hidden_states,
         )
         hidden = out.last_hidden_state
+        stage = _pipeline_stage(self) if labels is not None else None
+        if stage is not None:
+            from unsloth.models.pp_native import PP_FUSED_CE_STATS, _fused_stage_loss
+
+            loss = _fused_stage_loss(
+                self, hidden, labels, kwargs.get("num_items_in_batch"), stage.loss_scaler
+            )
+            if loss is not None:
+                return CausalLMOutputWithPast(loss = loss)
+            PP_FUSED_CE_STATS["own"] += 1
         if labels is None:
             if isinstance(logits_to_keep, int):
                 hidden = hidden[:, -logits_to_keep:] if logits_to_keep > 0 else hidden
             else:
                 hidden = hidden[:, logits_to_keep]
-        if labels is None and os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
-            logits = hidden
-        else:
-            logits = self.lm_head(hidden)
+            if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
+                return CausalLMOutputWithPast(
+                    loss = None,
+                    logits = hidden,
+                    hidden_states = out.hidden_states,
+                    **{_CACHE_NAME: output_cache(out)},
+                )
+        logits = self.lm_head(hidden)
         loss = None
         if labels is not None:
             loss = self.loss_function(

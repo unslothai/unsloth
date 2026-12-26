@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-block CUDA graphs for offloaded denoisers; replays must match the eager forward bit for bit."""
-
 from __future__ import annotations
 
 import copy
@@ -195,9 +193,7 @@ def test_a_block_graph_runs_eager_while_a_step_cache_is_on():
 
     def compute(x):
         y = block.lin(x)
-        return (
-            y * 0.5 if root._unsloth_step_cache else y
-        )  # what the cache hooks change inside the forward
+        return y * 0.5 if root._unsloth_step_cache else y
 
     shared = bg._Shared(torch.cuda.current_device(), None)
     shared.root = root
@@ -319,9 +315,7 @@ _ORIGINAL_BLOCK_FORWARD = Block.forward
 def test_compile_below_the_hook_engages_after_a_class_patch_lands_on_the_hooked_forward(
     monkeypatch,
 ):
-    # The deferred profile installs its per-arch block fusions on render 3, after group offload hooked every block at
-    # load: each hook still holds the definition-time forward. The compile must still go below the hook, and run the
-    # patched forward exactly as when the patch came first.
+    # Each group offload hook holds the definition-time forward, so the compile must go below it.
     net = _hooked_net(blocks = 2)
     net._unsloth_regional_compile_kwargs = {"backend": "eager", "fullgraph": False, "dynamic": True}
     marker = lambda *a, **k: None  # noqa: E731
@@ -346,8 +340,7 @@ def test_compile_below_the_hook_engages_after_a_class_patch_lands_on_the_hooked_
 
 
 def test_a_compile_failure_below_the_hook_keeps_the_class_patch(monkeypatch):
-    # A handled compile failure restores each hook's forward: it must be the patched live forward, not the
-    # definition-time one the hook captured, or later blocks silently drop the per-arch fusion.
+    # On compile failure restore the patched live forward, not the hook's definition-time one.
     from core.inference.diffusion_speed import _CompileGuard
 
     net = _hooked_net(blocks = 2)
@@ -364,7 +357,7 @@ def test_a_compile_failure_below_the_hook_keeps_the_class_patch(monkeypatch):
 
 
 def test_compile_below_the_hook_reapplies_a_family_adapter():
-    # LTX-2's STG adapter sits on _compiled_call_impl; moving the compile below the hook must keep it around the move.
+    # LTX-2's STG adapter on _compiled_call_impl must be reapplied when the compile moves.
     import torch as _t
 
     from core.inference import video_ltx2
@@ -962,9 +955,6 @@ def _reset_retired(monkeypatch):
 
 
 def test_a_block_capture_after_a_failed_one_flushes_the_retired_pool_first(monkeypatch):
-    """A failed per-block capture retires its pool. When it cannot be flushed then (another thread started recording,
-    which prohibits the flush), the pool stays due: the next capture hands it back before it records, so it never
-    records beside the retired segments. Every block still runs its compute exactly."""
     _cuda()
     _reset_retired(monkeypatch)
     net = _net(blocks = 2).cuda()
@@ -1013,8 +1003,6 @@ def test_a_block_capture_after_a_failed_one_flushes_the_retired_pool_first(monke
 
 
 def test_a_block_poisoned_before_capture_counts_the_graphs_it_dropped(monkeypatch):
-    """A block with recorded layouts that fails before capture_begin on a new one (budget, warm-up, statics) is
-    poisoned and drops every graph it held: their pool counts as retired, so the next capture flushes it first."""
     _cuda()
     _reset_retired(monkeypatch)
     net = _net(blocks = 2).cuda()
@@ -1042,8 +1030,6 @@ def test_a_block_poisoned_before_capture_counts_the_graphs_it_dropped(monkeypatc
 
 
 def test_evicting_a_block_graph_from_a_retired_pool_counts_it(monkeypatch):
-    """After a failed capture replaced the shared pool, older recordings still hold the old one. When the LRU evicts
-    the last of them, that pool retires: it is counted, so the next capture flushes it before recording beside it."""
     _cuda()
     _reset_retired(monkeypatch)
     net = _net(blocks = 1).cuda()
@@ -1070,7 +1056,6 @@ def test_evicting_a_block_graph_from_a_retired_pool_counts_it(monkeypatch):
 
 
 def test_a_block_capture_refused_before_recording_flushes_nothing(monkeypatch):
-    """Past the failure budget every block fails before capture_begin: no pool was retired, so no allocator flush."""
     _cuda()
     _reset_retired(monkeypatch)
     net = _net(blocks = 2).cuda()
@@ -1088,7 +1073,6 @@ def test_a_block_capture_refused_before_recording_flushes_nothing(monkeypatch):
 
 
 def test_alternating_layouts_both_record():
-    """True CFG calls each block with two text lengths in turn; each layout must still record and replay."""
     _cuda()
     net = _net(blocks = 2).cuda()
     ref = copy.deepcopy(net)
@@ -1219,8 +1203,7 @@ def test_torchao_int8_weights_stream_through_the_slot_ring_with_graphs():
 
 
 def test_a_variable_length_denoiser_records_no_block_graphs(monkeypatch):
-    """Per-block graphs key on the block inputs, which carry the text stream: a denoiser whose text length follows
-    the prompt would record every block again for each new prompt length, so it runs compiled ungraphed."""
+    """Block graphs key on text-carrying inputs; a prompt-dependent text length re-records every block."""
     monkeypatch.delenv(bg.BLOCK_GRAPHS_ENV, raising = False)
     monkeypatch.delenv(cg.FORCE_FAMILIES_ENV, raising = False)
     net = type("QwenImageTransformer2DModel", (Net,), {})(blocks = 3)
@@ -1293,8 +1276,7 @@ def test_a_refused_block_recording_runs_eager_and_records_later(monkeypatch):
 
 
 def test_reusable_cache_of_a_non_cuda_device_is_zero(monkeypatch):
-    # A CPU device parsed to index None read the current CUDA card's cache: on a 2-GPU host that ran a CUDA test first,
-    # test_prefix_kv_cache_too_large_for_the_replica_card_stays_on_the_primary saw the cache as free and mirrored it.
+    # A CPU device has index None, which must not fall through to the current CUDA card's cache.
     seen = []
     monkeypatch.setattr(
         dm, "cuda_reclaimable_bytes", lambda index = None: seen.append(index) or 4 << 30

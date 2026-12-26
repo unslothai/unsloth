@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Kernels in CUDA C++ for NVIDIA, built at the first use by the runtime compiler (NVRTC) that comes with torch's CUDA
-wheels: nothing is installed. The result is kept on disk (UNSLOTH_CUDA_CACHE_DIR)."""
+"""CUDA C++ kernels, built at first use by the NVRTC in torch's CUDA wheels."""
 
 import contextlib
 import ctypes
@@ -213,8 +212,7 @@ def options_for(capability, defines):
 
 
 def function(kernels, key, index, name, source, defines):
-    """The kernel `name` of `source` on card `index` (its context current), from the dict `kernels` once built.
-    defines: macro -> value; ARCH (75 for a T4) is added."""
+    """The context of card `index` must be current."""
     found = kernels.get(key)
     if found is not None:
         return found

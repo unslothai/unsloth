@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Partial evidence: a completed planner verdict or a concrete --gpu-layers count, not bare --fit on."""
-
 import sys
 import tempfile
 from pathlib import Path
@@ -20,7 +18,7 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 
 def test_auto_keeps_mtp_when_the_gpu_selector_raises():
-    """A failed GPU selection resets use_fit to True unpriced; record verdicts where the planner returns."""
+    """A failed GPU selection resets use_fit to True unpriced, which is not partial-offload evidence."""
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
         backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
@@ -48,7 +46,7 @@ def test_auto_keeps_mtp_when_the_gpu_selector_raises():
 
 
 def test_auto_keeps_mtp_when_the_planner_proved_full_offload():
-    """A planner that proved every layer fits must not be overturned by a user's appended --fit on."""
+    """A user's appended --fit on must not overturn the planner's full-offload proof."""
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
         backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
@@ -71,7 +69,6 @@ def test_auto_keeps_mtp_when_the_planner_proved_full_offload():
 
 
 def test_a_concrete_partial_layer_count_still_stands_mtp_down():
-    """A concrete partial --gpu-layers count (42 of 65) stands MTP down whatever the planner did."""
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
         backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False)
@@ -97,7 +94,7 @@ PLATFORMS = [
     ("mac", "darwin"),
 ]
 
-# (id, probe result, vulkan build?, device pin the user might supply)
+# (id, probe result, vulkan build?, device pin)
 ACCELERATORS = [
     ("nvidia", [(0, 12 * 1024, 24 * 1024)], False, None),
     ("amd", [(0, 12 * 1024, 24 * 1024)], False, None),
@@ -123,7 +120,6 @@ def _mtp_is_engaged(cmd):
 def test_partial_layer_count_stands_mtp_down_everywhere(
     tmp_path, plat_id, plat, acc_id, memory, vulkan, device
 ):
-    """A partial --gpu-layers count stands MTP down on every GPU host; CPU-only uses the CPU policy."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False, memory = memory)
     backend._is_vulkan_backend = lambda _binary = None: vulkan
     extra = ["--gpu-layers", "42"]
@@ -155,8 +151,6 @@ def test_partial_layer_count_stands_mtp_down_everywhere(
     ids = [a[0] for a in ACCELERATORS],
 )
 def test_full_offload_keeps_mtp_everywhere(tmp_path, plat_id, plat, acc_id, memory, vulkan, device):
-    """Full offload keeps MTP: the planner proved every layer fits, and the PR must not cost MTP to
-    users it already works for."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False, memory = memory)
     backend._is_vulkan_backend = lambda _binary = None: vulkan
     extra = ["--device", device] if device else None
@@ -187,7 +181,6 @@ def test_full_offload_keeps_mtp_everywhere(tmp_path, plat_id, plat, acc_id, memo
 def test_cpu_only_layer_count_keeps_mtp_everywhere(
     tmp_path, plat_id, plat, acc_id, memory, vulkan, device
 ):
-    """`--gpu-layers 0` is CPU-only, not partial: the rollback copies cost no VRAM."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False, memory = memory)
     backend._is_vulkan_backend = lambda _binary = None: vulkan
     extra = ["--gpu-layers", "0"]
@@ -216,7 +209,7 @@ def test_cpu_only_layer_count_keeps_mtp_everywhere(
 def test_over_full_layer_count_keeps_mtp_everywhere(
     tmp_path, plat_id, plat, acc_id, memory, vulkan, device
 ):
-    """`--gpu-layers 999` is full offload plus the output layer, never partial."""
+    """999 is full offload plus the output layer, never partial."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = False, memory = memory)
     backend._is_vulkan_backend = lambda _binary = None: vulkan
     extra = ["--gpu-layers", "999"]
@@ -238,7 +231,6 @@ def test_over_full_layer_count_keeps_mtp_everywhere(
 
 @pytest.mark.parametrize("plat_id,plat", PLATFORMS, ids = [p[0] for p in PLATFORMS])
 def test_explicit_mtp_survives_partial_offload_everywhere(tmp_path, plat_id, plat):
-    """A user who picks MTP by hand overrides the policy on every platform."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True)
 
     with patch.object(sys, "platform", plat):
@@ -256,7 +248,7 @@ def test_explicit_mtp_survives_partial_offload_everywhere(tmp_path, plat_id, pla
 
 @pytest.mark.parametrize("plat_id,plat", PLATFORMS, ids = [p[0] for p in PLATFORMS])
 def test_a_metal_mac_style_empty_probe_keeps_mtp(tmp_path, plat_id, plat):
-    """An empty GPU probe (a Metal Mac) is not evidence: --fit on there is the default, not a verdict."""
+    """An empty GPU probe (Metal Mac) is not evidence; --fit on there is just the default."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True, memory = [])
 
     with patch.object(sys, "platform", plat):
@@ -275,7 +267,7 @@ def test_a_metal_mac_style_empty_probe_keeps_mtp(tmp_path, plat_id, plat):
 
 @pytest.mark.parametrize("plat_id,plat", PLATFORMS, ids = [p[0] for p in PLATFORMS])
 def test_an_empty_probe_with_a_hand_pinned_device_keeps_mtp(tmp_path, plat_id, plat):
-    """A hand-pinned device proves a GPU exists, not a partial fit; the planner never ran."""
+    """A hand-pinned device proves a GPU exists, not a partial fit."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True, memory = [])
     device = "Metal0" if plat == "darwin" else "Vulkan0"
 
@@ -296,7 +288,7 @@ def test_an_empty_probe_with_a_hand_pinned_device_keeps_mtp(tmp_path, plat_id, p
 
 
 def test_a_build_without_mtp_reports_the_binary_not_the_placement(tmp_path):
-    """A build whose --spec-type enum lacks none must report the binary, not a placement policy."""
+    """--spec-type enum without none: report the binary, not a placement policy."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True)
     backend.probe_server_capabilities = lambda _binary = None: {
         "supports_ngram_mod": False,
@@ -316,7 +308,6 @@ def test_a_build_without_mtp_reports_the_binary_not_the_placement(tmp_path):
 
 
 def test_an_old_gguf_without_ssm_group_count_is_priced_as_before(tmp_path):
-    """A GGUF without ssm.group_count prices recurrent state at 0, keeping the earlier estimate."""
     b = LlamaCppBackend()
     for k, v in {
         "_n_layers": 65,
@@ -340,7 +331,6 @@ def test_an_old_gguf_without_ssm_group_count_is_priced_as_before(tmp_path):
 
 
 def test_a_gguf_without_nextn_is_untouched_by_the_layer_change(tmp_path):
-    """No embedded head: block_count - 0 == block_count, byte for byte."""
     b = LlamaCppBackend()
     for k, v in {
         "_n_layers": 28,
@@ -389,7 +379,6 @@ def test_recurrent_state_scales_linearly_in_slots_and_depth(n_parallel, n_rs_seq
     ],
 )
 def test_any_missing_recurrent_dimension_fails_closed(field):
-    """A partially-populated header must return 0, never a partial product."""
     b = LlamaCppBackend()
     for k, v in {
         "_n_layers": 65,
@@ -423,7 +412,6 @@ def test_zero_full_attention_interval_does_not_divide_by_zero():
 
 
 def test_the_reported_regression_is_still_fixed(tmp_path):
-    """Qwen3.8-27B with ~12 GiB free that cannot fit must stand MTP down, or the regression returns."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True)
 
     result = _launch(
@@ -442,7 +430,6 @@ def test_the_reported_regression_is_still_fixed(tmp_path):
 
 
 def test_the_stand_down_survives_a_64k_context(tmp_path):
-    """Same verdict at the other context the PR measured."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True)
 
     result = _launch(
@@ -459,7 +446,6 @@ def test_the_stand_down_survives_a_64k_context(tmp_path):
 
 @pytest.mark.parametrize("n_parallel", [1, 2, 4, 8])
 def test_the_verdict_does_not_depend_on_slot_count(tmp_path, n_parallel):
-    """The rollback reserve is per-slot, but the policy is not."""
     backend, gguf = _hybrid_mtp_backend(tmp_path, partial_offload = True)
 
     result = _launch(

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""An eval-mode forward that will backpropagate (LoRA-GA calibration) must not get the GQA layout that
-xformers can only run forward."""
+"""Grad eval must not get xformers' forward-only GQA layout."""
 
 import pytest
 import torch

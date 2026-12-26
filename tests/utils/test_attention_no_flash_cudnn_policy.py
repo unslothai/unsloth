@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The no-flash cuDNN route reads the caller's SDPA policy before probing, never writes the caller's
-enabled backends (eager or compiled), and falls back to the caller's order when cuDNN raises."""
-
 import pytest
 import torch
 import torch.nn.functional as F
@@ -55,7 +52,6 @@ def _cudnn_first(order):
 
 @pytest.fixture
 def route(monkeypatch):
-    """Eager route on a CUDA-looking CPU tensor; records each SDPA call's policy and each probe."""
     seen, probes = [], []
 
     def fake_sdpa(q, k, v, **kwargs):
@@ -129,7 +125,7 @@ def test_cudnn_failure_falls_back_and_is_remembered(monkeypatch, route):
     out = ad._training_sdpa(*_qkv(q_len = 300), is_causal = True)
     assert out.shape[-2] == 300
     assert len(calls) == 2 and not _cudnn_first(calls[1]) and _state() == before
-    # Same shape class: straight to the caller's order. Another class still tries cuDNN first.
+    # q_len 290 shares 300's shape class; 600 does not.
     ad._training_sdpa(*_qkv(q_len = 290), is_causal = True)
     assert len(calls) == 3 and not _cudnn_first(calls[2])
     ad._training_sdpa(*_qkv(q_len = 600), is_causal = True)
@@ -168,7 +164,7 @@ def test_probe_oom_is_retried(monkeypatch):
     assert len(attempts) > 1
 
 
-# Compiled: Dynamo graphs replay; the caller's policy at run time must still decide.
+# Dynamo graphs replay, so the caller's policy at run time must still decide.
 
 
 def _compiled_recorder(monkeypatch):
@@ -251,8 +247,7 @@ def test_failed_trace_restores_order(monkeypatch):
 
 
 def test_globally_disabled_backend_after_priority_scope_keeps_callers_order(route):
-    # sdpa_kernel(set_priority = True) exits with globally disabled backends moved last. That order is
-    # also what an explicit set_priority list in torch's stock order leaves, so the caller's order wins.
+    # An explicit stock-order priority list looks the same after scope exit, so the caller's order wins.
     seen, probes = route
     start = _state()
     torch.backends.cuda.enable_flash_sdp(False)
@@ -282,7 +277,7 @@ def test_explicit_priority_in_stock_order_wins(route):
 
 
 def test_default_order_is_torchs_not_the_import_time_one():
-    # Imported inside a caller's explicit scope: that order must not become "the default".
+    # Imported inside a caller's explicit scope, that order must not become the default.
     import importlib.util
     import sys
 
@@ -307,7 +302,7 @@ def test_default_order_is_torchs_not_the_import_time_one():
 
 
 def test_default_order_on_torch_before_2_9():
-    # torch 2.6 to 2.8 fill a 5-slot order with 4 backends, so their stock order is [1, 2, 0, 3, 0].
+    # torch 2.6 to 2.8 fill a 5-slot order with 4 backends: stock is [1, 2, 0, 3, 0].
     import importlib.util
     import sys
 
@@ -351,7 +346,6 @@ def test_cudnn_oom_is_not_remembered_and_retry_excludes_cudnn(monkeypatch, route
     monkeypatch.setattr(F, "scaled_dot_product_attention", oom_sdpa)
     before = _state()
     ad._training_sdpa(*_qkv(q_len = 300), is_causal = True)
-    # The retry runs without cuDNN, then the caller's flags come back.
     assert len(calls) == 2 and calls[1][3] is False and calls[1][:3] == before[:3]
     assert _state() == before and not ad._NO_FLASH_CUDNN_FAILED
     ad._training_sdpa(*_qkv(q_len = 300), is_causal = True)
@@ -376,7 +370,7 @@ def test_cudnn_only_caller_keeps_cudnn_on_retry():
 
 
 def test_compiled_gate_does_not_bake_policy_and_settles_probe(monkeypatch, route):
-    # Traced, the policy is read by the graph node at run time; the probe must give a final answer.
+    # Traced, the policy is read at run time, so the probe must give a final answer.
     seen, probes = route
     asked = []
 
@@ -443,7 +437,7 @@ def test_compiled_node_declining_policy_is_not_padded(monkeypatch):
 
 
 def test_compiled_node_declining_policy_keeps_cudnn_length_buckets(monkeypatch):
-    # A cuDNN-only caller declines cuDNN-first, but its pick is still cuDNN: the buckets stay.
+    # A cuDNN-only caller declines cuDNN-first but still picks cuDNN, so the buckets stay.
     bucketed, plain = [], []
     monkeypatch.setattr(ad, "_cudnn_length_bucket_applies", lambda *a, **k: True)
     monkeypatch.setattr(ad, "_cudnn_length_bucketed_sdpa", lambda *a, **k: bucketed.append(1))

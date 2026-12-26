@@ -90,8 +90,6 @@ def _store() -> Any:
     return CardStore("fp8_row_quant", ("diffusion_fp8_row_quant.py",), extra = _persist_extra)
 
 
-# Per (dtype, K, floor) verdicts of the byte check, per card, across processes (driver, Triton, torch, torchao and
-# this file in the key).
 _STORE = _store()
 
 
@@ -273,8 +271,7 @@ def ready(
                         tuple(sorted({k for k, _ in missing})),
                         tuple(sorted({lb for _, lb in missing})),
                     )
-                    # Only a finished check is stored (an error or OOM never is): every pair on a pass, the
-                    # failing pair on a mismatch.
+                    # Only a finished check is stored: every pair on a pass, the failing pair on a mismatch.
                     failed = _STATE.get("failed")
                     for k, lb in missing if state else [failed] if failed else []:
                         _STORE.put(index, _slot(key[1], k, lb), bool(state))

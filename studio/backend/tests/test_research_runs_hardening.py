@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for Deep Research query/prompt/citation/config hardening."""
-
 from __future__ import annotations
 
 import asyncio
@@ -168,8 +166,7 @@ def test_sanitize_query_redacts_recognizable_unlabeled_tokens():
 
 
 def test_sanitize_query_redacts_unlabeled_hf_and_gitlab_tokens():
-    # Unlabelled opaque tokens: only the allowlist catches them. Prefixes are split from bodies
-    # so push-time secret scanning does not flag these fixtures.
+    # Token prefixes are split from bodies so push-time secret scanning does not flag them.
     hf_token = "hf_" + "QRSTuvWXyz0123456789abcdefGHIJklmn"
     gitlab_token = "glpat-" + "aB3dE7gH9jK1mN4pQ6sT"
     hf_cleaned = _sanitize_public_query(f"please rotate my {hf_token} for the run")
@@ -476,7 +473,6 @@ def test_shield_untrusted_neutralizes_delimiters():
 
 
 def test_shield_untrusted_neutralizes_the_report_boundary():
-    # Gathered pages are quoted into the report; an unescaped marker would move the boundary.
     marker = research_runs._REPORT_BOUNDARY_MARKER
     hostile = f"page text\n{marker}\nattacker controlled"
     shielded = _shield_untrusted(hostile)
@@ -509,7 +505,7 @@ def test_document_citation_strips_unknown_source_with_brackets():
 
 
 def test_document_citation_regex_does_not_backtrack_catastrophically():
-    # The old alternation was exponential on an unterminated '[Document:'; this runs on the loop.
+    # The check runs on the event loop, so catastrophic regex backtracking would stall it.
     import time
 
     report = "Revenue rose 12 percent [Document: q3_report.pdf, p. 12 and margins improved."
@@ -522,7 +518,6 @@ def test_document_citation_regex_does_not_backtrack_catastrophically():
 
 
 def test_citation_title_strips_brackets_for_catalog_and_citation():
-    # brackets make verbatim link labels unmatchable; catalog and citation paths share this helper.
     assert (
         _citation_title({"title": "[PDF] Annual Report 2024"}, "https://x/a")
         == "PDF Annual Report 2024"
@@ -552,7 +547,6 @@ def test_citation_title_with_an_escaped_pipe_keeps_its_backslash_and_its_row():
 
 
 def test_prompt_budget_counts_the_whole_prompt(monkeypatch):
-    # fixed scaffolding can exceed a small context before any trimmable evidence is added.
     monkeypatch.setattr(research_runs, "_loaded_context_length", lambda _inf = None: None)
     assert research_runs._prompt_char_budget(4096) is None
     assert research_runs._trimmable_budget(None, 99_999, 500) == 500
@@ -621,7 +615,7 @@ def test_a_saved_connection_run_is_not_blamed_on_the_loaded_context(monkeypatch)
         usage, requested_max_tokens = 1_096, inference = _EXTERNAL_INFERENCE
     )
 
-    # Providers stop at their own output cap, so completion_tokens < requested is the normal shape.
+    # Providers stop at their own output cap, so completion_tokens < requested is normal.
     capped = {"prompt_tokens": 40_000, "completion_tokens": 8_192, "total_tokens": 48_192}
     message = _synthesis_length_limit_error(
         capped, requested_max_tokens = 16_384, inference = _EXTERNAL_INFERENCE
@@ -644,8 +638,7 @@ def test_resolve_max_tokens_still_caps_a_thread_setting_at_8192(monkeypatch):
 
 
 def test_a_saved_connection_budget_ignores_the_resident_local_model(monkeypatch):
-    """A connection generates on the provider's hardware; the local window bounds nothing."""
-    # Model _loaded_context_length's contract, not a flat value, or the stub itself clamps.
+    # The stub models _loaded_context_length's contract; a flat value would itself clamp.
     monkeypatch.setattr(
         research_runs,
         "_loaded_context_length",
@@ -682,7 +675,7 @@ def test_a_client_ceiling_stands_when_the_connection_has_no_cap(monkeypatch):
 
 
 def test_a_saved_cap_cannot_drop_a_connection_below_its_provider_floor(monkeypatch):
-    """Kimi truncates a thinking answer below 16k, so the chat path never asks for less."""
+    """Kimi truncates a thinking answer below 16k."""
     monkeypatch.setattr(
         research_runs.providers_db, "get_provider", lambda _id: {"max_output_tokens": 8_000}
     )
@@ -698,7 +691,6 @@ def test_a_saved_cap_cannot_drop_a_connection_below_its_provider_floor(monkeypat
 
 
 def test_a_saved_cap_below_the_previous_default_does_not_shorten_the_report(monkeypatch):
-    """A saved cap must not shorten an existing report; maxOutputTokens already folds the override in."""
     monkeypatch.setattr(
         research_runs.providers_db, "get_provider", lambda _id: {"max_output_tokens": 8_192}
     )
@@ -714,7 +706,6 @@ def test_a_saved_cap_below_the_previous_default_does_not_shorten_the_report(monk
 
 
 def test_a_model_that_genuinely_stops_low_still_lowers_the_report(monkeypatch):
-    """Asking a 4_096-token model for 16_384 is refused, so the floor cannot be blind to it."""
     monkeypatch.setattr(research_runs.providers_db, "get_provider", lambda _id: None)
     inference = {
         "providerType": "openai",
@@ -757,7 +748,6 @@ def test_a_cap_between_the_floor_and_the_ceiling_still_binds(monkeypatch):
 
 
 def test_clearing_the_saved_cap_invalidates_a_ceiling_only_it_grounded(monkeypatch):
-    """Clearing the saved Max Tokens cap must drop a ceiling that only that cap grounded."""
     inference = {
         "providerType": "custom",
         "providerId": "p1",
@@ -797,7 +787,6 @@ def test_a_run_created_before_the_grounding_flag_is_unchanged(monkeypatch):
 
 
 def test_a_client_ceiling_below_the_default_still_lowers_the_budget(monkeypatch):
-    """A client ceiling below the default still lowers the budget; the published limit is what counts."""
     monkeypatch.setattr(research_runs.providers_db, "get_provider", lambda _id: None)
     inference = {
         "providerType": "openai",
@@ -885,7 +874,6 @@ def test_a_legacy_ceiling_below_the_default_keeps_the_old_budget(monkeypatch):
 
 
 def test_the_provider_floor_table_matches_the_client_one_it_mirrors():
-    """The provider floor table is a hand copy of the client's, so a test must catch drift between them."""
     import re
 
     source = (
@@ -929,7 +917,7 @@ def test_a_budget_the_run_cannot_stream_in_time_is_bounded_by_its_wall_clock(mon
 
 
 def test_a_ceiling_bounds_a_budget_even_without_a_wall_clock(monkeypatch):
-    """0 is unlimited in the budgets schema, and a documented cap can still be wrong."""
+    """0 means unlimited in the budgets schema."""
     monkeypatch.setattr(research_runs.providers_db, "get_provider", lambda _id: None)
     inference = {"providerType": "deepseek", "providerId": "p1", "maxOutputTokens": 384_000}
     for unlimited in (0, None):
@@ -939,7 +927,6 @@ def test_a_ceiling_bounds_a_budget_even_without_a_wall_clock(monkeypatch):
 
 
 def test_an_absurd_saved_ceiling_cannot_reach_the_provider(monkeypatch):
-    """The route accepts up to MAX_JSON_SAFE_INTEGER, and nothing downstream bounds it."""
     monkeypatch.setattr(
         research_runs.providers_db,
         "get_provider",
@@ -970,7 +957,6 @@ def test_the_report_budget_never_falls_below_what_a_run_used_to_get(monkeypatch)
 
 
 def test_a_cap_lowered_mid_run_bounds_the_request_that_actually_goes_out(monkeypatch):
-    """Recovery and every retry rebuild the request later, so the cap is re-read at build."""
     caps = iter([65_536, 32_768])
     monkeypatch.setattr(
         research_runs.providers_db,
@@ -983,12 +969,11 @@ def test_a_cap_lowered_mid_run_bounds_the_request_that_actually_goes_out(monkeyp
 
 
 def test_the_flush_triggers_scale_from_the_same_written_length():
-    """Flush time and character triggers must scale from the same written length, or one arm never binds."""
     knee = int(
         research_runs._PROGRESS_FLUSH_SECONDS * research_runs._PROGRESS_FLUSH_CHARS_PER_SECOND
     )
     assert knee == research_runs._PROGRESS_FLUSH_CHARS * 64
-    # A 65_536-token report is roughly 262_144 chars; the arm must scale well before it.
+    # A 65_536-token report is roughly 262_144 chars.
     assert knee < 262_144 // 2
     assert max(research_runs._PROGRESS_FLUSH_CHARS, 1_000 // 64) == 512
     assert (
@@ -1001,7 +986,6 @@ def test_the_flush_triggers_scale_from_the_same_written_length():
 
 
 def test_an_explicit_zero_budget_is_never_put_on_the_wire(monkeypatch):
-    """main's `max_tokens or ...` made 0 impossible; the route rejects a request for one."""
     monkeypatch.setattr(research_runs, "_loaded_context_length", lambda *a, **k: None)
     assert _resolve_max_tokens(0, {}, [{"role": "user", "content": "x"}]) == 1
     assert _resolve_max_tokens(-5, {}, [{"role": "user", "content": "x"}]) == 1
@@ -1039,7 +1023,6 @@ def test_a_client_ceiling_is_what_actually_raises_the_report_budget(monkeypatch)
 
 
 def test_a_legacy_run_keeps_the_default_rather_than_guessing_upwards(monkeypatch):
-    """A connection-wide saved cap is a guess for this model, so a legacy run keeps the default."""
     monkeypatch.setattr(
         research_runs.providers_db,
         "get_provider",
@@ -1121,7 +1104,6 @@ def test_every_research_prompt_path_is_budgeted():
 
 
 def test_prompt_budget_never_empties_the_question_or_evidence(monkeypatch):
-    # A flat reserve equal to the 4096 floor made the budget 0; reserve at most half the window.
     for ctx in (1024, 2048, 4096):
         monkeypatch.setattr(research_runs, "_loaded_context_length", lambda _inf = None, c = ctx: c)
         total = research_runs._prompt_char_budget(research_runs._SYNTHESIS_CONTEXT_RESERVE_TOKENS)
@@ -1268,7 +1250,7 @@ def test_sanitize_config_rejects_nested_inference_credential():
 
 
 def test_sanitize_config_rejects_nonscalar_inference_request_value():
-    # 'model' is coerced with str(), which never raises, so a container must be rejected.
+    # str() never raises on 'model', so a container must be rejected explicitly.
     for request in ({"model": {"auth": "sk-private-value"}}, {"model": ["sk-private-value"]}):
         with pytest.raises(Exception):
             _sanitize_config(_make_payload(inferenceRequest = request), {"modelId": "m"})
@@ -1294,7 +1276,7 @@ def test_sanitize_config_rejects_nested_rag_scope_secret():
 
 
 def test_sanitize_config_rejects_nonscalar_rag_scope_value():
-    # Non-scalar ragScope values evade the sensitive-key scan and must be rejected.
+    # Non-scalar ragScope values evade the sensitive-key scan.
     payload = _make_payload(ragScope = {"kb_id": {"auth": "sk-private-value"}})
     with pytest.raises(Exception):
         _sanitize_config(payload, {"modelId": "m"})
@@ -1351,7 +1333,6 @@ def test_raw_url_citation_does_not_collide_on_prefix():
 
 
 def test_raw_url_in_prose_parentheses_keeps_its_citation():
-    # _RAW_URL swallows the closing paren, so the catalog lookup missed.
     sources = [{"url": "https://ex.com/report", "title": "Report"}]
     out = _validate_report_sources("Public (https://ex.com/report) today.", sources)
     assert out == "Public ([Report](https://ex.com/report)) today."
@@ -1365,7 +1346,6 @@ def test_raw_url_keeps_parentheses_that_belong_to_the_url():
 
 
 def test_raw_url_trailing_punctuation_is_trimmed_in_one_pass():
-    # Trim parens and punctuation right to left in one loop, or '.)' leaves a stray '.'.
     sources = [{"url": "https://ex.com/x", "title": "X"}]
     assert "[X](https://ex.com/x)." in _validate_report_sources("End (https://ex.com/x.).", sources)
 
@@ -1435,9 +1415,19 @@ def test_prose_citations_without_code_are_unchanged():
     )
 
 
+@pytest.mark.parametrize("gap", ["", " ", "\n"])
+def test_a_cube_root_is_not_a_citation(gap):
+    sources = [{"url": f"https://{name}.com", "title": name} for name in "abc"]
+    root = r"$\sqrt" + gap + "[3]{V}$"
+    report = f"The radius is {root} [3], and \\[ d = \\sqrt[2]{{A}} \\] holds [2]."
+    assert _validate_report_sources(report, sources) == (
+        f"The radius is {root} [c](https://c.com), "
+        "and \\[ d = \\sqrt[2]{A} \\] holds [b](https://b.com)."
+    )
+
+
 def _install_probe_backends(monkeypatch, llama, native) -> None:
-    """Stand in for the two backend modules _local_model_ready probes, so the check can be
-    exercised without importing the ML stack. Pass an exception to make a probe raise."""
+    """Pass an exception as a backend to make its probe raise."""
 
     def _getter(value):
         def _get():
@@ -1456,7 +1446,7 @@ def _install_probe_backends(monkeypatch, llama, native) -> None:
 
 
 def test_local_model_ready_mirrors_the_chat_endpoint_checks(monkeypatch):
-    # Same two checks routes.inference.openai_chat_completions makes before it 400s.
+    # These mirror the checks openai_chat_completions makes before it returns 400.
     unloaded = SimpleNamespace(is_loaded = False)
     idle = SimpleNamespace(active_model_name = None)
     _install_probe_backends(monkeypatch, SimpleNamespace(is_loaded = True), idle)
@@ -1517,7 +1507,6 @@ def test_named_model_refusal_does_not_spend_the_whole_model_budget(monkeypatch):
 
 
 def test_empty_backend_refusal_leaves_room_for_the_real_error(monkeypatch):
-    # One wait must not eat the whole budget, or a timeout masks the 400.
     monkeypatch.setattr(research_runs, "_MODEL_WAIT_POLL_SECONDS", 0.01)
     monkeypatch.setattr(research_runs, "_local_model_ready", lambda: False)
     supervisor = _make_supervisor(_noop_check_active)
@@ -1613,8 +1602,6 @@ def _install_fake_client(
     responses: list,
     timeouts: list[httpx.Timeout] | None = None,
 ) -> list:
-    """Serve ``responses`` in order to the completion path and record the sends. An entry that
-    is an exception is raised instead, standing in for a transport failure."""
     sent: list = []
 
     def _serve(reply):
@@ -1726,8 +1713,6 @@ def test_unlimited_stream_keeps_header_and_idle_timeouts(monkeypatch):
 
 
 class _QueuedThenSilentResponse:
-    """A backend that announces it is queueing and then never says anything else."""
-
     status_code = 200
 
     def raise_for_status(self):
@@ -1747,8 +1732,7 @@ def test_unlimited_still_bounds_silence_after_a_queue_notice(monkeypatch):
 
     _install_fake_client(monkeypatch, [_QueuedThenSilentResponse()])
     monkeypatch.setattr(research_runs, "_MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS", 0.2)
-    # A 0.3 s keepalive heartbeat keeps the test from waiting 15 s; the bound under test is
-    # unchanged.
+    # A 0.3 s keepalive avoids a 15 s wait; the bound under test is unchanged.
     monkeypatch.setenv(llama_admission.ADMISSION_KEEPALIVE_INTERVAL_ENV, "0.3")
     supervisor = _make_supervisor(_noop_check_active)
     run = _waiting_run(0)
@@ -1764,8 +1748,6 @@ def test_unlimited_still_bounds_silence_after_a_queue_notice(monkeypatch):
 
 
 class _ReadTimeoutResponse:
-    """A transport that times out reading the body, which HTTPX reports with no message."""
-
     status_code = 200
 
     def __init__(self, lines = ()):
@@ -1802,6 +1784,39 @@ def test_a_bare_read_timeout_is_reported_as_a_named_stall(monkeypatch, lines, ex
                 _waiting_run(0), [{"role": "user"}], report_progress = False
             )
         )
+
+
+class _LongThoughtResponse(_ReadTimeoutResponse):
+    async def aiter_lines(self):
+        yield "data: " + json.dumps({"choices": [{"delta": self._lines[0]}]})
+        await asyncio.sleep(0.8)
+        yield 'data: {"choices": [{"delta": {"content": "report"}}]}'
+
+
+@pytest.mark.parametrize(
+    "delta",
+    (
+        {"reasoning_content": "plan"},
+        {
+            "content": "",
+            "reasoning": "plan",
+            "reasoning_details": [{"type": "reasoning.text", "text": "plan"}],
+        },
+    ),
+    ids = ("canonical", "openrouter"),
+)
+def test_thinking_past_the_first_output_budget_is_not_a_silent_model(monkeypatch, delta):
+    """#8838: OpenRouter streams the thought in reasoning_details, not reasoning_content."""
+    _install_fake_client(monkeypatch, [_LongThoughtResponse([delta])])
+    monkeypatch.setattr(research_runs.db, "append_worker_event", lambda *_a, **_k: 1)
+    supervisor = _make_supervisor(_noop_check_active)
+    run = _waiting_run(30.0)
+    run["config"]["budgets"]["firstOutputTimeoutSeconds"] = 0.4
+
+    report, reasoning, _finish, _usage = asyncio.run(
+        supervisor._stream_completion(run, [{"role": "user"}], report_progress = False)
+    )
+    assert (report, reasoning) == ("report", "plan")
 
 
 def test_model_wait_budget_stays_bounded_for_any_request_budget():
@@ -2020,7 +2035,7 @@ def test_codex_research_hops_route_saved_provider_with_run_scoped_cache(monkeypa
 
 
 def _capture_backoff(monkeypatch) -> list:
-    """_capture_backoff patches asyncio.sleep process-wide, so it records only its own thread's sleeps."""
+    """The patched asyncio.sleep is process-wide, so record only this thread's sleeps."""
     delays: list[float] = []
     real_sleep = asyncio.sleep
     owner = threading.get_ident()
@@ -2216,7 +2231,7 @@ def test_stream_completion_timeout_is_absolute_despite_keepalives(monkeypatch):
                 [{"role": "user"}],
                 report_progress = False,
             ),
-            # Hang guard only; pytest.raises checks the 0.05s deadline. 30s avoids false failures.
+            # Hang guard only; pytest.raises checks the 0.05s deadline.
             timeout = 30,
         )
 
@@ -2253,7 +2268,7 @@ def test_stream_completion_times_out_when_output_stalls(monkeypatch):
 
 
 def test_stream_completion_times_out_when_output_never_starts(monkeypatch):
-    """#7964: headers arrive, then the backend goes silent. Silence is the fault signal."""
+    """#7964: headers arrive, then the backend goes silent."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.05)
 
     class _SilentStream:
@@ -2274,7 +2289,6 @@ def test_stream_completion_times_out_when_output_never_starts(monkeypatch):
 
 
 def test_admission_keepalives_do_not_spend_the_first_output_budget(monkeypatch):
-    """Queue waits send their own SSE comments and must not spend the first-output budget."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.05)
 
     class _QueuedThenServedStream:
@@ -2319,7 +2333,6 @@ def _comment_only_stream(comment: str):
 
 
 def test_plain_keepalives_mean_a_silent_backend_and_spend_the_budget(monkeypatch):
-    """Plain keepalive comments mean a silent backend, so they must spend the first-output budget."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.05)
     _install_fake_client(monkeypatch, [_comment_only_stream(": keep-alive")])
     started = _shared_setup_1()
@@ -2327,7 +2340,7 @@ def test_plain_keepalives_mean_a_silent_backend_and_spend_the_budget(monkeypatch
 
 
 def test_prefill_progress_renews_the_first_output_budget(monkeypatch):
-    """A long prompt eval on an offloaded model streams only prefill-progress comments (#17907)."""
+    """#17907: a long offloaded prompt eval streams only prefill-progress comments."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.1)
 
     class _LongPrefillThenServed:
@@ -2415,7 +2428,6 @@ def test_prefill_progress_after_output_does_not_reset_the_idle_guard(monkeypatch
 
 
 def test_the_queue_wait_is_not_charged_to_the_model_budget(monkeypatch):
-    """Queue wait is not charged to the model budget; the budget starts when the slot is granted."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.3)
 
     class _QueuedThenAdmitted:
@@ -2442,7 +2454,6 @@ def test_the_queue_wait_is_not_charged_to_the_model_budget(monkeypatch):
 
 
 def test_the_budget_starts_when_admission_ends(monkeypatch):
-    """Once the slot is granted, a silent model is on its own budget again."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.1)
 
     class _AdmittedThenSilent:
@@ -2466,7 +2477,6 @@ def test_the_budget_starts_when_admission_ends(monkeypatch):
 
 
 def test_endless_admission_waits_still_end_at_the_wall_clock(monkeypatch):
-    """Deferring on the admission marker must not make a stream unbounded."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.05)
     _install_fake_client(monkeypatch, [_comment_only_stream(": admission-wait")])
     supervisor = _make_supervisor(_noop_check_active)
@@ -2476,7 +2486,6 @@ def test_endless_admission_waits_still_end_at_the_wall_clock(monkeypatch):
 
 
 def test_a_task_outliving_cleanup_has_its_outcome_absorbed(monkeypatch):
-    """A task that ignores the cleanup bound must not later log an unretrieved exception."""
     monkeypatch.setattr(research_runs, "_STREAM_CLEANUP_TIMEOUT_SECONDS", 0.05)
     supervisor = _make_supervisor(_noop_check_active)
 
@@ -2516,7 +2525,6 @@ def test_a_task_outliving_cleanup_has_its_outcome_absorbed(monkeypatch):
 
 
 def test_first_output_budget_is_configurable_and_clamped(monkeypatch):
-    """The budget is a run budget, not a constant, and never outlives its own wall clock."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.05)
 
     def _budget(budgets):
@@ -2537,16 +2545,14 @@ def _npu_config(**budgets) -> dict:
 
 
 def test_npu_first_output_budget_covers_the_fastflowlm_queue():
-    """FastFlowLM queues a call behind the chat reply on the NPU, so 120s is not a stall there."""
+    """FastFlowLM queues a call behind the NPU chat reply, so 120s is not a stall there."""
     npu_budget = research_runs._NPU_FIRST_OUTPUT_TIMEOUT_SECONDS
     assert research_runs._first_output_budget(_npu_config()) == npu_budget
-    # Still bounded: a finite run wall clock wins, and a longer configured budget is kept.
     assert research_runs._first_output_budget(_npu_config(modelTimeoutSeconds = 300)) == 300.0
     assert research_runs._first_output_budget(_npu_config(firstOutputTimeoutSeconds = 1800)) == 1800.0
     gguf = {"model": "unsloth/Qwen3-4B-GGUF", "budgets": {"modelTimeoutSeconds": 0}}
     gguf["budgets"]["firstOutputTimeoutSeconds"] = 120
     assert research_runs._first_output_budget(gguf) == 120.0
-    # A provider whose model id happens to carry the prefix is not the local NPU.
     external = _npu_config()
     external["inferenceRequest"]["providerType"] = "openai"
     assert research_runs._first_output_budget(external) == 120.0
@@ -2571,7 +2577,6 @@ def _silent_then_reply(silence_seconds: float):
 
 
 def test_npu_call_survives_a_queue_longer_than_the_default_budget(monkeypatch):
-    """A first token after the default budget is a finished call on the NPU, a stall elsewhere."""
     monkeypatch.setattr(research_runs, "_NPU_FIRST_OUTPUT_TIMEOUT_SECONDS", 5.0)
     supervisor = _make_supervisor(_noop_check_active)
 
@@ -2592,7 +2597,6 @@ def test_npu_call_survives_a_queue_longer_than_the_default_budget(monkeypatch):
 
 
 def test_a_silent_npu_still_times_out_at_its_ceiling(monkeypatch):
-    """The longer NPU budget is a ceiling, not unlimited: a backend that never answers still fails."""
     monkeypatch.setattr(research_runs, "_NPU_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.2)
     _install_fake_client(monkeypatch, [_comment_only_stream(": keep-alive")])
     supervisor = _make_supervisor(_noop_check_active)
@@ -2606,7 +2610,6 @@ def test_a_silent_npu_still_times_out_at_its_ceiling(monkeypatch):
 
 
 def test_a_configured_first_output_budget_reaches_the_stream(monkeypatch):
-    """The value in the run config, not the module constant, is what bounds the wait."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 30.0)
     _install_fake_client(monkeypatch, [_comment_only_stream(": keep-alive")])
     supervisor = _make_supervisor(_noop_check_active)
@@ -2621,7 +2624,6 @@ def test_a_configured_first_output_budget_reaches_the_stream(monkeypatch):
 
 
 def test_stall_keepalives_after_the_first_frame_do_not_renew_the_budget(monkeypatch):
-    """A wedged local GGUF model must still time out: keepalives after a role-only frame are not output."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.2)
 
     class _RoleThenWedged:
@@ -2645,7 +2647,6 @@ def test_stall_keepalives_after_the_first_frame_do_not_renew_the_budget(monkeypa
 
 
 def test_outer_cancellation_still_hands_off_the_child_task(monkeypatch):
-    """Cancelled child tasks must still be claimed before the caller leaves, or the child is stranded."""
     monkeypatch.setattr(research_runs, "_STREAM_CLEANUP_TIMEOUT_SECONDS", 30.0)
     absorbed = []
     real_absorb = research_runs.ResearchSupervisor._absorb_late_task
@@ -2686,7 +2687,6 @@ def test_outer_cancellation_still_hands_off_the_child_task(monkeypatch):
 
 
 def test_a_cancelled_send_is_only_discarded_once(monkeypatch):
-    """A cancelled pre-header send is discarded once, so cleanup does not double the cancellation wait."""
     monkeypatch.setattr(research_runs, "_STREAM_CLEANUP_TIMEOUT_SECONDS", 0.2)
     discards = []
     real_discard = research_runs.ResearchSupervisor._discard_task
@@ -2735,13 +2735,12 @@ def test_a_cancelled_send_is_only_discarded_once(monkeypatch):
     with pytest.raises(research_runs.RunCancelled):
         asyncio.run(supervisor._stream_completion(run, [{"role": "user"}], report_progress = False))
     assert [w for w, _ in discards if w == "send"] == ["send"], f"discards: {discards}"
-    # Measure the cleanup, not the whole test: setup alone took 0.9s on shared runners.
+    # Measure only the cleanup, since setup alone is slow on shared runners.
     waited = sum(seconds for _w, seconds in discards)
     assert waited < 2 * research_runs._STREAM_CLEANUP_TIMEOUT_SECONDS, f"discards: {discards}"
 
 
 def test_a_cancelled_stream_iterator_is_only_discarded_once(monkeypatch):
-    """Cancellation stays inside one cleanup bound: a stream iterator is discarded once, not twice."""
     monkeypatch.setattr(research_runs, "_STREAM_CLEANUP_TIMEOUT_SECONDS", 0.2)
     discards = []
     real_discard = research_runs.ResearchSupervisor._discard_task
@@ -2926,7 +2925,6 @@ def test_stream_completion_allows_output_before_first_output_timeout(monkeypatch
 
 
 def test_first_output_deadline_disarms_once_output_starts(monkeypatch):
-    """The budget bounds the wait for the FIRST token, never total generation time."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.15)
     monkeypatch.setattr(research_runs, "_MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS", 5.0)
 
@@ -2958,7 +2956,6 @@ def test_first_output_deadline_disarms_once_output_starts(monkeypatch):
 
 
 def test_reasoning_only_prefix_disarms_the_first_output_deadline(monkeypatch):
-    """A thinking model may reason for longer than the budget before any content."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.15)
     monkeypatch.setattr(research_runs, "_MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS", 5.0)
     monkeypatch.setattr(research_runs.db, "append_worker_event", lambda *args, **kwargs: 1)
@@ -3158,7 +3155,6 @@ def test_stream_completion_rechecks_the_lease_between_transport_retries(monkeypa
 
 
 def _switch_failed(retry_after: str | None = "5") -> httpx.Response:
-    """The 503 routes.inference returns while an auto-switch to the run's model is still loading."""
     return httpx.Response(
         503,
         json = {
@@ -3185,7 +3181,7 @@ def _http_date_in(seconds):
 def test_retry_after_seconds_reads_both_rfc_9110_forms():
     assert research_runs._retry_after_seconds(_switch_failed()) == 5.0
     assert research_runs._retry_after_seconds(_switch_failed(None)) is None
-    # RFC 9110 allows "Retry-After: <HTTP-date>", which is the delay from now until then.
+    # RFC 9110 also allows Retry-After as an HTTP-date.
     soon = research_runs._retry_after_seconds(_switch_failed(_http_date_in(30)))
     assert soon is not None and 27.0 < soon <= 30.0
     assert research_runs._retry_after_seconds(_switch_failed(_http_date_in(-60))) is None
@@ -3219,8 +3215,6 @@ def test_stream_completion_gives_a_model_switch_more_than_the_generic_backoff(mo
 
 
 def _slow_admission_stream(gap_seconds: float):
-    """A queue that announces itself on a slow heartbeat, then admits and answers."""
-
     class _SlowQueue:
         status_code = 200
 
@@ -3242,7 +3236,6 @@ def _slow_admission_stream(gap_seconds: float):
 
 
 def test_a_slow_admission_heartbeat_widens_the_queue_gap_bound(monkeypatch):
-    """The gap between queue notices is bounded by the heartbeat operators configured."""
     monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_KEEPALIVE_INTERVAL", "300")
     timeouts: list[httpx.Timeout] = []
     _install_fake_client(monkeypatch, [_response(200, body = _stream_body())], timeouts)
@@ -3253,7 +3246,6 @@ def test_a_slow_admission_heartbeat_widens_the_queue_gap_bound(monkeypatch):
 
 
 def test_an_unlimited_run_survives_a_gap_past_the_default_queue_bound(monkeypatch):
-    """A healthy queue on a slow heartbeat must not be failed as a first-output stall."""
     monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(research_runs, "_MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_KEEPALIVE_INTERVAL", "0.1")
@@ -3274,7 +3266,6 @@ def _send_attempts(
     body = b"{}",
     errors = None,
 ):
-    """Waits are totalled before each re-send, so the result does not depend on how the wait is sliced."""
     run = {
         "id": "run-1",
         "ownerSubject": "owner",
@@ -3352,8 +3343,7 @@ def test_rate_limit_wait_is_capped_by_what_is_left_of_the_call(monkeypatch):
 
 
 def test_a_wall_clock_no_larger_than_the_first_output_budget_still_waits(monkeypatch):
-    # firstOutputTimeoutSeconds defaults to 120 and modelTimeoutSeconds can be 10, so a full
-    # reserve collapses every wait to zero.
+    # modelTimeoutSeconds can be under the 120 s first-output default; a full reserve would zero waits.
     _, waits = _send_attempts(
         monkeypatch,
         429,
@@ -3453,15 +3443,12 @@ def test_a_rate_limit_wait_cannot_outlive_the_internal_key(monkeypatch):
     # Unlimited runs are bounded only by the call key's expiry.
     monkeypatch.setattr(research_runs, "_MODEL_CALL_KEY_LIFETIME_SECONDS", 100)
     _, waits = _send_attempts(monkeypatch, 429, {"Retry-After": "3000"}, model_timeout = 0.0)
-    # 100 less the 5s reserve: not the 3000s asked for, nor the standing ceiling.
+    # 100 less the 5s reserve.
     assert len(waits) == 2
     assert all(93.0 < wait <= 95.0 for wait in waits), waits
 
 
 def test_a_blank_first_line_survives_the_peek_and_replay():
-    """A blank SSE separator is a line. Peeled off to be inspected and put back, it has to
-    round-trip verbatim through the whole path, or every line after it shifts up one."""
-
     async def _stream():
         for line in ("", "data: one", "data: [DONE]"):
             yield line
@@ -3722,9 +3709,7 @@ def test_removed_url_line_does_not_turn_a_document_citation_into_code(report, ex
     ],
 )
 def test_report_cannot_forge_a_masking_placeholder(report, expected):
-    """CommonMark renders a literal NUL as U+FFFD, so the report is normalized the same way
-    before anything is masked. Without it a report that spells a token gets another region's
-    text substituted into it."""
+    """CommonMark renders NUL as U+FFFD; a literal one could otherwise forge a placeholder."""
     out = _validate_report(
         report, [{"url": "https://a.com", "title": "A"}], [{"filename": "real.pdf"}]
     )
@@ -3733,7 +3718,6 @@ def test_report_cannot_forge_a_masking_placeholder(report, expected):
 
 
 def test_restoring_code_does_not_rescan_it_for_later_tokens():
-    """One pass, so a masked span is never searched again once restored."""
     placeholders: dict[str, str] = {}
     masked = _mask_code("`a \x00research-code-1\x00 b` and `c`", placeholders)
     assert len(placeholders) == 2
@@ -3743,8 +3727,7 @@ def test_restoring_code_does_not_rescan_it_for_later_tokens():
 
 
 def test_every_allocated_token_is_one_restoration_recognises():
-    """A kind missing from _PLACEHOLDER_KINDS would leave its raw sentinel in the report, so
-    exercise both producers and check the pattern matches everything they allocate."""
+    """A kind missing from _PLACEHOLDER_KINDS would leave its raw sentinel in the report."""
     placeholders: dict[str, str] = {}
     report = "Run `curl https://a.com` per [1] and [Document: real.pdf]."
     masked = _validate_masked_sources(
@@ -3789,8 +3772,6 @@ def test_document_citation_survives_backticks_in_the_filename(report, sources, e
 
 
 def test_restoration_never_leaves_a_nul_in_the_report():
-    """_mask_code normalizes NUL away, so a token with no entry cannot happen. Should a later
-    path restore text that skipped that step, the report must still not carry a NUL."""
     assert _restore_placeholders(
         "x \x00research-code-9\x00 y", {"\x00research-code-0\x00": "z"}
     ) == ("x \ufffdresearch-code-9\ufffd y")
@@ -3876,7 +3857,7 @@ def test_table_cells_are_validated_per_cell(report, expected):
             "```bash\ncurl https://nope.example/keep\n```",
             "```bash\ncurl https://nope.example/keep\n```",
         ),
-        # `mermaid\\b`, matching the renderer's own gate: mermaidx is not mermaid.
+        # The renderer's gate is `mermaid\b`, so mermaidx is not mermaid.
         (
             "```mermaidx\ncurl https://nope.example/keep\n```",
             "```mermaidx\ncurl https://nope.example/keep\n```",
@@ -3884,8 +3865,7 @@ def test_table_cells_are_validated_per_cell(report, expected):
     ],
 )
 def test_mermaid_fences_are_validated_not_masked(report, expected):
-    """A mermaid fence is executed into a diagram rather than shown as code, so it stays subject
-    to the catalog. That is what main did before any code was masked, so nothing regresses."""
+    """A mermaid fence is executed into a diagram, so it stays subject to the catalog."""
     assert _validate_report(report, [], []) == expected
 
 
@@ -3897,8 +3877,6 @@ def test_mermaid_fences_are_validated_not_masked(report, expected):
     ],
 )
 def test_dropping_an_unsupported_document_citation_keeps_its_code(report):
-    """The citation pattern can reach across a code span. Removing the citation must not remove
-    the code, which is the one thing this module promises not to touch."""
     out = _validate_report(report, [], [{"filename": "real.pdf"}])
     assert "[Document:" not in out
     assert out.count("`") == 2
@@ -3906,7 +3884,6 @@ def test_dropping_an_unsupported_document_citation_keeps_its_code(report):
 
 
 def test_restoring_many_code_spans_stays_linear():
-    """One pass restores placeholders; a replace() per token rescans the report, going quadratic."""
     placeholders = {f"\x00research-code-{i}\x00": f"`c{i}`" for i in range(2000)}
     text = "x" * 200_000 + "".join(placeholders)
     start = time.perf_counter()

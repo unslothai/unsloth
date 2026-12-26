@@ -5,10 +5,16 @@ import katex from "katex";
 import {
   Marked,
   type MarkedExtension,
+  Renderer,
+  type Token,
   type TokenizerAndRendererExtension,
   type Tokens,
 } from "marked";
 import { cjkEmphasisForMarked } from "../../../lib/cjk-emphasis.ts";
+import {
+  LETTER,
+  RTL_LETTER,
+} from "../../../components/assistant-ui/rehype-auto-direction.ts";
 import {
   type ConversationMarkdownMessage,
   roleLabel,
@@ -28,7 +34,6 @@ export {
 
 export type ConversationHtmlMessage = ConversationMarkdownMessage & {
   readonly images?: readonly string[];
-  /** Replaces the role heading, so a chat that switched models shows which answered what. */
   readonly model?: string;
   readonly quant?: string;
 };
@@ -48,7 +53,7 @@ export function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
-// The thinking wrapper is the only markup the markdown export emits on purpose; all other raw HTML is shown as text.
+// Only the details/summary raw tags are unescaped; other raw HTML shows as text.
 const ALLOWED_RAW_TAG_PATTERN = /&lt;(\/?)(details|summary)&gt;/g;
 const DATA_IMAGE_PATTERN =
   /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
@@ -72,6 +77,7 @@ function safeHref(raw: string): string | null {
 
 const MARKED_OPTIONS: MarkedExtension = {
   async: false,
+  breaks: true,
   gfm: true,
   ...cjkEmphasisForMarked,
   renderer: {
@@ -100,7 +106,52 @@ const MARKED_OPTIONS: MarkedExtension = {
 };
 const markdown = new Marked(MARKED_OPTIONS);
 
-// Stands in for a formula, so Marked never reads TeX as markdown. The `<` ends a bare link before it.
+const autoDirection = (text: string) =>
+  RTL_LETTER.test(text) ? ' dir="auto"' : "";
+
+const NOT_PROSE = new Set(["checkbox", "code", "codespan", "def", "html", "image"]);
+
+function firstLetter(tokens: readonly Token[]): string | undefined {
+  for (const token of tokens) {
+    if (NOT_PROSE.has(token.type)) continue;
+    const inner =
+      token.type === "list" ? token.items : "tokens" in token ? token.tokens : undefined;
+    const letter = inner ? firstLetter(inner) : LETTER.exec(token.raw)?.[0];
+    if (letter) return letter;
+  }
+  return undefined;
+}
+
+// dir="auto" skips children that have their own, so a list or quote needs an explicit side.
+function withSide(html: string, tokens: readonly Token[]): string {
+  const letter = firstLetter(tokens);
+  if (!letter) return html;
+  return html.replace(/^<\w+/, `$& dir="${RTL_LETTER.test(letter) ? "rtl" : "ltr"}"`);
+}
+
+// As rehype-auto-direction.ts does on the chat page, for replies with right-to-left text.
+const RTL_OPTIONS: MarkedExtension = {
+  renderer: {
+    list(token) {
+      return withSide(Renderer.prototype.list.call(this, token), token.items);
+    },
+    blockquote(token) {
+      return withSide(Renderer.prototype.blockquote.call(this, token), token.tokens);
+    },
+    text(token) {
+      const html = Renderer.prototype.text.call(this, token);
+      return "tokens" in token && token.tokens
+        ? `<span dir="${RTL_LETTER.test(token.raw) ? "auto" : "ltr"}">${html}</span>`
+        : html;
+    },
+  },
+  hooks: {
+    postprocess: (html) =>
+      html.replace(/<(?:p|h[1-6]|td|th)(?=[ >])/g, '$& dir="auto"'),
+  },
+};
+
+// Marked must not read TeX as markdown; the mark's `<` ends a bare link before it.
 const formulaMark = (index: number) => `<\uE000${index}\uE000>`;
 const UNDRAWN_MARK_PATTERN = /&lt;\uE000(\d+)\uE000&gt;/g;
 const LABEL_ENTITY_PATTERN = /&#(36|91|93);/g;
@@ -111,9 +162,12 @@ function formulaRule(drawn: readonly string[]): TokenizerAndRendererExtension {
     level: "inline",
     start: (src) => src.indexOf("<\uE000"),
     tokenizer(src) {
-      const match = /^<\uE000(\d+)\uE000>/.exec(src);
+      const match = /^(<\uE000(\d+)\uE000>)(?:[ \t]*\n)?/.exec(src);
       if (!match) return undefined;
-      return { type: "formula", raw: match[0], html: drawn[Number(match[1])] };
+      const html = drawn[Number(match[2])];
+      // A display formula fills its line, so a break after it would leave an empty one.
+      const raw = /^<span class="[^"]*display/.test(html) ? match[0] : match[1];
+      return { type: "formula", raw, html };
     },
     renderer: ({ html }) => html ?? "",
   };
@@ -150,9 +204,10 @@ export function markdownToHtml(text: string, drawFormulas = false): string {
   }
   marked += source.slice(last);
   const drawn = formulas.map((formula) => formulaHtml(formula, drawFormulas));
-  const parser = drawn.length
-    ? new Marked(MARKED_OPTIONS, { extensions: [formulaRule(drawn)] })
-    : markdown;
+  const options: MarkedExtension[] = [];
+  if (RTL_LETTER.test(source)) options.push(RTL_OPTIONS);
+  if (drawn.length) options.push({ extensions: [formulaRule(drawn)] });
+  const parser = options.length ? new Marked(MARKED_OPTIONS, ...options) : markdown;
   return (parser.parse(marked) as string)
     .replace(UNDRAWN_MARK_PATTERN, (_, index) =>
       escapeHtml(formulas[Number(index)]?.source ?? ""),
@@ -190,7 +245,7 @@ function renderMessages(
       const heading = model
         ? `<h3 class="role model-name">${escapeHtml(model)}${quant ? ` <span class="quant">${escapeHtml(quant)}</span>` : ""}</h3>`
         : `<h3 class="role">${escapeHtml(roleLabel(role))}</h3>`;
-      return `<section class="message ${roleClass(role)}">\n${heading}\n<div class="content">${pictures}${html}</div>\n</section>`;
+      return `<section class="message ${roleClass(role)}">\n${heading}\n<div class="content"${role === "user" || role === "system" ? autoDirection(content) : ""}>${pictures}${html}</div>\n</section>`;
     })
     .join("\n");
 }
@@ -205,7 +260,7 @@ export function buildConversationHtmlBody(
   return rendered
     .map(({ title, model, body }) => {
       const heading = rendered.length > 1
-        ? `<h2 class="conversation-title">${escapeHtml(title)}</h2>\n`
+        ? `<h2 class="conversation-title"${autoDirection(title)}>${escapeHtml(title)}</h2>\n`
         : "";
       const metadata = rendered.length > 1 && model ? `<p class="model">Model: ${escapeHtml(model)}</p>\n` : "";
       return `<article class="conversation">\n${heading}${metadata}${body}\n</article>`;
@@ -228,11 +283,12 @@ h1 { font-size: 18pt; margin: 0 0 4pt 0; }
 .quant { font-weight: normal; }
 .content h1, .content h2, .content h3, .content h4 { font-size: 12pt; margin: 10pt 0 4pt 0; }
 p { margin: 0 0 6pt 0; }
+li > :is(p, h1, h2, h3, h4, h5, h6) { text-align: -webkit-match-parent; text-align: match-parent; }
 pre { background-color: #f6f8fa; padding: 6pt 8pt; font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt; white-space: pre-wrap; word-wrap: break-word; }
 code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9.5pt; }
-blockquote { margin: 0 0 6pt 0; padding: 0 0 0 10pt; border-left: 2pt solid #d0d7de; color: #57606a; }
-table { border-collapse: collapse; margin: 0 0 6pt 0; }
-th, td { border: 1px solid #d0d7de; padding: 3pt 6pt; text-align: left; }
+blockquote { margin: 0 0 6pt 0; padding-inline-start: 10pt; border-inline-start: 2pt solid #d0d7de; color: #57606a; }
+table { direction: ltr; border-collapse: collapse; margin: 0 0 6pt 0; }
+th, td { border: 1px solid #d0d7de; padding: 3pt 6pt; text-align: start; }
 details { margin: 0 0 6pt 0; color: #57606a; }
 summary { font-style: italic; }
 img { max-width: 100%; }
@@ -241,6 +297,7 @@ hr { border: 0; border-top: 1px solid #d0d7de; margin: 18pt 0; }
 .formula { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9.5pt; white-space: pre-wrap; }
 .formula-display { display: block; }
 .katex-display { overflow-x: auto; overflow-y: hidden; }
+pre, code, .formula, .katex { direction: ltr; unicode-bidi: isolate; }
 `;
 
 export function hasDrawnFormulas(body: string): boolean {
@@ -272,7 +329,7 @@ body { max-width: 820px; margin: 32px auto; padding: 0 20px; }
 </head>
 <body>
 <header>
-<h1>${safeTitle}</h1>
+<h1${autoDirection(safeTitle)}>${safeTitle}</h1>
 <p class="meta">Exported from Unsloth on ${escapeHtml(exportedAt.toLocaleString())}</p>
 </header>
 ${body}

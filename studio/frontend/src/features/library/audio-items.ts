@@ -35,7 +35,6 @@ export function audioSummary(item: LibraryItem): string[] {
   );
 }
 
-/** A run's clips in Audio page order; empty outside a run. */
 export function runSiblings(items: readonly LibraryItem[], item: LibraryItem): LibraryItem[] {
   const groupId = item.audio?.groupId;
   if (!groupId) return [];

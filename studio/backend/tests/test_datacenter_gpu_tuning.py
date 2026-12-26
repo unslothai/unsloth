@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A datacenter name is not NVLink evidence; P2P needs confirmed NVLink, failing closed."""
-
 from __future__ import annotations
 
 import ctypes
@@ -22,7 +20,6 @@ def _fake_torch(
     hip = None,
     cuda_ok = True,
 ):
-    """torch stub: version.hip, cuda.*, get_device_properties(i).name."""
     t = types.ModuleType("torch")
     t.version = types.SimpleNamespace(hip = hip)
     t.cuda = types.SimpleNamespace(
@@ -33,7 +30,6 @@ def _fake_torch(
     return t
 
 
-# Real `nvidia-smi topo -m` from an 8x B200 host: ANSI header, NIC rows, affinity columns, legend.
 TOPO_NVLINK_8X = (
     "\t\x1b[4mGPU0\tGPU1\tGPU2\tGPU3\tGPU4\tGPU5\tGPU6\tGPU7\tNIC0\tNIC1\t"
     "CPU Affinity\tNUMA Affinity\tGPU NUMA ID\x1b[0m\n"
@@ -56,7 +52,6 @@ TOPO_NVLINK_8X = (
     "  NV#  = Connection traversing a bonded set of # NVLinks\n"
 )
 
-# The reporter's host: 2x RTX 6000 Ada over PCIe (NODE), no NVLink, P2P still advertised.
 TOPO_PCIE_2X = (
     "\t\x1b[4mGPU0\tGPU1\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\x1b[0m\n"
     "GPU0\t X \tNODE\t0-23\t0\t\tN/A\n"
@@ -71,7 +66,6 @@ TOPO_PCIE_2X = (
 
 @pytest.fixture(autouse = True)
 def _clear_cuda_visible_devices(monkeypatch):
-    """Run unmasked by default (physical id == ordinal); masked tests set it."""
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("CUDA_DEVICE_ORDER", raising = False)
 
@@ -87,7 +81,6 @@ def _no_nvidia_smi(*a, **k):
 
 @pytest.fixture(autouse = True)
 def _isolate_host_topology(monkeypatch):
-    """Only nvidia-smi output is stubbed; NVML is absent so the topo parser runs, not a real driver."""
     LlamaCppBackend._NVLINK_TOPO_CACHE = None
     LlamaCppBackend._NVLINK_TOPO_GENERATION = 0
     LlamaCppBackend._IOMMU_CACHE = None
@@ -98,7 +91,6 @@ def _isolate_host_topology(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_running_virtualized", staticmethod(lambda: False))
     monkeypatch.delenv("UNSLOTH_DISABLE_DC_P2P", raising = False)
     monkeypatch.delenv("UNSLOTH_FORCE_DC_P2P", raising = False)
-    # Default to a pinned order; the unpinned-path tests delete this themselves.
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     LlamaCppBackend._warned_no_nvlink = False
     yield
@@ -113,7 +105,6 @@ def _use_topo(
     text,
     returncode = 0,
 ):
-    """Feed the real parser canned `nvidia-smi topo -m` output."""
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -452,7 +443,7 @@ def test_p2p_checks_the_selected_pair_on_a_partially_linked_box(monkeypatch):
 
 
 def test_apply_env_rtx_6000_ada_gets_fp32_but_not_p2p(monkeypatch):
-    """10613: FP32 accum is harmless on 2x RTX 6000 Ada, but the P2P garbled every model."""
+    """P2P garbled every model on 2x RTX 6000 Ada; FP32 accumulation is harmless there."""
     monkeypatch.delenv("UNSLOTH_DISABLE_DC_TUNING", raising = False)
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA RTX 6000 Ada Generation"] * 2))
     _use_topo(monkeypatch, TOPO_PCIE_2X)
@@ -473,8 +464,7 @@ def test_apply_env_l40s_multi_gpu_gets_fp32_but_not_p2p(monkeypatch):
 
 
 def test_sanitize_falsy_user_p2p_is_removed():
-    """ggml tests GGML_CUDA_P2P for presence, so passing a user's "0" through ENABLES
-    peer copies; the opt-out has to unset it."""
+    """ggml tests GGML_CUDA_P2P for presence, so even "0" enables P2P."""
     for value in ("0", "false", "OFF", "no", "", " 0 "):
         env = {"GGML_CUDA_P2P": value, "OTHER": "kept"}
         assert LlamaCppBackend._sanitize_p2p_env(env) == value
@@ -531,7 +521,6 @@ def test_disable_dc_p2p_beats_force_dc_p2p(monkeypatch):
 
 
 def test_sanitize_applies_to_a_consumer_box_that_never_reaches_the_dc_gate():
-    # A 2x RTX 3090 never matches the allowlist, so only the call-site strip helps.
     env = {"GGML_CUDA_P2P": "0"}
     assert LlamaCppBackend._sanitize_p2p_env(env) == "0"
     assert env == {}
@@ -614,7 +603,6 @@ def test_apply_env_does_not_leave_a_falsy_value_present_when_called_directly(mon
 
 
 def test_shared_llama_server_env_builder_sanitizes_p2p(monkeypatch, tmp_path):
-    """STT sidecar and embedding probe build from this, so stripping here covers every child."""
     monkeypatch.setenv("GGML_CUDA_P2P", "0")
     binary = tmp_path / "llama-server"
     binary.write_text("", encoding = "utf-8")
@@ -632,7 +620,7 @@ def test_stt_sidecar_env_sanitizes_p2p(monkeypatch, tmp_path):
 
 
 def test_embedding_server_env_sanitizes_p2p(monkeypatch, tmp_path):
-    """Bypasses the shared builder, and a corrupt embedding would degrade retrieval silently."""
+    """The embedding server bypasses the shared env builder."""
     from core.rag.embed_llama_server import LlamaServerBackend
 
     monkeypatch.setenv("GGML_CUDA_P2P", "0")
@@ -654,8 +642,7 @@ TOPO_BRIDGED_4X = (
 
 
 def test_bridged_pair_keeps_p2p_on_a_partially_bridged_box(monkeypatch):
-    """A genuinely NVLinked pair on a partially bridged box keeps P2P: gpu_indices
-    are already nvidia-smi indices, so the pair checked is the pair selected."""
+    """gpu_indices are nvidia-smi indices."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA A100-SXM4-80GB"] * 4))
     _use_topo(monkeypatch, TOPO_BRIDGED_4X)
     assert LlamaCppBackend._p2p_veto_reason([0, 1]) is None
@@ -678,7 +665,6 @@ def test_selection_is_not_remapped_out_of_the_nvidia_smi_index_space(monkeypatch
 
 
 def test_name_gate_veto_still_names_the_iommu(monkeypatch):
-    """The NAME gate vetoes first, so the IOMMU diagnosis would never reach them (#10613)."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA RTX 6000 Ada Generation"] * 2))
     monkeypatch.setattr(LlamaCppBackend, "_iommu_is_translating", staticmethod(lambda *a: True))
     LlamaCppBackend._IOMMU_CACHE = None
@@ -717,7 +703,6 @@ def test_iommu_scan_is_cached_across_loads(monkeypatch):
 
 
 def _capture_warnings(monkeypatch):
-    """caplog does not see structlog here, so this collects logger.warning calls instead."""
     from core.inference import llama_cpp as _mod
 
     seen: list[str] = []
@@ -731,7 +716,6 @@ def _capture_warnings(monkeypatch):
 
 
 def test_no_pcie_warning_when_the_user_opts_in_on_a_verified_fabric(monkeypatch):
-    """Deliberate GGML_CUDA_P2P=1 on a confirmed NV# pair is benchmarked, so it must not warn."""
     monkeypatch.delenv("UNSLOTH_DISABLE_DC_TUNING", raising = False)
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 2))
     _use_topo(monkeypatch, TOPO_NVLINK_8X)
@@ -754,7 +738,7 @@ def test_pcie_warning_still_fires_on_an_unverified_fabric(monkeypatch):
 
 
 def test_masked_visible_devices_filter_needs_a_shared_index_space(monkeypatch):
-    """Filtering nvidia-smi rows by CUDA_VISIBLE_DEVICES needs PCI_BUS_ID; FASTEST_FIRST can misnumber."""
+    """Filtering nvidia-smi rows by CUDA_VISIBLE_DEVICES needs PCI_BUS_ID order."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA A100-SXM4-80GB"] * 2))
     _use_topo(monkeypatch, TOPO_BRIDGED_4X)
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
@@ -770,8 +754,6 @@ def test_masked_visible_devices_filter_needs_a_shared_index_space(monkeypatch):
 
 
 def test_explicit_p2p_opt_out_does_not_warn_about_corruption(monkeypatch):
-    """UNSLOTH_DISABLE_DC_P2P=1 returns before the topology is inspected, so calling
-    the fabric unconfirmed would warn about corruption on a healthy box."""
     monkeypatch.delenv("UNSLOTH_DISABLE_DC_TUNING", raising = False)
     monkeypatch.setenv("UNSLOTH_DISABLE_DC_P2P", "1")
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 2))
@@ -784,7 +766,7 @@ def test_explicit_p2p_opt_out_does_not_warn_about_corruption(monkeypatch):
 
 
 def test_auto_fit_selection_without_a_pinned_order_refuses_p2p(monkeypatch):
-    """Without a pinned CUDA_DEVICE_ORDER the child may use cards nvidia-smi never checked; refuse P2P."""
+    """Without a pinned CUDA_DEVICE_ORDER the child may use cards nvidia-smi never checked."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA A100-SXM4-80GB"] * 4))
     _use_topo(monkeypatch, TOPO_BRIDGED_4X)
     monkeypatch.delenv("CUDA_DEVICE_ORDER")
@@ -796,9 +778,7 @@ def test_auto_fit_selection_without_a_pinned_order_refuses_p2p(monkeypatch):
 
 
 def test_auto_fit_launch_does_not_rewrite_an_inherited_device_order(monkeypatch):
-    """Forcing PCI_BUS_ID for an auto-fit launch would re-read an inherited numeric
-    mask: a scheduler's CUDA_VISIBLE_DEVICES=0,1 meaning physical 2,0 would become
-    physical 0,1, running on a GPU that was hidden on purpose."""
+    """Forcing PCI_BUS_ID would re-read an inherited numeric CUDA_VISIBLE_DEVICES mask as physical ids."""
     import inspect
 
     src = inspect.getsource(LlamaCppBackend.load_model)
@@ -807,14 +787,12 @@ def test_auto_fit_launch_does_not_rewrite_an_inherited_device_order(monkeypatch)
     pin = 'env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"'
     assert pin in branch
     assert "if _p2p_launch_order_pinned:" in branch[: branch.index(pin)]
-    # The guard must require an ABSENT inherited mask: an inherited numeric one must not be re-read.
     start = src.index("_p2p_launch_order_pinned = ")
     guard = src[start : src.index("\n\n", start)]
     assert 'os.environ.get("CUDA_VISIBLE_DEVICES") is None' in guard, guard
 
 
 def test_datacenter_box_warns_once_not_twice(monkeypatch):
-    """Datacenter boxes reach _apply_datacenter_env and warn once from its veto branch."""
     monkeypatch.delenv("UNSLOTH_DISABLE_DC_TUNING", raising = False)
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA RTX 6000 Ada Generation"] * 2))
     _use_topo(monkeypatch, TOPO_PCIE_2X)
@@ -826,8 +804,7 @@ def test_datacenter_box_warns_once_not_twice(monkeypatch):
 
 
 def test_uniform_nvlink_box_keeps_p2p_without_a_pinned_order(monkeypatch):
-    """The NVSwitch case PR #6098 benchmarked: with every pair NV#, index mapping is irrelevant as
-    any resolved cards are linked; pinning would strip P2P from every DGX/HGX auto-fit load."""
+    """PR #6098: with every pair NV#, index order does not matter; pinning would drop P2P."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 8))
     _use_topo(monkeypatch, TOPO_NVLINK_8X)
     monkeypatch.delenv("CUDA_DEVICE_ORDER")
@@ -843,9 +820,6 @@ def test_partially_bridged_box_still_needs_a_pinned_order(monkeypatch):
 
 
 def test_unmasked_auto_fit_keeps_p2p(monkeypatch):
-    """An Auto load that fits on a subset sets gpu_indices with gpu_ids empty. With no
-    inherited CUDA_VISIBLE_DEVICES there is nothing to reinterpret, so the launch pins
-    PCI_BUS_ID and the flag is kept, sparing ordinary Auto loads on NVLink boxes."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA A100-SXM4-80GB"] * 4))
     _use_topo(monkeypatch, TOPO_BRIDGED_4X)
     monkeypatch.delenv("CUDA_DEVICE_ORDER")
@@ -855,7 +829,6 @@ def test_unmasked_auto_fit_keeps_p2p(monkeypatch):
 
 
 def test_p2p_opt_out_skips_the_topology_probe(monkeypatch):
-    """A user who turned P2P off should not pay the nvidia-smi probe, up to a 10s timeout."""
     monkeypatch.delenv("UNSLOTH_DISABLE_DC_TUNING", raising = False)
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 2))
     probed = []
@@ -872,9 +845,7 @@ def test_p2p_opt_out_skips_the_topology_probe(monkeypatch):
 
 
 def test_row_truncated_matrix_is_rejected(monkeypatch):
-    """Row-truncated output still exits 0 and parses cleanly, and the rows that
-    arrived can be uniformly NV#, which would read as "the whole box is NVLinked" and
-    enable P2P on cards whose links were never seen. Partial must mean none."""
+    """Row-truncated nvidia-smi output still exits 0."""
     header, *rows = TOPO_NVLINK_8X.splitlines()
     truncated = "\n".join([header] + rows[:4]) + "\n"
     _use_topo(monkeypatch, truncated)
@@ -896,8 +867,7 @@ def test_complete_matrix_is_still_accepted(monkeypatch):
 
 
 def test_pin_requires_ids_to_be_pci_indices(monkeypatch):
-    """When the nvidia-smi query fails, _get_gpu_memory falls back to torch CUDA ordinals, and
-    pinning PCI order re-emits them as other cards, so Auto could run on unmeasured GPUs."""
+    """_get_gpu_memory falls back to torch ordinals, which pinning PCI order would remap."""
     import inspect
 
     src = inspect.getsource(LlamaCppBackend.load_model)
@@ -937,8 +907,6 @@ _NVML_ERROR = 999
 
 
 class _FakeNvml:
-    """Stand-in for libnvidia-ml.so.1 with real calling convention: rc out, values via byref."""
-
     def __init__(
         self,
         count = 2,
@@ -1043,7 +1011,6 @@ def test_nvml_all_pairs_nvlinked_is_a_complete_matrix(monkeypatch):
 
 
 def test_nvml_is_preferred_over_the_shell_out(monkeypatch):
-    """The whole point: on a host where both answer, nvidia-smi is never spawned."""
     _use_nvml(monkeypatch, _FakeNvml(count = 2))
     calls = []
     monkeypatch.setattr(
@@ -1077,7 +1044,6 @@ def test_nvml_absent_falls_back_to_topo(monkeypatch):
     ],
 )
 def test_nvml_unknown_falls_through_to_topo(monkeypatch, kwargs):
-    """Every way NVML can fail to answer must reach the shell-out, not a verdict."""
     _use_nvml(monkeypatch, _FakeNvml(**kwargs))
     assert LlamaCppBackend._probe_nvml_nvlink_topology() is None
     _use_topo_after_nvml(monkeypatch, _FakeNvml(**kwargs), TOPO_NVLINK_8X)
@@ -1096,19 +1062,16 @@ def _use_topo_after_nvml(monkeypatch, fake, text):
 
 
 def test_nvml_partial_walk_is_not_a_partial_matrix(monkeypatch):
-    """A mid-walk failure must discard the successes, not keep a partial matrix."""
     _use_nvml(monkeypatch, _FakeNvml(count = 4, fail_status_after = 3))
     assert LlamaCppBackend._probe_nvml_nvlink_topology() is None
 
 
 def test_nvml_positive_without_active_links_is_a_contradiction(monkeypatch):
-    """An OK on a box with no live NVLinks is unknown, not a green light."""
     _use_nvml(monkeypatch, _FakeNvml(count = 2, active_links = [0, 0]))
     assert LlamaCppBackend._probe_nvml_nvlink_topology() is None
 
 
 def test_nvml_unlinked_pair_vetoes_p2p(monkeypatch):
-    """Two islands, 0-1 and 2-3. A cross-island selection must not get P2P."""
     linked = {(0, 1), (1, 0), (2, 3), (3, 2)}
     _use_nvml(monkeypatch, _FakeNvml(count = 4, linked_pairs = linked))
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 4))
@@ -1119,7 +1082,7 @@ def test_nvml_unlinked_pair_vetoes_p2p(monkeypatch):
 
 
 def test_nvml_matrix_needs_nvidia_smi_provenance(monkeypatch):
-    """NVML alone does not prove torch ordinals were enumerated; the matrix needs nvidia-smi provenance."""
+    """NVML alone does not prove the GPU ids are PCI indices."""
     _use_nvml(
         monkeypatch,
         _FakeNvml(count = 4, linked_pairs = {(0, 1), (1, 0), (2, 3), (3, 2)}),
@@ -1142,14 +1105,12 @@ def test_nvml_shuts_down_what_it_started(monkeypatch):
 
 
 def test_nvml_single_gpu_gives_no_verdict(monkeypatch):
-    """One device cannot make a pair, and an empty matrix must never read as
-    'everything is NVLinked' through a vacuous all()."""
+    """An empty matrix must not read as all-NVLinked through a vacuous all()."""
     _use_nvml(monkeypatch, _FakeNvml(count = 1))
     assert LlamaCppBackend._probe_nvml_nvlink_topology() is None
 
 
 def test_crosscheck_prefers_topo_on_disagreement(monkeypatch):
-    """When both answer and differ, the slow one wins and it is logged."""
     monkeypatch.setenv("UNSLOTH_P2P_TOPO_CROSSCHECK", "1")
     _use_topo_after_nvml(monkeypatch, _FakeNvml(count = 2), TOPO_PCIE_2X)
     records = _capture_warnings(monkeypatch)
@@ -1159,8 +1120,7 @@ def test_crosscheck_prefers_topo_on_disagreement(monkeypatch):
 
 
 def test_nvml_unknown_status_is_not_a_denial(monkeypatch):
-    """NVML UNKNOWN (6) or a status from a newer driver is not evidence of no NVLink; recording
-    NO-NVLINK would deny topo -m the chance to confirm a real fabric."""
+    """UNKNOWN (6) or a newer status is not proof of no NVLink."""
     for status in (6, 42):
         _use_nvml(monkeypatch, _FakeNvml(count = 2, status_value = status))
         assert LlamaCppBackend._probe_nvml_nvlink_topology() is None
@@ -1194,7 +1154,7 @@ def test_a_successful_prime_is_still_cached(monkeypatch):
 
 
 def test_windows_nvml_candidates_include_the_nvsmi_directory(monkeypatch):
-    """nvml.dll may sit in NVSMI rather than a DLL search path, as nvidia-smi.exe does."""
+    """nvml.dll may sit in NVSMI rather than on a DLL search path."""
     tried = []
     monkeypatch.setattr(LlamaCppBackend, "_nvml_library", staticmethod(_REAL_NVML_LIBRARY))
     monkeypatch.setattr(os, "name", "nt")
@@ -1212,7 +1172,6 @@ def test_windows_nvml_candidates_include_the_nvsmi_directory(monkeypatch):
 
 
 def test_an_explicit_pick_keeps_its_pci_provenance(monkeypatch):
-    """A torch fallback in the memory query must not clear PCI provenance for an explicit NVLinked pick."""
     _use_nvml(
         monkeypatch,
         _FakeNvml(count = 4, linked_pairs = {(0, 1), (1, 0), (2, 3), (3, 2)}),
@@ -1230,7 +1189,7 @@ def test_an_explicit_pick_keeps_its_pci_provenance(monkeypatch):
 
 
 def test_a_stalled_nvml_call_cannot_hang_the_load(monkeypatch):
-    """ctypes has no timeout, unlike the old shell-out; a wedged driver must cost a fallback."""
+    """ctypes has no timeout, so a wedged driver must cost a fallback, not a hang."""
     import threading as _threading
 
     release = _threading.Event()
@@ -1251,7 +1210,6 @@ def test_a_stalled_nvml_call_cannot_hang_the_load(monkeypatch):
 
 
 def test_a_racing_failure_does_not_erase_a_published_matrix(monkeypatch):
-    """A failed probe in one load must not overwrite the prime's good matrix, or P2P stays off."""
     good = {(0, 1): "NVLINK", (1, 0): "NVLINK"}
     LlamaCppBackend._NVLINK_TOPO_CACHE = None
     monkeypatch.setattr(
@@ -1267,8 +1225,6 @@ def test_a_racing_failure_does_not_erase_a_published_matrix(monkeypatch):
 
 
 def test_the_prime_skips_work_the_opt_outs_make_useless(monkeypatch):
-    """UNSLOTH_DISABLE_DC_TUNING=1, UNSLOTH_DISABLE_DC_P2P=1 or a falsy GGML_CUDA_P2P
-    all mean the answer can never be used, so the prime must not pay for it."""
     from utils import torch_warmup
 
     probed = []
@@ -1298,8 +1254,6 @@ def test_the_prime_skips_work_the_opt_outs_make_useless(monkeypatch):
 
 
 def test_the_prime_never_blocks_the_warm_sequence(monkeypatch):
-    """The probe can spend its NVML bound plus the shell-out timeout, which would delay every warm
-    stage behind it and tip timing tests on a loaded CI worker."""
     from utils import torch_warmup
     import threading as _threading
     import time as _time
@@ -1310,7 +1264,6 @@ def test_the_prime_never_blocks_the_warm_sequence(monkeypatch):
         release.wait(30)
         return {(0, 1): "NVLINK", (1, 0): "NVLINK"}
 
-    # The prime calls _probe_nvml_nvlink_topology, not _nvlink_topology, so patch that.
     monkeypatch.setattr(LlamaCppBackend, "_probe_nvml_nvlink_topology", classmethod(_slow))
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 8))
     try:
@@ -1325,8 +1278,7 @@ def test_the_prime_never_blocks_the_warm_sequence(monkeypatch):
 
 
 def test_a_uniform_fabric_does_not_need_pci_provenance(monkeypatch):
-    """Where every pair is NVLinked, which ids name which cards cannot change the verdict, so
-    torch-ordinal provenance must not veto, as for an unpinned device order."""
+    """Uniform NVLink makes the ids irrelevant, so provenance must not veto."""
     _use_nvml(monkeypatch, _FakeNvml(count = 4))
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 4))
     LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = False
@@ -1342,7 +1294,6 @@ def test_a_uniform_fabric_does_not_need_pci_provenance(monkeypatch):
 
 
 def test_ids_outside_a_uniform_matrix_still_veto(monkeypatch):
-    """The uniform escape must not be a blanket pass: uncovered ids stay unknown."""
     _use_nvml(monkeypatch, _FakeNvml(count = 2))
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 8))
     LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = False
@@ -1350,7 +1301,7 @@ def test_ids_outside_a_uniform_matrix_still_veto(monkeypatch):
 
 
 def test_explicitness_is_not_evidence_of_pci_indexing(monkeypatch):
-    """Explicitness is not PCI evidence: a FASTEST_FIRST override makes the picker's ids torch ordinals."""
+    """A FASTEST_FIRST override makes even explicitly picked ids torch ordinals."""
     linked = {(0, 1), (1, 0), (2, 3), (3, 2)}
     _use_nvml(monkeypatch, _FakeNvml(count = 4, linked_pairs = linked))
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(["NVIDIA B200"] * 4))
@@ -1365,7 +1316,6 @@ def test_explicitness_is_not_evidence_of_pci_indexing(monkeypatch):
 
 
 def test_the_prime_never_spawns_the_shell_out(monkeypatch):
-    """The prime must not run the nvidia-smi shell-out, which can stall other timing-sensitive tests."""
     calls = []
     monkeypatch.setattr(
         subprocess,
@@ -1396,7 +1346,6 @@ def test_the_prime_publishes_an_nvml_success(monkeypatch):
 
 
 def test_the_prime_does_not_retire_the_cross_check(monkeypatch):
-    """UNSLOTH_P2P_TOPO_CROSSCHECK=1 must survive the prime, which otherwise answers from NVML alone."""
     monkeypatch.setenv("UNSLOTH_P2P_TOPO_CROSSCHECK", "1")
     nvml = {(0, 1): "NVLINK", (1, 0): "NVLINK"}
     topo = {(0, 1): "SYS", (1, 0): "SYS"}
@@ -1421,8 +1370,7 @@ def test_the_prime_does_not_retire_the_cross_check(monkeypatch):
 
 
 def test_cross_check_survives_the_full_warm_then_load_sequence(monkeypatch):
-    """Warm stage primes on its own thread, then a load hits the gate; before the prime read
-    UNSLOTH_P2P_TOPO_CROSSCHECK, zero nvidia-smi ran and NVML went unchallenged."""
+    """The prime must honor UNSLOTH_P2P_TOPO_CROSSCHECK or NVML goes unchallenged."""
     from utils import torch_warmup
 
     monkeypatch.setenv("UNSLOTH_P2P_TOPO_CROSSCHECK", "1")

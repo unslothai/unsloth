@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compatibility accessors for formerly import-time path constants."""
-
 from __future__ import annotations
 
 import os
@@ -11,7 +9,7 @@ from typing import Callable
 
 
 class LazyPath(os.PathLike[str]):
-    """Resolve a root in the acting account at use time; do not retain the accessor as a job's account identity, bind the account instead."""
+    """Resolves for the acting account at use time; jobs must bind the account, not this accessor."""
 
     def __init__(self, resolve: Callable[[], Path]):
         self._resolve = resolve

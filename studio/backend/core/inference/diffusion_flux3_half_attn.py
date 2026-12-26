@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 attention in float16 on fp16-only GPUs (sm70 / sm75, which run FLUX.3 in float32); off via
-UNSLOTH_DIFFUSION_FLUX3_FP16_ATTN=0.
-
-Q / K come out of an RMSNorm (RoPE keeps pair norms), so each entry is at most ``sqrt(head_dim) * max|norm weight|``,
-read from the weights at install; engages only below ``QK_BOUND``. V is unbounded, so each (batch, head) slice is
-divided by a power of two (exact) and the output is multiplied back in float32.
-"""
-
 from __future__ import annotations
 
 import math
@@ -20,9 +12,9 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 FLUX3_FP16_ATTN_ENV = "UNSLOTH_DIFFUSION_FLUX3_FP16_ATTN"
 _MODULE = "diffusers.models.transformers.transformer_flux3"
 _ATTR = "dispatch_attention_fn"
-# Q / K entries must stay well inside float16 (65504): the scores are accumulated in float32 by the kernel.
+# Q / K must stay well inside float16 (65504); the kernel accumulates scores in float32.
 QK_BOUND = 16384.0
-# V's largest entry per (batch, head) after its power-of-two scale: in [V_TARGET / 2, V_TARGET].
+# V's largest entry per (batch, head) after scaling is in [V_TARGET / 2, V_TARGET].
 V_TARGET = 16384.0
 _LOCK = threading.Lock()
 _STOCK: dict = {}
@@ -59,7 +51,7 @@ def fp16_only_tensor_core_gpu(device: Any = "cuda") -> bool:
 
 
 def qk_bound(transformer: Any) -> float:
-    """Largest possible |Q| / |K| entry after the attention RMSNorms (inf when any is missing or not affine)."""
+    """Bound on |Q| / |K| entries after the RMSNorms; inf when any is missing or not affine."""
     import torch
 
     worst = 0.0
@@ -120,8 +112,6 @@ def install_for_pipe(
     logger: Any = None,
     explicit_off: Any = None,
 ) -> bool:
-    """Idempotent; only FLUX.3 on sm70/sm75 with no explicit speed off (explicit_off; unset still
-    engages on dense loads), expected diffusers symbol, RMSNorm bound proves Q/K fit."""
     import sys
 
     transformer = getattr(pipe, "transformer", None)

@@ -126,7 +126,7 @@ function isLoopbackBase(base: string): boolean {
   }
 }
 
-// Desktop-only: a browser loopback URL may be a port forward to another host.
+// A browser loopback URL may be a port forward to another host.
 function canUseLocalAgentDetection(base: string): boolean {
   return isTauri && isLoopbackBase(base);
 }
@@ -215,7 +215,7 @@ function discoverGgufModels(
 } {
   const models = [EXAMPLE_MODEL_REPO];
   const variants: Record<string, string> = {};
-  // Catalog and cache can disagree on casing; two rows would leave the load id on only one.
+  // Catalog and cache casing can differ; two rows would leave the load id on one.
   const seen = new Set(models.map(modelKey));
   const add = (model: string) => {
     const key = modelKey(model);
@@ -245,9 +245,8 @@ function discoverGgufModels(
   return { models, variants };
 }
 
-// Scanned local GGUFs the caches miss; the id is the on-disk load path.
 function isLocalGguf(model: LocalModelInfo): boolean {
-  // Unset format means "not GGUF": a safetensors folder named Foo-GGUF must not pass.
+  // Unset format means not GGUF: a safetensors folder named Foo-GGUF must not pass.
   return (model.model_format ?? "").toLowerCase() === "gguf";
 }
 
@@ -260,7 +259,6 @@ function localGgufEntries(
     if (model.partial || !(model.id && isLocalGguf(model))) {
       continue;
     }
-    // The path is the identity: basenames can collide and --model needs the path.
     entries.push({
       id: model.id,
       label: model.model_id || model.display_name || model.id,
@@ -297,7 +295,6 @@ function activeAgentModelSelection(
   };
 }
 
-// Flag tokens are literal; only the descriptions are localized.
 const OPTION_ROWS: { flag: string; descKey: TranslationKey }[] = [
   { flag: "--model, -m", descKey: "settings.agents.options.model" },
   {
@@ -332,7 +329,6 @@ const OPTION_ROWS: { flag: string; descKey: TranslationKey }[] = [
   { flag: "--yolo", descKey: "settings.agents.options.yolo" },
 ];
 
-/** Copy state stays with the caller so existing resets still apply. */
 function CopyableCode({
   value,
   copyLabel,
@@ -462,14 +458,13 @@ export function AgentsTab() {
     keepUnsupportedTags: false,
     enabled: online,
   });
-  // The shell selector can override this. Anchored: includes("win") would match "darwin".
+  // Anchored because includes("win") would match "darwin".
   const [isWindowsClient] = useState(() => {
     const p = getClientPlatform();
     return p.startsWith("win") || p.includes("windows");
   });
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  // A Tauri origin is unreachable for the CLI, so use the backend URL; on loopback deviceType
-  // decides (it can report wsl).
+  // The CLI cannot reach a Tauri origin, so use the backend URL.
   const studioBase = isTauri ? (serverUrl ?? getApiBase()) : origin;
   const freshApiKey = useFreshApiKeyStore((s) => s.key);
   const inferredCommandOs: ExampleOs = (
@@ -486,7 +481,6 @@ export function AgentsTab() {
   const setStoredVariant = useSettingsPanelPrefsStore(
     (s) => s.setAgentsVariant,
   );
-  // read once: these seed the controls, which write back through the handlers.
   const [storedPrefs] = useState(() => useSettingsPanelPrefsStore.getState());
   // Detection is only a default: the command may be pasted into SSH, WSL or a container.
   const [commandOsOverride, setCommandOsOverride] = useState<ExampleOs | null>(
@@ -505,7 +499,6 @@ export function AgentsTab() {
   const [detectionAvailable, setDetectionAvailable] = useState(false);
   const [checkCount, setCheckCount] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  // list the restored model until the discovery scan confirms or retires it.
   const [models, setModels] = useState<string[]>(
     storedPrefs.agentsModel && storedPrefs.agentsModel !== EXAMPLE_MODEL_REPO
       ? [storedPrefs.agentsModel, EXAMPLE_MODEL_REPO]
@@ -515,7 +508,6 @@ export function AgentsTab() {
     {},
   );
   const [modelLabels, setModelLabels] = useState<Record<string, string>>({});
-  // So the command attaches to the resident model rather than another cached copy.
   const [activeStatusModel, setActiveStatusModel] = useState<string | null>(
     null,
   );
@@ -537,9 +529,8 @@ export function AgentsTab() {
     model: string;
     variant: string | null;
   } | null>(null);
-  // Only the newest status request may apply.
   const statusSeq = useRef(0);
-  // Scoped to its repo: polling must not overwrite it, and it must not follow onto another repo.
+  // Scoped to its repo: polling must not overwrite it, nor may it follow onto another repo.
   const chosenVariant = useRef<{ model: string; variant: string } | null>(
     storedPrefs.agentsVariantModel && storedPrefs.agentsVariant
       ? {
@@ -614,8 +605,7 @@ export function AgentsTab() {
   const visibleModels = matchingModels.slice(0, MODEL_RESULT_LIMIT);
   const preferredVariant = knownVariants[selectedModel] ?? null;
   const selectedAgentDetails = detailsFor(selectedAgent);
-  // Name the snapshot path for a GGUF outside the active cache; the resident model is exempt since
-  // the largest-copy snapshot could switch cache or quant under it.
+  // The resident model is exempt: a snapshot path could switch its cache or quant.
   const selectedModelIsActive =
     activeStatusModel != null &&
     modelKey(selectedModel) === modelKey(activeStatusModel);
@@ -631,7 +621,7 @@ export function AgentsTab() {
       ? `${modelId}:${selectedVariant}`
       : modelId;
   const commandModelArg = quoteShellArg(commandModel, commandOs);
-  // Bare `unsloth start` attaches to whatever is loaded, the only way to reach a native-grant GGUF.
+  // Bare `unsloth start` attaches to the loaded model, the one way to reach a native-grant GGUF.
   const attachOnly = selectedModel === attachOnlyModel;
   const selectedModelArgs =
     selectedVariant && !suffixVariant
@@ -771,7 +761,6 @@ export function AgentsTab() {
         if (discoveryComplete) {
           setDiscoveredKeys(new Set(discovered.models.map(modelKey)));
         }
-        // Keep whatever model status already adopted when this slower scan lands.
         setModels(() => {
           const active = activeModelRef.current?.model;
           return active && !discovered.models.includes(active)
@@ -792,7 +781,6 @@ export function AgentsTab() {
     };
   }, []);
 
-  // Matched through modelKey since endpoints disagree on repo-id casing.
   const rememberedVariant = useCallback((model: string): string | null => {
     const chosen = chosenVariant.current;
     return chosen && modelKey(chosen.model) === modelKey(model)
@@ -820,14 +808,13 @@ export function AgentsTab() {
     [rememberedVariant],
   );
 
-  // Once replaced, a native-grant label names nothing, so drop it even if picked by hand.
   const retireAttachOnly = useCallback((label: string, replacement: string) => {
     setModels((current) => current.filter((model) => model !== label));
     setSelectedModel((current) => {
       if (current !== label) {
         return current;
       }
-      // Drop the quant in the same update: it belonged to the label; an explicit pick blocks correction.
+      // Drop the quant too: it belonged to the label, and an explicit pick blocks correction.
       chosenVariant.current = null;
       setSelectedVariant(null);
       return replacement;
@@ -835,7 +822,6 @@ export function AgentsTab() {
   }, []);
 
   // Follow the resident model away too, or the command would switch the shared server back.
-  // An explicit pick wins, except a native-grant label, which is not loadable.
   const dropActiveModel = useCallback(
     (attachOnly: string | null, wasActive: string | null) => {
       if (attachOnly) {
@@ -887,7 +873,6 @@ export function AgentsTab() {
     ],
   );
 
-  // Keep tracking the shared server's resident model, or the command would switch it back.
   const [health, setHealth] = useState<InferenceStatusResponse | null>();
   const syncStatus = useCallback(async () => {
     const seq = ++statusSeq.current;
@@ -918,7 +903,7 @@ export function AgentsTab() {
     if (!(restored && discoveredKeys && statusSettled)) return;
     const active = activeModelRef.current;
     restoredModel.current = null;
-    // modelKey both sides for casing; a path is never in discoveredKeys but is still valid.
+    // A path is never in discoveredKeys but is still valid.
     if (
       looksLikePath(restored) ||
       isHuggingFaceRepo(restored) ||
@@ -927,7 +912,6 @@ export function AgentsTab() {
     ) {
       return;
     }
-    // an uncached pick would pin the builder to a model the CLI cannot load.
     modelSelectionChanged.current = false;
     chosenVariant.current = null;
     setStoredModel(null, null);
@@ -944,7 +928,6 @@ export function AgentsTab() {
     let cancelled = false;
     const keepRoot = rootMlxResident === modelKey(selectedModel);
 
-    // After discovery a scanned directory's path is its identity; only a loose .gguf is variantless.
     const localDir =
       cachedLoadId ??
       (looksLikePath(selectedModel) &&
@@ -970,7 +953,6 @@ export function AgentsTab() {
 
     setVariants([]);
     setVariantsLoading(true);
-    // Offer quants from where the command loads, not remote-only ones.
     listGgufVariants(selectedModel, hfToken || undefined, {
       preferLocalCache: localDir != null,
       localPath: localDir,
@@ -980,7 +962,7 @@ export function AgentsTab() {
           return;
         }
         setVariantsFailed(false);
-        // Drop partial quants: the command would fail on the missing shards.
+        // Partial quants would fail on the missing shards.
         const uniqueVariants = Array.from(
           new Map(
             info.variants
@@ -992,8 +974,7 @@ export function AgentsTab() {
         const available = new Set(
           uniqueVariants.map((variant) => variant.quant),
         );
-        // Drop a remembered quant this repo no longer offers, in memory only: `partial` and offline
-        // replies are no grounds to delete the saved one.
+        // Forget in memory only: `partial` and offline replies are no grounds to delete the saved quant.
         const remembered = rememberedVariant(selectedModel);
         if (remembered && !available.has(remembered)) {
           chosenVariant.current = null;
@@ -1044,8 +1025,6 @@ export function AgentsTab() {
     selectedModel,
   ]);
 
-  // No GGUF warning for `codex`/`claude`: the picker only offers GGUF models and a resident MLX one.
-
   return (
     <div className="settings-page">
       <header className="flex min-w-0 flex-col gap-1">
@@ -1056,7 +1035,6 @@ export function AgentsTab() {
           >
             {t("settings.agents.title")}
           </h1>
-          {/* title, not aria-label, so the accessible name stays the visible text. */}
           <a
             href={DOCS_URL}
             target="_blank"
@@ -1080,8 +1058,7 @@ export function AgentsTab() {
         data-settings-label={t("settings.agents.intro")}
         className="text-sm text-muted-foreground leading-relaxed"
       >
-        {/* No aria-label: it would replace the visible "unsloth start" as the
-            accessible name, leaving voice control unable to target it. */}
+        {/* No aria-label: it would replace the visible text, breaking voice control. */}
         <a
           href={DOCS_URL}
           target="_blank"
@@ -1094,8 +1071,6 @@ export function AgentsTab() {
         {t("settings.agents.intro")}
       </p>
 
-      {/* Shared track + pill selector. The legend is sr-only: the two shell
-          names already say what the control picks. */}
       <fieldset className="flex min-w-0">
         <legend className="sr-only">
           {t("settings.agents.commandShell")}
@@ -1148,14 +1123,9 @@ export function AgentsTab() {
         aria-label={t("settings.agents.commandBuilder")}
         className="flex w-full flex-col gap-6"
       >
-        {/* Keyed to this pane, not the viewport. The dialog leaves the tab
-            about 440px at a 768px window, where three columns crush the agent
-            and model controls; 34rem is the point all three stay usable. */}
         <div className="@container">
           <div className="grid grid-cols-1 items-start gap-3 @[34rem]:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(9rem,0.5fr)]">
             <div className="flex min-w-0 flex-col gap-1.5">
-              {/* Fixed height on every column header, so the padded docs link
-                  here cannot push this control below the other two. */}
               <div className="flex h-5 items-center justify-between gap-3">
                 <span
                   data-settings-label={t("settings.agents.agent")}
@@ -1205,7 +1175,6 @@ export function AgentsTab() {
                     </span>
                   </SelectValue>
                 </SelectTrigger>
-                {/* Seven 36px rows plus the 4px surface padding. */}
                 <SelectContent
                   align="start"
                   className="max-h-[min(var(--radix-select-content-available-height),calc(7*2.25rem+0.5rem))] [&_[data-slot=select-scroll-down-button]]:hidden [&_[data-slot=select-scroll-up-button]]:hidden"
@@ -1355,7 +1324,7 @@ export function AgentsTab() {
                 onValueChange={(variant) => {
                   chosenVariant.current = { model: selectedModel, variant };
                   setSelectedVariant(variant);
-                  // Stored per model: a quant picked while following the resident model does not pin it.
+                  // A quant picked while following an attach-only model is not stored.
                   if (selectedModel !== attachOnlyModel) {
                     setStoredVariant(selectedModel, variant);
                   }
@@ -1374,9 +1343,6 @@ export function AgentsTab() {
                         : t("settings.agents.noQuantizations")
                     }
                   >
-                    {/* The closed trigger is where the choice is READ, so it shows the label
-                        too; SelectValue renders this instead of the raw item text. The value
-                        bound to the Select is still the key. */}
                     {ggufVariantDisplayLabel(
                       variants.find((v) => v.quant === selectedVariant) ?? {
                         quant: selectedVariant ?? "",
@@ -1395,8 +1361,6 @@ export function AgentsTab() {
                         className="[&>span:last-child]:w-full [&>span:last-child]:justify-between"
                       >
                         <span className="font-mono text-xs whitespace-nowrap">
-                          {/* The key is the selection identity and can be path-qualified; the
-                              label is what it reads as. The SelectItem value stays the key. */}
                           {ggufVariantDisplayLabel(variant)}
                         </span>
                         {size ? (

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """cancel_id is a per-run UUID; a thread-scoped session_id would let a late stop hit a later run."""
 
 from __future__ import annotations

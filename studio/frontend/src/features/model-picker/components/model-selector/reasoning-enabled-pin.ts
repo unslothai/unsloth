@@ -35,7 +35,7 @@ export function persistReasoningEnabled(
   }
 }
 
-// Qwen3.5/3.6 at 9B or below default Think off, like the backend gate in llama_cpp.py.
+// Mirrors llama_cpp.py: Qwen3.5/3.6 at 9B or below default Think off.
 export function reasoningDefaultOnLoad(
   modelId: string,
   supportsReasoning: boolean,
@@ -43,7 +43,6 @@ export function reasoningDefaultOnLoad(
   if (!supportsReasoning) return false;
   const mid = modelId.toLowerCase();
   if (!mid.includes("qwen3.5") && !mid.includes("qwen3.6")) return true;
-  // Right to left, so the file name beats the repo; the trailing boundary rejects "8bit".
   const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
   const sizeMatch = mid
     .replace(/\\/g, "/")
@@ -70,7 +69,7 @@ export function resolveReasoningEnabledOnLoad(options: {
   if (options.reasoningAlwaysOn) return true;
   if (!options.supportsReasoning) return options.reasoningDefault;
   if (!options.supportsReasoningOff) return true;
-  // Not the pin: a chat switch restores its value without writing it.
+  // On a same-model reload the previous value beats the pin: a chat switch restores without writing the pin.
   if (options.reloadingSameModel) return options.previousEnabled;
   if (options.pinned !== null) return options.pinned;
   return options.reasoningDefault;

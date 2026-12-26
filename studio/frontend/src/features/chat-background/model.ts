@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-// On "all" the sidebar stays solid.
 export const SCOPES = ["newChat", "chats", "all"] as const;
 export type BackgroundScope = (typeof SCOPES)[number];
 export type BackgroundRoute = "newChat" | "chat" | "page";
@@ -52,8 +51,7 @@ export const LENS_SCALE: Record<LensMode, number> = {
 export function sanitizeLens(value: unknown): LensMode {
 	return LENS_MODES.includes(value as LensMode) ? (value as LensMode) : "off";
 }
-/** Every glass surface the lens can draw into; lens.tsx skips those without a backdrop filter at the moment.
- * Not page cards: a grid would clone the wallpaper twice per card. */
+/** Page cards are left out: a grid would clone the wallpaper twice per card. */
 export const LENS_HOSTS = [
 	".unsloth-composer-surface",
 	".unsloth-files-panel",
@@ -86,11 +84,11 @@ export const LENS_HOSTS = [
 	"[data-glass-float]",
 	".aui-thread-scroll-to-bottom",
 ].join(", ");
-// Off draws nothing: without GPU rendering, WebKitGTK repaints each wallpaper copy and its filter on every frame.
+// Off draws nothing: CPU-painted WebKitGTK would repaint each wallpaper copy every frame.
 export function lensDrawn(material: WindowMaterial, lens: LensMode): boolean {
 	return material !== "solid" && lens !== "off";
 }
-/** Slider (0-100) to --glass-strength (blur scale) and --glass-opacity (fill scale); the blur fades in up to GLASS_FADE_IN, as --glass-on does in index.css. */
+/** Slider 0-100; blur fades in up to GLASS_FADE_IN, like --glass-on in index.css. */
 export const GLASS_FADE_IN = 15;
 export function glassStrengthVars(strength: number): { blur: number; opacity: number } {
 	return {
@@ -100,7 +98,6 @@ export function glassStrengthVars(strength: number): { blur: number; opacity: nu
 		opacity: strength <= 50 ? 0.35 + (0.65 * strength) / 50 : 1 + (strength - 50) / 50,
 	};
 }
-/** At 0% only the composer keeps its lens, as on main; every other surface is clear. */
 export const LENS_CLEAR_HOSTS = ".unsloth-composer-surface, .wallpaper-preview-composer";
 export function sanitizeStrength(value: unknown, fallback = 50): number {
 	return typeof value === "number" && Number.isFinite(value)
@@ -142,7 +139,6 @@ export function toneOf(values: number[]): ImageTone {
 const clamp = (v: number, lo: number, hi: number) =>
 	Math.max(lo, Math.min(hi, v));
 
-/** Target pane luminance: under ~0.15 in dark mode, over ~0.72 in light mode (muted ink is mid-grey). */
 export function glassReadability(
 	tone: ImageTone,
 	dark: boolean,
@@ -182,7 +178,7 @@ export const DEFAULT_ADJUSTMENTS = {
 	scope: "chats" as BackgroundScope,
 	effect: "None" as BackgroundEffect,
 	visibility: 70,
-	// 0 keeps the readable wash over open conversations; 100 shows the image almost as on a new chat.
+	// 0 keeps the readable wash over chats; 100 is nearly as on a new chat.
 	conversation: 0,
 	blur: 0,
 	fade: true,
@@ -190,7 +186,7 @@ export const DEFAULT_ADJUSTMENTS = {
 	sizing: "cover" as ImageSizing,
 	zoom: 100,
 	position: "50% 50%",
-	// Glass-only, so toggling glass never changes the non-glass look.
+	// Glass-only keys keep the non-glass look unchanged.
 	glassLightVisibility: 70,
 	glassDarkVisibility: 40,
 	glassFade: false,

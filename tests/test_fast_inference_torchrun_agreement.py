@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fast_inference under torchrun: the vLLM-or-HF decision is the same on every rank.
-
-The capability gates read each rank's own card. On a mixed host one rank kept vLLM (an
-external_launcher engine in the job's group) while the other loaded HF and went on to the
-Trainer's collectives, and both waited out the group timeout.
-"""
+"""Mixed-GPU torchrun ranks must agree on vLLM or HF, else collectives time out."""
 
 import ast
 import json
@@ -140,7 +135,6 @@ def _free_port():
 
 
 def test_mixed_gpu_torchrun_ranks_take_the_same_path(tmp_path):
-    """Two gloo ranks, rank 0 on an sm80 card and rank 1 on a T4, loading Gemma 4: one decision."""
     try:
         from unsloth_zoo.vllm_utils import torchrun_ranks_agree  # noqa: F401
     except Exception as error:
@@ -169,6 +163,8 @@ def test_mixed_gpu_torchrun_ranks_take_the_same_path(tmp_path):
     )
     env = dict(
         os.environ,
+        # Workers run outside the repo; unsloth_zoo needs unsloth importable.
+        PYTHONPATH = os.pathsep.join([str(ROOT), *filter(None, [os.environ.get("PYTHONPATH")])]),
         CUDA_VISIBLE_DEVICES = "",
         UNSLOTH_ALLOW_CPU = "1",
         UNSLOTH_DDP_TIMEOUT = "30",

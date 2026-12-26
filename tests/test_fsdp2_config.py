@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""What Unsloth fills into accelerate's FSDP2 config (unsloth/models/fsdp2.py). No GPU."""
-
 from __future__ import annotations
 
 import contextlib
@@ -88,7 +86,6 @@ def test_a_policy_the_user_wrote_is_left_alone():
 
 
 def test_an_accelerator_built_before_unsloth_import_is_not_guessed(monkeypatch):
-    """Without provenance, an fp16 policy shaped like accelerate's automatic one is refused, not rewritten."""
     shaped = dict(param_dtype = torch.float16, reduce_dtype = torch.float16, output_dtype = torch.float16)
     with pytest.raises(RuntimeError, match = "before `import unsloth`"):
         fsdp2.fill_fsdp2_mixed_precision(
@@ -163,7 +160,7 @@ def test_old_accelerate_no_sync_gets_fsdp2_gradient_sync(monkeypatch):
     monkeypatch.setattr(Accelerator, "no_sync", old_no_sync)
     assert fsdp2.install_fsdp2_no_sync() is True
     assert Accelerator.no_sync is not old_no_sync
-    assert fsdp2.install_fsdp2_no_sync() is True  # idempotent
+    assert fsdp2.install_fsdp2_no_sync() is True
 
     calls = []
     model = types.SimpleNamespace(set_requires_gradient_sync = calls.append)
@@ -198,7 +195,7 @@ def test_the_trainer_init_wrapper_routes_fsdp_through_the_setup():
 
 
 def test_bf16_full_finetuning_gets_one_trainable_dtype_per_unit():
-    """Unsloth's bfloat16 full finetuning: no autocast, bf16 linears, fp32 norms (FSDP2 refuses mixed units)."""
+    """FSDP2 refuses mixed dtypes in one unit."""
     model = torch.nn.Sequential(torch.nn.Linear(4, 4).to(torch.bfloat16), torch.nn.LayerNorm(4))
     frozen = torch.nn.Linear(4, 4).to(torch.bfloat16).requires_grad_(False)
     model.append(frozen)
@@ -241,7 +238,7 @@ def test_uniform_or_autocast_runs_are_not_upcast():
 
 
 def test_mixed_precision_masters_are_unified_when_accelerate_does_not():
-    """accelerate 1.13's upcast is `param = param.to(torch.float32)`, which leaves the model alone."""
+    """accelerate 1.13's upcast, `param = param.to(torch.float32)`, leaves the model unchanged."""
     mixed = torch.nn.Sequential(
         torch.nn.Linear(4, 4).to(torch.bfloat16),
         torch.nn.LayerNorm(4),
@@ -273,7 +270,6 @@ def test_install_fsdp2_hooks_patches_accelerate_without_a_trainer():
 
 
 def test_an_explicit_policy_still_gets_float32_master_weights():
-    """Accelerator mixed_precision="no" with a launcher policy: the masters still need one dtype."""
     model = torch.nn.Sequential(torch.nn.Linear(4, 4).to(torch.bfloat16), torch.nn.LayerNorm(4))
     user = MixedPrecisionPolicy(param_dtype = torch.bfloat16, reduce_dtype = torch.bfloat16)
     acc = _accelerator(user, "no", auto = False)

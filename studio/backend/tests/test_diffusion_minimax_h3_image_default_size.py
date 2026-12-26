@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image's default output size: the reference workflow's 2048x2048 for text-to-image and Image 1 at 4 MP
-cut to the 32 grid for an edit (the backend's size for a request that names none); other families keep 1024."""
-
 from __future__ import annotations
 
 import asyncio
@@ -119,8 +116,6 @@ class _StatusFailsEngine(_Engine):
 
 
 def test_an_omitted_text_to_image_size_survives_a_failing_status_read(monkeypatch, tmp_path):
-    """Steps and guidance named, size omitted: a status read that fails leaves the schema's size, as before the
-    family default existed, instead of failing the run."""
     from core.inference import diffusion_engine_router
     from models.inference import DiffusionGenerateRequest
     from routes import inference
@@ -160,8 +155,7 @@ def pipe(tmp_path_factory):
 
 
 def test_the_pipeline_defaults_an_edit_to_the_reference_edit_size(pipe, monkeypatch):
-    # The pipeline itself, with no size: Picture 1 at 4 MP cut to the 32 grid (the reference edit workflow), or
-    # Image 1's reference size (short edge 1024..2048) with the workflow's Picture 1 rescale turned off.
+    # With no size: Picture 1 at 4 MP, or its reference size when that rescale is off.
     import numpy as np
     from PIL import Image
 
@@ -189,7 +183,7 @@ def test_the_pipeline_defaults_an_edit_to_the_reference_edit_size(pipe, monkeypa
 def test_the_pipeline_default_ignores_the_vae_short_edge_enlargement(
     pipe, monkeypatch, source, want
 ):
-    # a panorama's VAE copy is enlarged to the 1024 short edge; the output default stays the workflow size
+    # A panorama's VAE copy is enlarged; the output default stays the workflow size.
     from PIL import Image
 
     from core.inference import diffusion_minimax_h3_image as h3i
@@ -227,7 +221,7 @@ def test_the_pipeline_default_follows_the_exif_orientation(pipe, monkeypatch):
 
 
 def test_decode_takes_the_decoder_dtype_after_an_fp16_reference_encode():
-    """An fp16 encoder (reference encode) must not round the float32 latent the decoder takes."""
+    """An fp16 reference encode must not round the float32 latent the decoder takes."""
     import torch
 
     from core.inference import diffusion_minimax_h3_image as H

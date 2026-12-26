@@ -7,9 +7,8 @@ const HEADER_TOP_OFFSET = 52;
 const DESKTOP_TITLEBAR_HEIGHT = 34;
 
 export const CHAT_SETTINGS_INSET_VAR = "--studio-chat-settings-inset";
-// the desktop browser panel sets this while its native page spans the toast area and adjacent settings
 export const BROWSER_PAGE_INSET_VAR = "--studio-browser-page-inset";
-// only the widest card scales with --ui-space-scale; the download panel and rail gutters stay fixed
+// Only the widest card scales with --ui-space-scale.
 const CORNER_CARD_MAX_WIDTH = 448;
 const DOWNLOAD_PANEL_WIDTH = 400;
 const CORNER_CARD_GUTTERS = 44;
@@ -37,7 +36,6 @@ export function getToastOffsets(
   pathname: string,
   isDesktopApp: boolean,
   usesCustomTitlebar: boolean,
-  /** The page header grows with the UI font size; the titlebar band does not. */
   uiSpaceScale = 1,
 ): ToastOffsets {
   const hasPageHeader =
@@ -104,7 +102,7 @@ function setCornerInset(name: string, value: string | null): void {
   if (changed) notifyInsetChange();
 }
 
-/** Fires after a corner inset changes: rail cards move with it without resizing, so no ResizeObserver sees it. */
+/** Rail cards move without resizing, so ResizeObserver misses it. */
 export function subscribeCornerInsets(listener: () => void): () => void {
   insetListeners.add(listener);
   return () => {
@@ -128,14 +126,15 @@ export function cornerInsetScope(
   for (const [name, value] of insetValues) {
     element.style.setProperty(name, value);
   }
+  notifyInsetChange();
   return () => {
     insetScopes.delete(element);
   };
 }
 
 export const COMPOSER_CLEARANCE_VAR = "--studio-composer-clearance";
-// The collapsed download button's column: 16px inset, 44px button, 16px of air.
-const CORNER_RAIL_COLUMN = 76;
+const CORNER_RAIL_INSET = 16;
+const CORNER_RAIL_GAP = 16;
 const composerClearances = new Map<object, number>();
 
 function applyComposerClearance(): void {
@@ -143,29 +142,70 @@ function applyComposerClearance(): void {
   cornerInsets.style.setProperty(COMPOSER_CLEARANCE_VAR, lift > 0 ? `${lift}px` : "");
 }
 
-/** Lifts the corner rail above `composer` while it reaches into the rail's column (#14146); compare panes each register. */
+/** Where the cards of a rail would sit without a lift; offsets, as rects move with entry animations. */
+function cardStack(rail: HTMLElement): { left: number; right: number; height: number } | null {
+  const cards = ([...rail.children] as HTMLElement[]).filter(
+    (card) =>
+      card.offsetWidth > 0 &&
+      card.offsetHeight > 0 &&
+      // A card the user dragged away has left the stack.
+      getComputedStyle(card).position !== "fixed",
+  );
+  if (cards.length === 0) return null;
+  const origin = rail.getBoundingClientRect().left;
+  const top = Math.min(...cards.map((card) => card.offsetTop));
+  const bottom = Math.max(...cards.map((card) => card.offsetTop + card.offsetHeight));
+  return {
+    left: origin + Math.min(...cards.map((card) => card.offsetLeft)),
+    right: origin + Math.max(...cards.map((card) => card.offsetLeft + card.offsetWidth)),
+    height: bottom - top,
+  };
+}
+
+/** Lifts the corner cards above the composer whenever they would lie over it. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
 ): () => void {
   const key = {};
+  const observer = new ResizeObserver(() => apply());
+  const observed = new Set<Element>();
+  const observe = (element: Element) => {
+    if (observed.has(element)) return;
+    observed.add(element);
+    observer.observe(element);
+  };
   const apply = () => {
+    const rails = [...insetScopes].filter((scope) => scope.dataset.overlayRail !== undefined);
+    // Cards come and go, and the desktop app mounts its rail again after an update.
+    rails.forEach(observe);
     const rect = composer.getBoundingClientRect();
+    const gap = CORNER_RAIL_GAP * uiSpaceScale;
     const intrudes =
       rect.height > 0 &&
-      window.innerWidth - rect.right < CORNER_RAIL_COLUMN * uiSpaceScale;
-    // The rail already keeps a 16px gutter; this leaves 8px between it and the composer.
+      rails.some((rail) => {
+        const stack = cardStack(rail);
+        return (
+          stack !== null &&
+          stack.left - gap < rect.right &&
+          stack.right + gap > rect.left &&
+          window.innerHeight - CORNER_RAIL_INSET - stack.height - gap < rect.bottom
+        );
+      });
+    // Subtracting 8 leaves 8px beside the composer, given the rail's 16px gutter.
     const lift = intrudes ? Math.round(window.innerHeight - rect.top - 8) : 0;
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
     applyComposerClearance();
   };
+  // Its column moves it without resizing it when the sidebar or a side panel opens.
+  for (let box: Element | null = composer; box; box = box.parentElement) observe(box);
   apply();
-  const observer = new ResizeObserver(apply);
-  observer.observe(composer);
+  const unsubscribe = subscribeCornerInsets(apply);
   window.addEventListener("resize", apply);
   return () => {
     observer.disconnect();
+    unsubscribe();
     window.removeEventListener("resize", apply);
     composerClearances.delete(key);
     applyComposerClearance();
@@ -183,7 +223,7 @@ type InsetObserver = new (
   disconnect(): void;
 };
 
-// Live width, not the stored one: a drag paints the panel before it commits.
+// Live width: a drag paints the panel before it commits.
 export function watchChatSettingsInset(
   root: { style: Pick<CSSStyleDeclaration, "setProperty" | "removeProperty"> },
   panel: InsetPanel | null,

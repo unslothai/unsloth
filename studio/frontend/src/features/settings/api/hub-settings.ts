@@ -14,9 +14,7 @@ export type HubSettings = {
   datasetsServerFollowsEndpoint: boolean;
   source: HubSource;
   activeSource: HubSource;
-  /** From a load only: the Hub web origin this browser may open directly, else null. */
   pageBase: string | null;
-  /** The relay path `pageBase` belongs to, as `/api/health` reports it in `hub_proxy`. */
   pageBaseRelay: string | null;
 };
 
@@ -55,7 +53,6 @@ export async function loadHubSettings(): Promise<HubSettings> {
 
 async function followSavedEndpoints(): Promise<void> {
   await fetchDeviceType({ force: true }).catch(() => undefined);
-  // Backoffs were recorded against the old endpoints.
   markRemoteNetworkOnline();
 }
 
@@ -72,19 +69,16 @@ export async function updateHubSource(source: HubSource): Promise<HubSettings> {
   }
   const saved = fromApi(await res.json());
   clearDownloadTransportCapabilitiesCache();
-  // Its event also refreshes the hub's mounted transport toggle.
   await loadDownloadTransportSettings({ refresh: true }).catch(() => undefined);
   await followSavedEndpoints();
   return saved;
 }
 
-/** Granted once per install, and it saves the choice. Fails closed. */
 export async function claimHubSourceNotice(): Promise<boolean> {
   try {
     const res = await authFetch(
       "/api/settings/hub/source-notice",
       { method: "POST" },
-      // A retried claim whose first attempt landed would come back denied.
       { retryNetworkErrors: false },
     );
     if (!res.ok) return false;

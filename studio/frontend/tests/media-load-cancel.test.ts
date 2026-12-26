@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pages pass onEject only when loaded, so first loads need a toast Cancel and a keyboard button.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -87,7 +85,6 @@ for (const [page, path] of PAGES) {
   });
 
   test(`the ${page} selector eject is fenced on the pending start too`, () => {
-    // The fence lives in handleUnload so the selector's eject gets it too.
     const unload = SOURCE.slice(
       SOURCE.indexOf("const handleUnload = useCallback("),
       SOURCE.indexOf("const handleCancelLoad = useCallback("),
@@ -101,7 +98,6 @@ for (const [page, path] of PAGES) {
   });
 
   test(`the ${page} unload keeps a restored load visible instead of clearing it`, () => {
-    // A failed compensating unload restores loading state, so finally must not clear busy.
     const unload = SOURCE.slice(
       SOURCE.indexOf("const handleUnload = useCallback("),
       SOURCE.indexOf("const handleCancelLoad = useCallback("),
@@ -113,7 +109,6 @@ for (const [page, path] of PAGES) {
       /setBusy[(][(]prev[)] => [(]prev === "unloading" [?] null : prev[)][)];/,
     );
     assert.doesNotMatch(unload, /setBusy[(]null[)];/);
-    // Restoring twice raises a duplicate toast and a second poll.
     const restore = SOURCE.slice(
       SOURCE.indexOf("const restoreLoadTracking = useCallback("),
       SOURCE.indexOf("}, [pollLoadProgress, loadToast]);"),
@@ -134,7 +129,7 @@ for (const [page, path] of PAGES) {
   });
 
   test(`the ${page} cancel fences the pending start request`, () => {
-    // Cancel can reach the backend before begin_load registers, so handleLoad must unload again.
+    // Cancel can beat begin_load to the backend, so handleLoad must unload again.
     const load = SOURCE.slice(
       SOURCE.indexOf("const handleLoad = useCallback("),
       SOURCE.indexOf("// Set (or clear) the Transform"),
@@ -156,7 +151,7 @@ for (const [page, path] of PAGES) {
       raced.slice(0, raced.indexOf("return settle(false);")),
       /void pollLoadProgress\(\)/,
     );
-    // The compensating unload names no load, so it must not fire once a newer load owns the page.
+    // The compensating unload names no load, so it must not fire after a newer load starts.
     assert.match(body, /const startLoad = \+\+loadSeq\.current;/);
     assert.match(raced, /if \(startLoad === loadSeq\.current\) \{/);
   });
@@ -177,7 +172,7 @@ for (const [page, path] of PAGES) {
   });
 
   test(`the ${page} progress poll is invalidated by a cancel`, () => {
-    // clearTimeout does not stop an in-flight tick, so it must recheck after awaiting.
+    // clearTimeout cannot stop an in-flight tick, so recheck after awaiting.
     const poll = SOURCE.slice(
       SOURCE.indexOf("const pollLoadProgress = useCallback("),
       SOURCE.indexOf("}, [dismissLoadToast, refreshStatus, cancelLoadFromToast]);"),
@@ -203,7 +198,6 @@ for (const [page, path] of PAGES) {
   });
 
   test(`the ${page} restores load tracking when the unload fails`, () => {
-    // dropResidentState already killed the poll, so a failed unload must restore tracking.
     const handler = SOURCE.slice(
       SOURCE.indexOf("const handleCancelLoad = useCallback("),
       SOURCE.indexOf("useEffect(() => {\n    loadToast.setCancel"),
@@ -239,14 +233,12 @@ for (const [page, path] of PAGES) {
   });
 
   test(`the ${page} recovers when the compensating unload fails`, () => {
-    // This request is the last chance to stop the missed load, so its failure must surface.
     const at = SOURCE.indexOf("if (startSeq !== cancelSeq.current)");
     const raced = SOURCE.slice(at, at + 1400);
     assert.match(raced, /restoreLoadTracking\(\);/);
   });
 
   test(`the ${page} external eject is fenced by the pending start too`, () => {
-    // The loaded-models card ejects without handleCancelLoad, so it needs the same fence.
     const listener = SOURCE.slice(
       SOURCE.indexOf("subscribeModelEjected("),
       SOURCE.indexOf("subscribeModelEjected(") + 1600,
@@ -270,7 +262,7 @@ test("the download manager keeps its own, differently named cancel", () => {
 });
 
 test("cancelling a deploy does not leave the adapter queued", () => {
-  // pendingDeploy applies to the next resident model, so cancels must clear it.
+  // pendingDeploy hits the next resident model, so cancel must clear it.
   const SOURCE = readText("../src/features/images/images-page.tsx");
   const drop = SOURCE.slice(
     SOURCE.indexOf("const dropResidentState = useCallback("),

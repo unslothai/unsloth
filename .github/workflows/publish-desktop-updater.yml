@@ -57,8 +57,7 @@ jobs:
             echo "Could not list assets on ${RELEASE_TAG}; refusing to advance the channel." >&2
             exit 1
           fi
-          # Older releases carry the version in each filename; only a mixture of schemes is partial.
-          # The repair source check below must use the same rule.
+          # Older releases version each filename; only mixed schemes are partial. Repair source check must match.
           version="$(printf '%s' "${RELEASE_TAG#v}" | sed 's/[^0-9A-Za-z][^0-9A-Za-z]*/_/g; s/^_//; s/_$//')"
           suffixes=(MacOS.dmg Linux.AppImage Ubuntu.deb Windows.exe)
           stable_count=0

@@ -52,8 +52,7 @@ fn build_update_command(bin: &std::path::Path, args: &[&str]) -> Result<Command,
         args,
         crate::process::Isolation::Isolated,
     )?;
-    // The only managed invocation that scrubs: a foreign PYTHONHOME hides the managed
-    // site-packages, and a PYTHONPATH to another checkout updates the wrong install.
+    // Only this child scrubs: a foreign PYTHONHOME or PYTHONPATH would derail the update.
     cmd.env_remove("PYTHONHOME");
     cmd.env_remove("PYTHONPATH");
     Ok(cmd)
@@ -338,8 +337,6 @@ fn run_update(
     // Synchronous, so the thread-owned Win32 mutex never crosses an await.
     let result = crate::process::with_studio_runtime_launch_guard(|| {
         crate::process::ensure_managed_environment_is_idle(&bin)?;
-        // Under the gate and after the idle scan: a deferred 805-807 rollback would otherwise
-        // restore the pre-update trees over this update.
         crate::staged_update::reconcile_before_update(&crate::diagnostics::studio_dir())?;
         let (stdout, stderr) =
             spawn_update(&bin, &state).map_err(|msg| format!("spawn_update: {msg}"))?;

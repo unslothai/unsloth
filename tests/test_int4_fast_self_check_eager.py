@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The int4 fused path's self-check (Generator draw + .item()) runs eagerly at load, never inside a trace or a
-CUDA graph capture; until it has run, a traced / captured call takes the exact path and caches nothing."""
-
 import types
 
 import pytest
@@ -47,7 +44,7 @@ def test_no_self_check_while_compiling(monkeypatch, probe):
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert int4_packed._fast_args(packed, qs) is None
     assert probe == [] and int4_packed._FAST_CHECKED == {}
-    # Nothing cached: the next eager call still runs the check and adopts the fused path.
+    # Nothing cached, so the next eager call still runs the check.
     assert qs._fast is None
 
 
@@ -64,11 +61,9 @@ def test_eager_self_check_runs_once_then_traced_calls_use_it(monkeypatch, probe)
     assert len(probe) == 1
     key = (qs.layout, packed.device, False, qs.dtype)
     assert int4_packed._FAST_CHECKED[key] is True
-    # Another layer of the same kind: the cached verdict, no second probe.
     packed2, qs2 = _tinygemm_weight()
     assert int4_packed.int4_fast_self_check(packed2, qs2) is True
     assert len(probe) == 1
-    # Once checked, a traced call builds the fused call without probing again.
     monkeypatch.setattr(int4_packed, "_self_check_unsafe", lambda device: True)
     assert int4_packed._fast_args(packed2, qs2) is not None
     assert len(probe) == 1

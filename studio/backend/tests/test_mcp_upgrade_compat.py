@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's fastmcp>=4.1.5,<5 has no lockfile, so these check the installed version."""
-
 from __future__ import annotations
 
 import importlib
@@ -22,7 +20,7 @@ ENV = "UNSLOTH_STUDIO_MAX_MCP_SESSIONS"
 
 
 def test_the_old_close_name_still_works():
-    """close_stdio_sessions stays public for outside callers, though nothing in-repo uses it."""
+    """close_stdio_sessions stays public for outside callers."""
     assert mcp_client.close_stdio_sessions is mcp_client.close_mcp_sessions
     mcp_client.close_stdio_sessions()
 
@@ -42,7 +40,7 @@ def test_unset_falls_back_to_the_default():
 
 
 def test_a_deployment_that_set_the_legacy_name_keeps_its_value(monkeypatch):
-    """The legacy env name is stale, but resetting a tuned value to 32 would be worse."""
+    """A tuned value under the stale legacy env name must not reset to 32."""
     monkeypatch.setenv(LEGACY_ENV, "7")
     assert mcp_client._max_sessions_from_env() == 7
 
@@ -77,7 +75,6 @@ def test_the_transports_this_code_builds_still_exist():
 
 
 def test_only_stdio_answers_the_liveness_probe():
-    """_transport_dead answers only for stdio; if fastmcp probes HTTP too, this test fails."""
     from fastmcp.client.transports import SSETransport, StreamableHttpTransport
     for cls in (StreamableHttpTransport, SSETransport):
         transport = cls(url = "https://x.test/mcp")
@@ -93,7 +90,6 @@ def test_the_installed_fastmcp_meets_the_declared_floor():
 
 
 def test_the_middleware_hooks_tool_access_overrides_still_exist():
-    """StudioToolAccess hides turned-off tools and prompts through these four hooks."""
     from fastmcp.exceptions import PromptError
     from fastmcp.server.middleware import Middleware
 
@@ -106,20 +102,17 @@ def test_the_middleware_hooks_tool_access_overrides_still_exist():
 
 
 def test_tool_errors_are_still_distinguishable_from_transport_errors():
-    """The whole keep-or-drop-the-session decision rests on this import."""
     from fastmcp.exceptions import ToolError
-
     assert mcp_client._is_tool_error(ToolError("nope")) is True
     assert mcp_client._is_tool_error(RuntimeError("stream closed")) is False
 
 
 def test_a_row_without_use_oauth_is_treated_as_non_oauth():
-    """Old rows backfilled by ALTER can read use_oauth as None rather than 0."""
+    """Old rows backfilled by ALTER can read use_oauth as None."""
     assert bool({"url": "https://x.test/mcp"}.get("use_oauth")) is False
 
 
 def test_header_identity_survives_a_rewritten_headers_dict():
-    """Same headers in another key order must not make a re-saved row drop the live session."""
     a = mcp_client._headers_key({"Authorization": "Bearer x", "X-Trace": "1"})
     b = mcp_client._headers_key({"X-Trace": "1", "Authorization": "Bearer x"})
     assert a == b

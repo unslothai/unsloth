@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""`unsloth studio update --local` over a released install: setup's npm files must not hide the checkout."""
 
 import os
 import subprocess
@@ -57,8 +56,6 @@ def _link(link, target):
 
 
 class _Env:
-    """Studio's environment after the released package was replaced by an editable checkout."""
-
     def __init__(self, tmp_path):
         self.cwd = tmp_path
         venv.create(tmp_path / "env", with_pip = False)
@@ -105,11 +102,9 @@ def test_the_checkout_is_found_again_and_so_is_a_release_after_it(env, strict):
     assert done.returncode == 0, done.stderr
     assert not env.studio.exists() and env.where() == "checkout"
     assert env.overlay(strict = strict).returncode == 0 and env.where() == "checkout"
-    # Back to the released package: its files, then setup's npm files in it.
     _package(env.studio, "release")
     _npm_files(env.studio)
     assert env.where(editable = False) == "release"
-    # And to the checkout once more.
     for file in env.studio.rglob("__init__.py"):
         file.unlink()
     assert env.overlay(strict = strict).returncode == 0 and env.where() == "checkout"

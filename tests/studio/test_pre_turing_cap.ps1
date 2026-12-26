@@ -1,9 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Behavioural test for the pre-Turing cu126 cap in install.ps1 and studio/setup.ps1;
-# the parity test only greps the call spelling.
-# Run: pwsh -NoProfile -File tests/studio/test_pre_turing_cap.ps1
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -14,7 +11,7 @@ function Check($name, $cond) {
     else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:failures++ }
 }
 
-# Invoke-Expression must run at script scope; inside a function the helpers are lost.
+# Invoke-Expression must run at script scope, or the helpers are lost.
 function Get-HelperSources($path, $names) {
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
@@ -30,14 +27,14 @@ function Get-HelperSources($path, $names) {
     return $out
 }
 
-# Printer stubs use Write-Host, so they cannot pollute return values.
+# Write-Host stubs cannot pollute return values.
 function substep { param([string]$Message, [string]$Color = "DarkGray") }
 function Write-StudioStdoutMirror { param([string]$Line) }
 
 function Invoke-NvidiaSmiBounded {
     param([string]$Exe, [string[]]$SmiArgs = @(), [int]$TimeoutSec = 10, [switch]$StdoutOnly)
     $global:LASTEXITCODE = $script:FakeSmiRc
-    # The real helper appends stderr without -StdoutOnly; the caller MUST pass the switch.
+    # The real helper appends stderr without -StdoutOnly; the caller MUST pass it.
     if ($StdoutOnly) { return $script:FakeSmiStdout }
     return ($script:FakeSmiStdout + "`n" + $script:FakeSmiStderr)
 }
@@ -80,8 +77,7 @@ foreach ($file in @("install.ps1", "studio/setup.ps1")) {
     Check "non-zero exit -> no cap"                   ((Verdict @("7.0")) -eq '')
     $script:FakeSmiRc = 0
 
-    # A driver warning on stderr is ordinary; without -StdoutOnly it corrupts the CSV and a
-    # V100 silently keeps cu130.
+    # A stderr warning without -StdoutOnly corrupts the CSV and a V100 keeps cu130.
     $script:FakeSmiStdout = "7.0"
     $script:FakeSmiStderr = "WARNING: infoROM is corrupted at gpu 0000:00:04.0"
     Check "stderr noise does not reach the CSV parse" ((Get-NvidiaCu126Verdict "nvidia-smi" 75) -eq 'cu126')

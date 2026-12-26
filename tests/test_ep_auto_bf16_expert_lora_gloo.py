@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel keeps the automatic bfloat16 expert LoRA (loader._auto_lora_dtype): the ranks decide together, the
-split experts keep the tag, and the adapters are cast before DDP wraps the model. A cast after that leaves every rank
-its own unreduced gradient of the other adapters (DDP's buckets keep the dtype they were built with)."""
+"""Auto bfloat16 expert LoRA must be cast before DDP wraps, or ranks keep unreduced adapter grads."""
 
 from __future__ import annotations
 

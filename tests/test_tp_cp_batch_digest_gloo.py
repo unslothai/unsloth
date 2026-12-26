@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""First-step batch digests on gloo: tp peers compare their first batch; the cp digest covers packed_seq_lengths
-(tensor or plain list)."""
-
 from __future__ import annotations
 
 import os

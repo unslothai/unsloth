@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One context parallel group (cp = 2) trains Unsloth's compiled GRPOTrainer on CPU with a reward that differs
-per rank. Records what each rank trains on and what it logs. argv: out dir, repo root, per-device batch size,
-optional num_iterations (above 1 the tokenizer pads with EOS, as Llama 3 / Qwen do)."""
-
 import json
 import os
 import random
@@ -31,14 +27,12 @@ assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), un
 rank = int(os.environ["RANK"])
 torch.set_num_threads(1)
 dist.init_process_group("gloo")
-# CPU has no Ulysses attention: every peer runs the whole sequence. The rollout path (generation, rewards,
-# advantages, the group root broadcast) is the real one.
+# CPU has no Ulysses attention, so peers run whole sequences.
 cp.DEVICE_TYPE_TORCH = "cpu"
 cp._check_cp_model = lambda *a, **k: None
 cp.attach_rl_hooks = lambda *a, **k: None
 cp._decoders = lambda model: []
-# The stubs above stand in for the attention side, so lift the CPU route's non-SFT CP refusal (#24178);
-# tests/test_cpu_route_cp_non_sft.py covers it.
+# Lifts the CPU route's non-SFT CP refusal (#24178).
 _cpu_route = sys.modules.get("unsloth._cpu_init")
 if _cpu_route is not None and hasattr(_cpu_route, "_refuse_cpu_cp"):
     _cpu_route._refuse_cpu_cp = lambda *a, **k: None
@@ -91,7 +85,7 @@ draws = []
 
 
 def reward(prompts, completions, completion_ids, **kwargs):
-    # A judge that is not reproducible across processes (sampling, timing, remote API).
+    # Deliberately differs across ranks, like a sampling judge.
     rng = random.Random(1000 * rank + len(draws))
     scores = [rng.random() for _ in completion_ids]
     draws.append(dict(scores = scores, tokens = [prompt_len + len(c) for c in completion_ids]))

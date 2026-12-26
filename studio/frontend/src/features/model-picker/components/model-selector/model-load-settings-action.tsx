@@ -26,7 +26,7 @@ export function ModelLoadSettingsAction({
   onConfigure: () => void;
   className?: string;
   iconClassName?: string;
-  /** Hover copy. The default describes a local load, so Connected rows override it. */
+  /** The default describes a local load, so Connected rows override it. */
   tooltip?: string;
   savedFor?: ModelPickTarget;
 }) {
@@ -44,7 +44,6 @@ export function ModelLoadSettingsAction({
           aria-label={ariaLabel}
           data-run-settings-saved={saved || undefined}
           className={cn(
-            // Fixed box so this and the dots menu hover at one size.
             "flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]",
             className,
           )}

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs FastFlowLM NPU models, and on Windows AMD's ONNX Runtime GenAI (NPU or NPU + iGPU hybrid)
-models, via a private Lemonade server; loads lemonade:<id>; GGUF unsupported; does not import the
-GPU stack."""
+"""Runs NPU models (FastFlowLM; on Windows also AMD ONNX) via Lemonade; must not import the GPU stack."""
 
 from __future__ import annotations
 
@@ -63,27 +61,22 @@ _events = structlog.get_logger(__name__)
 MODEL_PREFIX = "lemonade:"
 PROVIDER_TYPE = "lemonade"
 FLM_RECIPE = "flm"
-# Lemonade's ONNX Runtime GenAI (OGA) recipe: ryzenai-server, Windows on XDNA 2 only. Its *-Hybrid
-# models prefill on the NPU and decode on the iGPU; its *-NPU models run on the NPU alone.
+# Windows on XDNA 2 only; *-Hybrid models prefill on the NPU and decode on the iGPU.
 ONNX_RECIPE = "ryzenai-llm"
-# Checkpoint suffixes of AMD's ryzenai-llm builds (amd/<name>-onnx-ryzenai-1.7-hybrid); *-cpu ones
-# run on the CPU, which GGUF already covers, so they are not NPU models.
+# AMD's *-cpu builds run on the CPU, so they are not NPU models.
 _ONNX_EXECUTION = (("-hybrid", "hybrid"), ("-npu", "npu"))
 _ONNX_REPO = re.compile(r"^amd/[^/:]+-onnx-ryzenai-[^/:]*$", re.IGNORECASE)
 _ONNX_NAME = re.compile(r"^[^/:]+-onnx-ryzenai-[^/:]*-(?:hybrid|npu)$", re.IGNORECASE)
-# FastFlowLM publishes its NPU builds as FastFlowLM/<name>-NPU2; Unsloth Studio shows <name>-NPU2.
 _REPO_OWNER = "fastflowlm/"
 _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 # Names the lemond install whose NPU passed `flm validate`, so a restart needs no new Enable.
 _VALIDATED_MARKER = "npu_validated.json"
 
-# Unservable modes: no chat endpoint for embeddings/transcription; single-turn answers once;
-# decision models (FastFlowLM 1.0.13 d3:*) refuse plain `flm serve`.
+# Unservable: embeddings/transcription (no chat), single-turn, decision models (refuse plain `flm serve`).
 _EXCLUDED_LABELS = frozenset({"embeddings", "transcription", "single-turn", "decision"})
-# FastFlowLM 1.0.13 *-oga-hipep models run on the GPU through a separate HIP runtime, not the NPU.
+# FastFlowLM 1.0.13 *-oga-hipep models run on the GPU, not the NPU.
 _GPU_FAMILY_SUFFIX = "-oga-hipep"
-# Engine limits below checkpoint metadata, from the FastFlowLM v1.0.12 / v1.0.16 model cards (docs/docs/models)
-# and qwen3_core_backend.hpp; the 27B pair fails above 8192 (ROCm/FastFlowLM#1001). Recheck on pin bumps.
+# From FastFlowLM v1.0.12 / v1.0.16 model cards and ROCm/FastFlowLM#1001; recheck on pin bumps.
 _FLM_CONTEXT_LIMITS = {
     "qwen3.8-mtp:27b": 8192,
     "qwen3.8-dflash2:27b": 8192,
@@ -109,9 +102,9 @@ _FLM_CONTEXT_LIMITS = {
     ),
 }
 _LEMOND_ERROR = re.compile(r"\[(?:Error|Fatal)\]\s*\([^)]*\)\s*(.+)")
-# FastFlowLM failures a user can act on, by what flm or lemond prints. First match wins.
+# First match wins.
 _FLM_ADVICE = (
-    # FastFlowLM#904 and flm's buffer.hpp. Ahead of the hardware context entry on purpose.
+    # FastFlowLM#904: must stay ahead of the hardware context entry.
     (
         re.compile(
             r"hw context instruction buffers"
@@ -156,7 +149,7 @@ DRIVER_HELP_URL = {
 
 
 class NpuError(RuntimeError):
-    """An NPU operation failed; the message is safe to show the user."""
+    """The message is safe to show the user."""
 
 
 # STATUS_FAIL_FAST_EXCEPTION: an ordinary crash can exit with it too, so alone it proves no block.
@@ -206,17 +199,14 @@ class NpuModel:
     fits_memory: Optional[bool] = None
     # Set on a Q4NX folder converted in Unsloth Studio: {"folder", "base", "problem"}.
     local: Optional[dict[str, Any]] = None
-    # The Lemonade recipe that serves it: FastFlowLM, or ONNX Runtime GenAI (ONNX_RECIPE).
     recipe: str = FLM_RECIPE
 
     @property
     def uses_flm(self) -> bool:
-        """Whether FastFlowLM runs it, so flm_args, its manifests and its catalog apply."""
         return self.recipe == FLM_RECIPE
 
     @property
     def execution(self) -> str:
-        """Where it runs: "npu", or "hybrid" for an ONNX model that decodes on the iGPU."""
         if self.uses_flm:
             return "npu"
         return onnx_execution(self.checkpoint) or "npu"
@@ -239,18 +229,16 @@ class NpuModel:
 
     @property
     def sampling_id(self) -> str:
-        """The id sampling recommendations are looked up by: a conversion's base model's."""
+        """A conversion uses its base model's sampling recommendations."""
         base = (self.local or {}).get("base")
         return f"{base.replace(':', '-')}-FLM" if base else self.id
 
     @property
     def display_name(self) -> Optional[str]:
-        """The Hugging Face repo name, as Unsloth Studio shows the model."""
         repo = (self.hf_repo or "").strip()
         return repo.rsplit("/", 1)[-1] or None
 
     def answers_to(self, name: str) -> bool:
-        """Whether name is this model's Hugging Face repo or repo name, in any case."""
         repo = (self.hf_repo or "").strip().lower()
         wanted = name.strip().lower()
         return bool(repo) and wanted in (repo, repo.rsplit("/", 1)[-1])
@@ -280,8 +268,6 @@ class NpuModel:
 
 @dataclass(frozen = True)
 class ManagedUpstream:
-    """Server-owned routing and credentials for the loaded NPU model."""
-
     provider_type: str
     base_url: str
     api_key: str
@@ -332,14 +318,11 @@ def is_npu_model_path(model_path: Optional[str]) -> bool:
 
 
 def onnx_execution(checkpoint: str) -> Optional[str]:
-    """ "hybrid" or "npu" for an AMD ryzenai-llm checkpoint, None for a CPU or unknown build."""
     text = checkpoint.strip().lower()
     return next((execution for suffix, execution in _ONNX_EXECUTION if text.endswith(suffix)), None)
 
 
 def looks_like_npu_display_name(name: Optional[str]) -> bool:
-    """A FastFlowLM repo (`FastFlowLM/<name>`) or a bare name ending in `-NPU<n>`, as shown in the
-    app; or an AMD ONNX repo (`amd/<name>-onnx-ryzenai-...-hybrid`) or its bare name."""
     if not isinstance(name, str):
         return False
     text = name.strip()
@@ -384,7 +367,6 @@ def _npu_root() -> Path:
 
 
 def npu_model_dir() -> Path:
-    """FastFlowLM's FLM_MODEL_PATH. Fixed under the Unsloth Studio home; not movable yet."""
     return _npu_root() / "flm"
 
 
@@ -405,7 +387,7 @@ def _error_message(response) -> str:
 
 
 def _failed(response) -> bool:
-    """Whether lemond refused, including its 200 answers that carry an error body."""
+    """lemond can answer 200 with an error body."""
     if response.status_code != 200:
         return True
     try:
@@ -416,7 +398,6 @@ def _failed(response) -> bool:
 
 
 def _already_said(message: str, reason: str) -> bool:
-    # lemond wraps one failure in prefixes ("Backend load failed: FLM pull failed ...").
     # A one-word tail ("1" of "exit code: 1") would match digits in a model name.
     while " " in reason:
         if reason in message or message in reason:
@@ -426,10 +407,7 @@ def _already_said(message: str, reason: str) -> bool:
 
 
 def _explain(server: Optional[LemonadeServer], window: Optional[OutputWindow], message: str) -> str:
-    """``message`` plus the first error lemond printed in ``window`` that it does not already
-    say, and what to do about a FastFlowLM failure it names. Logs that output at warning, since
-    lemond's lines are otherwise debug-only, and notes the outcome in the Lemonade log. A window
-    shared with another request gets no reason pinned on it."""
+    """Adds lemond's first new error and advice to message; a window shared with another request adds no reason."""
     lines = server.output_since(window.start) if server is not None and window is not None else []
     shared = window is not None and window.shared
     explained = message
@@ -458,7 +436,6 @@ def _explain(server: Optional[LemonadeServer], window: Optional[OutputWindow], m
 
 
 def _blocked_message(binary: Path, error: object) -> Optional[str]:
-    """The user message when Windows code integrity refused ``binary`` or its DLLs, else None."""
     blocked = code_integrity_block_reason(error)
     if blocked is None or blocked == _FAIL_FAST:
         return None
@@ -479,12 +456,11 @@ def _positive_int(value: Any) -> Optional[int]:
 
 
 def onnx_platform() -> bool:
-    """Whether Lemonade's ryzenai-server runs here: it ships for Windows only."""
+    """Lemonade's ryzenai-server ships for Windows only."""
     return sys.platform == "win32"
 
 
 def _is_onnx_npu_row(row: dict[str, Any]) -> bool:
-    """An AMD ONNX model that needs the NPU, on a platform that can run it."""
     return (
         row.get("recipe") == ONNX_RECIPE
         and onnx_platform()
@@ -527,7 +503,6 @@ class LemonadeNpuBackend:
 
     @property
     def _flm_model_dir(self) -> Path:
-        """FastFlowLM's FLM_MODEL_PATH, where its models and Studio's downloads of them live."""
         return self.root / "flm"
 
     def _installed_lemond(self) -> Optional[Path]:
@@ -538,7 +513,6 @@ class LemonadeNpuBackend:
             return None
 
     def _flm_blocked(self, message: str) -> Optional[str]:
-        """The code integrity explanation when FastFlowLM's error is a refused flm or DLL."""
         binary = self._flm_binary()
         return _blocked_message(binary, message) if binary is not None else None
 
@@ -571,7 +545,7 @@ class LemonadeNpuBackend:
         return resident.context_length if resident is not None else None
 
     def resident(self) -> Optional[NpuResident]:
-        """The loaded model, or None: one snapshot, since unload clears it concurrently."""
+        """Returns the loaded model or None, read in one snapshot since unload clears it concurrently."""
         loaded, server = self._loaded, self._server
         if loaded is None or server is None:
             return None
@@ -736,7 +710,6 @@ class LemonadeNpuBackend:
         return self.root / "local_q4nx"
 
     def _write_flm_list(self) -> Optional[Path]:
-        """FastFlowLM's own catalog plus the registered converted model, or None to use it as is."""
         overlay = self._local_dir / "model_list.json"
         binary = self._flm_binary()
         listing_path = local_q4nx.find_flm_list(binary) if binary is not None else None
@@ -797,7 +770,6 @@ class LemonadeNpuBackend:
         return backend
 
     def _ensure_running(self) -> LemonadeServer:
-        """Start the installed runtime if needed and return its server."""
         # A runtime enabled before the flag was turned off must not start again.
         self._require_supported()
         with self._lock:
@@ -832,7 +804,6 @@ class LemonadeNpuBackend:
             return self._server
 
     def enable(self) -> dict[str, Any]:
-        """Install Lemonade and FastFlowLM, start them and validate the NPU. Idempotent."""
         self._require_supported()
         with self._lock:
             self._error = None
@@ -977,7 +948,6 @@ class LemonadeNpuBackend:
             self._closing.clear()
 
     def _rows(self) -> list[dict[str, Any]]:
-        """Every NPU model lemond knows, FastFlowLM's and the ONNX ones it can run here."""
         server = self._ensure_running()
         try:
             response = server.request("GET", "/v1/models?show_all=true", timeout = 60.0)
@@ -992,13 +962,12 @@ class LemonadeNpuBackend:
         ]
 
     def _flm_rows(self) -> list[dict[str, Any]]:
-        """Every FastFlowLM model lemond knows, including the ones the catalog cannot chat with."""
+        """Includes FastFlowLM models the catalog cannot chat with."""
         return [row for row in self._rows() if row.get("recipe") == FLM_RECIPE]
 
     def _onnx_models(
         self, rows: list[dict[str, Any]], window_gb: Optional[float]
     ) -> list[NpuModel]:
-        """The ONNX Runtime GenAI chat models; lemond downloads them from Hugging Face itself."""
         models = []
         for row in rows:
             # ryzenai-server takes string message content only, so no image input.
@@ -1016,7 +985,6 @@ class LemonadeNpuBackend:
                     downloaded = bool(row.get("downloaded")),
                     labels = labels,
                     max_context_length = _positive_int(row.get("max_context_window")),
-                    # The checkpoint is the Hugging Face repo lemond pulls (amd/<name>-onnx-...).
                     hf_repo = checkpoint.partition(":")[0] or None,
                     memory_needed_gb = npu_memory.npu_memory_needed_gb(size_gb),
                     fits_memory = npu_memory.fits_npu_memory(size_gb, window_gb),
@@ -1112,7 +1080,6 @@ class LemonadeNpuBackend:
         return [str(stamp) for stamp in hidden] if isinstance(hidden, list) else []
 
     def _account_local_models(self) -> list[local_q4nx.LocalQ4nx]:
-        """The acting account's conversions, less the ones deleted from the list since converting."""
         hidden = set(self._hidden_local())
         return [local for local in local_q4nx.account_local_models() if local.stamp not in hidden]
 
@@ -1123,7 +1090,7 @@ class LemonadeNpuBackend:
         raise NpuError(f"{model_id} is not a converted model in this account's exports.")
 
     def _register_local(self, local: local_q4nx.LocalQ4nx) -> bool:
-        """Link the folder in as a FastFlowLM model; True when lemond must restart to list it."""
+        """Returns True when lemond must restart to list the model."""
         if local.problem:
             raise NpuError(local.problem)
         binary = self._flm_binary()
@@ -1175,7 +1142,6 @@ class LemonadeNpuBackend:
     def _base_config(
         self, binary: Path, manifests: Path, listing: dict[str, Any], tag: str, base: dict[str, Any]
     ) -> dict[str, Any]:
-        """The base model's config.json: from its download, else fetched alone and kept."""
         models = self._flm_model_dir / str(listing.get("model_path") or "models")
         cached = self._local_dir / "configs" / base["name"]
         for folder in (models / base["name"], cached):
@@ -1249,13 +1215,10 @@ class LemonadeNpuBackend:
             )
 
     def can_run(self) -> bool:
-        """A supported NPU with the runtime installed: the catalog is readable once it starts."""
         return bool(self.hardware().get("supported")) and self._installed_lemond() is not None
 
     def model_path_for_name(self, name: str, *, start_runtime: bool) -> Optional[str]:
-        """lemonade:<id> for the model whose HF repo or repo name is name, or None; the loaded model
-        answers without I/O; others are read from the catalog when the runtime runs, or
-        start_runtime lets it start."""
+        """Returns lemonade:<id> or None; without start_runtime, a stopped runtime is not started."""
         if not looks_like_npu_display_name(name):
             return None
         loaded = self.loaded_model
@@ -1290,7 +1253,7 @@ class LemonadeNpuBackend:
             raise NpuError("Wait for the NPU download to finish, then load this model.")
 
     def loadable_model(self, model_id: str) -> NpuModel:
-        """The catalog entry ``load`` would accept, checked before a caller unloads anything."""
+        """Lets a caller check that a load would be accepted before it unloads anything."""
         if local_q4nx.is_local_id(model_id):
             self._refuse_local_while_downloading()
         try:
@@ -1308,8 +1271,7 @@ class LemonadeNpuBackend:
         model_id: str,
         cancel: Optional[threading.Event] = None,
     ) -> Iterator[dict[str, Any]]:
-        """Raises unless lemond sends its complete event, since a cut-short stream leaves a partial
-        model. Setting ``cancel`` raises NpuDownloadCancelled at the next chunk."""
+        """Raises without lemond's complete event (partial model); setting cancel raises NpuDownloadCancelled."""
         with self._downloads_lock:
             self._downloads += 1
         try:
@@ -1348,7 +1310,7 @@ class LemonadeNpuBackend:
             )
             # FastFlowLM's next pull trusts a truncated file an interrupted one left; clear it first.
             server.request("POST", "/v1/delete", json_body = {"model_name": model.id})
-        # Loading a converted model restarts lemond to list it; register on whichever one runs now.
+        # Loading a converted model restarts lemond, so fetch the server that runs now.
         server = self._ensure_running()
         event = "progress"
         completed = False
@@ -1383,8 +1345,7 @@ class LemonadeNpuBackend:
                 if isinstance(data, dict) and data.get("status") == "error":
                     raise NpuError(f"Downloading {model.id} failed: {data.get('message') or data}")
                 completed = completed or event == "complete"
-                # After Studio's own download lemond only registers the files: relay nothing, its
-                # per-file percent would move the bar backwards and its complete precedes Studio's.
+                # After Studio's own download, relaying lemond's per-file percent would move the bar backwards.
                 if isinstance(data, dict) and files is None:
                     yield {"event": event, **data}
                 event = "progress"
@@ -1410,8 +1371,7 @@ class LemonadeNpuBackend:
                 raise NpuError(f"Deleting {model_id} failed: {_error_message(response)}")
 
     def model_folders(self) -> list[tuple[Path, Optional[str]]]:
-        """Each entry under FLM_MODEL_PATH, with the checkpoint FastFlowLM's manifest gives a model
-        folder. Reads the disk only, so it never starts lemond."""
+        """Reads the disk only, so it never starts lemond."""
         base = self._flm_model_dir
         subfolder, checkpoints = model_folder_checkpoints(self._flm_binary())
         models = base / subfolder if subfolder else None
@@ -1437,8 +1397,7 @@ class LemonadeNpuBackend:
         checkpoint: str,
         reserve: Callable[[list[str]], ContextManager[Any]] = lambda model_ids: nullcontext(),
     ) -> str:
-        """Settings > Storage lists folders by checkpoint, chat models or not; lemond deletes by id.
-        reserve(model_ids) keeps pulls of those ids out of the folder until the delete ends."""
+        """reserve(model_ids) keeps pulls of those ids out of the folder until the delete ends."""
         if local_q4nx.is_local_checkpoint(checkpoint):
             model_id = local_q4nx.id_of_checkpoint(checkpoint)
             resident = self.resident()
@@ -1466,7 +1425,7 @@ class LemonadeNpuBackend:
         return model_ids[0]
 
     def delete_downloaded(self) -> tuple[int, list[str]]:
-        """Delete every downloaded model through lemond, so its registry matches the disk."""
+        """Deletes through lemond, so its registry matches the disk."""
         # A failed pull keeps its files to resume, but lemond calls that model not downloaded.
         on_disk = {checkpoint for _, checkpoint in self.model_folders() if checkpoint is not None}
         # Staged conversions in any catalog layout, including share/flm ones model_folders misses.
@@ -1513,7 +1472,6 @@ class LemonadeNpuBackend:
         context_length: Optional[int] = None,
         flm_args: Optional[str] = None,
     ) -> NpuModel:
-        """Load a downloaded model onto the NPU and return it once lemond reports it resident."""
         with self._lock:
             # Cleared before the load is published, so a cancel that sees it is never wiped.
             with self._commit_lock:
@@ -1558,8 +1516,7 @@ class LemonadeNpuBackend:
                 if ctx is not None:
                     json_body["ctx_size"] = ctx
                 if flm_args and model.uses_flm:
-                    # lemond gets the chunk held to the context this load resolved (only the load
-                    # knows it under Auto); the resident keeps the one asked for, as settings saved it.
+                    # Clamp the chunk for lemond only; the resident keeps the requested flm_args, as settings saved them.
                     json_body["flm_args"] = clamp_prefill_chunk(
                         merge_flm_args(self._saved_flm_args(server, model.id), flm_args), ctx
                     )
@@ -1613,9 +1570,7 @@ class LemonadeNpuBackend:
     def _context_for(
         model: NpuModel, files: Optional[FlmModelFiles], requested: Optional[int]
     ) -> tuple[Optional[int], Optional[int]]:
-        """The context to load with and the free-memory fit, as ``plan_context`` gives them.
-        ONNX models have no FastFlowLM KV layout to price: they take the context asked for, held
-        to their limit, and otherwise lemond's default (None leaves ctx_size out)."""
+        """Returns (context, free-memory fit); a None context leaves ctx_size out, so lemond's default applies."""
         if model.uses_flm:
             plan = plan_context(model, files, requested)
             return plan.context_length, plan.fits
@@ -1625,8 +1580,7 @@ class LemonadeNpuBackend:
         return (min(requested, limit) if limit else requested), None
 
     def _install_onnx_runtime(self, server: LemonadeServer, model_id: str) -> None:
-        """Install ryzenai-server (ONNX Runtime GenAI) before the first ONNX load. lemond would
-        otherwise download it inside /v1/load, where a slow link looks like a hung load."""
+        """Install ryzenai-server first: inside /v1/load, lemond's download of it would look like a hung load."""
         previous, self._state = self._state, "installing_onnx"
         try:
             response = server.request(
@@ -1651,7 +1605,7 @@ class LemonadeNpuBackend:
             raise NpuLoadCancelled(f"Loading {model_id} was cancelled.")
 
     def cancel_load(self, model_id: Optional[str] = None) -> bool:
-        """Stop an in-flight load by stopping lemond. Does not take the lock the load holds."""
+        """Stops lemond without taking the lock the load holds."""
         with self._commit_lock:
             loading = self._loading
             if loading is None or (model_id is not None and loading != model_id):
@@ -1664,7 +1618,6 @@ class LemonadeNpuBackend:
 
     @staticmethod
     def _saved_flm_args(server: LemonadeServer, model_id: str) -> str:
-        """The model's ``flm_args`` from its saved, architecture and server-wide layers."""
         response = server.request(
             "GET", f"/v1/models/{quote(model_id, safe = '')}/options", timeout = 30.0
         )
@@ -1694,7 +1647,7 @@ class LemonadeNpuBackend:
         return None
 
     def unload(self) -> Optional[str]:
-        """Unload the resident NPU model. Returns its model path, or None if nothing was loaded."""
+        """Returns the unloaded model's path, or None if nothing was loaded."""
         with self._lock:
             loaded = self._loaded
             self._loaded = None
@@ -1727,7 +1680,6 @@ class LemonadeNpuBackend:
         return server.open_window()
 
     def explain_failure(self, window: Optional[OutputWindow], message: str) -> str:
-        """An NPU chat error ``message`` with the reason lemond printed in ``window``."""
         return _explain(window.server, window, message) if window is not None else message
 
     def upstream(self) -> ManagedUpstream:
@@ -1771,5 +1723,4 @@ def get_npu_backend() -> LemonadeNpuBackend:
 
 
 def peek_npu_backend() -> Optional[LemonadeNpuBackend]:
-    """The backend if anything has touched it, without creating one (for shutdown)."""
     return _backend

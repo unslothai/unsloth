@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read-only usage stats from studio.db; chat and training are install-wide, API receipts per subject"""
+"""Usage stats: chat and training are install-wide, API receipts per subject."""
 
 import csv
 import io
@@ -24,11 +24,9 @@ logger = get_logger(__name__)
 
 # Gap that ends a session, so a thread reopened a week later is not a week-long chat.
 SESSION_GAP_SECONDS = 30 * 60
-# Cap on the daily activity series handed to the UI (the heatmap draws a year).
 MAX_DAILY_DAYS = 366
 # Widest real UTC offset is 14h; anything beyond that is a bad client value.
 MAX_TZ_OFFSET_MINUTES = 14 * 60
-# Top-N lists returned to the client.
 TOP_MODELS = 8
 RECENT_RUNS = 5
 # TTL even with an unchanged fingerprint, so a mid-stream chat still refreshes.
@@ -53,7 +51,7 @@ _cache: dict[str, dict[str, Any]] = {}
 
 
 def _as_float(value: Any) -> Optional[float]:
-    """float() overflows past ~1e308 on huge JSON ints; one such counter must not 500 the panel."""
+    """float() overflows on huge JSON ints; one such counter must not 500 the panel."""
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
@@ -81,7 +79,7 @@ def _clean_str(value: Any) -> str:
 
 
 def _resolve_zone(tz_name: str, tz_offset_minutes: int):
-    """Prefers the IANA name: a fixed offset is wrong half the year and can shift dates past midnight."""
+    """Prefer the IANA name: a fixed offset is wrong half the year and can shift dates."""
     if tz_name:
         try:
             return ZoneInfo(tz_name)
@@ -91,8 +89,7 @@ def _resolve_zone(tz_name: str, tz_offset_minutes: int):
 
 
 def _local_stamp(created_at_ms: int, zone) -> Optional[datetime]:
-    """Wall-clock time in the caller's timezone, not the server's; a client-supplied created_at
-    outside datetime's range is dropped, not raised"""
+    """A client-supplied created_at outside datetime's range is dropped, not raised."""
     if created_at_ms <= 0:
         return None
     try:
@@ -102,7 +99,7 @@ def _local_stamp(created_at_ms: int, zone) -> Optional[datetime]:
 
 
 def _streaks(days: set[date], today: date) -> dict[str, Any]:
-    """Current streak survives an unused today; rows dated after today are dropped so a skewed client clock cannot pad the longest streak."""
+    """Future-dated days are dropped so a skewed client clock cannot pad the longest streak."""
     days = {day for day in days if day <= today}
     if not days:
         return {"current": 0, "longest": 0, "lastActiveDay": None}
@@ -127,21 +124,18 @@ def _streaks(days: set[date], today: date) -> dict[str, Any]:
 
 
 def _row_model_id(model_id: str) -> str:
-    # Only the snapshot folder itself merges: files and subfolders inside it are other quants or checkpoints.
+    # Only the snapshot folder itself merges: files and subfolders inside are other quants or checkpoints.
     if model_id.replace("\\", "/").rstrip("/").split("/")[-2:-1] == ["snapshots"]:
         return hf_cache_repo_id(model_id) or model_id
     return model_id
 
 
 def _model_label(model_id: str) -> str:
-    """Last path segment of a repo id, e.g. ``unsloth/gpt-oss-20b`` -> ``gpt-oss-20b``."""
     cleaned = model_id.strip().replace("\\", "/").rstrip("/")
     return _row_model_id(cleaned).split("/")[-1] or cleaned
 
 
 class _MessageFold:
-    """Accumulators for the single streaming pass over chat messages."""
-
     def __init__(self) -> None:
         self.threads: set[str] = set()
         self.messages = 0
@@ -184,8 +178,6 @@ class _MessageFold:
 
 
 class _ApiUsageFold:
-    """Scalar-only API receipts folded separately from chat-only metrics."""
-
     def __init__(self) -> None:
         self.prompt_tokens = 0
         self.completion_tokens = 0
@@ -218,7 +210,7 @@ def _fold_api_usage(
         total_tokens = _as_int(row["total_tokens"])
         fold.prompt_tokens += prompt_tokens
         fold.completion_tokens += completion_tokens
-        # Preserve the provider's authoritative total even when it differs from the input/output sum.
+        # Keep the provider's total even when it differs from the input/output sum.
         fold.total_tokens += total_tokens
         fold.requests += 1
 
@@ -238,14 +230,13 @@ def _fold_api_usage(
                 model_id,
                 {"id": model_id, "label": _model_label(model_id), "messages": 0, "tokens": 0},
             )
-            # One terminal API request represents one model response in the combined leaderboard.
+            # One terminal API request counts as one model response.
             model["messages"] += 1
             model["tokens"] += total_tokens
     return fold
 
 
 def _merge_api_activity(chat: _MessageFold, api: _ApiUsageFold) -> None:
-    """Merge only combined activity surfaces, leaving chat counters intact."""
     for day, tokens in api.by_day.items():
         bucket = chat.by_day.setdefault(day, {"tokens": 0, "messages": 0, "threads": set()})
         bucket["tokens"] += tokens
@@ -260,7 +251,7 @@ def _merge_api_activity(chat: _MessageFold, api: _ApiUsageFold) -> None:
 
 
 def _fork_keepers(conn) -> dict[tuple[str, int, str], str]:
-    """Elects one clone per message, since a per-fork winner would drop rows only a losing fork has."""
+    """Elects one clone per message; a per-fork winner would drop rows only a losing fork has."""
     rows = conn.execute(
         """
         SELECT m.thread_id, m.created_at, m.role,
@@ -277,7 +268,6 @@ def _fork_keepers(conn) -> dict[tuple[str, int, str], str]:
         key = (row["source_id"], _as_int(row["created_at"]), row["role"])
         thread_id = row["thread_id"]
         current = best.get(key)
-        # Any stable winner works; lowest id keeps the choice reproducible.
         if current is None or thread_id < current:
             best[key] = thread_id
     return best
@@ -350,7 +340,7 @@ def _fold_messages(
         # Compare-mode panes share a pair_id and show as one conversation.
         conversation_id = row["pair_id"] or thread_id
 
-        # A fork is its own visible conversation, so it counts toward the chat total as soon as it exists.
+        # A fork counts toward the chat total as soon as it exists.
         fold.threads.add(conversation_id)
 
         # Forks clone ancestry with timestamps; skip clones while the original row still counts.
@@ -397,7 +387,7 @@ def _fold_messages(
             server = metadata.get("serverTimings")
             server = server if isinstance(server, dict) else {}
 
-            # prompt_n is only what llama.cpp evaluated; the usage chunk's promptTokens includes the cache hits.
+            # prompt_n is only what llama.cpp evaluated; usage promptTokens includes cache hits.
             prompt_tokens = _as_int(usage.get("promptTokens")) or (
                 _as_int(server.get("prompt_n")) + _as_int(server.get("cache_n"))
             )
@@ -406,7 +396,7 @@ def _fold_messages(
             )
             total_tokens = _as_int(usage.get("totalTokens"))
             if completion_tokens == 0:
-                # Local engines occasionally omit the usage chunk; the adapter's
+                # Local engines occasionally omit the usage chunk.
                 completion_tokens = _as_int(timing.get("tokenCount"))
             if total_tokens == 0:
                 total_tokens = prompt_tokens + completion_tokens
@@ -439,7 +429,7 @@ def _fold_messages(
                 )
 
             speed = _as_float(timing.get("tokensPerSecond"))
-            # llama.cpp reports absurd rates on no-op turns; ignore those.
+            # llama.cpp reports absurd rates on no-op turns.
             if speed is not None and 0 < speed < 100_000:
                 fold.speed_samples.append(speed)
                 if speed > fold.best_speed:
@@ -462,7 +452,6 @@ def _fold_messages(
 
 
 def _daily_series(fold: _MessageFold, today: date, days: int) -> list[dict[str, Any]]:
-    """Dense day-by-day series so the heatmap can index straight into it."""
     start = today - timedelta(days = days - 1)
     series: list[dict[str, Any]] = []
     for offset in range(days):
@@ -481,7 +470,7 @@ def _daily_series(fold: _MessageFold, today: date, days: int) -> list[dict[str, 
 
 
 def _superseded(prefix: str = "r.") -> str:
-    """resume_blocked alone cannot tell resumed from cancelled, so a continuation must exist; prefix must qualify the outer row, not the EXISTS subquery."""
+    """A continuation must exist, as resume_blocked alone also matches cancels; prefix must name the outer row."""
     return f"""
         {prefix}resume_blocked = 1
         AND EXISTS (
@@ -515,7 +504,7 @@ def _training_stats(conn) -> dict[str, Any]:
         """
     ).fetchone()
 
-    # Only runs superseded by a resume are dropped: resume claims keep output_dir while cancels clear it, so cancelled runs keep their work.
+    # Only resume-superseded runs are dropped; cancelled runs keep their work.
     steps = conn.execute(
         f"SELECT COALESCE(SUM(r.final_step), 0) FROM training_runs r WHERE NOT ({_superseded()})"
     ).fetchone()[0]
@@ -556,7 +545,6 @@ def _training_stats(conn) -> dict[str, Any]:
         "recent": [
             {
                 "id": item["id"],
-                # Renamed runs keep the user's name; else use the short model label, not the full repo id.
                 "name": _clean_str(item["display_name"]) or _model_label(item["model_name"] or ""),
                 "modelLabel": _model_label(item["model_name"] or ""),
                 "datasetLabel": _model_label(item["dataset_name"] or ""),
@@ -604,8 +592,7 @@ def compute_profile_stats(
     *,
     subject: str = "",
 ) -> dict[str, Any]:
-    """API usage is subject-scoped; an empty subject sees no API receipts, keeping non-route callers
-    fail-closed; legacy chat and training history is install-wide"""
+    """An empty subject sees no API receipts (fail-closed); chat and training history is install-wide."""
     days = max(1, min(int(days), MAX_DAILY_DAYS))
     tz_offset_minutes = max(
         -MAX_TZ_OFFSET_MINUTES, min(int(tz_offset_minutes), MAX_TZ_OFFSET_MINUTES)
@@ -736,7 +723,7 @@ def invalidate_profile_stats_cache() -> None:
 
 
 def _csv_text(value: str) -> str:
-    """Model ids are client-supplied; a leading formula character would run as a formula in a spreadsheet."""
+    """Model ids are client-supplied; a leading formula character would run in a spreadsheet."""
     return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
 
 
@@ -746,9 +733,7 @@ def export_usage_csv(
     *,
     subject: str = "",
 ) -> str:
-    """One CSV row per counted chat response or API request, oldest first, in the caller's timezone.
-    Counted by the same folds as ``compute_profile_stats`` with the same scoping (chat install-wide,
-    API receipts only for ``subject``), so the totals match the Profile tab."""
+    """Same folds and scoping as compute_profile_stats, so totals match the Profile tab."""
     tz_offset_minutes = max(
         -MAX_TZ_OFFSET_MINUTES, min(int(tz_offset_minutes), MAX_TZ_OFFSET_MINUTES)
     )

@@ -10,8 +10,6 @@ import {
   removeScanFolder,
 } from "./api";
 
-/** One copy of the custom folder list for every surface (folders dialog, model picker, Download
- *  to menu), so a change in one shows in the others and opening any of them is one request. */
 export interface ScanFoldersState {
   folders: ScanFolderInfo[];
   loaded: boolean;
@@ -28,9 +26,9 @@ const EMPTY_STATE: ScanFoldersState = {
 
 let state = EMPTY_STATE;
 let inFlight: Promise<ScanFolderInfo[]> | null = null;
-// Bumped by every local mutation, so a list fetched before it cannot overwrite its result.
+// Bumped by local mutations so an older fetch cannot overwrite them.
 let mutationSeq = 0;
-// The mutation's own inventory bump must not refetch the list it is about to update in place.
+// Stops a mutation's own inventory bump from refetching the list.
 let mutating = 0;
 const listeners = new Set<() => void>();
 
@@ -52,12 +50,10 @@ export function subscribeScanFolders(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** A reread that changed nothing keeps the list it had, so no surface draws it again. */
 function keepSame(folders: ScanFolderInfo[]): ScanFolderInfo[] {
   return JSON.stringify(folders) === JSON.stringify(state.folders) ? state.folders : folders;
 }
 
-/** Concurrent callers share one request. */
 export function refreshScanFolders(): Promise<ScanFolderInfo[]> {
   if (inFlight) return inFlight;
   const seq = mutationSeq;
@@ -65,7 +61,6 @@ export function refreshScanFolders(): Promise<ScanFolderInfo[]> {
   setState({ loading: true });
   const request = listScanFolders()
     .then((folders) => {
-      // May predate a mutation that landed meanwhile: reread rather than drop it.
       superseded = seq !== mutationSeq;
       if (!superseded) setState({ folders: keepSame(folders), loaded: true, error: null });
       return state.folders;
@@ -108,7 +103,6 @@ export interface AddScanFolderResult {
   alreadyAdded: boolean;
 }
 
-/** `recursive` undefined keeps the stored flag of a folder that is already registered. */
 export async function addScanFolderToStore(
   path: string,
   recursive?: boolean,
@@ -116,7 +110,7 @@ export async function addScanFolderToStore(
   const known = new Map(state.folders.map((row) => [row.id, row]));
   const folder = await mutate(() => addScanFolder(path, recursive));
   const previous = known.get(folder.id);
-  // The add route answers "ok" without scanning; keep a known row's last status.
+  // Add answers "ok" without scanning; keep a known row's status.
   upsert({ ...folder, status: previous?.status ?? folder.status });
   return {
     folder,
@@ -141,7 +135,7 @@ export async function removeScanFolderFromStore(id: number): Promise<void> {
 
 function useSnapshot<T>(read: () => T, enabled: boolean): T {
   const snapshot = useSyncExternalStore(subscribeScanFolders, read, read);
-  // Read on every open: health changes without an inventory bump (a scan finishing, a fix outside Studio).
+  // Health can change without an inventory bump.
   useEffect(() => {
     if (!enabled) return;
     revalidateScanFolders();
@@ -156,7 +150,6 @@ export function useScanFolders(enabled = true): ScanFoldersState {
 
 const getFolders = () => state.folders;
 
-/** The folders alone: a large list is not drawn again when a reread starts and ends. */
 export function useScanFolderList(enabled = true): ScanFolderInfo[] {
   return useSnapshot(getFolders, enabled);
 }

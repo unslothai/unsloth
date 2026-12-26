@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon split_fused on sharded weights, gloo CPU, 2 ranks: native FSDP2 (shard_model) and tensor parallel
-(apply_tensor_parallel) on tiny Phi3 (fused qkv_proj / gate_up_proj), Qwen3.5-MoE (GatedDeltaNet in_proj_qkv,
-3-D expert gate_up_proj) and GPT-OSS (interleaved 3-D gate_up_proj), optimizer built by get_muon_cls_and_kwargs.
-
-Every fused weight must step like the single process run: each block orthogonalized on its own, checked against a
-float64 Newton-Schulz oracle on the gathered weight and gradient, and bit for bit against one process Muon fed the
-same gradients. Tensor parallel permutes packed parts per rank ([g0, u0, g1, u1]), so its 2-D gate_up_proj keeps
-the whole matrix Newton-Schulz (a row slice of that layout is not the gate or the up block)."""
+"""TP permutes packed parts per rank, so its 2-D gate_up_proj keeps whole-matrix Newton-Schulz."""
 
 import multiprocessing
 import os
@@ -16,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import copy  # noqa: E402
 import datetime  # noqa: E402
@@ -40,7 +33,7 @@ OPTIM_ARGS = {
     "default": "momentum_8bit=false,ns_dtype=float32",
     "plain": "momentum_8bit=false,ns_dtype=float32,batched=false,nesterov=false",
 }
-# 8-bit needs rows a multiple of 256 wide. One KV head makes qkv_proj 256+64+64 rows; row 192 (rank boundary) cuts q.
+# 8-bit needs 256-wide rows; one KV head puts the rank boundary (row 192) inside q.
 ARCH_8BIT = "phi3_8bit"
 OPTIM_ARGS_8BIT = "momentum_8bit=true,ns_dtype=float32"
 _SMALL = dict(vocab_size = 128, hidden_size = 64, num_attention_heads = 4, num_key_value_heads = 2)
@@ -170,7 +163,6 @@ def _ns64(x, coefficients, steps):
 
 
 def _oracle_update(u, spec, group):
-    """float64 Muon update of one weight (a 3-D stack per expert), each spec block on its own."""
     if spec is None:
         parts = [(None, u)]
     else:
@@ -243,7 +235,7 @@ def _run_fsdp(M, arch, optim_args):
         opt.zero_grad(set_to_none = True)
         opt_r.zero_grad(set_to_none = True)
         model(input_ids = ids, labels = ids).loss.backward()
-        # The single process run and the oracle take the FSDP2 gradients (gathered), so only the step differs.
+        # Feed gathered FSDP2 gradients to single and oracle, so only the step differs.
         for n, p in sharded.items():
             if p.grad is not None:
                 single[n].grad = _full(p.grad).detach().clone()
@@ -281,8 +273,7 @@ def _run_tp(M, arch, optim_args):
             continue
         parts = getattr(p, "_unsloth_tp_parts", None)
         if parts is not None and len(parts[1]) > 1:
-            # [part 0, part 1] of each rank side by side: the whole matrix is a row permutation of the logical one,
-            # and Newton-Schulz commutes with row permutations, so the whole matrix oracle is layout free.
+            # Side-by-side rank parts only permute rows, which Newton-Schulz commutes with.
             permuted.add(n)
             specs[n] = None
         else:
@@ -310,7 +301,7 @@ def _worker(rank, port, out, cases):
         WORLD_SIZE = str(WORLD),
         LOCAL_RANK = str(rank),
         UNSLOTH_FSDP2 = "1",
-        # 8-bit momentum on these small weights, rounded to nearest so both runs quantize alike.
+        # Round to nearest so both 8-bit runs quantize alike.
         UNSLOTH_MUON_8BIT_MIN_NUMEL = "0",
         UNSLOTH_MUON_8BIT_SR = "0",
     )
@@ -377,7 +368,6 @@ def test_fsdp2_fused_blocks_match_single_process(results, arch, key):
     assert fused, "no fused weight registered on the FSDP2 model"
     for n, r in case.items():
         assert r["dtensor"], n
-        # The single process run tracks the oracle; the sharded run must too, fused or not.
         assert r["single_oracle"] < 1e-4, (n, r)
         assert r["oracle"] < 1e-4, (n, r)
     for n, r in fused.items():
@@ -393,7 +383,7 @@ def test_fsdp2_8bit_momentum_splits_fused_blocks_like_single_process(results):
     assert all(r["q8"] for r in fused.values()), fused
     for n, r in case.items():
         assert r["dtensor"], n
-        # The float oracle is off by 8-bit rounding that Newton-Schulz amplifies, so compare to the one-process run.
+        # Newton-Schulz amplifies 8-bit rounding past the float oracle.
         if r["q8"]:
             assert r["sharded_vs_single"] < 1e-6, (n, r)
         else:
@@ -409,8 +399,6 @@ def test_tensor_parallel_fused_blocks(results, arch):
     for n, r in case.items():
         assert r["oracle"] < 1e-4, (n, r)
     if arch == "phi3":
-        assert all(r["permuted"] for r in case.values())  # packed gate_up_proj: whole matrix
+        assert all(r["permuted"] for r in case.values())
     else:
-        assert not any(
-            r["permuted"] for r in case.values()
-        )  # expert stacks: blocks split per expert
+        assert not any(r["permuted"] for r in case.values())

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inpaint "Mask blur" / "Only masked" through Studio's real diffusers backend with tiny SDXL."""
-
 from __future__ import annotations
 
 import base64
@@ -63,7 +61,7 @@ def backend():
     from core.inference.diffusion import DiffusionBackend
 
     b = DiffusionBackend()
-    # Eager: Speed=Auto compiles from the 3rd image, whose kernels round differently from eager.
+    # Eager: Speed=Auto compiles from the 3rd image, and those kernels round differently.
     b.load_pipeline(path, family_override = "sdxl", speed_mode = "off")
     yield b
     b.unload()
@@ -116,7 +114,6 @@ def test_unset_none_zero_false_are_bit_identical(backend, spy):
     assert out["mask_blur"] is None and out["inpaint_only_masked"] is None
     assert spy[-1]["padding_mask_crop"] == "absent"
     ref_mask = spy[-1]["mask"]
-    # A/A: the same request twice is bit-identical, so any difference below is the setting.
     _, again = _render(backend)
     assert np.array_equal(again, ref)
     for extra in (
@@ -175,7 +172,7 @@ def test_only_masked_refused_when_pipeline_lacks_padding_mask_crop(backend, monk
 
 
 def test_mask_blur_feathers_the_render_into_the_source(backend, monkeypatch):
-    # The pipeline binarizes mask_image, so the blur reaches the picture only through the overlay back onto the source.
+    # The pipeline binarizes mask_image, so blur reaches the picture only through the overlay.
     cls = diffusers.StableDiffusionXLInpaintPipeline
     original = cls.__call__
     raw = []
@@ -190,16 +187,13 @@ def test_mask_blur_feathers_the_render_into_the_source(backend, monkeypatch):
     _, ref = _render(backend)
     _, img = _render(backend, mask_blur = 8)
     src = np.asarray(_source(), dtype = np.float64)
-    # Far from the mask the source survives; the plain render re-encodes it through the VAE.
     assert int(np.abs(img[:8, :8] - src[:8, :8]).max()) <= 2
     assert int(np.abs(ref[:8, :8] - src[:8, :8]).max()) > 2
-    # Everywhere, A1111's apply_overlay: the render pasted over the source through the blurred mask.
     m = (np.asarray(_mask().filter(ImageFilter.GaussianBlur(8)), dtype = np.float64) / 255.0)[
         ..., None
     ]
     expected = m * raw[-1] + (1 - m) * src
     assert float(np.abs(img - expected).max()) <= 1.5
-    # Just outside the painted square the mask is partial, so the pixel is a real mix of the two.
     y, x = 64, 36
     assert 0.05 < m[y, x, 0] < 0.5
     assert float(np.abs(raw[-1][y, x] - src[y, x]).max()) > 10

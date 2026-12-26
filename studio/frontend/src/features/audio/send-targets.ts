@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// free of app imports so the node test runner can load it directly.
-
 import {
   EDIT_SOURCE_MAX_SECONDS,
   EDIT_SOURCE_SLACK_SECONDS,
@@ -18,7 +16,6 @@ const SPEECH_WORKFLOWS: ReadonlySet<string> = new Set([
   "convert",
 ]);
 
-// edit refuses a longer recording rather than cutting it.
 function fitsEdit(durationS: number | null | undefined): boolean {
   return (
     durationS == null ||
@@ -26,7 +23,7 @@ function fitsEdit(durationS: number | null | undefined): boolean {
   );
 }
 
-/** edit accepts only speech, including its own results; other pages accept any clip. */
+/** Edit accepts only speech. */
 export function clipSendTargets(
   clip: {
     workflow?: string | null;
@@ -60,7 +57,6 @@ export const STEM_SAVE_VOICE_TARGET: SendTarget = {
   label: "Save as voice…",
 };
 
-/** text goes to speak; edit and clone also require its source audio. */
 export function transcriptSendTargets({
   text,
   source,

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * The module must stay importable under bare node, and a reply omitting the
- * fields must not reset a configured mirror.
- */
+/** Must stay importable under bare node. */
 
 import assert from "node:assert/strict";
 import { register } from "node:module";

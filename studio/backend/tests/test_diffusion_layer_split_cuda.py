@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A layer split on two real CUDA cards against one card, bitwise. Skipped below two cards."""
-
 from __future__ import annotations
 
 import pytest
@@ -127,7 +125,7 @@ def _flux2():
     flux2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
     from diffusers.hooks._helpers import TransformerBlockMetadata, TransformerBlockRegistry
 
-    # The metadata diffusers main registers (Studio's pin); older releases ship FLUX.2 without it.
+    # diffusers main (Studio's pin) registers this metadata; older releases lack it for FLUX.2.
     for cls, hidden, encoder in (
         (flux2.Flux2TransformerBlock, 1, 0),
         (flux2.Flux2SingleTransformerBlock, 0, None),
@@ -161,7 +159,7 @@ def _flux2():
 
 
 class _CachePipe:
-    """A denoise loop that opens the cache context the way diffusers' pipelines do (FBCache reads it)."""
+    """Opens the cache context as diffusers pipelines do; FBCache reads it."""
 
     def __init__(self, transformer):
         self.transformer = transformer
@@ -184,7 +182,7 @@ class _CachePipe:
 
 
 def _fb_steps():
-    """Near-identical inputs (the cache skips) with one large jump in the middle (it computes again)."""
+    """Near-identical inputs (cache skips) with one large jump (computes again)."""
     g = torch.Generator().manual_seed(2)
     x0 = torch.randn(1, 64, 16, generator = g)
     jump = torch.randn(1, 64, 16, generator = g)
@@ -225,7 +223,6 @@ def _count_skips(monkeypatch):
 
 
 def test_first_block_cache_on_a_flux2_split_matches_one_card_bitwise(monkeypatch):
-    """FBCache with the head block on card 0 and the single-stream tail on card 1: same skips, same outputs."""
     from core.inference import diffusion_cache as dc
 
     seen = _count_skips(monkeypatch)
@@ -248,9 +245,7 @@ def test_first_block_cache_on_a_flux2_split_matches_one_card_bitwise(monkeypatch
         out = pipe(_fb_steps())
         assert {str(p.device) for p in pipe.transformer.parameters()} == {"cuda:0", "cuda:1"}
         assert seen == ref_seen
-        assert (
-            False in ref_seen and ref_seen.count(True) >= 2
-        )  # some steps skip, the jump recomputes
+        assert False in ref_seen and ref_seen.count(True) >= 2
         for a, b in zip(out, reference):
             assert torch.equal(a, b)
         assert ls.layer_split_stats(pipe.transformer)["calls"] == _FB_STEPS

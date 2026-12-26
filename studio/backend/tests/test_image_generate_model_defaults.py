@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/images/generate fills omitted steps and guidance from the loaded model, like /v1/images."""
-
 from __future__ import annotations
 
 from fastapi import HTTPException
@@ -18,7 +16,7 @@ DEV = {"repo_id": "unsloth/FLUX.1-dev", "generation_defaults": {"steps": 28, "gu
 
 
 class _ModelBackend(_FakeBackend):
-    """Loaded with ``models[0]``; each generate swaps in the next one first, as a replacement landing mid-request would."""
+    """Each generate swaps in the next model first, like a replacement landing mid-request."""
 
     def __init__(
         self,
@@ -73,7 +71,7 @@ def test_omitted_steps_and_guidance_follow_the_status_recipe(client, monkeypatch
 
 
 def test_without_a_status_recipe_the_family_table_decides(client, monkeypatch):
-    # sd.cpp and MLX report no generation_defaults; base_repo names FLUX.1-dev for a local path.
+    # sd.cpp and MLX report no generation_defaults; base_repo names a local path's family.
     flux = {"repo_id": "/models/my-flux", "base_repo": "black-forest-labs/FLUX.1-dev"}
     backend = _use(monkeypatch, _ModelBackend(flux))
     response = client.post("/api/inference/images/generate", json = {"prompt": "p"})
@@ -96,20 +94,19 @@ def test_explicit_values_equal_to_the_schema_defaults_stay_and_skip_the_status_r
     client, monkeypatch
 ):
     backend = _use(monkeypatch, _ModelBackend(DEV))
-    # loras named too: an omitted loras stands for the load's adapters (#17993), which needs the status.
+    # loras is given too, since an omitted one needs the status read (#17993).
     response = client.post(
         "/api/inference/images/generate",
         json = {"prompt": "p", "steps": 9, "guidance": 0.0, "loras": []},
     )
     assert _recipe(response) == (9, 0.0)
     assert (backend.calls[0]["steps"], backend.calls[0]["guidance"]) == (9, 0.0)
-    # The one read is FLUX.3 prompt upsampling's family probe (#14137); the defaults add none.
+    # The one status read is FLUX.3 prompt upsampling's family probe (#14137).
     assert backend.status_calls == 1
     assert backend.calls[0]["expected_load"] is None
 
 
 def test_an_omitted_loras_reuses_the_upsampler_probes_status_read(client, monkeypatch):
-    # Omitted loras = the load's adapters (#17993): read from the probe's status, not a second read, and pinned.
     backend = _use(monkeypatch, _ModelBackend(DEV))
     response = client.post(
         "/api/inference/images/generate", json = {"prompt": "p", "steps": 9, "guidance": 0.0}
@@ -120,7 +117,6 @@ def test_an_omitted_loras_reuses_the_upsampler_probes_status_read(client, monkey
 
 
 def test_a_replacement_retry_uses_the_new_models_defaults_and_pins_it(client, monkeypatch):
-    # Turbo is swapped for FLUX.1-dev between the status read and generate (#9448).
     backend = _use(monkeypatch, _ModelBackend(TURBO, DEV))
     response = client.post("/api/inference/images/generate", json = {"prompt": "p"})
     assert [(c["steps"], c["guidance"]) for c in backend.calls] == [(8, 0.0), (28, 3.5)]
@@ -155,8 +151,6 @@ def test_an_unloaded_model_is_still_a_409_with_no_fill(client, monkeypatch):
 
 
 class _LoadingBackend(_ModelBackend):
-    """Reads unloaded while another client's load runs; generate is admitted once it commits."""
-
     def generate(self, **kwargs):
         self.loaded = True
         return super().generate(**kwargs)

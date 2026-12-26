@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTO reads Z-Image's hosted int8 ConvRot DiT as W8A8 on gfx1151 only (rdna_auto_w8a8, hosted-file route).
-
-AMD CI measured the explicit int8 W8A8 pick faster than AUTO's bf16 transformer on gfx1151 Linux and Windows with no
-slower load, so AUTO now takes the same hosted-file build there. Every other arch, the kill switch, a failed Windows
-compile probe and every non-ROCm host keep bf16. CPU only: ROCm, the gfx arch and kernel readiness are monkeypatched."""
-
 from __future__ import annotations
 
 import types
@@ -51,7 +45,6 @@ def test_gfx1151_auto_picks_w8a8_for_zimage(monkeypatch, platform):
     _rocm(monkeypatch, platform = platform)
     reason = tq.rdna_auto_w8a8_reason(_target(), FAMILY)
     assert reason is not None and "gfx1151" in reason
-    # the same build an explicit int8 pick takes there (W8A8 from the hosted file, compiled tier)
     assert tq.rdna_explicit_w8a8_reason(_target(), FAMILY) is not None
 
 
@@ -68,13 +61,13 @@ def test_other_rocm_archs_keep_bf16(monkeypatch, arch):
 
 
 def test_takes_the_hosted_file_route_not_a_quantise_at_load():
-    # hosted-file rows are gfx1151 only and the loader's quantise-at-load AUTO row skips them
+    # The loader's quantise-at-load AUTO row skips hosted-file rows.
     assert FAMILY in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
     assert FAMILY in tq._FAMILY_RDNA_AUTO_W8A8
 
 
 def test_undistilled_base_has_no_hosted_file():
-    # the hosted file is the distilled Turbo's: the undistilled base never seeds from it, so its AUTO stays bf16
+    # The hosted file is the distilled Turbo's, so the undistilled base stays bf16.
     from core.inference import diffusion_families as df
 
     fam = next(f for f in df._FAMILIES if f.name == FAMILY)
@@ -90,10 +83,8 @@ def test_kill_switch_keeps_bf16_for_zimage_only(monkeypatch, value):
     _rocm(monkeypatch)
     monkeypatch.setenv(SWITCH, value)
     assert tq.rdna_auto_w8a8_reason(_target(), FAMILY) is None
-    # the other AUTO rows do not move
     assert tq.rdna_auto_w8a8_reason(_target(), "flux.3-klein") is not None
     assert tq.rdna_auto_w8a8_reason(_target(), "qwen-image-2.1") is not None
-    # an explicit int8 pick is untouched by the AUTO switch
     assert tq.rdna_explicit_w8a8_reason(_target(), FAMILY) is not None
 
 

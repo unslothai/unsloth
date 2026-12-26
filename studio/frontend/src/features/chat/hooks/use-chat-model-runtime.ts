@@ -258,35 +258,30 @@ type LoadingModelState = {
   nativePathToken?: string | null;
 };
 
-/** One attempt at claiming the shared load slot; its token lets late callbacks prove ownership. */
 type ActiveModelLoadRun = {
   attemptId: number;
   intentId: number;
   abortController: AbortController;
-  /** Sent as load_request_id; /unload's cancel_load_request_id binds to this attempt only. */
   requestId: string;
-  /** The model_path POSTed to /load; /unload must name the same target to match. */
+  /** /unload must name this /load model_path. */
   loadAttemptPath: string | null;
   cancelPromise: Promise<boolean> | null;
   rollbackCheckpoint: string | null;
-  /** clearCheckpoint() drops activeGgufVariant, so the rollback must carry the variant. */
   rollbackVariant: string | null;
   rollbackConfig?: PerModelConfig;
   rollbackLoadId: string | null;
   rollbackNativePathToken: string | null;
   rollbackNativePathExpiresAtMs: number | null;
   rollbackLoadedState: ReturnType<typeof useChatRuntimeStore.getState>;
-  /** Set once the preliminary unload removed the prior resident; cancel must then reconcile. */
   residentModelUnloaded: boolean;
   downloadKeepsResident: boolean;
   forceCancelActive: boolean;
-  /** Resolves when the owning coroutine unwinds; cancellation holds the slot until then. */
   settledPromise: Promise<void>;
   markSettled: () => void;
 };
 
 let modelSelectionIntentEpoch = 0;
-/** Bumped when a load ends without loading; selectModel itself resolves quietly then. */
+/** Bumped when a load ends without loading, since selectModel resolves quietly. */
 let modelLoadCancelEpoch = 0;
 let pendingExternalReplacement:
   | { intentId: number; config?: PerModelConfig }
@@ -315,18 +310,15 @@ export type SelectedModelInput = {
   isDiffusion?: boolean;
   throwOnError?: boolean;
   keepSpeculative?: boolean;
-  /** Only take a model already serving exactly as this pick would load it; never reach /load. */
+  /** Only adopt an already-served model matching this pick; never /load. */
   adoptOnly?: boolean;
   pickedInChat?: boolean;
-  /** For an adoptOnly pick: false once the chat that asked for it is no longer open. */
   stillWanted?: () => boolean;
   config?: PerModelConfig;
-  /** Reads `config` once this pick owns the load, so a later pick still wins. */
   loadConfig?: () => Promise<PerModelConfig | null>;
   previousConfig?: PerModelConfig;
 };
 
-/** An absent route is not a failed read: only the second one withholds an answer. */
 async function readReloadHint(
   read: () => Promise<{ reloadRequired: boolean } | null>,
 ): Promise<ReloadHint> {
@@ -339,9 +331,9 @@ async function readReloadHint(
 
 async function readServerWideReloadHints(): Promise<boolean> {
   const [modelMemory, vramBudget] = await Promise.all([
-    // Forced: a read started before a save would answer about the replaced policy.
+    // Forced: an earlier read would reflect the replaced policy.
     readReloadHint(() => loadModelMemorySettings({ force: true })),
-    // Rethrow: this reader answers null for both a failed read and an absent route.
+    // Rethrow, or a failed read and an absent route both give null.
     readReloadHint(() =>
       loadVramBudgetSettings({ force: true, rethrow: true }),
     ),
@@ -359,7 +351,7 @@ function sameGpuSelection(
   return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
-/** Restore the rollback snapshot first, or clearCheckpoint persists the cancelled target's config. */
+/** Call before clearCheckpoint, or it persists the cancelled target's config. */
 function restoreRollbackConfigForClear(run: ActiveModelLoadRun): void {
   if (!run.rollbackConfig) return;
   applyPerModelConfigToRuntime(run.rollbackConfig, {
@@ -371,7 +363,6 @@ const approvedRemoteCodeFingerprints = new Map<string, string>();
 type PendingReplacementRollback = {
   checkpoint: string | null;
   config?: PerModelConfig;
-  /** The cancelled run unloaded the resident before POSTing /load; replacement must reload it. */
   residentUnloaded?: boolean;
   variant?: string | null;
   loadId?: string | null;
@@ -380,7 +371,6 @@ type PendingReplacementRollback = {
   loadedState?: ReturnType<typeof useChatRuntimeStore.getState>;
 };
 
-// Retained until the winning intent reserves its run: cancel can finish after a newer pick starts.
 let pendingReplacementRollback: PendingReplacementRollback | null = null;
 
 const PREFLIGHT_LEASE_RETRY_MS = 250;
@@ -418,7 +408,7 @@ async function waitForServerModel(signal?: AbortSignal): Promise<void> {
     !useChatRuntimeStore.getState().modelLoading
   ) {
     let status: InferenceStatusResponse | null = null;
-    // Capped, or a half-open read parks the loop past the abort with the gate still up.
+    // Capped, or a half-open read parks the loop past the abort.
     const poll = statusPollSignal(signal);
     try {
       status = await getInferenceStatus(poll.signal);
@@ -447,7 +437,6 @@ async function waitForServerModel(signal?: AbortSignal): Promise<void> {
     const elapsed = Date.now() - started;
     if (!sawLoad && elapsed >= CLI_LOAD_POLL_IDLE_MS) return;
     if (elapsed >= CLI_LOAD_POLL_MAX_MS) return;
-    // Runs for a minute per chat open with nothing loaded: fast first, then slow for an idle page.
     await new Promise((resolve) =>
       setTimeout(
         resolve,
@@ -534,7 +523,6 @@ function toChatModelRow(model: {
   };
 }
 
-// /api/models/list omits audio capability for some entries; merge it from load/status.
 export function syncModelCapabilities(
   modelId: string,
   resp: {
@@ -560,7 +548,6 @@ export function syncModelCapabilities(
     isAudio: Boolean(resp.is_audio),
     audioType: resp.audio_type ?? null,
     hasAudioInput: Boolean(resp.has_audio_input),
-    // /api/models/list omits this for the active GGUF row.
     hasVideoInput: Boolean(resp.has_video_input),
 
     speaks: Boolean(resp.speaks),
@@ -623,7 +610,6 @@ function getTransformersUpgradeRequiredMessage(modelName: string): string {
   return `${modelName} was not loaded because it needs a newer transformers release that was not installed. Load it again to install it.`;
 }
 
-// Prevent older concurrent status reads from overwriting newer results.
 let syncGeneration = 0;
 let loraSyncGeneration = 0;
 let lastIdleUnloadArmed = false;
@@ -633,7 +619,7 @@ async function readIdleUnloadArmed(): Promise<boolean> {
     const settings = await loadOpenAIAutoSwitchSettings();
     lastIdleUnloadArmed = settings.idleUnloadActive;
   } catch {
-    // Preserve the last answer: treating a settings blip as disarmed would discard the pick.
+    // Keep the last answer: a blip read as disarmed would discard the pick.
   }
   return lastIdleUnloadArmed;
 }
@@ -660,7 +646,6 @@ function publishLoadedModels(
     const prev = known.get(checkpoint);
     const quant =
       quants?.[i] ?? (id === statusId ? (statusQuant ?? null) : prev?.quant);
-    // An API request can rename a resident without reloading it.
     return prev && prev.id === id && prev.quant === quant && prev.checkpoint === checkpoint
       ? prev
       : { id, quant, checkpoint };
@@ -714,13 +699,11 @@ function unloadKeptModel(keptId: string): Promise<boolean> {
 
 export async function syncInferenceStatusToStore(options?: {
   signal?: AbortSignal;
-  /** A just-loaded pick: the selected quant has not moved to it yet. */
   adopting?: string;
   includeLoras?: boolean;
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
   quiet?: boolean;
-  /** The model New chat replaced; nothing vouches it is still loaded. */
   previous?: { checkpoint: string; ggufVariant: string | null };
 }): Promise<void> {
   const signal = options?.signal;
@@ -740,12 +723,10 @@ export async function syncInferenceStatusToStore(options?: {
     const [listRes, statusRes, , idleUnloadArmed] = await Promise.all([
       listModels(),
       getInferenceStatus(signal, options?.adopting ?? servedSelection()),
-      // Settled from this request alone: a sibling rejection must not mark the inventory settled.
       includeLoras
         ? listLoras().then(
             (lorasRes) => {
               if (!signal?.aborted && !loraSuperseded()) {
-                // Decision API models are served from Settings > API, never as a chat model.
                 setLoras(
                   lorasRes.loras
                     .filter((lora) => !lora.is_decision)
@@ -795,7 +776,7 @@ export async function syncInferenceStatusToStore(options?: {
     }
 
     const statusLoading = (statusRes.loading?.length ?? 0) > 0;
-    // Adopting the outgoing model would set the checkpoint the observer needs empty.
+    // Adopting the outgoing model sets the checkpoint the observer needs empty.
     if (statusLoading && serverModelWaitOutstanding()) return;
 
     const selectedCheckpoint = useChatRuntimeStore.getState().params.checkpoint;
@@ -804,13 +785,13 @@ export async function syncInferenceStatusToStore(options?: {
     const selectionChanged =
       selectedCheckpoint !== selectedAtStart ||
       (variantNow ?? null) !== (variantAtStart ?? null);
-    // Read a TTS-owned or Translate-owned slot as empty so the eviction branch clears the stale chat pick.
+    // Treat a TTS or Translate slot as empty so the stale chat pick is evicted.
     const chatActiveModel =
       statusRes.active_model &&
       !isSpeechOnlyStatus(statusRes) &&
       !isTranslationHeldSlot(statusRes.active_model, selectedCheckpoint) &&
       !(statusLoading && options?.externalChatSlotLoad);
-    // A character's load displaced the chat's model: keep the pick until it is loaded back.
+    // A character's load displaced the chat's model: keep the pick.
     if (
       isDisplacedChatSelection(selectedCheckpoint, variantNow) &&
       selectedCheckpoint &&
@@ -831,14 +812,13 @@ export async function syncInferenceStatusToStore(options?: {
       if (checkpointId) {
         const previousGgufVariant =
           useChatRuntimeStore.getState().activeGgufVariant;
-        // A model loaded elsewhere replaces the resident; its old pin must not carry over.
         if (
           checkpointId !== selectedCheckpoint ||
           (statusRes.gguf_variant ?? null) !== (previousGgufVariant ?? null)
         ) {
           useChatRuntimeStore.setState({ activeLoadId: null });
         }
-        // By name only: a file-picked load's quant first arrives in this status read.
+        // By name only: a file-picked load's quant first arrives in this status.
         if (checkpointId !== selectedCheckpoint) {
           useChatRuntimeStore.setState({
             activeNativePathToken: null,
@@ -851,10 +831,9 @@ export async function syncInferenceStatusToStore(options?: {
           previousGgufVariant: options?.previous ? options.previous.ggufVariant : previousGgufVariant,
           adoptingExistingServerModel: selectedCheckpoint === "",
         });
-        // Re-apply live status: catalog data omits audio capability.
         syncModelCapabilities(checkpointId, statusRes);
 
-        // History can load before this status sets a window, so recount here.
+        // History can load before this status sets a window, so recount.
         const hydrated = useChatRuntimeStore.getState();
         if (
           (hydrated.contextUsage == null || hydrated.contextUsage.estimated) &&
@@ -871,16 +850,14 @@ export async function syncInferenceStatusToStore(options?: {
       !selectionChanged
     ) {
       if (isIdleUnloadedStatus(statusRes, idleUnloadArmed)) return;
-      // Image, video or audio loads evict the chat model; clear the stale selection.
       const { residentCheckpoint: wasResident, modelLoading } =
         useChatRuntimeStore.getState();
-      // The server is reloading it after its process stopped.
       if (
         wasResident &&
         statusRes.loading?.includes(loadingModelId(wasResident))
       )
         return;
-      // specFallbackReason survives here; clearing activeModelIsLocal alone mislabels the warning.
+      // specFallbackReason survives; clearing only activeModelIsLocal mislabels the warning.
       useChatRuntimeStore.setState({
         residentCheckpoint: null,
         modelRequiresTrustRemoteCode: false,
@@ -888,9 +865,6 @@ export async function syncInferenceStatusToStore(options?: {
         loadedVisionDisabledByUser: null,
         loadedIsDiffusion: false,
       });
-      // A known prior resident or a definitive speech-only owner both prove the
-      // persisted Chat pick is stale. Do not clear for a Chat load that this tab
-      // started. A TTS load without Keep multiple models loaded takes this same slot.
       if (
         (wasResident || options?.previous || isSpeechOnlyStatus(statusRes)) &&
         selectedCheckpoint &&
@@ -906,10 +880,8 @@ export async function syncInferenceStatusToStore(options?: {
       }
     }
   } catch (error) {
-    // A superseded refresh must not toast a stale failure.
     if (signal?.aborted || superseded()) return;
     if (options?.quiet) return;
-    // The update screen already reports the backend it stopped.
     if (isSilencedDesktopUpdateFailure(error, downWhenIssued)) return;
     const message =
       error instanceof Error ? error.message : "Failed to load models";
@@ -920,7 +892,6 @@ export async function syncInferenceStatusToStore(options?: {
   }
 }
 
-/** Hydrate from status, then observe until settled. The gate goes up before the sync. */
 async function refreshAndWaitForServerModel(options?: {
   signal?: AbortSignal;
   includeLoras?: boolean;
@@ -941,19 +912,16 @@ async function refreshAndWaitForServerModel(options?: {
  * Reconcile the UI after the SERVER unloaded the active local model (e.g. llama.cpp update).
  */
 export async function resyncInferenceStatusAfterServerModelChange(): Promise<void> {
-  // A llama.cpp update replaces the binary whose --help the flag catalogue describes.
   invalidateLlamaFlagCatalog();
   if (!isExternalModelId(useChatRuntimeStore.getState().params.checkpoint)) {
     useChatRuntimeStore.getState().clearCheckpoint();
   }
   await syncInferenceStatusToStore();
-  // The update also unloads audio.cpp models, and the Audio page holds its own status: a settled
-  // "chat" re-reads its speech slot and "stt" its dictation, else Generate stays enabled and 400s.
+  // The update also unloads audio.cpp models; without these, Audio's Generate stays enabled and 400s.
   notifyModelLifecycle({ runtime: "chat", loading: false, model: null });
   notifyModelLifecycle({ runtime: "stt", loading: false, model: null });
 }
 
-/** Off unloads idle kept models after the reply: wait for them to go, or the picker keeps listing them. */
 export async function resyncInferenceStatusAfterKeptModelsUnload(): Promise<void> {
   for (let attempt = 0; attempt < 15; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -1025,7 +993,6 @@ export function useChatModelRuntime() {
   const loadToastDismissedRef = useRef(false);
   const cancelUnloadPendingRef = useRef(false);
   const loadLifecycleLeaseRef = useRef<ModelLifecycleLease | null>(null);
-  // Async callbacks compare tokens so a superseded run cannot release a newer run's slot.
   const activeLoadRunRef = useRef<ActiveModelLoadRun | null>(null);
 
   const setLoadToastDismissedState = useCallback((dismissed: boolean) => {
@@ -1102,13 +1069,12 @@ export function useChatModelRuntime() {
     [],
   );
 
-  // Nothing polls /status, so re-read whenever another runtime finishes a load.
   useEffect(
     () =>
       subscribeModelLifecycle(({ runtime }) => {
-        // STT evicts nothing and chat reconciles itself; TTS takes this very slot.
+        // STT evicts nothing; TTS takes this very slot.
         if (runtime === "chat" || runtime === "stt") return;
-        // Both edges: the arbiter evicts chat inside the load POST, before the download starts.
+        // Both edges: chat is evicted inside the load POST, before the download starts.
         void refresh({
           includeLoras: false,
           externalChatSlotLoad: runtime === "tts",
@@ -1125,7 +1091,7 @@ export function useChatModelRuntime() {
     [refresh],
   );
 
-  /** Stop the slot's run and await /unload: the abort signal cannot stop an in-flight POST. */
+  /** The abort signal cannot stop an in-flight POST, so await /unload. */
   const cancelLoadRun = useCallback(
     async (
       expectedRun?: ActiveModelLoadRun,
@@ -1159,14 +1125,13 @@ export function useChatModelRuntime() {
       });
       const cancelPromise = (async (): Promise<boolean> => {
         try {
-          // Unforced: a chat may stream on the previous model. Scoped to this run's cancel id.
+          // Unforced: a chat may stream on the previous model.
           if (run.loadAttemptPath) {
             await unloadModel({
               model_path: run.loadAttemptPath,
               cancel_load_request_id: run.requestId,
             });
           }
-          // A standalone cancel can race the backend; derive the checkpoint from status.
           if (!preserveCheckpoint) {
             if (!useChatRuntimeStore.getState().keepModelsLoaded || run.residentModelUnloaded) {
               clearCheckpoint();
@@ -1180,11 +1145,9 @@ export function useChatModelRuntime() {
           const message = `Failed to stop ${model?.displayName ?? "the model"}`;
           setModelsError(`${message}: ${detail}`);
           toast.error(message, { description: detail });
-          // The request failed, so reconcile against the backend before releasing the
-          // slot. The caller still receives false and must not start a replacement
-          // from an uncertain backend state.
+          // The request failed, so reconcile against the backend before releasing the slot.
           try {
-            // The unabortable /load can still land; read status only once the run has stopped.
+            // The unabortable /load can still land: read status after the run stops.
             await run.settledPromise;
             await refresh();
             setModelsError(`${message}: ${detail}`);
@@ -1200,7 +1163,6 @@ export function useChatModelRuntime() {
           return false;
         } finally {
           if (ownsModelLoadRun(activeLoadRunRef.current, run)) {
-            // Hold the slot until the aborted coroutine unwinds from its unabortable awaits.
             await run.settledPromise;
             if (
               run.loadAttemptPath &&
@@ -1217,7 +1179,7 @@ export function useChatModelRuntime() {
                   });
                 }
               } catch {
-                // An unavailable status is inconclusive; do not clear a checkpoint blindly.
+                // Unavailable status is inconclusive: keep the checkpoint.
               }
             }
             if (
@@ -1227,7 +1189,6 @@ export function useChatModelRuntime() {
                 run.residentModelUnloaded)
             ) {
               try {
-                // The store names the former resident but holds the cancelled target's settings.
                 restoreRollbackConfigForClear(run);
                 clearCheckpoint();
                 await refresh();
@@ -1271,13 +1232,11 @@ export function useChatModelRuntime() {
     (): Promise<boolean> => cancelLoadingWithCheckpointPolicy(false),
     [cancelLoadingWithCheckpointPolicy],
   );
-  /** Stop the pending load for a different pick, preserving the checkpoint as rollback target. */
   const cancelLoadingForReplacement = useCallback(
     async (intentId: number): Promise<boolean> => {
       const run = activeLoadRunRef.current;
       pendingExternalReplacement = { intentId, config: run?.rollbackConfig };
       const stopped = await cancelLoadingWithCheckpointPolicy(true);
-      // The load may have finished before cancel captured the run; nothing left to stop.
       if (!stopped && !activeLoadRunRef.current) {
         return true;
       }
@@ -1369,7 +1328,7 @@ export function useChatModelRuntime() {
       const stillWanted =
         (typeof selection === "string" ? undefined : selection.stillWanted) ??
         (() => true);
-      // An automatic pick never displaces a load, running or still in preflight: that pick is newer.
+      // An automatic pick never displaces a load, even one still in preflight.
       const loadInFlight = () =>
         Boolean(
           activeLoadRunRef.current ||
@@ -1409,15 +1368,13 @@ export function useChatModelRuntime() {
       }
       dismissStartToastsForModelSelection();
 
-      // Register intent before awaiting cancellation so stale cleanup cannot clobber new config.
+      // Register intent before awaiting cancel, so stale cleanup can't clobber config.
       const loadIntentId = ++modelSelectionIntentEpoch;
       const activeRunBeforeCredentials = activeLoadRunRef.current;
 
       const isLocal = isLocalModelPath(modelId);
       let hfToken = useChatRuntimeStore.getState().hfToken || null;
-      // Credential prompts must complete before cancelling a pending run: a decline must not
-      // strand the resident that run already unloaded while preparing its own Hub load.
-      // An adopt-only pick downloads nothing, so it never opens the token prompt.
+      // Prompt for the Hub token before cancelling a run: a decline must not strand the resident it unloaded.
       const mayReachHub =
         !adoptOnly && !isLocal && !isOllamaModelId(modelId) && nativePathToken == null;
       if (mayReachHub) {
@@ -1426,7 +1383,6 @@ export function useChatModelRuntime() {
           modelLoadCancelEpoch += 1;
           if (modelSelectionIntentEpoch === loadIntentId) {
             toast.error("Model load cancelled.");
-            // The prior run may fail while credentials are open; wait for it, then reconcile.
             if (activeRunBeforeCredentials) {
               void activeRunBeforeCredentials.settledPromise.then(async () => {
                 if (modelSelectionIntentEpoch !== loadIntentId) return;
@@ -1485,8 +1441,7 @@ export function useChatModelRuntime() {
         keepSpeculative = selection.config !== undefined;
       }
       if (modelSelectionIntentEpoch !== loadIntentId) return;
-      // A prior run may have failed while this pick was waiting for Hub credentials. If it
-      // never unloaded the resident, it could not restore its staged config after losing intent.
+      // A prior run may have failed while this pick was waiting for Hub credentials.
       if (activeRunBeforeCredentials && activeLoadRunRef.current !== activeRunBeforeCredentials) {
         const current = useChatRuntimeStore.getState();
         if (
@@ -1509,7 +1464,7 @@ export function useChatModelRuntime() {
               includeMaxSeqLength: true,
             });
           } else if (activeRunBeforeCredentials.residentModelUnloaded) {
-            // A failed compensation reload leaves the checkpoint in the store but nothing resident.
+            // A failed compensation reload leaves a checkpoint with nothing resident.
             try {
               const status = await getInferenceStatus(
                 undefined,
@@ -1542,9 +1497,7 @@ export function useChatModelRuntime() {
       if (pendingReplacementRollback?.config) {
         previousConfigForReplacement = pendingReplacementRollback.config;
       }
-      // The cancelled run's own rollback target is the model that was working before
-      // it, not the transient state it may already have applied. Adopt that target,
-      // or a failed replacement restores the wrong model's runtime settings.
+      // The cancelled run's own rollback target was the last working model.
       const inheritCancelledRunRollback = (cancelledRun: ActiveModelLoadRun) => {
         if (cancelledRun.rollbackConfig) {
           previousConfigForReplacement = cancelledRun.rollbackConfig;
@@ -1552,7 +1505,6 @@ export function useChatModelRuntime() {
         pendingReplacementRollback = {
           checkpoint: cancelledRun.rollbackCheckpoint,
           config: previousConfigForReplacement,
-          // Variant and load id travel along: clearCheckpoint() drops them from the store.
           residentUnloaded: cancelledRun.residentModelUnloaded,
           variant: cancelledRun.rollbackVariant ?? null,
           loadId: cancelledRun.rollbackLoadId,
@@ -1562,9 +1514,7 @@ export function useChatModelRuntime() {
         };
       };
 
-      // A different pick supersedes the load in flight. Await its cancellation and the
-      // backend unload before claiming the slot, then re-check: the load can settle
-      // between the two, and another selection may be waiting on the same run.
+      // A different pick supersedes the load in flight.
       while (true) {
         const activeRun = activeLoadRunRef.current;
         const inFlightLoad =
@@ -1574,9 +1524,7 @@ export function useChatModelRuntime() {
           restorePreviousConfig();
           return;
         }
-        // Cancellation clears the picker before its unload settles, yet the run keeps
-        // the slot and the lifecycle lease until then. Break only when neither is left:
-        // a pick arriving mid-cancel would otherwise find the lease held and be dropped.
+        // Break only when picker and run are both gone: the run holds the lease mid-cancel.
         if (!inFlightLoad && !activeRun) break;
         if (inFlightLoad) {
           const loadingSamePick =
@@ -1588,7 +1536,6 @@ export function useChatModelRuntime() {
             return;
           }
           if (!activeRun) {
-            // Published but unowned: the other caller is still in preflight.
             restorePreviousConfig();
             return;
           }
@@ -1606,7 +1553,6 @@ export function useChatModelRuntime() {
         }
         if (!stopped) {
           restorePreviousConfig();
-          // The unload failed, so the backend state is uncertain; drop the inherited rollback.
           pendingReplacementRollback = null;
           const message =
             "The current model could not be stopped, so the new model was not loaded.";
@@ -1617,9 +1563,6 @@ export function useChatModelRuntime() {
       }
 
       // A local pick that is superseded by a later selection must not keep the slot.
-      // The replacement loop only judges the load present when it ran. A rival pick can
-      // still claim the slot during the awaits below, and it owns the resident model
-      // now, so the adopt and confirm paths must yield to it rather than adopt over it.
       const rivalLoadStarted = (): boolean => {
         const rival = useChatRuntimeStore.getState().loadingModelPick;
         if (!rival) return false;
@@ -1635,7 +1578,7 @@ export function useChatModelRuntime() {
         }
         return;
       }
-      // Ask the backend, not params.checkpoint: an external pick leaves the local model resident.
+      // Ask the backend: an external pick leaves the local model resident.
       const selectedCheckpoint =
         useChatRuntimeStore.getState().params.checkpoint;
       const pendingConfig =
@@ -1652,11 +1595,10 @@ export function useChatModelRuntime() {
             ),
           ).catch(() => null);
         const residentStatus = await readPickStatus();
-        // Warm the GPU cache first: a cold cache passes the pick through unvalidated.
+        // A cold GPU cache passes the pick through unvalidated.
         if (residentStatus && pendingConfig?.selectedGpuIds !== undefined) {
           await ensureGpuDeviceCache().catch(() => {});
         }
-        // Mirror what /load would send for an unconfigured pick; performLoad clears per-model fields.
         const live = useChatRuntimeStore.getState();
         const resetsPerModelSettings = Boolean(
           live.params.checkpoint &&
@@ -1673,12 +1615,11 @@ export function useChatModelRuntime() {
                 gpuMemoryMode: live.gpuMemoryMode,
               }
             : currentRuntimePerModelConfig());
-        // Slot count an unset --parallel resolves to; 0 means unknown in the catalog and reads as a reload.
         const managedFlags = residentStatus
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
         const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
-        // Hoisted to run twice: another tab can swap the resident model during the awaits.
+        // A function so it can rerun: another tab may swap the resident during awaits.
         const adoptable = (status: InferenceStatusResponse) =>
           (status.loading?.length ?? 0) === 0 &&
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
@@ -1687,7 +1628,7 @@ export function useChatModelRuntime() {
             loadPath: adoptPath,
             ggufVariant,
           }) &&
-          // Do not skip /load while the audio probe is pending, or audio stays undetected.
+          // A pending audio probe needs /load, or audio stays undetected.
           status.audio_probe_pending !== true &&
           // A repairable speculative fallback must reload to retry the drafter.
           !residentSpeculativeNeedsRepair(
@@ -1696,7 +1637,6 @@ export function useChatModelRuntime() {
               readPersistedSpeculativeType(),
             (loadPath ?? modelId).toLowerCase().endsWith(".gguf"),
           ) &&
-          // Identity alone is not enough: differing launch config is a real reload.
           residentRuntimeMatchesConfig(status, comparedConfig, {
             speculativeType: readPersistedSpeculativeType(),
             gpuMemoryMode: readPersistedGpuMemoryMode(),
@@ -1747,10 +1687,9 @@ export function useChatModelRuntime() {
         if (
           residentStatus &&
           adoptable(residentStatus) &&
-          // Server-wide settings: a save must still force a reload even if the pick is identical.
+          // Server-wide settings saves must force a reload even for an identical pick.
           !(await readServerWideReloadHints())
         ) {
-          // Re-read status: the earlier one may describe a model swapped out during the awaits.
           const confirmedStatus = await readPickStatus();
           if (confirmedStatus && adoptable(confirmedStatus)) {
             if (rivalLoadStarted()) return;
@@ -1759,10 +1698,9 @@ export function useChatModelRuntime() {
               restorePreviousConfig();
               return;
             }
-            // Roll back the config pre-applied for the load that is not happening, before hydrating, so the
-            // resident status wins over the staged snapshot. The helper carries the diffusion flag.
+            // Restore before hydrating, so resident status wins over the staged config.
             restorePreviousConfig();
-            // maxSeqLength is client-side and no status echoes it, so keep this pick's cap.
+            // maxSeqLength is client-side and no status echoes it.
             const pickedMaxSeqLength =
               normalizeMaxSeqLength(pendingConfig?.maxSeqLength) ??
               defaultInferenceParams.maxSeqLength;
@@ -1817,7 +1755,6 @@ export function useChatModelRuntime() {
         }
       }
       if (adoptOnly) {
-        // Same unwind as a declined confirmation: nothing was unloaded.
         if (modelSelectionIntentEpoch === loadIntentId) {
           restorePreviousConfig();
           if (pendingReplacementRollback?.residentUnloaded === false) {
@@ -1827,12 +1764,7 @@ export function useChatModelRuntime() {
         return;
       }
 
-      // Hold the lifecycle lease through confirmation and loading. A PREFLIGHT holder (parked on
-      // the stop-running-chats confirmation) owns the lease without having published a run or a
-      // picker entry, so a pick arriving now reads null from the gate while the holder later
-      // yields the slot as stale -- and both picks are lost. Wait, bounded, for the holder to
-      // release the lease, then claim it: the user's latest pick must not be dropped by a lease
-      // whose owner is still deciding.
+      // Hold the lifecycle lease through confirmation and loading. Wait, bounded, or both picks are lost.
       let lifecycleLease: ModelLifecycleLease | null = null;
       while (lifecycleLease === null) {
         lifecycleLease = useChatRuntimeStore
@@ -1873,18 +1805,16 @@ export function useChatModelRuntime() {
         useChatRuntimeStore.getState().endModelLoading(lifecycleLease);
       };
 
-      // Every chat decodes on the server this load replaces, so confirm before cancelling.
       let stopDecision: Awaited<
         ReturnType<typeof confirmStopRunningChatsIfNeeded>
       >;
       const { keepModelsLoaded, loadedModels: loadedNow, params: paramsNow } =
         useChatRuntimeStore.getState();
-      // vLLM and SGLang always replace the loaded models, so they keep the running-chat prompt.
+      // vLLM and SGLang always replace loaded models, so keep the running-chat prompt.
       let keepsOthers =
         keepModelsLoaded && !forceReload && (paramsNow.engine ?? "auto") === "auto";
       let switchingNote = keepsOthers ? "Keeping the loaded models." : "Switching models.";
-      // Reloading one of several touches only its own slot, so only its chats stop. The target, not
-      // the selected model: the API page reloads any served row.
+      // Reloading one of several stops only its chats. Check the reload target: the API page reloads any row.
       const touchesOnlySelected =
         forceReload && !isExternalModelId(modelId) && loadedNow.length > 1;
       try {
@@ -1909,9 +1839,7 @@ export function useChatModelRuntime() {
       if (!stopDecision.proceed) {
         modelLoadCancelEpoch += 1;
         releasePreflightLifecycleLease();
-        // Restore the inherited target, not this pick's previousConfig (may be a superseded config).
         restorePreviousConfig();
-        // After a decline, drop the rollback unless the resident was already unloaded or reowned.
         if (
           modelSelectionIntentEpoch === loadIntentId &&
           pendingReplacementRollback?.residentUnloaded === false
@@ -1920,9 +1848,8 @@ export function useChatModelRuntime() {
         }
         return;
       }
-      // Re-check the tracked picker for a load that was already starting when this lifecycle lease was acquired.
+      // Re-check the tracked picker for a load that was already starting.
       try {
-        // A newer pick supersedes this preflight even without the lease.
         if (rivalLoadStarted() || modelSelectionIntentEpoch !== loadIntentId) {
           releasePreflightLifecycleLease();
           return;
@@ -1941,7 +1868,7 @@ export function useChatModelRuntime() {
         typeof selection === "string" ? false : selection.isDownloaded ?? false;
       const model = models.find((entry) => entry.id === modelId);
       const lora = loras.find((entry) => entry.id === modelId);
-      // A native path token is a local GGUF even if its display id lacks ".gguf".
+      // A native path token means a local GGUF even without ".gguf".
       const isGguf =
         explicitIsGguf ??
         (ggufVariant != null ||
@@ -2006,7 +1933,6 @@ export function useChatModelRuntime() {
       loadingModelRef.current = loadInfo;
       const abortCtrl = new AbortController();
       loadAbortRef.current = abortCtrl;
-      // The resolver is assigned synchronously so a cancel can await it mid-preflight.
       let markLoadRunSettled = () => {};
       const loadRunSettled = new Promise<void>((resolve) => {
         markLoadRunSettled = resolve;
@@ -2018,7 +1944,7 @@ export function useChatModelRuntime() {
         cancelPromise: null,
         rollbackCheckpoint: previousCheckpoint,
         rollbackConfig: previousConfigForReplacement,
-        // Carried on the run: clearCheckpoint() drops the store's activeGgufVariant.
+        // clearCheckpoint() drops activeGgufVariant, so the run carries it.
         rollbackVariant: previousVariant,
         rollbackLoadId: inheritedPendingRollback
           ? inheritedPendingRollback.loadId ?? null
@@ -2045,7 +1971,6 @@ export function useChatModelRuntime() {
       let progressModelIds = [modelId];
       let mlxLoadProgress = false;
       const liveBeforeLoad = useChatRuntimeStore.getState();
-      // A switch without a saved config starts on the default engine, as the dedupe above assumes.
       const switchesModel = Boolean(
         liveBeforeLoad.params.checkpoint &&
           (liveBeforeLoad.params.checkpoint !== modelId ||
@@ -2055,7 +1980,7 @@ export function useChatModelRuntime() {
         (typeof selection === "string" || !selection.config) &&
         !keepSpeculative &&
         (((liveBeforeLoad.params.engine ?? "auto") !== "auto" && switchesModel) ||
-          // An unload clears the checkpoint but not the precision, so 16-bit resets either way.
+          // An unload keeps the precision, so 16-bit resets either way.
           (liveBeforeLoad.params.loadIn4bit === false &&
             (switchesModel || !liveBeforeLoad.params.checkpoint)))
       ) {
@@ -2076,32 +2001,20 @@ export function useChatModelRuntime() {
         (typeof selection !== "string" ? selection.config?.engine : undefined) ??
         useChatRuntimeStore.getState().params.engine ?? "auto";
       const managedLoad = !isGguf && requestedEngine !== "auto";
-      // Set when the Default engine cannot run the checkpoint and the user picked vLLM / SGLang (#11728).
       let engineSwitched = false;
       let downloadComplete = isDownloaded || isCachedLora || managedLoad;
       let cpuFallbackReason: CpuFallbackReason | null = null;
       let mmprojFallbackReason: MmprojFallbackReason | null = null;
       let offloadCounts: OffloadCounts = {};
-      // Set once the load asks for a standalone Engram table, so the download bar counts it.
       let progressEngramPrecision: string | null = null;
       try {
         async function performLoad(): Promise<void> {
           if (abortCtrl.signal.aborted) throw new Error("Cancelled");
-          // The cancelled run may have unloaded the rollback model; ensure the compensating reload runs.
           let previousWasUnloaded =
             inheritedPendingRollback?.residentUnloaded === true;
           const pendingLoadConfig =
             typeof selection !== "string" ? selection.config : undefined;
-          // The outgoing model's slot INTENT (blank = follow the server default), which the resolved baseline
-          // cannot express. previousConfig is the snapshot taken before pre-applying the target's config,
-          // read before the staged-metadata await so a change cannot perturb it. Unlike tensorParallel,
-          // vision does NOT survive a model switch: it is per-model config defaulting to vision on, so a
-          // target that saved none gets that default. The dedupe above builds its own view of an
-          // Every rollback read below uses the INHERITED target, never this pick's own
-          // `selection.previousConfig`: when this pick superseded a load that had already
-          // pre-applied its settings, that field holds the superseded target's transient config,
-          // and a rollback would restore the resident model wearing the wrong model's settings.
-          // `previousConfigForReplacement` already carries the resident model's own config.
+          // Every rollback read below uses the INHERITED target, never this pick's own previousConfig.
           const rollbackConfig = previousConfigForReplacement;
           const previousNParallel =
             rollbackConfig
@@ -2143,10 +2056,10 @@ export function useChatModelRuntime() {
           const previousMlxExpertOffload = rollbackConfig
             ? (rollbackConfig.mlxExpertOffload ?? null)
             : useChatRuntimeStore.getState().mlxExpertOffload;
-          // An unclassifiable GGUF may still be DiffusionGemma, so its pick is not llama.cpp-filtered.
+          // An unclassifiable GGUF may be DiffusionGemma; don't llama.cpp-filter its pick.
           let ggufDiffusionUnknown = false;
           if (isGguf && isDiffusion === undefined) {
-            // Prepare the token like validateModel: the Hub 401s an invalid header even for public repos.
+            // Prepare the token: the Hub 401s an invalid header even for public repos.
             const staged = await fetchGgufStagedMetadata({
               model_path: loadPath,
               gguf_variant: ggufVariant ?? null,
@@ -2156,7 +2069,6 @@ export function useChatModelRuntime() {
             isDiffusion = staged.isDiffusion;
             ggufDiffusionUnknown = staged.diffusionUnknown;
           }
-          // The staged-metadata read cannot be aborted, so check after it.
           if (abortCtrl.signal.aborted) throw new Error("Cancelled");
           const targetIsDiffusion = isDiffusion === true;
           if (pendingLoadConfig) {
@@ -2192,7 +2104,6 @@ export function useChatModelRuntime() {
             || previousVariant != null
             || previousActiveNativePathToken != null
             || (previousCheckpoint?.toLowerCase().endsWith(".gguf") ?? false);
-          // previousConfig predates pre-applying the next model, so it holds the old context.
           const previousMaxSeqLength =
             previousConfigForReplacement?.maxSeqLength ?? maxSeqLength;
           const previousIsMlx = residentIsServedByMlx(
@@ -2202,9 +2113,8 @@ export function useChatModelRuntime() {
             rollbackState.loadedIsMlx,
             platform.mlxInference,
           );
-          // What the outgoing model loaded with, not an unapplied control value.
           const previousPin = rollbackState.loadedCustomContextLength;
-          // Strata's status echoes the request back as a pin, so an Auto load must roll back as 0.
+          // Strata echoes the request back as a pin, so its Auto load must roll back as 0.
           const rollbackMaxSeqLength = isGgufEngine(rollbackState.loadedEngine)
             ? (previousPin ?? 0)
             : previousIsGguf
@@ -2217,7 +2127,6 @@ export function useChatModelRuntime() {
                 )
               : (previousPin ??
                 unpinnedLoadContext(false, previousIsMlx, previousMaxSeqLength));
-          // Do not re-read the raw stored token here: it would undo the credential preparation.
           const previousModelRequiresTrustRemoteCode =
             stateBeforeUnload.modelRequiresTrustRemoteCode;
           // Snapshot at click time: React may not have flushed NumericValueInput's blur commit.
@@ -2246,10 +2155,6 @@ export function useChatModelRuntime() {
           let loadMlxExpertOffload = pendingLoadConfig
             ? (pendingLoadConfig.mlxExpertOffload ?? null)
             : stateBeforeUnload.mlxExpertOffload;
-          // gpuMemoryMode is a standing preference; the rest are per-model knobs the reset below clears, so
-          // they are re-baselined there in lock-step with the store. A GGUF native context can exceed
-          // maxSeqLength, so sizing on raw maxSeqLength could pass, unload, then have /load refuse it. A
-          // same-repo quant switch is a different model for per-model knobs, so re-baseline them.
           let loadCustomContextLength =
             pendingLoadConfig?.customContextLength ??
             stateBeforeUnload.customContextLength;
@@ -2258,7 +2163,6 @@ export function useChatModelRuntime() {
             ? false
             : (pendingLoadConfig?.tensorParallel ??
               stateBeforeUnload.tensorParallel);
-          // Vision does not survive a model switch: it is per-model config defaulting to on.
           const loadSwitchesModelOrVariant = Boolean(
             currentCheckpoint &&
               (currentCheckpoint !== modelId ||
@@ -2290,7 +2194,6 @@ export function useChatModelRuntime() {
           ) {
             await ensureGpuDeviceCache();
           }
-          // Strata brings its own binary, so llama.cpp coverage only gates Studio's own GGUF loads.
           const llamaGguf =
             isGguf &&
             !ggufDiffusionUnknown &&
@@ -2335,7 +2238,7 @@ export function useChatModelRuntime() {
           let loadReasoningBudgetMessage =
             pendingLoadConfig?.reasoningBudgetMessage ??
             stateBeforeUnload.reasoningBudgetMessage;
-          // No fallback: undefined means unread, and the route keeps stored flags when omitted.
+          // Keep undefined: the route keeps stored flags when the field is omitted.
           let loadLlamaExtraArgs = pendingLoadConfig?.llamaExtraArgs;
           if (
             isGguf &&
@@ -2343,7 +2246,6 @@ export function useChatModelRuntime() {
             loadLlamaExtraArgs != null &&
             loadLlamaExtraArgs.length > 0
           ) {
-            // Sanitized like auto-load: a flag managed since it was saved would 400 the load.
             try {
               const managed = await loadManagedLlamaFlags();
               const cleaned = sanitizeStoredExtraArgs(
@@ -2391,7 +2293,6 @@ export function useChatModelRuntime() {
             ...nonStackEngineFields(stateBeforeUnload.params.engine),
           };
           try {
-            // Pre-flight validation avoids unloading a working model for a clearly invalid id.
             const validateNativePathLease = nativePathToken
               ? (await consumeNativePathToken(nativePathToken, "validate-model")).nativePathLease
               : undefined;
@@ -2401,7 +2302,6 @@ export function useChatModelRuntime() {
             const resetsPerModelSettings = Boolean(
               currentCheckpoint && switchingModelOrVariant && !keepSpeculative,
             );
-            // Size staged settings before validation; reset the store only after unloading.
             const persistedSpeculativeType = resetsPerModelSettings
               ? readPersistedSpeculativeType()
               : null;
@@ -2448,17 +2348,13 @@ export function useChatModelRuntime() {
               );
             }
 
-            // The Context Length the USER set for this load, captured before the clamp below can stand in for
-            // it. This, not the n_ctx that goes on the wire, is what the completed load pins: several send
-            // rules put a positive n_ctx on the wire with the control on Auto.
+            // The user's own pin, taken before the clamp; pin this, not the wire n_ctx.
             const targetIsMlx = isServedByMlx(
               isGguf,
               platform.deviceType,
               platform.chatOnlyReason,
               platform.mlxInference,
             );
-            // Only a same-model reload without a staged config reuses the resident's settings; otherwise the
-            // drafter is this model's own and a standing mode goes through the resolver.
             if (targetIsMlx && (pendingLoadConfig != null || switchingModelOrVariant)) {
               loadSpecDraftModel = pendingLoadConfig?.specDraftModel ?? null;
               if (loadSpeculativeType && pendingLoadConfig?.speculativeType == null) {
@@ -2470,7 +2366,7 @@ export function useChatModelRuntime() {
               targetIsMlx,
               pinnedMaxSeqLength,
             );
-            // After explicitCtxPin, so the kept resident context is not recorded as the user's.
+            // After explicitCtxPin, so the kept resident context isn't recorded as the user's.
             loadCustomContextLength =
               fixedLayerContextPin({
                 isGguf:
@@ -2482,8 +2378,7 @@ export function useChatModelRuntime() {
                 customContextLength: loadCustomContextLength,
                 activeLoadedContext: loadContextLength,
               }) ?? loadCustomContextLength;
-            // A GGUF native context can exceed maxSeqLength, so sizing on raw maxSeqLength could pass
-            // /validate, unload, then have /load refuse it.
+            // A GGUF context can exceed maxSeqLength; sizing on it could pass /validate, unload, then fail /load.
             const effectiveMaxSeqLength = resolveLoadMaxSeqLength({
               modelId,
               ggufVariant,
@@ -2506,7 +2401,6 @@ export function useChatModelRuntime() {
             );
             const effectiveChatTemplateOverride =
               loadChatTemplateOverride?.trim() ? loadChatTemplateOverride : null;
-            // Build lazily: validation, the engine offer and consent update these values.
             const loadRequest = (): LoadModelRequest => ({
               model_path: loadPathForEngine(
                 engineForModel(loadEngineFields.engine, isGguf),
@@ -2556,8 +2450,7 @@ export function useChatModelRuntime() {
               ),
               tensor_parallel: loadTensorParallel,
               disable_vision: loadDisableVision,
-              // A manual DiffusionGemma split keeps its layer count, or a training guard judges it a
-              // full-GGUF occupant.
+              // A manual DiffusionGemma split keeps its layer count, or a training guard treats it as using the full GGUF.
               gpu_memory_mode: loadGpuMemoryMode,
               gpu_layers: loadGpuLayers,
               n_cpu_moe: loadNCpuMoe,
@@ -2569,14 +2462,12 @@ export function useChatModelRuntime() {
               nativePathLease: validateNativePathLease,
             });
             isLora = validation.is_lora ?? isLora;
-            // validateModel cannot be aborted, so stop here if a replacement superseded this load.
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");
             const engineOffer =
               !isGguf && loadEngineFields.engine === "auto"
                 ? validation.managed_engine_offer
                 : null;
             if (engineOffer) {
-              // Nothing loads until the dialog is answered; the toast must not say otherwise.
               toast(null, {
                 id: toastId,
                 ...modelLoadToastOptions(
@@ -2614,7 +2505,6 @@ export function useChatModelRuntime() {
               engineSwitched = true;
               downloadComplete = true;
               if (keepsOthers) {
-                // vLLM and SGLang replace every loaded model, so ask as any replacing load does.
                 stopDecision = await confirmStopRunningChatsIfNeeded(
                   "Loading a different model",
                   "reload",
@@ -2622,7 +2512,7 @@ export function useChatModelRuntime() {
                 if (abortCtrl.signal.aborted) throw new Error("Cancelled");
                 if (!stopDecision.proceed) {
                   modelLoadCancelEpoch += 1;
-                  // Declined before anything was unloaded: exit as a cancellation, not a failed load.
+                  // Declined before anything was unloaded: exit as a cancellation.
                   if (
                     modelSelectionIntentEpoch === loadIntentId &&
                     pendingReplacementRollback?.residentUnloaded === false
@@ -2640,7 +2530,6 @@ export function useChatModelRuntime() {
                 loadingDescription = loadingDescription.replace(switchingNote, "Switching models.");
                 switchingNote = "Switching models.";
               }
-              // Re-validate as that engine before unloading; a spent Desktop path lease relies on /load.
               if (!nativePathToken) {
                 Object.assign(
                   validation,
@@ -2674,26 +2563,23 @@ export function useChatModelRuntime() {
                 description: mlxBaseDescription,
               });
             }
-            // Upgrade consent runs before the security dialogs; Accept installs and the load continues.
+            // Upgrade consent runs before the security dialogs
             if (validation.requires_transformers_upgrade) {
               const upgraded = await confirmTransformersUpgradeIfNeeded({
                 modelName: modelId,
                 upgrade: validation.transformers_upgrade,
-                // No installable release: custom-code models may fall back to the trust_remote_code gate.
                 trustRemoteCodeFallback:
                   validation.custom_code_fallback ??
                   validation.requires_trust_remote_code,
-                // The install refuses while chats generate and has no force flag; pass the confirmed cancel.
                 forceCancelActive,
               });
-              // The install unloads the previous model even on failure, so any later exit must roll back.
+              // The install unloads the previous model even on failure, so later exits must roll back.
               if (
                 useTransformersUpgradeDialogStore
                   .getState()
                   .consumeServerUnloadedChat()
                 && currentCheckpoint
               ) {
-                // The installer may unload the resident; cancellation reads this run-level marker.
                 loadRun.residentModelUnloaded = true;
                 previousWasUnloaded = true;
               }
@@ -2702,7 +2588,7 @@ export function useChatModelRuntime() {
               }
             }
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");
-            // Opens even with trustRemoteCode on: the worker needs a fingerprint only the dialog makes.
+            // Opens even with trustRemoteCode on: the worker needs the dialog's fingerprint.
             if (
               validation.requires_trust_remote_code
               || validation.requires_security_review
@@ -2727,21 +2613,18 @@ export function useChatModelRuntime() {
 
             stopQueuedRuns(stopDecision, keepsOthers || touchesOnlySelected);
             if (currentCheckpoint && !keepsOthers) {
-              // /load fetches a missing GGUF before stopping the resident, so a failed download keeps it.
+              // /load fetches a missing GGUF before stopping the resident; failed download keeps it.
               loadRun.downloadKeepsResident = isGguf && !downloadComplete;
-              // With chats generating, skip the preliminary unload so a rejected target truncates nothing.
+              // With chats generating, skip this unload so a rejected target truncates nothing.
               if (!forceCancelActive && !touchesOnlySelected && !loadRun.downloadKeepsResident) {
                 await unloadModel({ model_path: currentCheckpoint });
-                // Only a real /unload removes the resident; the forced path leaves it to /load.
                 loadRun.residentModelUnloaded = true;
               }
-              // Set either way: /load can still leave no model resident, and an unneeded rollback hits
-              // already_loaded before the gate.
+              // Set either way: /load can still leave no model resident
               previousWasUnloaded = true;
             }
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");
 
-            // On a switch, fall back to the standing spec preference so forced MTP does not follow.
             if (resetsPerModelSettings) {
               useChatRuntimeStore.setState({
                 speculativeType: persistedSpeculativeType,
@@ -2750,7 +2633,6 @@ export function useChatModelRuntime() {
                 loadedSpecDraftNMax: null,
                 specDraftModel: null,
                 loadedSpecDraftModel: null,
-                // Per-model too: a different model follows the server default unless its staged config overrides it.
                 nParallel: null,
                 loadedNParallel: null,
                 reasoningBudget: -1,
@@ -2763,7 +2645,6 @@ export function useChatModelRuntime() {
                 loadedNBatch: null,
                 nUbatch: null,
                 loadedNUbatch: null,
-                // Cleared in both halves, or a later rollback re-sends the departed model's baseline.
                 ...clearedServerTuningState(),
                 selectedGpuIds: null,
                 selectedGpuIndexKind: null,
@@ -2773,7 +2654,6 @@ export function useChatModelRuntime() {
                 customContextLength: null,
               });
             }
-            // Invalidate factories started before the final loading boundary.
             if (!keepsOthers && !touchesOnlySelected) {
               requestLocalPromptQueueStop();
             }
@@ -2802,14 +2682,10 @@ export function useChatModelRuntime() {
 
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");
 
-            // The load applied this spec mode, so persist the user's standing preference now: the requested
-            // intent, not the resolved echo, since saveSpeculativeType keeps only the universal auto/ngram/off.
-            // Skipped for a per-model config (keepSpeculative), whose choice must not overwrite the global,
-            // and for MLX, which only reads it.
+            // Save the requested spec mode, not the echo, and never from per-model config or MLX.
             if (!(keepSpeculative || targetIsMlx)) {
               saveSpeculativeType(loadSpeculativeType);
             }
-            // Persist only on success so an abandoned selection does not stick.
             persistGpuMemoryModeOnLoad(loadResponse, loadGpuMemoryMode);
 
             const currentParams = useChatRuntimeStore.getState().params;
@@ -2840,9 +2716,9 @@ export function useChatModelRuntime() {
                       ),
                     }),
               },
-              // Remembered settings over defaults, but no budget larger than the loaded context.
               {
                 fromModelDefaults: true,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
                 maxTokensCap: loadedContextCap,
               },
             );
@@ -2870,7 +2746,6 @@ export function useChatModelRuntime() {
                 : (loadResponse.is_mlx ?? false)
                   ? committedMlxServerTuningState(loadServerTuning)
                   : clearedServerTuningState();
-            // Keep the user's pin so an Auto load stays Auto; MLX pins the same way.
             const keepCustomCtx = resolveExplicitCtxPin(
               loadResponse.is_gguf || targetIsMlx || isGgufEngine(loadResponse.engine)
                 ? explicitCtxPin
@@ -2883,7 +2758,6 @@ export function useChatModelRuntime() {
             const supportsTools = loadResponse.supports_tools ?? false;
             const { reasoningStyle, reasoningEffortLevels, supportsReasoningOff } =
               reasoningCapsFromLoad(loadResponse);
-            // A pin's effort level is one model's; use the chat's own level after a switch.
             const existingReasoningEffort =
               (pinHoldsLiveEffort() ? takeEffortDisplacedByPin() : null) ??
               useChatRuntimeStore.getState().reasoningEffort;
@@ -2904,7 +2778,6 @@ export function useChatModelRuntime() {
               pinned:
                 pinnedReasoningEnabled(loadPath) ??
                 pinnedReasoningEnabled(modelId),
-              // Status sync may have re-keyed the resident to the load path.
               reloadingSameModel:
                 reloadingSameModel ||
                 (previousCheckpoint === loadPath &&
@@ -2913,7 +2786,7 @@ export function useChatModelRuntime() {
               reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
             });
             rememberApprovedRemoteCode(modelId, approvedRemoteCodeFingerprint);
-            // A later rollback reads the snapshot path, not the id this was stored under.
+            // A later rollback reads the snapshot path, not the model id.
             rememberApprovedRemoteCode(loadPath, approvedRemoteCodeFingerprint);
             useChatRuntimeStore.setState({
               ...loadedModelState(loadResponse),
@@ -2930,8 +2803,7 @@ export function useChatModelRuntime() {
                     codeToolsEnabled: stateBeforeUnload.codeToolsEnabled,
                   }
                 : resolveToolsEnabledOnLoad(supportsTools)),
-              // Keep the click-time value: the echo is the resolved count, and adopting it would pin a blank
-              // "server default" control.
+              // Keep the click-time value: adopting the resolved echo would pin a blank control.
               nParallel: committedSlots,
               loadedNParallel: committedSlots,
               ...committedReasoningBudget(
@@ -2988,6 +2860,7 @@ export function useChatModelRuntime() {
             if (p !== null && (loadResponse.supports_reasoning ?? false)) {
               store.setParams({ ...store.params, ...p }, {
                 fromModelDefaults: true,
+                ggufVariant: loadResponse.gguf_variant ?? ggufVariant ?? null,
                 maxTokensCap: loadedContextCap,
               });
             }
@@ -2998,7 +2871,6 @@ export function useChatModelRuntime() {
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
                 !isExternalModelId(modelId),
             );
-            // Native file-picker paths need an expiring lease, so they are not remembered.
             const indexedLocalPick =
               typeof selection !== "string" && selection.source === "local";
             if (
@@ -3063,7 +2935,6 @@ export function useChatModelRuntime() {
                   gguf_variant: previousVariant,
                   trust_remote_code:
                     previousModelRequiresTrustRemoteCode || trustRemoteCode,
-                  // Resend the previous model's pinned approval so restoring it is not re-blocked.
                   approved_remote_code_fingerprint:
                     approvedRemoteCodeFingerprints.get(previousCheckpoint) ?? null,
                   chat_template_override:
@@ -3107,7 +2978,6 @@ export function useChatModelRuntime() {
                     ? { llama_extra_args: rollbackState.loadedLlamaExtraArgs }
                     : {}),
                   tensor_parallel: rollbackState.loadedTensorParallel ?? false,
-                  // The previous server's value; the control already holds the target's setting.
                   disable_vision: rollbackState.loadedDisableVision ?? false,
                   gpu_memory_mode: rollbackState.loadedGpuMemoryMode ?? "auto",
                   gpu_layers: rollbackState.loadedGpuLayers ?? GPU_LAYERS_AUTO,
@@ -3116,7 +2986,6 @@ export function useChatModelRuntime() {
                   alongside: keepModelsLoaded || touchesOnlySelected,
                   tensor_split: rollbackState.loadedSplitRatio ?? undefined,
                   gpu_ids: rollbackState.loadedGpuIds ?? undefined,
-                  // The failed swap already unloaded the server those runs used.
                   force_cancel_active: true,
                 });
                 const rollbackSpeculativeType = normalizeSpeculativeType(
@@ -3126,14 +2995,12 @@ export function useChatModelRuntime() {
                   activeModelIsLocal: rollbackResponse.is_local_model ?? false,
                   activeLoadId: previousActiveLoadId ?? null,
                   activeNativePathToken: previousActiveNativePathToken ?? null,
-                  // Restore the lease with the token so token A never pairs with load B's expiry.
                   activeNativePathExpiresAtMs: previousActiveNativePathToken
                     ? (previousActiveNativePathExpiresAtMs ?? null)
                     : null,
                   speculativeType: rollbackState.loadedSpeculativeType ?? null,
                   specDraftNMax: rollbackState.loadedSpecDraftNMax ?? null,
                   specDraftModel: rollbackState.loadedSpecDraftModel ?? null,
-                  // Control keeps its intent; only the baseline takes the echo.
                   nParallel: previousNParallel,
                   loadedNParallel: rollbackState.loadedNParallel ?? null,
                   reasoningBudget: previousReasoningBudget,
@@ -3189,7 +3056,7 @@ export function useChatModelRuntime() {
                     rollbackResponse.tensor_parallel ?? false,
                   loadedDisableVision:
                     rollbackResponse.disable_vision ?? false,
-                  // Not stateBeforeUnload.disableVision, which holds the target's value by now.
+                  // stateBeforeUnload.disableVision holds the target's value by now.
                   disableVision: rollbackState.loadedDisableVision ?? false,
                   loadedVisionDisabledByUser:
                     rollbackResponse.vision_disabled_by_user ?? false,
@@ -3242,7 +3109,6 @@ export function useChatModelRuntime() {
         const expectedBytes =
           typeof selection !== "string" ? selection.expectedBytes ?? 0 : 0;
 
-        // One buffer per phase so a flip cannot price the new phase against the old clock. Seconds.
         const dlSamples: TransferSample[] = [];
         const mmapSamples: TransferSample[] = [];
 
@@ -3285,7 +3151,7 @@ export function useChatModelRuntime() {
             : `${base} • ${rateStr}`;
         }
 
-  // A "cached" load can still re-download (#9094); only byte movement counts as proof.
+  // A "cached" load can still re-download (#9094); only byte movement proves it.
         const watchForCacheMiss =
           !managedLoad && isDownloaded && !isLocal && nativePathToken == null && !isOllamaModelId(modelId);
         const cacheMissDescription = [
@@ -3298,7 +3164,6 @@ export function useChatModelRuntime() {
         let activeLoadingDescription = loadingDescription;
         let cacheMissWatch = EMPTY_CACHE_MISS_WATCH;
         let cacheMissDownload = false;
-        // The reading the watch last compared, so a switch of source is not taken for growth.
         let cacheMissByVariant = false;
         const readsVariant = () =>
           loadProgressReadsVariant({
@@ -3370,7 +3235,6 @@ export function useChatModelRuntime() {
                 prog.expected_bytes,
                 dlSamples,
               );
-              // Write state only when the toast is dismissed; otherwise each poll re-renders the chat page.
               if (loadToastDismissedRef.current) {
                 setLoadProgress({
                   percent: pct,
@@ -3455,7 +3319,6 @@ export function useChatModelRuntime() {
           }
         };
 
-        // An engine that downloads the model itself (Strata) reports it in the load progress, not the Hub cache.
         const engineLoad = requestedEngine !== "auto";
         const engineDlSamples: TransferSample[] = [];
         let shownDownloadFile: string | null = null;
@@ -3489,7 +3352,6 @@ export function useChatModelRuntime() {
             id: toastId,
             ...modelLoadToastOptions(
               renderLoadDescription(
-                // The bar hides the description, so the title says what is fetched.
                 !file
                   ? "Downloading model…"
                   : /mmproj/i.test(file)
@@ -3511,7 +3373,6 @@ export function useChatModelRuntime() {
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return true;
             if (!prog) return false;
             if (prog.phase === "loading_weights" || prog.phase === "warming_up") {
-              // Past the engine's own download: the Hub cache never fills, so follow the load instead.
               downloadComplete = true;
               return false;
             }
@@ -3538,13 +3399,11 @@ export function useChatModelRuntime() {
           try {
             const prog = await getLoadProgress();
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return;
-            // Planning the launch reports nothing, so the download bar would stay up.
             if (shownDownloadFile && prog?.phase !== "downloading") {
               shownDownloadFile = null;
               showStarting("Download complete. Loading the model into memory.");
             }
             if (prog?.warning && prog.warning !== shownPrelaunchWarning) {
-              // Shown during the load; the load response replaces or dismisses it (same toast id).
               shownPrelaunchWarning = prog.warning;
               showLoadWarning(prog.warning, "Loading with a warning");
             }
@@ -3571,12 +3430,10 @@ export function useChatModelRuntime() {
               return;
             }
             if (prog.bytes_total <= 0) return;
-            // Decimal GB to match the file size Hugging Face reports.
             const loadedGb = prog.bytes_loaded / 1e9;
             const totalGb = prog.bytes_total / 1e9;
             const pct = Math.min(99, Math.round(prog.fraction * 100));
             const est = estimate(mmapSamples, prog.bytes_loaded, prog.bytes_total);
-            // Bytes the server has read or paged in, not bytes resident in RAM: weights headed for VRAM pass through.
             const base = `${loadedGb.toFixed(1)} of ${totalGb.toFixed(1)} GB loaded`;
             const label = est.stable
               ? `${base} • ${formatRate(est.rate)}${
@@ -3614,7 +3471,6 @@ export function useChatModelRuntime() {
               cacheMissByVariant = byVariant;
               cacheMissWatch = EMPTY_CACHE_MISS_WATCH;
             }
-            // An Engram switch fetches a table the repo-wide reading cannot see.
             const reading =
               byVariant && ggufVariant
                 ? await getGgufDownloadProgress(
@@ -3625,13 +3481,11 @@ export function useChatModelRuntime() {
                     progressEngramPrecision,
                   )
                 : await getDownloadProgress(modelId, hfToken);
-              // Re-read after the await: the load can finish or be cancelled in flight.
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return false;
             const verdict = watchCacheMissDownload(cacheMissWatch, reading);
             cacheMissWatch = verdict.watch;
             if (!verdict.started) return false;
             cacheMissDownload = true;
-              // pollDownload's completion branch is gated on this flag.
             hasShownProgress = true;
             downloadComplete = false;
             activeLoadingDescription = cacheMissDescription;
@@ -3709,7 +3563,6 @@ export function useChatModelRuntime() {
                   runnerLogPath,
                 )
               : undefined;
-            // Refused by Model memory: the backend's sentence is the explanation, settings the fix.
             const refusal = isMultiModelRefusal(null, refusalHeadersOf(err), message);
             const title = refusal ? MULTI_MODEL_REFUSAL_TITLE : summary;
             const description = refusal ? message : detail || undefined;
@@ -3744,7 +3597,7 @@ export function useChatModelRuntime() {
           }
         }
       } catch (error) {
-        // A superseded run must not restore over the replacement, which owns restoration now.
+        // A superseded run must not restore over the replacement, which owns restoration.
         if (modelSelectionIntentEpoch === loadIntentId) restorePreviousConfig();
         if (abortCtrl.signal.aborted) return;
         resetLoadingUiForRun(loadRun);
@@ -3752,7 +3605,6 @@ export function useChatModelRuntime() {
           error instanceof Error ? error.message : "Failed to load model";
         setModelsError(message);
         setLastModelLoadError(message);
-        // A dropped desktop file keeps its own retry chip.
         if (!isExternalModelId(modelId) && !nativePathToken) {
           const pickedSource =
             typeof selection === "string" ? undefined : selection.source;
@@ -3996,14 +3848,13 @@ export function useChatModelRuntime() {
     }
     let lifecycleLease: ModelLifecycleLease | null = null;
     try {
-      // Hold the lifecycle lease through confirmation and unloading.
+      // Hold the lifecycle lease through confirmation
       lifecycleLease = useChatRuntimeStore
         .getState()
         .beginModelLoading("unloading");
       if (lifecycleLease === null) {
         return false;
       }
-      // Before the running-chats check, which open chat streams can queue (#10339).
       const toastId = toast.loading("Unloading model", {
         description: "Checking for running chats.",
       });

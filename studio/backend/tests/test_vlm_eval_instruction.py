@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A vision dataset without a question column trains on one fixed prompt; the eval split and the row order must not change it."""
-
 import ast
 from pathlib import Path
 
@@ -73,7 +71,7 @@ def test_eval_split_reuses_the_train_instruction():
     "captions, dataset_name, expected",
     [
         (["Axial view of the knee.", "Radiograph shows a lytic lesion."], "org/scans", MEDICAL),
-        # Row 0 also holds a long word, so the OCR hint ties LaTeX on it; only row 0 matches OCR.
+        # Row 0 also has a long word, so the OCR hint ties LaTeX there; only row 0 matches OCR.
         ([r"\displaystyle \frac{a}{b}", "x^{2}", r"\sqrt{y}"], "org/latex_ocr", LATEX),
     ],
 )
@@ -130,7 +128,6 @@ def test_training_formats_the_eval_split_with_the_train_instruction(module, trai
 
 @pytest.mark.parametrize("module, train_result", TRAINING_MODULES)
 def test_eval_split_questions_survive_a_caption_only_train_split(module, train_result):
-    # Caption-only train infers a fixed prompt; an eval split with its own questions must keep them.
     train = _format(["Radiograph shows a lytic lesion.", "Axial view of the knee."], "org/scans")
     assert train["vlm_instruction"] == MEDICAL
     eval_ds = Dataset.from_dict(
@@ -141,7 +138,6 @@ def test_eval_split_questions_survive_a_caption_only_train_split(module, train_r
         }
     )
     for call in _eval_split_calls(module):
-        # Replay the call site's keywords that read the training result, against the real formatter.
         replayed = {
             k.arg: eval(compile(ast.Expression(k.value), module, "eval"), {train_result: train})
             for k in call.keywords
@@ -188,12 +184,12 @@ def test_content_hint_scan_does_not_decode_the_images(monkeypatch):
     )
 
     assert info["instruction"] == MEDICAL
-    # Row 0 is read whole for its column names; the 100-row hint scan reads captions only.
+    # Row 0 is read whole for column names; the 100-row hint scan reads captions only.
     assert len(decoded) <= 1, len(decoded)
 
 
 def test_content_hint_scan_keeps_rows_a_custom_transform_reads():
-    # A with_transform callback that reads the image must still get it: the text-column projection would drop it.
+    # A with_transform callback reading the image breaks under a text-column projection.
     from utils.datasets import generate_smart_vlm_instruction
 
     ds = Dataset.from_dict(

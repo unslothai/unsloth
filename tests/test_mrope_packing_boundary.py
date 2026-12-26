@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed / padding-free SFT rows must keep documents apart. Qwen2-VL / 2.5-VL drop the text row of 2D
-position_ids (no packed mask), so they get [4, B, T] ids; remote code that ignores the boundaries falls back
-to padded rows; Qwen3-VL, Llama and remote code that honors them stay packed unchanged (CPU, tiny models)."""
+"""Qwen2-VL / 2.5-VL drop the text row of 2D position_ids (no packed mask), so they get [4, B, T] ids."""
 
 from types import SimpleNamespace
 
@@ -79,7 +77,7 @@ class _RemoteCfg:
 
 
 class _RemoteForCausalLM(nn.Module):
-    """Causal SDPA over the whole row; with segments, document boundaries come from position_ids resets."""
+    """Causal SDPA over the whole row; with segments, boundaries come from position_ids resets."""
 
     def __init__(self, segments):
         super().__init__()
@@ -139,7 +137,7 @@ def _trainer(
 
 
 def _doc_losses(trainer, docs):
-    """Summed next-token loss per document on the trainer's own batches; use_cache is off, as in TRL."""
+    """use_cache is off, as in TRL."""
     model = trainer.model
     if trainer.args.packing or trainer.args.padding_free:
         ids = torch.cat(docs)[None]

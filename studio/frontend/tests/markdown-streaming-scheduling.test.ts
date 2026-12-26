@@ -202,6 +202,6 @@ test("retained block and sandbox changes move Streamdown's render identity", () 
   );
   assert.match(
     source.getText(),
-    /const sandboxSession =\s*repliedIn \?\? sandboxSessionIdFor\(remoteId \?\? activeThreadId \?\? undefined, projectId\);/,
+    /const sandboxSession = useSideSession\(\s*repliedIn \?\? sandboxSessionIdFor\(remoteId \?\? activeThreadId \?\? undefined, projectId\),\s*\);/,
   );
 });

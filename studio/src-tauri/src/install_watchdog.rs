@@ -1,6 +1,4 @@
-//! Keeps a slow install alive and says what it is waiting on. uv restarts an interrupted download
-//! from zero (astral-sh/uv#16934), so the budget marks pathology, not impatience. No silence-based
-//! stop: uv output under `studio setup` is captured, so quiet does not mean stuck.
+//! No silence-based stop: uv output is captured. uv restarts broken downloads from zero (astral-sh/uv#16934).
 
 use std::time::{Duration, Instant};
 

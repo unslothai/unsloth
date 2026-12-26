@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DeepSeek-V4.1 under TP / PP / FSDP2 on a gloo CPU world vs one process.
-
-The engram gate sigmoid(sign(dot) sqrt|dot|) amplifies fp32 rounding near dot = 0 (~4000x), so both arms clamp
-it at 1e-2 and the parity tolerance measures parallelism only.
-"""
+"""The engram gate amplifies fp32 rounding near dot = 0, so both arms clamp it at 1e-2."""
 
 import multiprocessing
 import os
@@ -116,7 +112,7 @@ def _config(**over):
         text["engram_vocab_size"],
     )
     text["engram_num_embeddings"] = [o[-1] + p[-1][-1] for o, p in zip(offsets, primes)]
-    # the release keeps a vision_config for a model class with no vision tower or image input
+    # The release keeps a vision_config although the model has no vision input.
     return DeepseekV41Config(text_config = text, vision_config = {"model_type": "deepseek_v41_vision"})
 
 
@@ -155,7 +151,7 @@ def build(
         n.rsplit(".", 1)[-1] for n, m in model.named_modules() if isinstance(m, torch.nn.Linear)
     }
     names.discard("lm_head")
-    # The indexer selects (no gradient) and the router stays frozen.
+    # The indexer has no gradient and the router stays frozen.
     regex = r"^(?!.*\.indexer\.)(?!.*\.gate\.).*\.(" + "|".join(sorted(names)) + r")$"
     config = LoraConfig(
         r = 4,
@@ -163,7 +159,6 @@ def build(
         target_modules = regex,
         init_lora_weights = False,
         lora_dropout = dropout,
-        # routed experts (packed 3D parameters) through PEFT's ParamWrapper
         target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
         if experts
         else None,
@@ -172,7 +167,6 @@ def build(
     torch.manual_seed(seed + 1)
     model = get_peft_model(model, config)
     if gc:
-        # zoo's decoder layer replay, non-reentrant (as use_gradient_checkpointing = "unsloth" runs it)
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
     return model
 
@@ -264,37 +258,34 @@ def _case_parity(
     parts = world if mode == "fsdp2" else n_mb
     variant = dict(experts = experts, gc = gc)
     if gc or mode == "pp":
-        # unsloth_zoo on its CPU backend (its fused CE scores the last stage), patched before either model is built
-        # (as a run imports it first)
+        # Force zoo's CPU backend before either model is built.
         os.environ["UNSLOTH_FORCE_CPU"] = "1"
     if gc:
         assert dsv41.ensure_checkpoint_replay()
     ref = _reference(mode, ids, labels, parts, steps, dropout, **variant)
     if fault == "reentrant_no_replay":
-        # a plain reentrant checkpoint: the shared KV a source layer writes is made under no_grad
+        # A plain reentrant checkpoint writes the source layer's shared KV under no_grad.
         def plain(self, *args, **kwargs):
             return dsv41.GradientCheckpointingLayer.__call__(self, *args, **kwargs)
 
         plain._unsloth_patched = True  # ensure_checkpoint_replay keeps it
         dsv41.DeepseekV41DecoderLayer.__call__ = plain
     replays = _replay_runs()
-    model = build(
-        dropout = dropout, **variant
-    )  # LoRA dropout: the same RNG draws as the reference, in the same order
+    model = build(dropout = dropout, **variant)
     if fault == "reentrant_no_replay":
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = (mode,))[mode]
     save_dir = os.path.join(tmp, "adapter")
     info = {}
     if fault == "no_cut_points":
-        ppn._cut_points = lambda parts: None  # the stage boundary may cut the shared group state
+        ppn._cut_points = lambda parts: None
     if fault == "no_replicated_grad_sum":
         derive = tpn.derive_tp_plan
 
         def unsummed(*args, **kwargs):
             plan = derive(*args, **kwargs)
             for region in plan.regions:
-                region.replicated = []  # q latent, key / value head, compressor: gradients left partial
+                region.replicated = []
             return plan
 
         tpn.derive_tp_plan = unsummed
@@ -372,7 +363,6 @@ def _case_parity(
     if mode == "pp":
         info["stage_calls"] = len(info["stage_calls"])
         info["replays"] = _replay_runs() - replays
-        # last-stage loss routes taken (fused CE vs lm_head + loss_function)
         info["ce_routes"] = {
             k: v - routes.get(k, 0) for k, v in getattr(ppn, "PP_FUSED_CE_STATS", {}).items()
         }
@@ -392,7 +382,6 @@ def _case_parity(
 
 
 def _case_attention_units(rank, world, tmp):
-    """FSDP2 on each self_attn by hand: its input cast rebuilds the group state dict, dropping layer writes."""
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
 
@@ -416,7 +405,6 @@ def _naive_clip(
     mesh = None,
     eps = 1e-6,
 ):
-    """Fault: every rank's local squares summed over tp, so replicated gradients count once per rank."""
     import torch.distributed as dist
 
     params = [p for p in parameters if p.grad is not None]
@@ -439,7 +427,6 @@ def _case_trainer(
     max_grad_norm = 0.05,
     fault = None,
 ):
-    """transformers Trainer (Accelerator hooks, tp clipping, logged grad_norm), one process or tp over world."""
     from torch.distributed.device_mesh import init_device_mesh
     from transformers import Trainer, TrainerCallback, TrainingArguments
 
@@ -518,7 +505,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
-    except Exception as exc:  # recorded for flip tests that expect a failure
+    except Exception as exc:
         chain, cause = [], exc
         while cause is not None and len(chain) < 6:
             chain.append(f"{type(cause).__name__}: {cause}"[:400])
@@ -574,7 +561,6 @@ def _spawn(
 
 
 def _parity_problems(results, cell):
-    """What differs from one process ([] when the parallel run equals it)."""
     problems = []
     ref = results[0]["ref"]
     if results[0]["losses"] != pytest.approx(ref["losses"], rel = 1e-6):
@@ -610,8 +596,7 @@ def _parity_problems(results, cell):
 CELLS = {
     "tp2": dict(world = 2, mode = "tp"),
     "tp4": dict(world = 4, mode = "tp"),
-    # LoRA dropout on every linear: each rank's masks are its slice of the one-process masks (grouped o_a_proj:
-    # its own groups' slice)
+    # Each rank's LoRA dropout masks must be its slice of the one-process masks.
     "tp2_lora_dropout": dict(world = 2, mode = "tp", dropout = 0.3),
     "fsdp2_2": dict(world = 2, mode = "fsdp2"),
     "pp2_gpipe": dict(world = 2, mode = "pp"),
@@ -627,9 +612,7 @@ CELLS = {
 
 
 def _skip_without_zoo_replay():
-    """unsloth_zoo older than unsloth's floor (2026.11.13) has no DeepSeek-V4.1 checkpoint replay, and
-    gradient_checkpointing_enable refuses (each rank exits 1). Probed by file, not import: a zoo that ships
-    the module but fails to install the replay still fails here."""
+    """zoo is probed by file, not import, so a zoo that fails to install the replay still fails."""
     spec = importlib.util.find_spec("unsloth_zoo")
     roots = list(spec.submodule_search_locations or []) if spec is not None else []
     if not any(
@@ -641,7 +624,7 @@ def _skip_without_zoo_replay():
 
 
 def _v_schedules_supported():
-    # V placement (two adjacent stages on one rank) needs PipelineStage._is_same_rank, torch >= 2.12.
+    # V placement (two adjacent stages on one rank) needs torch >= 2.12.
     try:
         from torch.distributed.pipelining import PipelineStage
     except ImportError:
@@ -663,12 +646,12 @@ def test_deepseek_v41_parallel_matches_one_process(cell):
     results = _spawn("parity", world, **kwargs)
     assert _parity_problems(results, cell) == []
     ref = results[0]["ref"]
-    assert any(".o_a_proj.lora_B" in n for n in ref["trainable"])  # the grouped LoRA trains too
+    assert any(".o_a_proj.lora_B" in n for n in ref["trainable"])
     assert not any(".indexer." in n for n in ref["trainable"])
     infos = [r["info"] for r in results]
     if kwargs["mode"] == "tp":
         tp = world
-        # query heads, their sinks and whole output groups split; the key / value head stays whole
+        # Under tp the key / value head stays whole.
         heads, head_dim, groups, o_rank, hidden = 4, 32, 4, 16, 64
         for info in infos:
             assert info["shapes"] == {
@@ -683,13 +666,10 @@ def test_deepseek_v41_parallel_matches_one_process(cell):
         cuts = dsv41.pipeline_safe_cut_points(_config())
         for info in infos:
             assert all(start in cuts for start, _ in info["bounds"]), info["bounds"]
-            # each engram table lives on the stage owning its layer only
             for key, kind in info["tables"].items():
                 owner = int(key) in info["owned"]
                 assert (kind != "_PPTableStub") == owner, (key, kind, info["owned"])
-            # the stages ran through the model's own pipeline_stage_forward, not the pass-through fallback
             assert info["stage_forward"]
-            # one stage call per micro-batch and step; each rank holds and steps its own layers' adapters only
             n_stages = len(info["bounds"]) // world  # stages on this rank
             assert info["stage_calls"] == kwargs.get("n_mb", 2) * 2 * n_stages, info["stage_calls"]
             assert set(info["param_layers"]) == set(info["owned"]), (
@@ -697,8 +677,7 @@ def test_deepseek_v41_parallel_matches_one_process(cell):
                 info["owned"],
             )
             if kwargs.get("gc"):
-                assert info["replays"] > 0  # zoo's checkpoint replay ran the recompute
-        # the last stage scored every micro-batch through the fused CE, never building the logits
+                assert info["replays"] > 0
         fused = sum(i["ce_routes"].get("fused", 0) for i in infos)
         assert fused == kwargs.get("n_mb", 2) * 2, [i["ce_routes"] for i in infos]
         assert sum(i["ce_routes"].get("logits", 0) for i in infos) == 0
@@ -710,7 +689,6 @@ def test_deepseek_v41_parallel_matches_one_process(cell):
 
 
 def test_pp_cut_at_an_unsafe_layer_breaks_parity():
-    """Flip: a stage starting at layer 3 diverges once the cut-point rule is off."""
     results = _spawn(
         "parity",
         2,
@@ -720,7 +698,6 @@ def test_pp_cut_at_an_unsafe_layer_breaks_parity():
         fault = "no_cut_points",
     )
     errors = [r["error"] for r in results if r is not None and "error" in r]
-    # the stage starting at layer 3 finds no indexer keys / compressed KV / top-k of layer 2 in its group state
     assert any(
         "KeyError" in e and any(k in e for k in ("index_k", "topk_idxs", "compress_kv"))
         for e in errors
@@ -728,7 +705,6 @@ def test_pp_cut_at_an_unsafe_layer_breaks_parity():
 
 
 def test_pp_reentrant_checkpoint_without_the_replay_breaks_parity():
-    """Flip: without zoo's non-reentrant replay the layers reading a source layer's shared KV send it no gradient."""
     _skip_without_zoo_replay()  # the reference arm checkpoints with the replay
     results = _spawn("parity", 2, mode = "pp", gc = True, fault = "reentrant_no_replay")
     problems = _parity_problems(results, "pp_reentrant")
@@ -736,7 +712,6 @@ def test_pp_reentrant_checkpoint_without_the_replay_breaks_parity():
 
 
 def test_tp_without_the_replicated_gradient_sum_breaks_parity():
-    """Flip: without the tp sum the shared latent / kv head / compressor gradients stay partial."""
     results = _spawn("parity", 2, mode = "tp", fault = "no_replicated_grad_sum")
     problems = _parity_problems(results, "tp_unsummed")
     assert any(".kv_proj." in p for p in problems) and any(
@@ -768,18 +743,16 @@ def _trainer_problems(ref, got):
 
 
 def test_tp_trainer_matches_one_process():
-    """The Trainer path: per-parameter clipped step-1 gradients, the logged grad_norm and 6 clipped steps."""
     pytest.importorskip("accelerate")
     (ref,) = _spawn("trainer", 1)
     results = _spawn("trainer", 2)
-    assert len(ref["losses"]) == 6 and min(ref["grad_norms"]) > 0.05  # clipping engaged
+    assert len(ref["losses"]) == 6 and min(ref["grad_norms"]) > 0.05
     assert any(".o_a_proj.lora_B" in n for n in ref["grads"])
     for res in results:
         assert _trainer_problems(ref, res) == []
 
 
 def test_tp_trainer_norm_counting_replicas_per_rank_breaks_parity():
-    """Flip: a norm that sums every rank's replicated gradients over tp is larger and clips differently."""
     pytest.importorskip("accelerate")
     (ref,) = _spawn("trainer", 1)
     (res, _) = _spawn("trainer", 2, fault = "replicated_norm_per_rank")
@@ -794,7 +767,6 @@ def test_pp_refuses_layers_per_stage_at_an_unsafe_cut():
     model = build(lora = False)
     parts = ppn._find_parts(model)
     cuts = ppn._cut_points(parts)
-    # Name what the lookup saw instead of a bare DID NOT RAISE (was intermittent on CI gloo-3).
     name = type(parts.inner).__module__
     assert cuts is not None and 3 not in cuts, (
         cuts,
@@ -832,7 +804,7 @@ def test_pp_carries_streams_and_pre_mix():
     assert [
         name for name, _ in ppn._layer_tables(parts.decoder, parts.layers, parts.layers_name)
     ] == ["engram_tables"]
-    assert ppn._refuse_unsupported(model, parts) is None  # MoE without a router auxiliary loss
+    assert ppn._refuse_unsupported(model, parts) is None
 
 
 def test_tp_plan_shards_heads_sinks_and_groups():
@@ -862,7 +834,6 @@ def test_tp_refuses_a_size_that_splits_an_output_group():
 
 
 def test_fsdp2_shards_whole_decoder_layers():
-    """An FSDP2 unit at or below self_attn would rebuild the group state dict, so it is refused."""
     native = _load("fsdp2_native")
     model = build()
     layers = list(model.get_base_model().model.layers)
@@ -873,7 +844,6 @@ def test_fsdp2_shards_whole_decoder_layers():
 
 
 def test_fsdp2_on_the_attention_alone_loses_the_group_state():
-    """Flip for the rule above: wrapping self_attn by hand fails on the group state the next layer reads."""
     (res,) = _spawn("attention_units", 1)
     assert res["error"] is not None and "KeyError" in res["error"], res
 
@@ -881,15 +851,12 @@ def test_fsdp2_on_the_attention_alone_loses_the_group_state():
 def test_tp_still_refuses_mla_key_value_expansion():
     model = build(lora = False)
     attn = model.model.layers[0].self_attn
-    attn.kv_b_proj = torch.nn.Linear(
-        8, 8, bias = False
-    )  # per-head keys / values from a latent: real MLA
+    attn.kv_b_proj = torch.nn.Linear(8, 8, bias = False)
     with pytest.raises(ValueError, match = "multi-head latent attention"):
         tpn.derive_tp_plan(model, 2)
 
 
 def _fake_stage(carry = None, segments = None):
-    """What _PPStageModule._wire / _model_stage_forward read of a stage, for one call outside a pipeline."""
     h, pre_mix = torch.randn(2, SEQ, 4, 64), torch.randn(2, SEQ, 4)
     decoder = types.SimpleNamespace(
         pipeline_stage_forward = lambda start, end, **kw: (h, pre_mix, None)
@@ -926,7 +893,6 @@ def test_pp_boundary_compiles_in_one_graph():
 
 
 def test_pp_stage_forward_takes_ordinary_position_ids():
-    """Sequential position_ids run; packed rows and left padding are refused."""
     ids = torch.zeros(2, SEQ, dtype = torch.long)
     stage = _fake_stage(segments = dsv41.sequence_segments)
     run = lambda **kw: ppn._PPStageModule._model_stage_forward(stage, ids, kw)
@@ -940,9 +906,7 @@ def test_pp_stage_forward_takes_ordinary_position_ids():
     left[0, :3] = 0
     with pytest.raises(ValueError, match = "packed or left-padded"):
         run(attention_mask = left)
-    with pytest.raises(
-        ValueError, match = "packed or left-padded"
-    ):  # a model that cannot classify positions
+    with pytest.raises(ValueError, match = "packed or left-padded"):
         ppn._PPStageModule._model_stage_forward(_fake_stage(), ids, {"position_ids": positions})
 
 

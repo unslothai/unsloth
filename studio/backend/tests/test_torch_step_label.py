@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Step label must not import torch: answering that way cost up to the 90s probe timeout."""
+"""Step label must not import torch."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _load_module(monkeypatch):
     return install_python_stack
 
 
-# "amd_bundled" is the Strix Halo case: no rocminfo, no amd-smi, only version.py knows.
+# "amd_bundled" is Strix Halo: no rocminfo or amd-smi, only torch's version.py knows.
 _HARDWARE = {
     "nvidia": dict(nvidia = True, rocm_probe = False, hip = "", label = "2.9.1+cu128"),
     "amd_tooling": dict(nvidia = False, rocm_probe = True, hip = "6.4.43483", label = "2.8.0+rocm6.4"),
@@ -50,7 +50,7 @@ def _prepare(
     known_backend = "",
     warm_probe = None,
 ):
-    """Returns recorded _probe_torch_runtime calls; an empty list means the label cost nothing."""
+    """Returns the _probe_torch_runtime calls; empty means the label cost nothing."""
     mod = _load_module(monkeypatch)
     plat = _PLATFORMS[platform_name]
     hw = _HARDWARE[hardware_name]
@@ -75,7 +75,6 @@ def _prepare(
     )
 
     def _recording_probe():
-        # Mirror the real memo: only a COLD entry is an interpreter start.
         if mod._TORCH_RUNTIME_PROBE is not None:
             return mod._TORCH_RUNTIME_PROBE
         probe_calls.append(probe_result)
@@ -91,8 +90,7 @@ def _prepare(
     return mod, probe_calls
 
 
-# UNSLOTH_TORCH_BACKEND unset. Only Windows consults torch's own build; other OSes
-# keep their answers.
+# UNSLOTH_TORCH_BACKEND unset; only Windows consults torch's own build.
 _MATRIX = {
     ("windows", "nvidia"): "cuda",
     ("windows", "amd_tooling"): "rocm",
@@ -143,7 +141,7 @@ def test_an_explicit_backend_wins_over_every_probe(monkeypatch, known_backend, p
     mod, _calls = _prepare(
         monkeypatch,
         platform_name = platform_name,
-        # deliberately contradictory hardware: nothing below may override the pin
+        # deliberately contradictory hardware: nothing may override the pin
         hardware_name = "amd_bundled",
         known_backend = known_backend,
     )
@@ -210,7 +208,6 @@ def test_the_label_never_runs_the_torch_probe(monkeypatch, platform_name, hardwa
 
 
 def test_the_label_leaves_the_probe_memo_cold(monkeypatch):
-    """Pre-fix, the label's probe was wasted: pip_install invalidated the memo right after it."""
     mod, probe_calls = _prepare(monkeypatch, platform_name = "windows", hardware_name = "amd_bundled")
     assert mod._TORCH_RUNTIME_PROBE is None
     assert mod._torch_step_label("check") == "torch check (rocm)"
@@ -234,7 +231,7 @@ def test_the_label_reuses_a_warm_probe_instead_of_the_disk(monkeypatch):
         raising = False,
     )
     assert mod._torch_step_label("check") == "torch check (rocm)"
-    assert probe_calls == []  # a warm memo is reused, never re-probed
+    assert probe_calls == []
     assert disk_reads == []
 
 
@@ -263,7 +260,6 @@ def test_an_inconclusive_warm_probe_is_not_read_as_rocm(monkeypatch):
 
 @pytest.mark.parametrize("platform_name", ["linux", "wsl", "macos"])
 def test_non_windows_never_touches_the_torch_build(monkeypatch, platform_name):
-    """Linux, WSL and macOS short-circuit, so the change cannot alter their answer."""
     mod, probe_calls = _prepare(
         monkeypatch, platform_name = platform_name, hardware_name = "amd_bundled"
     )
@@ -282,9 +278,6 @@ def test_non_windows_never_touches_the_torch_build(monkeypatch, platform_name):
     assert probe_calls == []
 
 
-# Skipped, not failed, on a tree without the helper: these hold it, not discriminate.
-
-
 def _requires_hip_reader(mod):
     if not hasattr(mod, "_torch_hip_version_on_disk"):
         pytest.skip("_torch_hip_version_on_disk does not exist on this tree")
@@ -297,7 +290,7 @@ def _fake_torch_on_path(
     *,
     as_directory = False,
 ):
-    """A sys.path prepend is ignored once torch is imported, since find_spec reads sys.modules."""
+    """find_spec reads sys.modules, so an imported torch would ignore the sys.path prepend."""
     torch_dir = tmp_path / "torch"
     torch_dir.mkdir(exist_ok = True)
     (torch_dir / "__init__.py").write_text("", encoding = "utf-8")
@@ -335,7 +328,6 @@ hip: Optional[str] = None
 xpu: Optional[str] = None
 """
 
-# The un-annotated form older torch builds wrote.
 _VERSION_PY_ROCM_UNANNOTATED = """\
 __version__ = '2.7.0+rocm6.3'
 hip = '6.3.42131'
@@ -348,11 +340,11 @@ cuda = None
     [
         (_VERSION_PY_ROCM, "6.4.43483-a1b2c3d"),
         (_VERSION_PY_ROCM_UNANNOTATED, "6.3.42131"),
-        (_VERSION_PY_CUDA, ""),  # hip = None must not read as a HIP string
+        (_VERSION_PY_CUDA, ""),
         ("", ""),
         ('hip = "6.9.0"\n', "6.9.0"),
         ("__version__ = '2.9.1'\n", ""),
-        ("# hip = '1.0'\n", ""),  # not at the start of a line after ^ anchoring
+        ("# hip = '1.0'\n", ""),
     ],
 )
 def test_the_hip_reader_matches_only_a_quoted_value(monkeypatch, tmp_path, text, expected):
@@ -374,7 +366,6 @@ def test_the_hip_reader_survives_a_missing_torch(monkeypatch, tmp_path):
 def test_the_hip_reader_survives_an_unreadable_version_py(monkeypatch, tmp_path):
     mod = _load_module(monkeypatch)
     _requires_hip_reader(mod)
-    # version.py is a directory: the read raises OSError, which must be swallowed.
     _fake_torch_on_path(monkeypatch, tmp_path, "", as_directory = True)
     assert mod._torch_hip_version_on_disk() == ""
 
@@ -392,7 +383,6 @@ def test_the_hip_reader_starts_no_subprocess(monkeypatch, tmp_path):
 
 
 def test_the_label_on_this_real_host(monkeypatch):
-    """One unsimulated observation. Asserts the shape, so it holds on CPU and GPU alike."""
     mod = _load_module(monkeypatch)
     monkeypatch.setattr(mod, "_TORCH_BACKEND", "")
     monkeypatch.setattr(mod, "_TORCH_RUNTIME_PROBE", None)

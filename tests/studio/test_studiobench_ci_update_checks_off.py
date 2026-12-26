@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Workflows that boot Studio and click through it run with update checks off.
-
-A llama.cpp, whisper.cpp or audio.cpp release published while the job runs makes the prebuilt it just
-installed one behind, and Studio then shows an "update available" card in the bottom-right overlay rail,
-over the controls the scripts click. The click times out and the job fails for a reason unrelated to the
-change under test. Seen in studiobench (llama.cpp b11681), the Chat UI smoke (audio.cpp v0.9.2), and the Windows UI
-lane and the UI parity null control.
-"""
+"""An update card shown mid-run covers controls and times out clicks."""
 
 import re
 from pathlib import Path
@@ -19,10 +12,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 SWITCH = "UNSLOTH_DISABLE_UPDATE_CHECK"
-# A job drives a browser if it installs Playwright browsers, runs studiobench or boots via the
-# shared boot-studio step; Windows lanes boot in their own script, so the browser regex finds them.
 _BROWSER = re.compile(r"playwright install|-m studiobench|studiobench\.")
-# Lanes that must stay covered: if discovery stops finding one, the guard has gone blind, not green.
 KNOWN = {
     ("studio-ui-smoke.yml", "ui-smoke"),
     ("studio-windows-ui-smoke.yml", "ui-smoke"),
@@ -61,7 +51,6 @@ def test_every_browser_job_turns_update_checks_off(key):
         "mid-run can put an update card over the controls its scripts click"
     )
     for step in job.get("steps", []):
-        # A step-level override would quietly turn the checks back on for that step.
         step_env = step.get("env") or {}
         assert (
             SWITCH not in step_env or str(step_env[SWITCH]) == "1"
@@ -69,7 +58,6 @@ def test_every_browser_job_turns_update_checks_off(key):
 
 
 def test_the_switch_is_what_the_backend_reads():
-    # A renamed variable would leave the job green and the banner back.
     source = (REPO / "studio" / "backend" / "utils" / "update_status.py").read_text(
         encoding = "utf-8"
     )

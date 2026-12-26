@@ -8,7 +8,6 @@ import { persistTemporaryThread } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { isThreadIncognito } from "./chat-history-storage";
 
-/** The user can open another chat during the upload, so only a chat still shown afterwards is updated. */
 export async function saveTemporaryChat(aui: ReturnType<typeof useAui>): Promise<void> {
   const threadId = aui.threadListItem().getState().remoteId;
   if (!threadId || !isThreadIncognito(threadId)) return;
@@ -17,10 +16,9 @@ export async function saveTemporaryChat(aui: ReturnType<typeof useAui>): Promise
     modelType: "base",
     messages: aui.thread().export().messages,
   });
-  // The save lists what the chat made, and these pages stay mounted.
   for (const kind of ["images", "videos", "audio"] as const) notifyGalleryChanged(kind);
   if (aui.threadListItem().getState().remoteId !== threadId) return;
-  // Patch the current thread rather than import the earlier export, which would undo later edits.
+  // Patch, as importing the old export undoes later edits.
   const thread = aui.thread();
   const patched = withSavedAttachmentOriginals(thread.export(), saved);
   if (patched) thread.import(patched);

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuse non-http schemes, embedded credentials and cloud metadata hosts; keep LAN and loopback."""
-
 import importlib.util
 import socket
 import threading
@@ -45,10 +43,9 @@ _SUPPORTED = [
 
 @pytest.fixture(autouse = True)
 def _default_policy(monkeypatch):
-    """Default deployment: the private-address opt-in is off."""
     monkeypatch.delenv(BLOCK_PRIVATE_ENV, raising = False)
 
-    # The lookup caches per hostname and caps in-flight slots; reset so stubs don't leak across tests.
+    # Reset the DNS cache and in-flight slots so stubs don't leak across tests.
     def _reset():
         _providers._dns_cache.clear()
         _providers._dns_in_flight = threading.BoundedSemaphore(_providers._DNS_MAX_IN_FLIGHT)
@@ -74,8 +71,7 @@ def test_trailing_slash_and_whitespace_are_normalized():
 
 
 def test_no_dns_lookup_for_shipped_providers_or_ip_literals(monkeypatch):
-    """The common path stays resolver-free: shipped hosts and IP literals."""
-    # Recorded, not raised: the lookup runs on a worker thread that swallows exceptions.
+    # Recorded, not raised: the lookup's worker thread swallows exceptions.
     calls = []
 
     def _record(host, port, *args, **kwargs):
@@ -99,7 +95,6 @@ def test_no_dns_lookup_for_shipped_providers_or_ip_literals(monkeypatch):
     ],
 )
 def test_dns_alias_of_a_metadata_address_is_refused(url, monkeypatch):
-    """A caller-controlled name pointing at the metadata service is metadata."""
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -113,7 +108,7 @@ _REAL_GETADDRINFO = socket.getaddrinfo
 
 
 def _for_test_hosts(fake):
-    """Route .example hosts to the fake; other lookups stay real so unrelated threads are not affected."""
+    """Other lookups stay real so unrelated threads are unaffected."""
 
     def route(host, port, *args, **kwargs):
         if isinstance(host, str) and host.endswith(".example"):
@@ -124,7 +119,6 @@ def _for_test_hosts(fake):
 
 
 def test_a_lookup_from_another_thread_is_not_counted(monkeypatch):
-    """Other hosts' lookups go to the real resolver, so the fake never counts them."""
     import threading
 
     calls = []
@@ -142,7 +136,6 @@ def test_a_lookup_from_another_thread_is_not_counted(monkeypatch):
 
 
 def test_dns_alias_verdict_is_cached(monkeypatch):
-    """Repeat validation of the same host does not re-resolve it."""
     calls = []
 
     def _record(host, port, *args, **kwargs):
@@ -156,7 +149,6 @@ def test_dns_alias_verdict_is_cached(monkeypatch):
 
 
 def test_the_opt_in_path_shares_the_one_lookup(monkeypatch):
-    """Turning the private-address flag on does not double the resolver load."""
     calls = []
 
     def _record(host, port, *args, **kwargs):
@@ -170,7 +162,7 @@ def test_the_opt_in_path_shares_the_one_lookup(monkeypatch):
 
 
 def test_unresolvable_names_are_refused_only_under_the_opt_in(monkeypatch):
-    """Unresolvable names pass by default, since docker-compose names resolve in the client's namespace."""
+    """docker-compose names resolve only in the client's namespace."""
 
     def _unresolvable(*args, **kwargs):
         raise socket.gaierror("not resolvable here")
@@ -193,7 +185,6 @@ def test_unresolvable_names_are_refused_only_under_the_opt_in(monkeypatch):
     ],
 )
 def test_a_name_resolving_to_a_non_metadata_address_stays_allowed(address, monkeypatch):
-    """Only the metadata services themselves, not the whole link-local range."""
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -203,14 +194,13 @@ def test_a_name_resolving_to_a_non_metadata_address_stays_allowed(address, monke
 
 
 def test_a_link_local_literal_is_still_refused():
-    """Typing the address stays refused, which is what main already did."""
     with pytest.raises(ValueError, match = "metadata"):
         validate_provider_base_url("http://169.254.1.1/v1")
 
 
 @pytest.mark.parametrize("address", ["169.254.0.23", "169.254.10.10"])
 def test_a_dns_alias_of_tencents_metadata_service_is_refused(address, monkeypatch):
-    """metadata.tencentyun.com lives on link-local, so it is listed exactly."""
+    """Tencent's metadata service is on link-local."""
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -221,7 +211,6 @@ def test_a_dns_alias_of_tencents_metadata_service_is_refused(address, monkeypatc
 
 
 def test_the_opt_in_path_does_not_re_resolve_after_a_timeout(monkeypatch):
-    """One slow host, one deadline, then the unbounded fallback. Not three."""
     import time as _time
 
     monkeypatch.setenv(BLOCK_PRIVATE_ENV, "1")
@@ -239,7 +228,7 @@ def test_the_opt_in_path_does_not_re_resolve_after_a_timeout(monkeypatch):
 
 
 def test_an_ascii_host_is_resolved_the_way_httpx_dials_it(monkeypatch):
-    """httpx percent-encodes what a reg-name may not hold; so does the lookup."""
+    """httpx percent-encodes reg-names; the lookup must too."""
     seen = []
 
     def _record(host, port, *args, **kwargs):
@@ -255,7 +244,6 @@ def test_an_ascii_host_is_resolved_the_way_httpx_dials_it(monkeypatch):
 
 
 def test_the_resolved_name_matches_what_httpx_would_dial():
-    """Pins _transport_host against httpx itself, for the shapes that differ."""
     httpx = pytest.importorskip("httpx")
     for host in [
         "safe^alias.attacker.test",
@@ -271,7 +259,7 @@ def test_the_resolved_name_matches_what_httpx_would_dial():
 
 
 def test_a_unicode_host_is_resolved_the_way_httpx_dials_it(monkeypatch):
-    """getaddrinfo speaks IDNA 2003, httpx IDNA 2008, and they differ on ß."""
+    """getaddrinfo uses IDNA 2003, httpx IDNA 2008; they differ on ß."""
     seen = []
 
     def _record(host, port, *args, **kwargs):
@@ -287,7 +275,6 @@ def test_a_unicode_host_is_resolved_the_way_httpx_dials_it(monkeypatch):
 
 
 def test_a_timed_out_lookup_is_not_remembered(monkeypatch):
-    """A slow authoritative server cannot buy a 300s window of "safe"."""
     import time as _time
 
     monkeypatch.setattr(_providers, "_DNS_TIMEOUT_SECONDS", 0.1)
@@ -305,7 +292,6 @@ def test_a_timed_out_lookup_is_not_remembered(monkeypatch):
 
 
 def test_a_resolver_slower_than_the_deadline_still_works_under_the_opt_in(monkeypatch):
-    """The opt-in path blocked unboundedly before; a slow answer is not a refusal."""
     import time as _time
 
     monkeypatch.setenv(BLOCK_PRIVATE_ENV, "1")
@@ -320,7 +306,6 @@ def test_a_resolver_slower_than_the_deadline_still_works_under_the_opt_in(monkey
 
 
 def test_a_transient_failure_is_not_remembered(monkeypatch):
-    """One SERVFAIL must not refuse the same host for the next 300 seconds."""
     attempts = []
 
     def _flaky(host, port, *args, **kwargs):
@@ -337,7 +322,6 @@ def test_a_transient_failure_is_not_remembered(monkeypatch):
 
 
 def test_stalled_lookups_do_not_pile_up(monkeypatch):
-    """Past the in-flight DNS cap the lookup reports no answer rather than spawning another thread."""
     import time as _time
 
     monkeypatch.setattr(_providers, "_DNS_TIMEOUT_SECONDS", 0.05)
@@ -356,13 +340,12 @@ def test_stalled_lookups_do_not_pile_up(monkeypatch):
 
 
 def test_a_slow_resolver_does_not_stall_validation(monkeypatch):
-    """A resolver that never answers is abandoned, and the URL is allowed."""
     import time as _time
 
     monkeypatch.setattr(_providers, "_DNS_TIMEOUT_SECONDS", 0.1)
 
     def _never_answers(*args, **kwargs):
-        # Return a real empty answer: the abandoned daemon thread wakes later and would raise elsewhere.
+        # Return, don't raise: the abandoned daemon thread wakes later.
         _time.sleep(30)
         return []
 
@@ -445,7 +428,7 @@ def test_private_targets_blocked_only_with_the_opt_in(url, monkeypatch):
     assert validate_provider_base_url(url) == url
 
     monkeypatch.setenv(BLOCK_PRIVATE_ENV, "1")
-    # Names resolve to loopback because conftest blocks real resolution; IP literals skip it.
+    # conftest blocks real DNS, so names are faked to loopback.
     monkeypatch.setattr(
         socket,
         "getaddrinfo",

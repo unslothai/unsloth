@@ -11,7 +11,6 @@ import {
 const POLL_INTERVAL_MS = 1500;
 const SETTLED_STATUSES = new Set(["idle", "completed", "stopped", "error"]);
 
-/** No live worker and an idle or finished status: nothing changes until the next start. */
 export function isDiffusionTrainingSettled(
   status: DiffusionTrainingStatus | null,
 ): boolean {
@@ -31,7 +30,6 @@ export function useDiffusionTrainingStatus(active: boolean): {
   const poll = useCallback(async () => {
     try {
       const text = await getDiffusionTrainingStatusText();
-      // A finished run's status is kept until the next start; skip unchanged replies to avoid re-renders.
       if (text === lastText.current) return;
       const next = JSON.parse(text) as DiffusionTrainingStatus;
       lastText.current = text;

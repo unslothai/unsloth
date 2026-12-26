@@ -17,7 +17,7 @@ export type SideChatSession = {
   title: string;
   customTitle?: string | null;
   updatedAt: number;
-  /** Missing until `loadSideChat` reads it: photos make it large. */
+  /** Unset until loadSideChat reads it. */
   repo?: unknown;
   fileSessions?: string[];
   temporary?: boolean;
@@ -62,7 +62,6 @@ export function mergeSideChats(
   );
 }
 
-// Per window, like the tabs.
 const OPEN_KEY = "unsloth_side_chat_tabs";
 
 function readOpen(): Record<string, string> {
@@ -98,11 +97,11 @@ const channel =
   typeof BroadcastChannel === "undefined"
     ? null
     : new BroadcastChannel(SIDE_CHATS_DATABASE);
-// Node's holds the event loop open and hangs a test run.
+// Node's channel hangs a test run unless unref'd.
 (channel as { unref?: () => void } | null)?.unref?.();
 
 const inDatabase = new Map<string, SideChatSession>();
-// Deleted here, not yet in the database: its messages are read first, for Undo.
+// Deleted here, not yet in the database; messages are read first, for Undo.
 const undoable = new Map<string, { session: SideChatSession }>();
 let connected = false;
 let leaving = false;
@@ -110,7 +109,6 @@ let received: SideChatSession[] | undefined;
 let keptLocally: string | null = null;
 
 type Backup = { sessions: SideChatSession[]; gone: string[] };
-// Read from localStorage, but not yet something this page can show or save.
 let waiting: Backup = { sessions: [], gone: [] };
 
 function readLocal(key = HISTORY_KEY): string | null {
@@ -165,7 +163,7 @@ const isWhole = ({ repo }: SideChatSession) =>
     ({ message }) => typeof message === "string",
   );
 
-// Photos do not fit in localStorage, so a message the database has goes there as its id.
+// Photos overflow localStorage, so messages the database has are stored as ids.
 function withoutSaved(session: SideChatSession): SideChatSession {
   const repo = session.repo as Repo | undefined;
   const there = inDatabase.get(session.id)?.repo as Repo | undefined;
@@ -176,7 +174,7 @@ function withoutSaved(session: SideChatSession): SideChatSession {
   const messages = repo.messages.map((item) => {
     const { id } = item.message as Message;
     const saved = known.get(id);
-    // By content: a side chat opened from storage has new objects for the same messages.
+    // Compare content: a side chat opened from storage has new message objects.
     const same =
       saved !== undefined &&
       (saved === item.message ||
@@ -201,7 +199,6 @@ function withSaved(session: SideChatSession, saved: unknown): SideChatSession {
   return { ...session, repo: { ...repo, messages } };
 }
 
-// What the database could not take, or not in time, goes where the next page load picks it up.
 function keepLocally(): void {
   const unsaved = unsavedSideChats();
   const ids = new Set(unsaved.map(({ id }) => id));
@@ -235,7 +232,7 @@ function newestFirst(sessions: SideChatSession[]): SideChatSession[] {
 }
 
 function receive(given: SideChatSession[]): void {
-  // Showing the older version would let its next save replace the one still waiting.
+  // Showing an older version would let its next save replace the one still waiting.
   const newer = new Set(waitingIds());
   const sessions = given.filter(
     (session) => !newer.has(session.id) || inDatabase.get(session.id) !== session,
@@ -246,7 +243,7 @@ function receive(given: SideChatSession[]): void {
 
 function receiveSaved(rows: SideChatSession[], ids: string[]): void {
   const given = new Set(ids);
-  // Deleted here while the rows were being read: the next save deletes them there too.
+  // The next save applies deletions made while rows were read.
   const deleted = new Set(deletedSideChats());
   const others = useSideChatHistory
     .getState()
@@ -264,7 +261,6 @@ async function fromBackup(session: SideChatSession): Promise<SideChatSession> {
   const row = inDatabase.get(session.id);
   if (!row || outdated(session)) return session;
   const repo = isWhole(session) ? row.repo : await readRepo(session.id);
-  // The same messages in both, so that `withoutSaved` knows them again.
   if (repo) inDatabase.set(session.id, { ...row, repo });
   return withSaved(session, repo);
 }
@@ -277,7 +273,6 @@ async function receiveLocal(fromDatabase: boolean): Promise<void> {
   let here = waiting.sessions;
   if (fromDatabase) {
     here = await Promise.all(here.map(fromBackup));
-    // Side chats are usable by now if this took too long.
     if (readLocal() !== raw) return receiveLocal(true);
   }
   here = here.filter((session) => !outdated(session));
@@ -316,12 +311,12 @@ async function readSaved(ids?: string[]): Promise<SideChatSession[]> {
 
 const change = <T>(run: () => Promise<T>) =>
   database.transaction("rw", database.sessions, database.repos, () => {
-    // Checked in here: a write that waited for the switch would recreate the database.
+    // Check inside: a write that waited for the switch would recreate the database.
     if (accountSwitched()) throw new Error("Another account signed in.");
     return run();
   });
 
-// False when another window has saved a newer version, which stays.
+// False when another window saved a newer version, which stays.
 const put = (session: SideChatSession) =>
   change(async () => {
     const there = await database.sessions.get(session.id);
@@ -398,7 +393,7 @@ async function save(): Promise<void> {
 }
 
 async function load(): Promise<void> {
-  // In turns, not one timeout: a busy page is late to hear the database's answer.
+  // Count turns, not one timeout: a busy page hears the database late.
   let turns = OPEN_DATABASE_TURNS;
   const late = setInterval(() => {
     if (--turns === 0) void receiveLocal(false);
@@ -473,7 +468,7 @@ globalThis.addEventListener?.("pageshow", () => {
 });
 
 useSideChatHistory.subscribe((state, previous) => {
-  // Safari still unmounts the page it leaves, which would let go of its tabs.
+  // Safari unmounts the page it leaves, which would release its tabs.
   if (state.open === previous.open || leaving) return;
   try {
     globalThis.sessionStorage?.setItem(OPEN_KEY, JSON.stringify(state.open));
@@ -572,7 +567,6 @@ function updateAll(
     }));
   };
   run();
-  // Again for the ones still being read.
   void loading?.then(run);
 }
 

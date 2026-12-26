@@ -42,7 +42,7 @@ class Row {
   toggleAttribute(name: string, on: boolean) {
     const was = this.attributes.has(name);
     if (on) this.attributes.add(name); else this.attributes.delete(name);
-    // Releasing a row lays it out at the current width; skipping it uses its remembered size.
+    // Releasing lays a row out at the current width; skipping uses its remembered size.
     if (was && !on) this.viewport.relayout(this);
     if (!was && on) this.viewport.skip(this);
   }
@@ -58,7 +58,7 @@ class Row {
 class Viewport {
   rows: Row[] = [];
   scrollTop = 0;
-  /** Height a row takes once released; set to simulate a narrower column than when it was skipped. */
+  /** Height once released; simulates a column narrower than when the row was skipped. */
   releasedHeight = new Map<Row, number>();
   offsetOf(row: Row) {
     let y = 0;
@@ -72,7 +72,7 @@ class Viewport {
     const next = this.releasedHeight.get(row);
     if (next !== undefined) row.height = next;
   }
-  /** Height a row takes once skipped, when the engine remembered a different one. */
+  /** Height once skipped, when the engine remembered a different one. */
   skippedHeight = new Map<Row, number>();
   skip(row: Row) {
     const next = this.skippedHeight.get(row);
@@ -204,10 +204,10 @@ test("a row released at a new width keeps the first visible row where the reader
   w.report(...rows);
   w.settle();
   assert.equal(rows[7].hasAttribute("data-row-distant"), true);
-  // The column narrowed while row 7 was skipped; scrolling up brings it inside the reach.
+  // The column narrowed while row 7 was skipped; scrolling up brings it within reach.
   viewport.releasedHeight.set(rows[7], 1000);
   viewport.scrollTop = 5800;
-  const anchor = rows[9]; // first visible row after the scroll
+  const anchor = rows[9];
   const before = anchor.getBoundingClientRect().top;
   w.report(rows[7]);
   assert.equal(rows[7].hasAttribute("data-row-distant"), false);
@@ -227,7 +227,7 @@ test("select all releases every skipped row before the browser selects, keeping 
   for (const row of rows.slice(0, 8)) viewport.releasedHeight.set(row, 1000);
   const anchor = rows[11];
   const before = anchor.getBoundingClientRect().top;
-  // Typing select-all in an input is the input's own; nothing is released.
+  // Select-all in an input is the input's own.
   w.keydown({ key: "a", metaKey: true, target: { closest: () => ({}) } });
   assert.equal(rows[0].hasAttribute("data-row-distant"), true);
   w.keydown({ key: "a", ctrlKey: true });

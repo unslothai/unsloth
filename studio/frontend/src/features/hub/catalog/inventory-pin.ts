@@ -9,6 +9,6 @@ export function inventoryPinId(
   if (row.kind === "cache" || row.source === "hf_cache") {
     return row.repoId;
   }
-  // "::" is the repo/quant separator: such an id would read back as a phantom quant pin.
+  // "::" marks a quant.
   return row.loadId.includes("::") ? null : row.loadId;
 }

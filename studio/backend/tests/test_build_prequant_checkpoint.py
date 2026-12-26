@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ConvRot buildability and filename are checked early, as a wrong answer fails only after the build."""
-
 import importlib.util
 import sys
 from pathlib import Path
@@ -19,7 +17,7 @@ _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "build_prequant_chec
 
 
 def _script():
-    """The build script as a module. Imported by path: ``scripts/`` is not a package."""
+    """Imported by path: scripts/ is not a package."""
     spec = importlib.util.spec_from_file_location("build_prequant_checkpoint", _SCRIPT)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -40,7 +38,6 @@ def test_a_rotated_upload_goes_to_the_name_the_loader_asks_for_not_the_legacy_fa
     build = _script()
     h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
     assert h3 is not None
-    # Rotated INT8 is published under the family's declared name, asked for first.
     assert build.upload_destination(h3, "int8", rotated = True) == "MiniMax-H3-INT8-ConvRot.pt"
     assert build.upload_destination(h3, "int8", rotated = False) == "transformer_int8.pt"
 
@@ -84,13 +81,12 @@ def test_a_safetensors_build_refuses_a_declared_name_that_reads_as_a_pickle():
     build = _script()
     h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
     assert h3 is not None
-    # A safetensors file under a .pt name fails to load for a misleading reason.
     with pytest.raises(ValueError, match = r"does not end in '\.safetensors'"):
         build.upload_destination(h3, "int8", rotated = False, safetensors = True)
 
 
 def test_a_rotated_pickle_build_refuses_a_declared_name_that_reads_as_safetensors():
-    """A pickle build must not take a declared safetensors name, since loaders dispatch on extension."""
+    """Loaders dispatch on extension, so a pickle cannot take a safetensors name."""
     build = _script()
     fam = types.SimpleNamespace(
         name = "qwen-image-2.1",
@@ -101,7 +97,6 @@ def test_a_rotated_pickle_build_refuses_a_declared_name_that_reads_as_safetensor
 
 
 def test_an_override_still_has_to_match_the_container_it_is_naming():
-    """An override still has to match the container: a pickle published as .safetensors can never open."""
     build = _script()
     zimage = detect_family("Tongyi-MAI/Z-Image-Turbo", override = "z-image")
     assert zimage is not None
@@ -137,7 +132,6 @@ def test_an_override_still_has_to_match_the_container_it_is_naming():
 
 
 def test_a_plain_safetensors_build_derives_the_name_the_loader_now_asks_for_first():
-    """Derived names lead with .safetensors, so a family without a declared entry needs no override."""
     build = _script()
     zimage = detect_family("Tongyi-MAI/Z-Image-Turbo", override = "z-image")
     assert zimage is not None
@@ -167,7 +161,6 @@ def test_a_plain_safetensors_build_derives_the_name_the_loader_now_asks_for_firs
 
 
 def test_the_recorded_base_must_be_the_canonical_id_not_just_the_same_tail(capsys, monkeypatch):
-    """The recorded base must be the canonical id, not just the same tail; refuse before any download."""
     # Stub diffusers only when absent: the refusal happens before it is used.
     pytest.importorskip("torchao")
     if importlib.util.find_spec("diffusers") is None:
@@ -209,7 +202,6 @@ def _build_nvfp4(
     extra_argv = (),
     loaded = None,
 ):
-    """Run the build on a tiny aligned + ragged dense model; returns (quantized names, metadata)."""
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
     import torchao.quantization as tq
@@ -247,7 +239,7 @@ def _build_nvfp4(
     monkeypatch.setattr(tq, "quantize_", _fake_quantize)
     monkeypatch.setattr(dtq, "_make_quant_config", lambda *a, **k: object())
 
-    # nvfp4 writes safetensors only; the stand-in writer records what the build would store.
+    # nvfp4 writes safetensors only; a stand-in records what would be stored.
     import core.inference.prequant_safetensors as pst
 
     written = {}
@@ -268,7 +260,6 @@ def _build_nvfp4(
 
 
 def test_the_build_skips_ragged_linears_and_records_the_alignment_floor(monkeypatch, tmp_path):
-    """A build skips Linears off the GEMM tiling floor and stamps ``require_divisible``."""
     import core.inference.diffusion_transformer_quant as dtq
 
     quantized, meta = _build_nvfp4(monkeypatch, tmp_path)
@@ -279,7 +270,7 @@ def test_the_build_skips_ragged_linears_and_records_the_alignment_floor(monkeypa
 def test_the_build_stamps_its_denoiser_so_it_cannot_load_as_the_second_expert(
     monkeypatch, tmp_path
 ):
-    """The build reads ``subfolder="transformer"``; published under a transformer_2 name, the loader must refuse it."""
+    """A transformer build published under transformer_2 must be refused by the loader."""
     from core.inference.diffusion_prequant import PREQUANT_FORMAT, _validate_checkpoint
 
     _, meta = _build_nvfp4(monkeypatch, tmp_path)
@@ -292,7 +283,6 @@ def test_the_build_stamps_its_denoiser_so_it_cannot_load_as_the_second_expert(
 def test_the_second_expert_builds_from_its_own_subfolder_and_loads_as_transformer_2(
     monkeypatch, tmp_path
 ):
-    """``--component transformer_2`` reads that subfolder, stamps it, and publishes under the name the loader asks for."""
     from core.inference.diffusion_prequant import PREQUANT_FORMAT, _validate_checkpoint
 
     wan = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers", override = "wan2.2-t2v-a14b")
@@ -339,7 +329,7 @@ def test_a_default_build_still_reads_the_transformer_subfolder(monkeypatch, tmp_
 
 @pytest.mark.parametrize("out_name", ["out.pt", "out.pth", "out"])
 def test_an_nvfp4_build_refuses_a_pickle_output(tmp_path, capsys, out_name):
-    """Refused before any model or torch import: nvfp4 is published as .safetensors only."""
+    """Refused before any model or torch import; nvfp4 publishes .safetensors only."""
     build = _script()
     argv = [
         "--base",
@@ -357,7 +347,6 @@ def test_an_nvfp4_build_refuses_a_pickle_output(tmp_path, capsys, out_name):
 
 
 def test_int8_and_fp8_keep_their_pickle_upload_names():
-    """Only nvfp4 changes: an int8 / fp8 .pt build keeps the legacy name it always used."""
     build = _script()
     zimage = detect_family("Tongyi-MAI/Z-Image-Turbo")
     assert build.upload_destination(zimage, "int8", rotated = False) == "transformer_int8.pt"

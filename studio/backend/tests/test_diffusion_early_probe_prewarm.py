@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Early int8 probe warm-up: started with the load, joined before timing, reused at the swap. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -61,7 +59,7 @@ def test_the_early_warm_up_runs_on_its_own_thread_and_the_swap_reuses_it(monkeyp
     gate = threading.Event()
     calls = _record(monkeypatch, gate)
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
-    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)  # one per card
+    assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
     gate.set()
     gemm.join_early_probe_prewarm()
     assert calls == [(0, True, True, 2, "unsloth-probe-prewarm-early")]
@@ -98,7 +96,6 @@ def test_switches_and_non_cuda_cards_start_nothing(monkeypatch):
 
 
 def _rdna(monkeypatch, gate = None):
-    """ROCm host with the RDNA parity probe stubbed: records (device, thread name)."""
     import core.inference.diffusion_native_w8a8_rdna as rdna
 
     seen = []
@@ -116,17 +113,17 @@ def _rdna(monkeypatch, gate = None):
 
 
 def test_rocm_runs_the_rdna_parity_probe_early_on_its_own_thread(monkeypatch):
-    # gfx1151: the W8A8 kernels' parity probe (cold Triton compiles) runs beside the reads, joined before timing
+    # The RDNA parity probe (cold Triton compiles) runs beside the reads, joined before timing.
     calls = _record(monkeypatch)
     gate = threading.Event()
     seen = _rdna(monkeypatch, gate)
     assert gemm.start_early_probe_prewarm(1, rotated = True, producer = True)
-    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)  # one per card
+    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)
     gate.set()
     gemm.join_early_probe_prewarm(1)
     assert seen == [("cuda:1", "unsloth-rdna-parity-early")]
-    assert calls == []  # the CUDA warm-up never runs on ROCm
-    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)  # done: not again
+    assert calls == []
+    assert not gemm.start_early_probe_prewarm(1, rotated = True, producer = True)
 
 
 def test_rocm_early_parity_switches(monkeypatch):
@@ -159,7 +156,7 @@ def test_rocm_first_start_builds_the_attention_check_beside_the_parity_probe(mon
     gemm.join_early_probe_prewarm(0)
     assert built == [(0, 32, 128, "unsloth-int8-attention-early")]
     assert seen == [("cuda:0", "unsloth-rdna-parity-early")]
-    # a returning start has the results on disk: nothing is built
+    # A returning start has the results on disk.
     monkeypatch.setattr(rdna, "first_start", lambda device: False)
     monkeypatch.setattr(gemm, "_EARLY_DONE", {})
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
@@ -183,6 +180,9 @@ def test_no_thread_uses_the_card_before_the_bitsandbytes_library_is_loaded(monke
     monkeypatch.syspath_prepend(str(tmp_path))
     for name in [n for n in sys.modules if n.split(".")[0] == "bitsandbytes"]:
         monkeypatch.delitem(sys.modules, name)
+    # Windows: Unsloth's stand-in answers for bitsandbytes before any folder is searched.
+    finders = [f for f in sys.meta_path if not getattr(f, "_unsloth_bnb_shim", False)]
+    monkeypatch.setattr(sys, "meta_path", finders)
     _rdna(monkeypatch)
     monkeypatch.setattr(rdna, "first_start", lambda device: True)
     monkeypatch.setattr(rdna, "prepare", lambda *a: order.append("probe"))
@@ -227,7 +227,6 @@ def test_a_stop_skips_the_builds_that_have_not_started(monkeypatch):
     assert started.wait(10)
     gemm.stop_early_probe_prewarm()
     assert not gemm._EARLY_PREWARM and not gemm._EARLY_STOP and 0 not in gemm._EARLY_DONE
-    # the next load starts them again, with a fresh stop
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
     gemm.stop_early_probe_prewarm()
     assert len(stops) == 2 and stops[0] is not stops[1]
@@ -235,8 +234,7 @@ def test_a_stop_skips_the_builds_that_have_not_started(monkeypatch):
 
 @pytest.mark.parametrize("arch", ["gfx1151", "gfx1201"])
 def test_a_first_start_is_asked_for_before_the_plan(monkeypatch, arch):
-    """Qwen-Image-2.1's default load on RDNA starts the builds before the plan runs its compile probe; a request that
-    will not run int8 does not."""
+    """On RDNA, Qwen-Image-2.1 int8 starts the builds before the plan's compile probe."""
     from core.inference import diffusion as D
     from core.inference import diffusion_int8_attention_dispatch as dispatch
     from core.inference import diffusion_transformer_quant as tq
@@ -368,7 +366,7 @@ def test_joining_never_blocks_inside_tracing_or_capture(monkeypatch):
     calls = _record(monkeypatch, gate)
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
-    gemm.join_early_probe_prewarm()  # returns at once, the thread is still waiting on the gate
+    gemm.join_early_probe_prewarm()
     assert 0 in gemm._EARLY_PREWARM and calls == []
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
@@ -381,7 +379,7 @@ def test_joining_never_blocks_inside_tracing_or_capture(monkeypatch):
 
 
 def test_a_joiner_racing_the_start_waits_for_the_warm_up(monkeypatch):
-    # A joiner that runs between publishing the entry and ``start()`` must still wait for the worker.
+    # A joiner between publishing the entry and start() must still wait for the worker.
     calls = _record(monkeypatch)
     base = threading.Thread
     seen = {}

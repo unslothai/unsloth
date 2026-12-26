@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local dataset folder trains on what ``datasets.load_dataset`` calls its train split, not every file."""
-
 from __future__ import annotations
 
 import json
@@ -69,7 +67,7 @@ def test_a_folder_without_split_names_still_loads_every_file(tmp_path):
 
 
 def test_a_folder_with_no_train_split_still_loads_every_file(tmp_path):
-    # Only a validation-named file: picking none of them would leave nothing to train on.
+    # With no train-named file, picking none would leave nothing to train on.
     _rows(tmp_path / "val.jsonl", ROWS)
     _rows(tmp_path / "notes.jsonl", ROWS)
     assert _names(tmp_path) == ["notes.jsonl", "val.jsonl"]

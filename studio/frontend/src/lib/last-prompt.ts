@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Storage failures read as nothing saved. */
-// "unsloth" keys, so another account signing in clears them (transitionBrowserAccount).
+// "unsloth" keys clear on account switch.
 const PREFIX = "unsloth_last_prompt:";
 const DISMISSED_PREFIX = "unsloth_example_prompt_dismissed:";
 

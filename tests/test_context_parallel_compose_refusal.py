@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallelism beside UNSLOTH_TP_SIZE (or a model split by hand) is refused before the trainer __init__,
-without a process group (tests/test_parallel_cp_compose_gloo.py trains the layouts on gloo ranks)."""
-
 import functools
 import types
 
@@ -97,7 +94,7 @@ def test_cp_on_a_model_split_by_hand_is_refused(clean_env, split):
 def test_cp_alone_with_fsdp2_and_tp_without_cp_are_not_refused(clean_env, monkeypatch, env, size):
     for key, value in env.items():
         clean_env.setenv(key, value)
-    # Past the refusal, the CP __init__ needs a process group; stop at the original __init__.
+    # Past the refusal, CP __init__ needs a process group; stop at the original __init__.
     monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a, **k: None)
     inits = []
     Trainer = _fake(clean_env, inits, "sft")
@@ -112,7 +109,6 @@ def test_cp_alone_with_fsdp2_and_tp_without_cp_are_not_refused(clean_env, monkey
 
 @pytest.mark.parametrize("raw", ["+2", " 2 ", "02", "4"])
 def test_cp_with_any_tp_env_spelling_tp_env_accepts_is_refused(clean_env, raw):
-    """tp_env reads UNSLOTH_TP_SIZE with int(): every value it turns into tp > 1 is refused beside CP."""
     from unsloth.models import tp_env
 
     clean_env.setenv("UNSLOTH_TP_SIZE", raw)
@@ -126,7 +122,6 @@ def test_cp_with_any_tp_env_spelling_tp_env_accepts_is_refused(clean_env, raw):
 
 @pytest.mark.parametrize("raw", ["\u00b2", "2.0", "abc"])
 def test_cp_with_a_tp_env_value_tp_env_rejects_is_left_to_tp_env(clean_env, monkeypatch, raw):
-    """A value tp_env refuses is not parsed into a crash here: tp_env names it itself."""
     clean_env.setenv("UNSLOTH_TP_SIZE", raw)
     monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a, **k: None)
     inits = []
@@ -139,8 +134,7 @@ def test_cp_with_a_tp_env_value_tp_env_rejects_is_left_to_tp_env(clean_env, monk
 
 
 def test_env_cp_survives_plain_training_arguments(clean_env):
-    # Failing before: the env cp size was set as an attribute of plain TrainingArguments, which Unsloth's trainer
-    # wrapper rebuilds from to_dict() (dropping it): the trainer silently ran without context parallelism.
+    # A to_dict() rebuild of TrainingArguments drops an env cp size set as an attribute.
     from transformers import TrainingArguments
 
     clean_env.setenv("UNSLOTH_CP_SIZE", "2")
@@ -160,9 +154,7 @@ def test_env_cp_sets_trl_style_configs_in_place(clean_env):
 
 
 def test_env_cp_with_positional_plain_training_arguments_becomes_a_keyword(clean_env, monkeypatch):
-    # Failing before: SFTTrainer(model, TrainingArguments(...)) got context_parallel_size as a kwarg while the
-    # config stayed positional; Unsloth's trainer wrapper folds cp kwargs only into a keyword `args`, so the
-    # original __init__ raised "unexpected keyword argument".
+    # Unsloth's trainer wrapper folds cp kwargs only into a keyword `args`.
     import trl
     from transformers import TrainingArguments
 
@@ -181,7 +173,7 @@ def test_env_cp_with_positional_plain_training_arguments_becomes_a_keyword(clean
     ):
         pass
 
-    # As Unsloth's trainer wrapper: (*args, **kwargs) behind functools.wraps of the real signature.
+    # As Unsloth's wrapper: (*args, **kwargs) behind functools.wraps.
     @functools.wraps(signature)
     def init(self, *args, **kwargs):
         calls.append((args, kwargs))
@@ -206,8 +198,6 @@ def test_env_cp_with_positional_plain_training_arguments_becomes_a_keyword(clean
 
 
 def test_a_backend_kwarg_overrides_the_config_in_the_pre_init_check(clean_env, monkeypatch):
-    # Failing before: the capability check read the config's backend (ring) although the constructor kwarg
-    # (ulysses) is what the trainer uses, refusing a valid ulysses + packing call.
     import unsloth.parallel_capabilities as caps
 
     seen = []
@@ -219,8 +209,7 @@ def test_a_backend_kwarg_overrides_the_config_in_the_pre_init_check(clean_env, m
 
 
 def test_env_cp_dpo_with_a_positional_reference_model_gets_a_config(clean_env, monkeypatch):
-    # Failing before: DPOTrainer(model, ref_model, ...) skipped the default config (two positionals), so the env
-    # cp values reached the constructor as kwargs, which TRL rejects.
+    # TRL rejects env cp values that reach the constructor as kwargs.
     clean_env.setenv("UNSLOTH_CP_SIZE", "2")
     monkeypatch.setattr(cp, "_check_cp_runtime", lambda *a, **k: None)
     monkeypatch.setattr(cp, "_resolve_auto_backend", lambda *a, **k: None)
@@ -269,8 +258,6 @@ def test_env_cp_dpo_with_a_positional_reference_model_gets_a_config(clean_env, m
 
 
 def test_auto_backend_reads_a_model_id_config_with_the_loader_options(clean_env, monkeypatch):
-    # Failing before: only trust_remote_code was forwarded, so a checkpoint under a subfolder was not found and
-    # 'auto' committed to ulysses with unknown heads.
     import unsloth.trainer as trainer_mod
 
     seen = []
@@ -289,8 +276,6 @@ def test_auto_backend_reads_a_model_id_config_with_the_loader_options(clean_env,
 
 
 def test_config_field_kwargs_override_the_config_in_the_pre_init_check(clean_env, monkeypatch):
-    # Failing before: SFTTrainer(..., args = config, router_aux_loss_coef = 0.0) was checked against the config's
-    # own value, refusing a layout the trainer would run (the wrapper moves the kwarg into the config).
     import trl
 
     seen = []

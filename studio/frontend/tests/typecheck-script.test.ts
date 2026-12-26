@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Runs the real scripts/typecheck.mjs in a temp checkout with a fake tsc and a fake bun,
- * and asserts which checker ran with which arguments. The failure that matters is
- * `bun check` spawned on a Bun without it: that is `bun run check`, a false pass or a
- * "Script not found".
- */
+/** `bun check` on a Bun without it means `bun run check`: a false pass or "Script not found". */
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -115,8 +110,7 @@ function fixture(
   if (options.bunHelp !== undefined) {
     writeFileSync(join(root, "help.txt"), options.bunHelp);
     const bun = join(root, "bin", "bun");
-    // A node script, not sh: PATH holds only bin/ and node's own directory, which has no
-    // coreutils under setup-node, nvm and similar installs.
+    // A node script, not sh: PATH may lack coreutils.
     writeFileSync(
       bun,
       `#!/usr/bin/env node

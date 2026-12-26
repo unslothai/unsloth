@@ -29,7 +29,6 @@ export function pickedFpsFor(pick: FpsPick | null, family: string | null): numbe
   return pick != null && pick.family === family ? pick.fps : null;
 }
 
-/** A stored preset rate the loaded family offers, else null (the family default). */
 export function presetVideoFps(options: number[] | null, stored: number | null | undefined): number | null {
   return stored != null && options?.includes(stored) ? stored : null;
 }
@@ -70,7 +69,6 @@ export function videoDurationOptions(
   return out;
 }
 
-/** Nearest option when the clip's count is outside this family's window, so a restore never sets a refused count. */
 export function restoredClipDuration(
   options: Array<{ frames: number; seconds: number }>,
   frames: number,
@@ -90,7 +88,6 @@ function nearestDuration(
   return best;
 }
 
-/** After a new family or rate, reseat on the picked length: the same count at another rate is another length. */
 export function keptNumFrames(
   options: Array<{ frames: number; seconds: number }>,
   current: number,
@@ -101,7 +98,7 @@ export function keptNumFrames(
   return nearestDuration(options, intentSeconds)?.frames ?? current;
 }
 
-// Status names the outgoing family until a load finishes, so a preset applied mid-load waits for the incoming one.
+// Status names the outgoing family mid-load, so presets wait for the incoming one.
 export function presetFamilyKnown(defaults: VideoGenerationDefaults | null | undefined, loading: boolean): boolean {
   return defaults != null && !loading;
 }

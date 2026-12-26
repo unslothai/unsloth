@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Anima kohya stems: splits whose rename names no registered module are ruled out before the per-split probe,
-and the resolved path is the same."""
-
 import sys
 import types
 

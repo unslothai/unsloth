@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Check rendering during streaming and scrolling in a long chat with tools and web sources.
-
-A streamed token must not re-render the reply's source badges, and a run starting or ending
-must not re-render the python / terminal cards of earlier replies. Counts come from a React
-DevTools hook installed before the page loads, using DevTools' rule for which fibers rendered.
-"""
+"""Render counts use a React DevTools hook and DevTools' rule for which fibers rendered."""
 
 from __future__ import annotations
 
@@ -28,7 +23,6 @@ from _playwright_robust import (  # noqa: E402
 PORT = int(os.environ.get("SMOKE_PORT", "5217"))
 _EXTERNAL = os.environ.get("SMOKE_BASE_URL", "").strip().rstrip("/")
 BASE = _EXTERNAL or f"http://127.0.0.1:{PORT}"
-# The harness page holds every row mounted, so the whole history is in the DOM.
 MESSAGES = 30
 CHUNKS = 60
 
@@ -109,7 +103,6 @@ def run(page) -> dict[str, int]:
 def check_reply_paint(page) -> None:
     viewport = page.locator(".aui-thread-viewport")
     replies = page.locator('[data-role="assistant"]')
-    # The first two replies are neighbors. One will contain a wide unwrapped block.
     first, second = replies.nth(0), replies.nth(1)
     scroll = "(v, end) => v.scrollTo({top: end ? v.scrollHeight : 0, behavior: 'instant'})"
     viewport.evaluate(scroll, True)
@@ -132,7 +125,7 @@ def check_reply_paint(page) -> None:
 
 
 ROUNDS = 12
-# With KaTeX's MathML on the page, each removal from the middle of the reply restyles all of it.
+# With KaTeX MathML, each removal from mid-reply restyles all of it.
 CHILD_LIST_WATCH = r"""
 () => {
   window.__tail = {midRemovals: 0, statuses: 0};
@@ -209,7 +202,7 @@ def main() -> int:
             )
         )
         assert not errors, errors
-        # The live reply's six badges may render a couple of times (mount, status change), not per token.
+        # The live reply's six badges may render twice (mount, status change), not per token.
         assert badges <= 2 * 6, (
             f"source badges re-rendered {badges} times over a {CHUNKS}-chunk stream: "
             f"a streamed token is re-rendering them"

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-server's host RAM after load: the pinned-load guard, the growth it prices, the
-single-slot default on a small card the weights overflow, and the --cache-ram auto probe.
-
-Reported case: an 8 GB card and a 16 GB laptop, a MoE whose weights overflow the card. The
-default plan pinned the host-side experts (--load-mode none) and kept 4 slots with the 8192 MiB
-prompt cache default; llama-server then grew to 10-11 GB and the machine hung."""
-
 from __future__ import annotations
 
 import inspect
@@ -31,8 +24,6 @@ FIT_MODE = LlamaCppBackend._FIT_LOAD_MODE
 
 
 class _Host:
-    """Just the host-RAM readers and the fit the guard calls."""
-
     def __init__(self, avail_mib, total_mib):
         self._avail_mib = avail_mib
         self._total_mib = total_mib
@@ -76,7 +67,7 @@ def _not_apple(monkeypatch):
 def test_growth_is_the_configured_cache_cap_plus_the_server():
     server = lc._LLAMA_SERVER_HOST_MIB * MIB
     grow = LlamaCppBackend._llama_server_growth_bytes
-    # Earlier prompts stay cached until the cap fills: growth is the cap, not the state size.
+    # Earlier prompts stay cached until the cap fills, so growth is the cap.
     assert grow(8192 * MIB, 1 * GIB) == 8192 * MIB + server
     assert grow(1804 * MIB, 4 * GIB) == 1804 * MIB + server
     assert grow(0, 4 * GIB) == server
@@ -85,18 +76,15 @@ def test_growth_is_the_configured_cache_cap_plus_the_server():
 
 
 def test_the_reported_laptop_keeps_mmap(monkeypatch):
-    """13.4 GB load, 7.6 GB free on an 8 GB card, 11.5 GB available of 15.8 GB."""
     monkeypatch.setattr(sys, "platform", "linux")
     host = _Host(11500, 15800)
     kw = _kwargs(13.4, 7600, host_only_gib = 1.0)
-    # The fit alone says none: VRAM plus available RAM holds the load.
     assert LlamaCppBackend._fit_derived_load_mode(host, **kw, announce = False) == FIT_MODE
     growth = LlamaCppBackend._llama_server_growth_bytes(8192 * MIB, int(1.4 * GIB))
     assert not host._pinned_load_mode_keeps(kw, growth, announce = False)
 
 
 def test_a_big_host_keeps_the_pinned_load(monkeypatch):
-    """Same model on a 24 GB card and a 64 GB host: nothing changes."""
     monkeypatch.setattr(sys, "platform", "linux")
     host = _Host(58000, 64000)
     kw = _kwargs(13.4, 23000)
@@ -107,7 +95,6 @@ def test_a_big_host_keeps_the_pinned_load(monkeypatch):
 def test_a_big_spill_on_a_big_host_still_pins_under_the_safe_share(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     host = _Host(58000, 64000)
-    # 20 GB on the host side + 9 GB growth = 29 GB, under half of 62.5 GiB.
     kw = _kwargs(44.0, 24000, margin_mib = 0)
     growth = LlamaCppBackend._llama_server_growth_bytes(8192 * MIB, 4 * GIB)
     assert host._pinned_load_mode_keeps(kw, growth, announce = False)
@@ -125,7 +112,7 @@ def test_windows_keeps_a_smaller_share(platform, keeps, monkeypatch):
 
 def test_growth_that_no_longer_fits_available_ram_keeps_mmap(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
-    # Plenty of total RAM, little of it available: the share passes, the fit does not.
+    # The share check passes here; only the fit in available RAM fails.
     host = _Host(9000, 128 * 1024)
     kw = _kwargs(12.0, 7600)
     assert LlamaCppBackend._fit_derived_load_mode(host, **kw, announce = False) == FIT_MODE
@@ -144,7 +131,7 @@ def test_a_cpu_only_load_is_not_held_to_the_pinned_share(monkeypatch):
 def test_the_host_peak_estimate_is_the_spill_plus_growth(monkeypatch):
     host = _Host(64 * 1024, 64 * 1024)
     kw = _kwargs(10.0, 4 * 1024, margin_mib = 0, host_only_gib = 1.0)
-    # Host-only terms sit on top of the weights: 10 GiB less 4 GiB of VRAM, plus 1 + 2 GiB.
+    # Host-only terms add to the weights: 10 - 4 GiB of VRAM, plus 1 + 2 GiB.
     assert host._host_peak_bytes(kw, 2 * GIB) == 6 * GIB + 1 * GIB + 2 * GIB
 
 
@@ -152,13 +139,9 @@ def test_the_host_peak_estimate_is_the_spill_plus_growth(monkeypatch):
     "gpus, totals, model_gib, n, from_default, expected",
     [
         ([(0, 7600)], {0: 8188}, 11.0, 4, True, 8188),
-        # The weights fit the card: slots stay.
         ([(0, 7600)], {0: 8188}, 4.0, 4, True, None),
-        # A card above 12 GB: slots stay.
         ([(0, 15000)], {0: 16384}, 20.0, 4, True, None),
-        # Two small cards that together hold the weights: slots stay.
         ([(0, 7600), (1, 7600)], {0: 8188, 1: 8188}, 11.0, 4, True, None),
-        # A slot count the user chose, or already one slot.
         ([(0, 7600)], {0: 8188}, 11.0, 4, False, None),
         ([(0, 7600)], {0: 8188}, 11.0, 1, True, None),
         # No discrete card: a shared-memory row reports total 0.
@@ -283,11 +266,8 @@ def _slots_intent(n_parallel: int, from_default: bool) -> lc.GgufLoadIntent:
 @pytest.mark.parametrize(
     "cut, from_default, matches",
     [
-        # Auto cut the default 4 slots to 1: the same Auto request reuses the server ...
         (True, True, True),
-        # ... but 4 slots set in the UI must reload instead of getting the 1-slot server.
         (True, False, False),
-        # No cut: an explicit 4 matches a server that runs 4.
         (False, False, True),
     ],
 )
@@ -298,7 +278,6 @@ def test_a_host_ram_slot_cut_reloads_for_an_explicit_slot_count(cut, from_defaul
 
 def test_the_load_records_the_host_ram_slot_cut():
     src = inspect.getsource(LlamaCppBackend.load_model)
-    # The cut keeps the asked count, and the commit compares the launched count against it.
     assert "_host_ram_slots_asked = n_parallel\n" in src
     assert (
         "self._slots_cut_for_host_ram = (\n"

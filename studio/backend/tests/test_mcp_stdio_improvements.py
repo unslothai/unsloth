@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for proposed stdio MCP server improvements."""
 
 import asyncio

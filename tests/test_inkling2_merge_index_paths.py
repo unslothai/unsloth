@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The Inkling 2 merge copies tensors from the files the base checkpoint's weight index names; an index
-naming a file outside the checkpoint folder must be refused before any tensor is read."""
 
 import importlib.util
 import json

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HMAC capability tokens for public ``/p`` preview share links; owner tokens keep the original shape, and a managed token carries its account id ahead of a signature covering it, so identically named runs in two accounts never open each other's."""
+"""Managed tokens sign the account id, so same-named runs never open across accounts."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from typing import Optional
 from auth.storage import get_or_create_preview_link_secret
 from utils.account_context import OWNER, AccountContext, current_account
 
-# Versioned so the token format can evolve without silently honoring old shapes.
 _PREVIEW_TOKEN_VERSION = "v1"
 _ACCOUNT_TOKEN_VERSION = "v2"
 _ACCOUNT_SEPARATOR = "."
@@ -43,7 +42,6 @@ def sign_preview_ref(ref: str, account: Optional[AccountContext] = None) -> str:
 
 
 def preview_token_account(ref: str, token: Optional[str]) -> Optional[AccountContext]:
-    """The account whose outputs ``token`` opens for ``ref``, or None; constant-time on the signature."""
     if not token:
         return None
     # Compare as bytes: compare_digest raises on non-ASCII str.

@@ -5,8 +5,7 @@ from typing import Iterable
 
 
 def summed_decode_rate(passes: Iterable[dict]) -> float:
-    """Tokens per second over llama-server ``timings``, 0.0 when none can be rated. Each pass's first token
-    comes from its prompt, before ``predicted_ms`` starts, so summed tokens over summed time reads too fast."""
+    """``predicted_ms`` excludes each pass's first token."""
     steps = seconds = 0.0
     for timings in passes:
         ms = timings.get("predicted_ms") or 0

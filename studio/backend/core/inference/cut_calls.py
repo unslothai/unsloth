@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tool call the window cut off: the model goes on where it stopped (``open_call``). Where it cannot,
-the call does not run, and its result says so and where its text is saved (``cut_turn``)."""
-
 from __future__ import annotations
 
 import ast
@@ -17,12 +14,10 @@ _HEAD_CHARS = 240
 _TAIL_CHARS = 480
 _TAIL_LINES = 8
 _LINES_AGAIN = 3
-# How much text has to stand there again, to be a circle and no table or list, or before a new start,
-# to be no short example that is shown twice.
+# Minimum repeated text, so tables, lists and short examples shown twice do not count as circles.
 _CIRCLE_CHARS = 2_400
-# Cut between two values, a call is taken back over at most this many quotes: `", "key": "`.
+# A call cut between two values is taken back over at most this many quotes.
 _QUOTES_BACK = 6
-# A save is worth a file only when the two ends shown do not already cover it.
 _WHOLE_CHARS = 640
 _NOT_RUN = "This call did not run: "
 _CUT_OFF = "the context window was full before it was completely written, so it was cut off."
@@ -31,24 +26,24 @@ _WENT_ROUND = "it was writing the same part over and over when the context windo
 _SIBLING = "another call in the same reply was cut off when the context window was full."
 _FOLDED = "  […{} lines…]"
 _FOLD_WRITTEN = re.compile(r"\s\s\[(?:…|\\u2026)\d+ lines(?:…|\\u2026)\]")
-# A function without a body before the next one, as an outline has them and no program does.
+# Matches a function without a body before the next one, as only an outline has.
 _HEAD_ALONE = re.compile(r'(?<=\\n)(?:def|class) (?:[^\\"]|\\[^n])*:\\n(?=(?:def|class) )')
-# A line of a command that opens a file or script of its own: `cat > a.py <<'EOF'`.
+# A line opening its own file or script: cat > a.py <<'EOF'
 _HEREDOC = re.compile(r"(?!.* = )\S.*<<-?\s*['\"\\]?[A-Za-z_]")
 # Two parts of one program can share these, unlike the lines that define something.
 _FLOW = re.compile(
     r"(?:async |\}\s*)?"
     r"(?:for|if|elif|else|while|until|with|try|except|catch|finally|switch|case|match|select)\b"
 )
-# Written once more, the block of such a line may be worded differently; any other has to be the same.
+# A repeated block of a definition may be reworded; any other block has to be identical.
 _DEFINES = re.compile(
     r"(?:(?:export|default|declare|public|abstract|async|pub) )*"
     r"(?:def|class|function|func|fn|const|let|var|struct|interface|enum|trait|impl)\b"
 )
-# Where a line starts in the text of a JSON string: behind a break, or with the string.
+# Line start inside a JSON string: after a break, or at the opening quote.
 _LINE_START = re.compile(r'(?<!\\)(?:\\\\)*(?:\\n|")')
 _DANGLING_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*(\\(?:u[0-9a-fA-F]{0,3})?)\Z")
-# The text of a JSON string without the white space, or the first half of a character pair, at its end.
+# JSON string text minus trailing white space, partial escape or lone high surrogate.
 _AT_REST = re.compile(
     r"(?:(?:\s|\\[nrt])*(?:[^\\\s]|\\(?![nrt]|u[0-9a-fA-F]{0,3}\Z"
     r"|u[dD][89abAB]\w\w(?:\s|\\[nrt])*(?:\\\w{0,4})?\Z).))*",
@@ -70,8 +65,6 @@ class BeforeRepeat(NamedTuple):
 
 
 class OpenReply(NamedTuple):
-    """A cut reply the next request goes on with, and what the cards in the chat show of it."""
-
     message: dict = {}
     calls: list[dict] = []
     text: str = ""
@@ -112,7 +105,6 @@ def _last_string(raw: str) -> str:
 
 
 def _with_strings(value, texts: Iterator[str]):
-    """The same value with ``texts`` for its strings, in the order ``_strings`` gives them."""
     if isinstance(value, str):
         return next(texts)
     if isinstance(value, dict):
@@ -121,13 +113,12 @@ def _with_strings(value, texts: Iterator[str]):
 
 
 def _at_rest(raw: str) -> str:
-    """Without what a server still holds back, and what the model writes again with its next word."""
+    """Drops what a server still holds back, and what the model writes again with its next word."""
     return _AT_REST.match(raw)[0]
 
 
 def _inside_a_value(raw: str) -> Optional[str]:
-    """Arguments up to the last value something is written in: cut between two, the model writes the
-    end of the first one again."""
+    """Arguments up to the last non-empty value: cut between two values, the model rewrites the first one's end."""
     quotes = [quote.start(1) for quote in re.finditer(r'(?<!\\)(?:\\\\)*(")', raw)]
     for end in (len(raw), *reversed(quotes[-_QUOTES_BACK:])):
         body = _last_string(_at_rest(raw[:end]) + _CUT_HERE)
@@ -137,13 +128,11 @@ def _inside_a_value(raw: str) -> Optional[str]:
 
 
 def _up_to_its_break(raw: str) -> str:
-    """Arguments that end in line breaks and spaces, up to the last break, the others at rest."""
     kept = _at_rest(raw)
     return raw[: max(len(kept), raw.rfind("\\n", len(kept)) + 2)]
 
 
 def _from_line(text: str, limit: int) -> str:
-    """The end of a text, from the start of a line, or of a word where one line is all there is."""
     if len(text) <= limit:
         return text
     tail = text[-limit:]
@@ -154,9 +143,7 @@ def _from_line(text: str, limit: int) -> str:
 
 
 def _outline(text: str, limit: int) -> str:
-    """The lines that open a text's blocks, outermost first, as far as whole levels fit ``limit``. The
-    first line can open what the last one has to close (``<<'EOF'``). Without the count of what
-    follows, a model takes the blocks for empty and writes them again."""
+    """Outlines block openers; without the folded line counts, a model takes blocks as empty and rewrites them."""
     lines = text.split("\n")
     levels: dict[tuple[int, bool], list[int]] = {}
     below = first = 0
@@ -165,7 +152,6 @@ def _outline(text: str, limit: int) -> str:
         if not line:
             continue
         indent = len(lines[at]) - len(line)
-        # A closing bracket opens nothing.
         if len(line.rstrip()) > 2 and (not indent or below > indent):
             levels.setdefault((indent, below <= indent), []).append(at)
         below, first = indent, at
@@ -186,14 +172,12 @@ def _outline(text: str, limit: int) -> str:
 
 
 def _in_short(text: str, limit: int, outlined: bool) -> str:
-    """The end of a text that goes on, and before it an outline of the rest: a model that sees only
-    the end writes again what stood before."""
+    """Adds an outline: a model that sees only the end writes again what stood before."""
     if len(text) <= limit or not outlined:
         return _from_line(text, limit)
     end = _from_line(text, limit - limit // 4)
     outline = _outline(text[: -len(end)], limit // 4)
     if outline and "\n" not in outline:
-        # Nothing but the first line: its room goes to the end.
         end = _from_line(text, limit - len(outline) - 1)
         outline = _outline(text[: -len(end)], limit // 4)
     return f"{outline}\n{end}" if outline else _from_line(text, limit)
@@ -207,19 +191,17 @@ def open_call(
     limit: int,
     outlined: bool,
 ) -> Optional[tuple[str, list[dict]]]:
-    """A cut reply as the model itself wrote it, in ``limit`` characters, and its calls as far as they
-    count; None where nothing is written in the last one yet. ``render`` gives the prompt that ends in
-    a message, or that asks for one. Not ``outlined``, only the end of the last value is shown."""
+    """None if the last call has nothing written yet; render gives the prompt ending in, or asking for, a message."""
     *whole, last = [{**call, "function": dict(call["function"])} for call in calls]
     raw = last["function"]["arguments"]
-    # A value it is asked for may be empty; one that was cut there is begun again.
+    # An asked-for value may be empty; one cut there is begun again.
     written_in = raw if last.pop("asked", False) else _inside_a_value(raw)
     arguments = [_parsed(call["function"]["arguments"]) for call in whole]
     if None in arguments or written_in is None:
         return None
 
     def _as_written(raw: str, size: int, values: int) -> Optional[str]:
-        """The value being written in ``size`` characters, the finished ones in ``values``, 0: whole."""
+        """values: size of the finished values, 0 keeps them whole."""
         parsed = [*arguments, _parsed(raw + _CUT_HERE)]
         *finished, end = _strings(parsed)
         if values:
@@ -274,8 +256,6 @@ def open_call(
 
 
 def before_the_outline(raw: str, shown: int) -> str:
-    """Arguments up to where the model, going on after ``shown`` characters, copies the outline it saw:
-    "[…12 lines…]" for lines, or functions without a body."""
     copied = [
         found.start() for sign in (_FOLD_WRITTEN, _HEAD_ALONE) if (found := sign.search(raw, shown))
     ]
@@ -286,8 +266,7 @@ def before_the_outline(raw: str, shown: int) -> str:
 
 
 def without_the_copy(calls: list[dict], shown: int) -> Optional[tuple[int, str]]:
-    """Ends the first call that copies the outline before the copy: its place and the new words it
-    keeps, or None. ``shown``: how much of the first call was written before."""
+    """shown: how much of the first call was written before."""
     for at, call in enumerate(calls):
         raw = call["function"]["arguments"]
         own = before_the_outline(raw, 0 if at else shown)
@@ -299,7 +278,6 @@ def without_the_copy(calls: list[dict], shown: int) -> Optional[tuple[int, str]]
 
 @contextmanager
 def refusal_as_none(stream):
-    """The opened ``stream``, or None where the server turns the request down."""
     with ExitStack() as stack:
         try:
             opened = stack.enter_context(stream)
@@ -318,15 +296,12 @@ def is_whole(call: dict) -> bool:
 
 
 def written(raw: str) -> str:
-    """The value the model was writing if that makes up the call, else all arguments, so that what
-    replaces a longer text is kept with it."""
     last = _last_string(raw)
     return last if 2 * len(last) >= len(raw) else raw
 
 
 def _before_a_new_start(text: str) -> Optional[str]:
-    """Up to where a text began once more: three blocks in a row that stood there before. Two files a
-    command writes may open alike, so each has blocks of its own."""
+    """Text up to where it began again (3 old blocks in a row); heredoc files may open alike, so compare per file."""
     lines = text.splitlines(keepends = True)
     seen: set[str] = set()
     files: dict[str, set[str]] = {}
@@ -350,7 +325,6 @@ def _before_a_new_start(text: str) -> Optional[str]:
                 began = began if again else at
                 again.append(block)
             if len(again) >= _LINES_AGAIN and began >= _CIRCLE_CHARS:
-                # What a file opens with, as its imports, is written again with the rest.
                 once = text[:began].rstrip().split("\n")
                 while once[-1] in opening:
                     once.pop()
@@ -363,8 +337,7 @@ def _before_a_new_start(text: str) -> Optional[str]:
 
 
 def _after_one_round(text: str) -> Optional[str]:
-    """A text that goes round in a circle for the third time, with the circle in it once. White space
-    does not count: where a part goes on, it can differ."""
+    """White space is ignored, as it can differ where a part goes on."""
     places = [at for at, sign in enumerate(text) if not sign.isspace()]
     dense = "".join(text.split())
     end = dense[-_CIRCLE_CHARS // 4 :]
@@ -380,7 +353,6 @@ def _after_one_round(text: str) -> Optional[str]:
 
 
 def before_it_repeated(raw: str) -> Optional[BeforeRepeat]:
-    """Seeing a long call in short, a model can write all of it again, or one part without an end."""
     text = written(raw)
     if (once := _before_a_new_start(text)) is not None:
         then = "Run, move or edit that file instead of writing the text once more."
@@ -391,7 +363,6 @@ def before_it_repeated(raw: str) -> Optional[BeforeRepeat]:
 
 
 def _lacks(value, schema) -> list[str]:
-    """The required arguments that are not there yet, at any depth."""
     schema = schema if isinstance(schema, dict) else {}
     if isinstance(value, list):
         return [key for item in value for key in _lacks(item, schema.get("items"))]
@@ -403,9 +374,7 @@ def _lacks(value, schema) -> list[str]:
 
 
 def ended_where_it_began_again(call: dict, schema: dict) -> Optional[tuple[str, bool]]:
-    """The arguments of a call whose text begins again from the top, with that text once, and whether
-    they are whole: if not, they end open in the one short value that is missing. None where more is
-    missing, or the text is no program as it stands."""
+    """Returns (restarted text kept once, whether whole), or None if too much is missing or it is no valid program."""
     value = _parsed(call["function"]["arguments"] + _CUT_HERE)
     *others, text = _strings(value) or [""]
     once = _before_a_new_start(text[: -len(_CUT_HERE)]) if text.endswith(_CUT_HERE) else None
@@ -426,9 +395,7 @@ def ended_where_it_began_again(call: dict, schema: dict) -> Optional[tuple[str, 
 
 
 def _opening(raw: str) -> dict:
-    """How the call began, as arguments a template can render."""
     from core.inference.tool_loop_controller import _unreadable_arguments_summary
-
     for size in range(_HEAD_CHARS, 0, -8):
         if (value := _parsed(raw[:size])) is not None:
             return value
@@ -460,7 +427,6 @@ def _result(raw: str, save, room_chars: int) -> str:
 
 
 def cut_turn(calls: list[dict], *, save, room_chars: int) -> CutTurn:
-    """The calls of a cut reply, of which none ran, and results that say so."""
     from core.inference.tool_loop_controller import redact_studio_credentials
 
     kept, results = [], []

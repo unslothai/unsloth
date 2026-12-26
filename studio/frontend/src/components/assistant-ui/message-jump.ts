@@ -11,7 +11,7 @@ export function messageJumpInset(viewport: HTMLElement, withinMessage: boolean):
   const padding = Number.parseFloat(getComputedStyle(viewport).paddingTop) || 0;
   if (!withinMessage) return padding;
 
-  // The file's first line should be readable below this pane's header fade.
+  // Clears this pane's header fade.
   const host = viewport.closest("[data-thread-scroll-host]");
   const fade = Array.from(host?.children ?? []).find((child) =>
     child.matches(".chat-header-fade, .compare-pane-fade"),
@@ -23,10 +23,8 @@ export function messageJumpInset(viewport: HTMLElement, withinMessage: boolean):
   );
 }
 
-/** Filled by each mounted thread's TurnNavigator, which owns the detach-aware jump. */
 export const jumpListeners = new Set<JumpToMessage>();
 
-/** Jumps the visible thread to a message, for callers outside the thread (the Files menu). */
 export const requestJumpToMessage: JumpToMessage = (messageId, findTarget) => {
   for (const listener of jumpListeners) {
     listener(messageId, findTarget);

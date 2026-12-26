@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""unsloth_zoo diffusion patches: lazy import, no-op on failure, changed forward unpatched."""
-
 from __future__ import annotations
 
 from typing import Any, Callable, Optional
@@ -34,7 +32,6 @@ def _retry_could_help(exc: BaseException) -> bool:
 
 
 def _helpers() -> Optional[dict]:
-    """Sets UNSLOTH_IS_PRESENT; importing unsloth would change LTX-2.3 prompt embeddings via process-wide patches."""
     global _HELPERS
     if _HELPERS is not None:
         return _HELPERS or None
@@ -69,7 +66,6 @@ def apply_patch(
     match_level: str = "relaxed",
     force: bool = False,
 ) -> bool:
-    """Returns False instead of raising when unsloth_zoo is missing; force skips the fingerprint check."""
     patch_function = _helper("patch")
     if patch_function is None:
         return False
@@ -80,7 +76,6 @@ def apply_patch(
 
 
 def revert_patch(target: Any, attr: str) -> bool:
-    """Undo apply_patch; idempotent, False (never raises) if nothing stored or no unsloth_zoo."""
     restore_original = _helper("restore")
     if restore_original is None:
         return False

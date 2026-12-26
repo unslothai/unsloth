@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Wrap the module that owns lm_head: a bare *ForCausalLM also has .model, the decoder body."""
+"""Wrap the lm_head owner: *ForCausalLM.model is only the decoder body."""
 
 import contextlib
 import os
@@ -21,7 +21,6 @@ from unsloth.models.rl import (  # noqa: E402
 
 
 def _tiny_causal_lm():
-    """A real transformers `*ForCausalLM`, shaped like TRL's `ref_model`."""
     from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 
     config = Qwen2Config(
@@ -41,7 +40,6 @@ def _tiny_causal_lm():
 
 @contextlib.contextmanager
 def _return_hidden_states(value):
-    """Pin the switch, then restore the caller's environment exactly, unset included."""
     previous = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = value
     try:
@@ -54,8 +52,6 @@ def _return_hidden_states(value):
 
 
 class _Wrapper(torch.nn.Module):
-    """An adapter-shaped wrapper: `.model` is itself a head-owning model."""
-
     def __init__(self, model):
         super().__init__()
         self.model = model
@@ -94,7 +90,6 @@ def test_plain_causal_lm_returns_hidden_states_after_the_wrapper():
         config.hidden_size,
     ), f"expected hidden states of width {config.hidden_size}, got {tuple(wrapped.shape)}"
 
-    # Must be the hidden states the head consumes, or the logprobs are wrong, not just mis-shaped.
     with _return_hidden_states("0"), torch.no_grad():
         reference = model(input_ids = input_ids).logits
     lm_head = model.get_output_embeddings().weight
@@ -103,7 +98,6 @@ def test_plain_causal_lm_returns_hidden_states_after_the_wrapper():
 
 
 def test_the_switch_is_still_honoured():
-    """Off means off: the wrapper must not change the default output."""
     model, config = _tiny_causal_lm()
     _install_grpo_hidden_states_forward_wrapper(model)
 
@@ -114,9 +108,6 @@ def test_the_switch_is_still_honoured():
 
 
 def test_survives_the_accelerate_forward_rebind():
-    """accelerate's `extract_model_from_parallel(keep_fp32_wrapper = False)`, which the
-    GRPO loop calls every step, rebinds an instance forward as `MethodType(forward,
-    model)`, so the module arrives as a leading positional argument."""
     model, config = _tiny_causal_lm()
     assert _install_grpo_hidden_states_forward_wrapper(model) is True
     model.forward = MethodType(model.forward, model)

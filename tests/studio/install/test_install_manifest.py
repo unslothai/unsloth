@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The manifest separates a finished install from one killed part-way; the CLI and Tauri read it."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -29,7 +27,6 @@ im = _load_module()
 
 @pytest.fixture
 def req_root(tmp_path: pathlib.Path) -> pathlib.Path:
-    """A requirements tree whose studio.txt names one installed and one absent dist."""
     root = tmp_path / "requirements"
     root.mkdir()
     (root / "studio.txt").write_text(
@@ -115,8 +112,7 @@ def test_installed_versions_marks_malformed_matching_metadata_as_a_conflict(tmp_
 
 
 def test_a_pip_tilde_backup_is_named_as_a_backup(tmp_path, monkeypatch):
-    """pip's AdjacentTempDirectory leftover counts as a duplicate but pip will
-    not uninstall it, so the repair has to find it by directory name."""
+    """pip will not uninstall its "~" backup, so repair must find it by directory name."""
     site = tmp_path / "site-packages"
     site.mkdir()
     _write_dist_metadata(site, "demo", "2.0")
@@ -133,8 +129,7 @@ def test_a_pip_tilde_backup_is_named_as_a_backup(tmp_path, monkeypatch):
 
 
 def test_a_sole_pip_backup_is_reported_as_a_conflict(tmp_path, monkeypatch):
-    """pip killed after moving the old record aside leaves one readable version,
-    so a version count sees nothing wrong while the package is really gone."""
+    """A sole pip backup shows one readable version although the package is really gone."""
     site = tmp_path / "site-packages"
     site.mkdir()
     backup = site / "~emo-1.0.dist-info"
@@ -206,7 +201,6 @@ def test_malformed_matching_metadata_invalidates_the_manifest(
 
 
 def test_a_metadata_record_added_since_the_last_scan_is_seen(tmp_path, monkeypatch):
-    """A metadata record added after a scan is seen even when the directory st_mtime is unchanged."""
     site = tmp_path / "site-packages"
     site.mkdir()
     _write_dist_metadata(site, "demo", "1.0")
@@ -226,9 +220,7 @@ def test_a_metadata_record_added_since_the_last_scan_is_seen(tmp_path, monkeypat
 
 
 def test_the_metadata_scan_survives_a_pre_classmethod_invalidate_caches(tmp_path, monkeypatch):
-    """invalidate_caches only became a classmethod in 3.11.9 / 3.12.3 (gh-116811), so before those
-    a class-level call raised TypeError and took verify_install with it. No CI leg runs them.
-    """
+    """invalidate_caches became a classmethod only in 3.11.9 / 3.12.3 (gh-116811); no CI leg runs older."""
     import importlib.metadata
 
     fast_path = getattr(importlib.metadata, "FastPath", None)
@@ -256,7 +248,6 @@ def test_the_metadata_scan_survives_a_pre_classmethod_invalidate_caches(tmp_path
 
 
 def test_the_metadata_scan_survives_a_finder_without_invalidate_caches(tmp_path, monkeypatch):
-    """3.9 has no invalidate_caches and no listing cache, so there is nothing to drop."""
     import importlib.metadata
 
     monkeypatch.delattr(importlib.metadata.MetadataPathFinder, "invalidate_caches", raising = False)
@@ -272,9 +263,7 @@ def test_the_metadata_scan_survives_a_finder_without_invalidate_caches(tmp_path,
 def test_a_healthy_install_still_verifies_after_repeated_checks(
     tmp_path, monkeypatch, install_root, req_root
 ):
-    """A fresh read every scan must not turn one healthy record into a conflict: the desktop
-    preflight treats studio_install_metadata_conflict as auto-repairable and reinstalls on launch.
-    """
+    """The desktop preflight reinstalls on launch for studio_install_metadata_conflict."""
     site = tmp_path / "site-packages"
     site.mkdir()
     _write_dist_metadata(site, "demo", "1.0")
@@ -345,7 +334,7 @@ def test_platform_gated_lines_are_skipped_when_the_marker_does_not_apply(tmp_pat
 
 
 def test_missing_requirements_matches_on_distribution_not_import_name(tmp_path):
-    # studio.txt names PyJWT/python-docx/pymupdf (imported as jwt/docx/fitz), so match on dist names.
+    # studio.txt names dists such as PyJWT (imported as jwt), so match on dist names.
     req = tmp_path / "studio.txt"
     req.write_text("pytest\n", encoding = "utf-8")
     assert im.missing_requirements(req) == []
@@ -368,7 +357,6 @@ def test_missing_manifest_reports_incomplete(install_root, req_root):
 
 
 def test_interrupted_install_leaves_no_manifest(install_root, req_root):
-    # remove_manifest() runs first, so a later kill cannot leave a stale-but-valid manifest.
     im.write_manifest(root = install_root, req_root = req_root, package_name = "pytest")
     assert im.manifest_path(install_root).is_file()
     assert im.remove_manifest(install_root) is True
@@ -382,7 +370,6 @@ def test_remove_manifest_reports_whether_the_marker_is_really_gone(
 ):
     assert im.remove_manifest(install_root) is True
 
-    # A surviving marker must be reported, or a part-way kill would look complete.
     im.write_manifest(root = install_root, req_root = req_root, package_name = "pytest")
     path = im.manifest_path(install_root)
 
@@ -445,7 +432,6 @@ def test_foreign_metadata_conflicts_invalidate_the_manifest(install_root, req_ro
 
 
 def test_edited_requirements_invalidate_the_manifest(install_root, req_root):
-    # --local: an edited studio.txt must re-run the dep pass, not hit setup.sh's fast path.
     im.write_manifest(root = install_root, req_root = req_root, package_name = "pytest")
     (req_root / "studio.txt").write_text("pytest\nrich\n", encoding = "utf-8")
     state = im.verify_install(root = install_root, req_root = req_root, package_name = "pytest")
@@ -525,12 +511,10 @@ def test_set_no_torch_marker_clears_itself_and_never_raises(install_root):
     assert not im.no_torch_marker_path(root = install_root).exists()
     assert im.recorded_no_torch(root = install_root) is None
 
-    # Absent directory: must degrade quietly, it runs mid-install.
     im.set_no_torch_marker(True, root = install_root / "does" / "not" / "exist")
 
 
 def test_scan_paths_dedupes_a_lib64_symlink(tmp_path, monkeypatch):
-    """purelib and platlib name one dir via a lib64 symlink; scanning both double-counts packages."""
     real = tmp_path / "lib" / "python3.13" / "site-packages"
     real.mkdir(parents = True)
     (tmp_path / "lib64").symlink_to("lib")
@@ -558,7 +542,6 @@ def test_scan_paths_keeps_genuinely_separate_roots(tmp_path, monkeypatch):
 
 
 def test_a_record_outside_this_interpreters_scheme_is_not_installed(tmp_path, monkeypatch):
-    """Only the venv's purelib/platlib is scanned; a user-site or PYTHONPATH copy must not look damaged."""
     scheme = tmp_path / "site-packages"
     scheme.mkdir()
     elsewhere = tmp_path / "user-site"
@@ -579,7 +562,6 @@ def test_a_record_outside_this_interpreters_scheme_is_not_installed(tmp_path, mo
 
 
 def _fake_venv(root, files):
-    """A venv-shaped tree whose installed package ships its own requirements."""
     site = root / "lib" / "python3.12" / "site-packages"
     reqs = site / "studio" / "backend" / "requirements"
     (reqs / "single-env").mkdir(parents = True, exist_ok = True)
@@ -589,7 +571,6 @@ def _fake_venv(root, files):
 
 
 def test_the_manifest_records_the_venvs_own_requirements_not_the_installers(install_root, req_root):
-    """Hash the installed package's requirement files, not the bundle's: the verifier reads those."""
     installed = _fake_venv(
         install_root, {"studio.txt": "pytest\n", "extras.txt": "openai==3.2.0\n"}
     )
@@ -610,7 +591,6 @@ def test_the_manifest_records_the_venvs_own_requirements_not_the_installers(inst
 
 
 def test_a_source_install_still_uses_the_root_it_was_given(install_root, req_root):
-    """Editable installs have no site-packages copy, so the caller's root is the tree both sides read."""
     assert im.installed_requirements_root(install_root) is None
     im.write_manifest(root = install_root, req_root = req_root, package_name = "pytest")
     recorded = json.loads((install_root / im.MANIFEST_NAME).read_text(encoding = "utf-8"))
@@ -618,7 +598,6 @@ def test_a_source_install_still_uses_the_root_it_was_given(install_root, req_roo
 
 
 def test_the_venv_resolver_finds_both_layouts(tmp_path):
-    """posix `lib/python3.x/site-packages` and Windows `Lib/site-packages`."""
     for layout in ("lib/python3.12/site-packages", "Lib/site-packages"):
         root = tmp_path / layout.replace("/", "_")
         reqs = root / layout / "studio" / "backend" / "requirements"

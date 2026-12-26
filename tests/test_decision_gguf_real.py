@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Needs CUDA, llama.cpp >= b11443 at UNSLOTH_LLAMA_CPP_PATH and its llama-server at UNSLOTH_TEST_LLAMA_SERVER.
+# Needs CUDA, llama.cpp >= b11443 at UNSLOTH_LLAMA_CPP_PATH, llama-server at UNSLOTH_TEST_LLAMA_SERVER.
 
 import json
 import math
@@ -58,7 +58,6 @@ def _rows(
     for i in range(n):
         kind = rng.randrange(len(STATES))
         outage, team, mood = GOLD[kind]
-        # Label noise, so calibration has something to fit instead of saturating.
         if rng.random() < noise:
             outage = rng.choice(["true", "false"])
         if rng.random() < noise:
@@ -144,7 +143,7 @@ def _gold(row, name):
     return str(gold["label"] if isinstance(gold, dict) else gold)
 
 
-# Ties (near-uniform answers) break by this fixed option order, not by dict order.
+# Ties break by this fixed option order, not by dict order.
 OPTIONS = {
     name: ["true", "false"]
     if q["type"] == "noul"
@@ -183,7 +182,7 @@ def _max_diff(served, reference):
         for name in QUESTIONS:
             p, q = _probs(got[name]), _probs(want[name])
             worst = max(worst, max(abs(p[k] - q[k]) for k in q))
-            # A flip between options PyTorch itself scores within 0.01 is a tie, not a different answer.
+            # A flip between options PyTorch scores within 0.01 is a tie.
             same &= q[_top(q, name)] - q[_top(p, name)] <= 0.01
     return worst, same
 
@@ -281,14 +280,13 @@ def test_clef_fine_tune_exports_and_serves_like_pytorch(tmp_path):
     assert data["quantizations"] == ["Q8_0", "Q4_K_M"]
     assert data["files"]["Q8_0"]["mmproj"] == "mmproj-Q8_0.gguf"
     results = _serve_and_compare(export_dir, data, reference, rows, "clef_calibrated", tmp_path)
-    # Q8_0 moved a sharply calibrated Clef-Flash fine-tune by 0.045 (BF16: 0.0047).
     _assert_parity(results, "Q8_0", 0.05)
 
-    # Just under the 0.05 fold floor: the head temperature lives only in the config, so the GGUF must carry it.
+    # Below the 0.05 fold floor the temperature is only in config, so the GGUF must carry it.
     with torch.no_grad():
         model.head.joint_logit_scale.fill_(math.log(5.5))
     config["head_temperature"] = 0.05
-    # 0.05 x 5.0 = 0.25: under laya's 0.5 floor, so re-clamping the product would show.
+    # 0.05 x 5.0 is under laya's 0.5 floor, so re-clamping the product would show.
     config["temperature"] = [5.0, 5.0, 5.0]
     reference = _predict(model, processor, rows)
     data = model.save_pretrained_gguf(
@@ -298,10 +296,9 @@ def test_clef_fine_tune_exports_and_serves_like_pytorch(tmp_path):
     floor = {"choice": 0.25, "score": 0.25, "noul": 0.25}
     assert read_decision_temperatures(export_dir / "model-BF16.gguf") == pytest.approx(floor)
     results = _serve_and_compare(export_dir, data, reference, rows, "clef_floor", tmp_path)
-    # Temperature 0.25 multiplies logit rounding by 4 (measured 0.0087 and 0.0105); the control drifts > 0.1.
+    # Temperature 0.25 multiplies logit rounding by 4, hence the looser tolerance.
     _assert_parity(results, "BF16", 0.02)
 
-    # Negative control: the same file without the keys, as the converter alone writes it.
     write_decision_temperatures(export_dir / "model-BF16.gguf", {})
     control = {**data, "quantizations": ["BF16"]}
     results = _serve_and_compare(

@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A missing optional dependency must skip one module, not kill the session."""
 
 import subprocess
 import sys
@@ -43,7 +42,6 @@ def test_an_installed_package_is_a_no_op():
     ],
 )
 def test_the_call_at_module_scope_does_not_kill_the_session(tmp_path, helper, args):
-    """The real regression: the helper at import time, in its own pytest session."""
     module = tmp_path / f"test_absent_{helper}.py"
     module.write_text(
         textwrap.dedent(f"""
@@ -73,7 +71,7 @@ def test_the_call_at_module_scope_does_not_kill_the_session(tmp_path, helper, ar
 
 
 def test_the_standalone_script_path_still_exits():
-    # A subprocess, so pytest is genuinely absent from sys.modules.
+    # A subprocess, so pytest is absent from sys.modules.
     script = textwrap.dedent(f"""
         import sys
         sys.path.insert(0, {str(_repo_root())!r})

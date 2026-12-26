@@ -46,8 +46,7 @@ _DEFAULT_BASE = "http://127.0.0.1:8888"
 _ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _TABLE_LINE_RE = re.compile(r"^[ \t]*\[\[?[^\[\]\n]+\]\]?[ \t]*(#[^\n]*)?\r?\n?$")
-# The longest an Unsloth Studio MCP tool waits before answering (the server's wait cap).
-# The backend can't be imported from the CLI, so it is repeated here.
+# Must match the server's MCP wait cap, which the CLI cannot import.
 _MCP_WAIT_CAP_S = 240
 _CODEX_DEFAULT_TIMEOUT_S = 60
 _CLAUDE_ADD = ["mcp", "add", "--transport", "http", "--scope", "user"]
@@ -159,8 +158,6 @@ def codex_check(old_text: str, new_text: str, name: str, expected: dict) -> None
     """Raise ValueError unless the splice changed exactly mcp_servers.NAME."""
     loads = _toml_loads()
     if loads is None:
-        # With no TOML parser (Python < 3.11 without tomli), refuse other mentions of NAME and any
-        # multi-line string or line opening with [ that could fool the splice.
         block = _codex_block(name, *expected.values())
         if name in new_text.replace(block, ""):
             raise ValueError(f"{name} is also defined in another form")
@@ -500,8 +497,7 @@ def gather_mcp_facts(env_var: str = "UNSLOTH_API_KEY", timeout: float = 5.0) -> 
     elif (
         key and not os.environ.get("UNSLOTH_STUDIO_URL") and not verify_studio_identity(facts.base)
     ):
-        # A found port answering /api/health is not proof it is Unsloth Studio: another local user can
-        # listen there. Same check `unsloth chat` and `unsloth start` make before sending a secret.
+        # Another local user can listen on a found port, so verify before sending the key.
         facts.key, key = "unverified", None
     elif key:
         status, detail = _probe(f"{facts.base}/api/inference/loaded-models", key, timeout, None)

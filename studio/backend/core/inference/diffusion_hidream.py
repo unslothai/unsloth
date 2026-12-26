@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HiDream Llama encoder loads the byte-identical unsloth mirror since upstream is gated; the
-unsloth org is inside the non-GGUF trust gate; output_hidden_states=True, as the pipeline
-consumes hidden states."""
-
 from __future__ import annotations
 
 from typing import Any, Optional
 
 from loggers import get_logger
+
+from .diffusion_load_stop import raise_if_load_stopped
 
 logger = get_logger(__name__)
 
@@ -29,11 +27,10 @@ def hidream_te4_kwargs(
     target: Any = None,
     local_files_only: bool = False,
 ) -> dict[str, Any]:
-    """Returns {text_encoder_4, tokenizer_4} kwargs; TE4 is fp8-cast only under layerwise fp8; local_files_only raises instead of downloading."""
     import torch  # noqa: F401 -- dtype values are torch dtypes; import keeps parity with callers
     from transformers import AutoTokenizer, LlamaForCausalLM
 
-    # Live hub root: an unpinned lookup after a cache-folder change misses the cached encoder.
+    # An unpinned lookup after a cache-folder change misses the cached encoder.
     from utils.hf_cache_settings import active_hf_hub_cache
 
     cache_dir = active_hf_hub_cache()
@@ -97,9 +94,8 @@ def hidream_te4_kwargs(
                 hf_token = hf_token,
                 scheme = scheme,
                 logger = logger,
-                # The int8 file carries no lm_head; the pipeline reads hidden states only.
+                # The int8 file carries no lm_head.
                 trim_lm_head = scheme == "int8",
-                # Standalone TE4 repo: config at root; pipeline needs hidden states/attentions.
                 config_subfolder = "",
                 config_overrides = {
                     "output_hidden_states": True,
@@ -115,8 +111,7 @@ def hidream_te4_kwargs(
         if hosted_int8 and not fp8_engages:
             from .diffusion_precision import te_quant_picked_automatically
             if not te_quant_picked_automatically(te_quant_mode):
-                # Apple Silicon: the plan priced the hosted int8 TE4 and nothing else runs here, so the 16 GB dense
-                # Llama is not loaded in its place (as _te_prequant_pipe_kwargs refuses for the other encoders).
+                # Apple Silicon: the memory check sized the int8 TE4, so the dense Llama must not replace it.
                 raise RuntimeError(
                     f"The pre-quantized text_encoder_4 for {HIDREAM_LLAMA_REPO} could not be loaded "
                     f"({'not available' if source is None else 'see the server log'}). The memory check sized "
@@ -128,7 +123,7 @@ def hidream_te4_kwargs(
     from .host_pinning import cuda_is_integrated, rocm_is_integrated
     from .safetensors_pread import pread_safetensors
 
-    # loaded before the pipeline's own scope: a 16 GB bf16 Llama converted on Windows reads through pread too
+    # This 16 GB load precedes the pipeline's pread scope, so it needs its own (Windows conversion).
     device = getattr(target, "torch_device", None)
     with pread_safetensors(
         convert_to = dtype,
@@ -159,7 +154,8 @@ def hidream_te4_kwargs(
             setattr(text_encoder_4, TE_RUNTIME_SCHEME_ATTR, "fp8")
             logger.info("diffusion.hidream: TE4 layerwise fp8 cast engaged")
         except Exception as exc:  # noqa: BLE001 -- best-effort like the generic TE pass
-            # A half-cast encoder cannot run dense, so rebuild it fresh.
+            raise_if_load_stopped()
+            # A half-cast encoder cannot run dense.
             logger.warning("diffusion.hidream: TE4 fp8 cast failed, reloading dense: %s", exc)
             text_encoder_4 = LlamaForCausalLM.from_pretrained(
                 HIDREAM_LLAMA_REPO,

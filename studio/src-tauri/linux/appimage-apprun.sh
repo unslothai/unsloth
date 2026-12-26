@@ -4,30 +4,26 @@
 
 set -eu
 
-# The hooks ran with the runtime's APPDIR; keep it to undo their exports in host mode.
 unsloth_hook_appdir="${APPDIR:-}"
 
-# Bundled ELF objects use $ORIGIN RUNPATHs; display and driver libraries stay host-owned.
 APPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 PATH="$APPDIR/usr/bin:$APPDIR/usr/sbin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
 export APPDIR PATH
 
-# Host mode runs a copy of the executable whose $ORIGIN/../lib RUNPATH reaches nothing, so the
-# whole GTK/WebKit stack comes from the host. Undo the gtk and gstreamer hook exports that pin
-# GTK, GIO, GSettings and GStreamer to the bundle; their inherited values are already gone.
+# Host mode uses the host GTK/WebKit stack, so undo the hooks' bundle exports.
 unsloth_host_env() {
   unset GTK_DATA_PREFIX GTK_EXE_PREFIX GTK_PATH GTK_IM_MODULE_FILE GDK_PIXBUF_MODULE_FILE \
     GSETTINGS_SCHEMA_DIR GIO_MODULE_DIR GIO_EXTRA_MODULES GST_REGISTRY_REUSE_PLUGIN_SCANNER \
     GST_PLUGIN_SYSTEM_PATH_1_0 GST_PLUGIN_PATH_1_0 GST_PLUGIN_SCANNER_1_0 GST_PTP_HELPER_1_0
-  # The hook forces Adwaita unless the user asked for a theme through APPIMAGE_GTK_THEME.
+  # The hook forces GTK_THEME unless APPIMAGE_GTK_THEME is set.
   [ "${APPIMAGE_GTK_THEME+x}" = x ] || unset GTK_THEME
-  # A bundled-mode parent relaunching (an in-app update) passes its Jammy font policy back in.
+  # A bundled-mode parent's relaunch passes its bundled font config back in.
   case "${FONTCONFIG_FILE:-}" in
     */unsloth-studio/fonts-*.conf | */usr/etc/fonts/unsloth-appimage.conf) unset FONTCONFIG_FILE ;;
   esac
   [ "${XDG_DATA_DIRS+x}" = x ] || return 0
   unsloth_hooked="${unsloth_hook_appdir:-$APPDIR}"
-  # Each pass through the hooks (a relaunch) prepends the same prefix again.
+  # Each relaunch through the hooks prepends the same prefix again.
   for unsloth_root in "$unsloth_hooked" "$APPDIR"; do
     while :; do
       case "$XDG_DATA_DIRS" in
@@ -58,7 +54,6 @@ unsloth_host_env() {
       *) break ;;
     esac
   done
-  # Empty or unset both give GLib's default /usr/local/share:/usr/share.
   if [ -n "$unsloth_kept" ]; then
     XDG_DATA_DIRS="$unsloth_kept"
   else
@@ -67,9 +62,7 @@ unsloth_host_env() {
   unset unsloth_hooked unsloth_root unsloth_rest unsloth_kept unsloth_first unsloth_entry
 }
 
-# UNSLOTH_APPIMAGE_WEBKIT=auto (default) uses a host WebKitGTK >= 2.54 when the probe proves the
-# host stack loads and its GStreamer has autoaudiosink; host forces it;
-# bundled, or anything else, keeps the bundle.
+# UNSLOTH_APPIMAGE_WEBKIT: auto uses a working host WebKitGTK >= 2.54, host forces it, else bundled.
 unsloth_host_exe="$APPDIR/usr/bin/host/unsloth-studio"
 unsloth_webkit_request="${UNSLOTH_APPIMAGE_WEBKIT:-auto}"
 unsloth_webkit_mode=bundled
@@ -144,8 +137,7 @@ else
 fi
 
 if [ "$unsloth_webkit_mode" = bundled ]; then
-  # Keep Jammy's Skia off host COLRv1 fonts. Fontconfig 2.13 misresolves relative paths, so write
-  # this mount's absolute path (XML/sed-encoded; the AppImage name is in it) into user state.
+  # Fontconfig 2.13 misresolves relative paths, so write this mount's absolute path.
   unsloth_fonts_template="$APPDIR/usr/etc/fonts/unsloth-appimage.conf"
   unsloth_fonts_state="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-${HOME:-}/.cache}}/unsloth-studio"
   FONTCONFIG_FILE="$unsloth_fonts_template"
@@ -171,27 +163,25 @@ if [ "$unsloth_webkit_mode" = bundled ]; then
   unset unsloth_fonts_appdir unsloth_fonts_template unsloth_fonts_state
 fi
 
-# An inherited LD_LIBRARY_PATH would put host GLib/GTK/WebKit before the bundle's RUNPATHs.
-# Managed children still get the saved value; the guard keeps a restart from erasing it.
+# An inherited LD_LIBRARY_PATH would override bundle RUNPATHs; saved for managed children.
 if [ "${LD_LIBRARY_PATH+x}" = x ]; then
   UNSLOTH_HOST_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
   export UNSLOTH_HOST_LD_LIBRARY_PATH
   unset LD_LIBRARY_PATH
 fi
 
-# Overwrite any inherited value so a relaunch re-decides; the app reads it to pick its plan.
+# Overwrite inherited values so a relaunch re-decides.
 UNSLOTH_APPIMAGE_WEBKIT_MODE="$unsloth_webkit_mode"
 UNSLOTH_APPIMAGE_WEBKIT_REASON="$unsloth_webkit_reason"
 export UNSLOTH_APPIMAGE_WEBKIT_MODE UNSLOTH_APPIMAGE_WEBKIT_REASON
 printf 'unsloth-studio: AppImage WebKitGTK runtime=%s (%s)\n' \
   "$unsloth_webkit_mode" "$unsloth_webkit_detail" >&2
 
-# A relaunch inherits this launch's atk-bridge default; drop it so the new launch re-decides.
+# Drop the inherited atk-bridge default so a relaunch re-decides.
 if [ -n "${UNSLOTH_APPIMAGE_NO_AT_BRIDGE:-}" ]; then
   unset NO_AT_BRIDGE UNSLOTH_APPIMAGE_NO_AT_BRIDGE
 fi
-# Bundled WebKit's web process aborts on KDE Plasma once AT-SPI clients query it (#15260), so
-# atk-bridge stays off unless NO_AT_BRIDGE is set (0 keeps it); process.rs reads the marker.
+# Bundled WebKit aborts on KDE when AT-SPI clients query it (#15260); NO_AT_BRIDGE=0 keeps atk-bridge.
 if [ "$unsloth_webkit_mode" = bundled ]; then
   case ":${XDG_CURRENT_DESKTOP:-}:" in
   *:KDE:*)

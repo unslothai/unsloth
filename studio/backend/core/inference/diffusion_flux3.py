@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 pipeline facade over Modular Diffusers blocks; reads only transformer/, text_encoder/, vae/."""
+"""FLUX.3 pipeline facade over Modular Diffusers blocks."""
 
 from __future__ import annotations
 
@@ -22,19 +22,14 @@ FLUX3_KLEIN_FAMILY_NAME = "flux.3-klein"
 FLUX3_KLEIN_BASE_FAMILY_NAME = "flux.3-klein-base"
 FLUX3_FAMILY_NAMES = (FLUX3_KLEIN_FAMILY_NAME, FLUX3_KLEIN_BASE_FAMILY_NAME)
 
-# The class every FLUX.3 load needs from diffusers; its absence is what an unreleased diffusers looks like.
+# Every FLUX.3 load needs this diffusers class; it is absent while diffusers support is unreleased.
 FLUX3_TRANSFORMER_CLASS = "Flux3Transformer2DModel"
 FLUX3_DISTILLED_BLOCKS = "Flux3DistilledAutoBlocks"
 FLUX3_BASE_BLOCKS = "Flux3AutoBlocks"
-# Folders a load reads. The tokenizer / processor files live in text_encoder/.
+# The tokenizer / processor files live in text_encoder/.
 FLUX3_COMPONENTS = ("text_encoder", "transformer", "vae")
 FLUX3_INDEX = "modular_model_index.json"
-# The manifest components load_flux3_pipeline reads, and the folder of this repo each comes from (the processor
-# lives with the encoder), whatever source a modular spec names. Nothing else in the manifest is loaded: since
-# 2026-10-16 the official manifests also list the optional prompt upsampler (``prompt_upsampler`` /
-# ``prompt_upsampler_processor``, from the separate ~19 GB flux-3-image-klein-pup repo), which an image load never
-# needs. Validation and the locality checks read this map, so they require exactly what will load: every one of
-# these folders (the loader opens all of them, listed in the manifest or not), and nothing else.
+# Exactly the components a load reads; the manifest may also list a prompt upsampler that is never loaded.
 FLUX3_COMPONENT_FOLDERS = {
     "text_encoder": ("text_encoder", "transformers", "Qwen3VLForConditionalGeneration"),
     "tokenizer": ("text_encoder", "transformers", "Qwen3VLProcessor"),
@@ -43,12 +38,11 @@ FLUX3_COMPONENT_FOLDERS = {
 }
 
 
-# Diffusers main puts this step first in both auto block graphs (huggingface/diffusers#15058); needs
-# ~19 GB Qwen3.5-9B upsampler Studio never loads, and would run every call, so it's dropped.
+# Dropped: it needs a ~19 GB upsampler Studio never loads (huggingface/diffusers#15058).
 FLUX3_PROMPT_UPSAMPLER_STEP = "prompt_upsampler"
 
 
-# diffusers ``Flux3TextEncoderStep`` helper args; a build whose helper takes others keeps its own text step.
+# A diffusers build whose text helper takes other args keeps its own text step.
 FLUX3_TEXT_STEP = "text_encoder"
 _TEXT_HELPER = "_get_qwen3_vl_prompt_embeds"
 _TEXT_HELPER_ARGS = frozenset(
@@ -66,7 +60,6 @@ _TEXT_LAYERS_INPUT = "text_encoder_out_layers"
 
 
 def _text_step(mp: Any) -> tuple[Any, Any]:
-    """``(step, helper)``: the modular pipeline's text step and its class's prompt helper, or ``(None, None)``."""
     import inspect
 
     sub_blocks = getattr(getattr(mp, "_blocks", None), "sub_blocks", None)
@@ -90,7 +83,7 @@ _ROW_TEXT = contextvars.ContextVar("unsloth_flux3_row_text", default = None)
 
 
 class _RowText:
-    """Rows of one batched call: text call 1 takes ``positive``, call 2 (unconditional branch) ``negative``."""
+    """Text call 1 takes ``positive``, call 2 (unconditional branch) ``negative``."""
 
     __slots__ = ("positive", "negative", "encoded", "args", "calls", "references", "processed")
 
@@ -163,8 +156,7 @@ def _text_defaults(step: Any, pad_multiple: Optional[int], hidden_states_layers:
 
 
 def _bridge_text_step(pipe: Any, mp: Any) -> bool:
-    """Route the text step's per-prompt encode through ``pipe.encode_prompt`` (prompt cache, dead-tail probe).
-    Only for this pipe's own encoder and tokenizer; a foreign encoder runs the step's helper unchanged."""
+    """Bridge the text step only for this pipe's own encoder and tokenizer; foreign ones run the stock helper."""
     import inspect
     import weakref
 
@@ -207,7 +199,7 @@ def _bridge_text_step(pipe: Any, mp: Any) -> bool:
 
 
 def _bridge_reference_preprocess(mp: Any) -> bool:
-    """In a batched call with per-row references, ``preprocess`` returns every row's reference, each alone, stacked."""
+    """In a batched call with per-row references, each row's reference is preprocessed alone, then stacked."""
     import weakref
 
     processor = getattr(mp, "image_processor", None)
@@ -246,7 +238,6 @@ def _bridge_reference_preprocess(mp: Any) -> bool:
 
 
 REFERENCE_REUSE_ENV = "UNSLOTH_DIFFUSION_FLUX3_REFERENCE_REUSE"
-# ``Flux3AutoVaeEncoderStep`` -> ``Flux3VaeEncoderSequentialStep`` -> ``Flux3VaeEncoderStep``
 FLUX3_VAE_ENCODE_STEP = ("vae_encoder", "image_conditioning", "encode")
 _REFERENCE_LATENTS = contextvars.ContextVar("unsloth_flux3_reference_latents", default = None)
 _REFERENCE_ENTRIES = 4
@@ -382,7 +373,7 @@ def _reusing_encode_step(stock: type) -> type:
 
 
 def _bridge_reference_encode(mp: Any) -> bool:
-    """Bridge only a deterministic encode (posterior mode, no generator or sampling); anything else stays stock."""
+    """Bridge only a deterministic encode (posterior mode, no generator); anything else stays stock."""
     import inspect
 
     step = getattr(mp, "_blocks", None)
@@ -413,7 +404,6 @@ def _bridge_reference_encode(mp: Any) -> bool:
 
 
 def flux3_blocks(blocks_class_name: str) -> Any:
-    """The named FLUX.3 auto blocks without the prompt upsampler step (absent before diffusers#15058)."""
     import diffusers
 
     blocks = getattr(diffusers, blocks_class_name)()
@@ -423,13 +413,12 @@ def flux3_blocks(blocks_class_name: str) -> Any:
     return blocks
 
 
-# BFL's reference shift (``alpha`` in src/flux3/pipeline.py), raised 6.93 -> 16 in flux-3-image-klein 62e90b9278;
-# diffusers 0.42.1's block graph still uses 6.93. LPIPS vs BFL fell 0.095 -> 0.007 (distilled), 0.079 -> 0.026 (base).
+# BFL's ``alpha`` (src/flux3/pipeline.py); diffusers 0.42.1's block graph still uses 6.93.
 FLUX3_REFERENCE_SHIFT = 16.0
 
 
 def flux3_reference_scheduler(scheduler: Any) -> Any:
-    """``scheduler`` at BFL's reference shift; unchanged if already there or it has no static ``shift``."""
+    """``scheduler`` at BFL's reference shift; unchanged if already there or without a static ``shift``."""
     config = getattr(scheduler, "config", None)
     try:
         current = config.get("shift") if config is not None else None
@@ -447,7 +436,6 @@ def is_flux3_family(fam: Any) -> bool:
 
 
 def flux3_available() -> bool:
-    """Whether the installed diffusers can build FLUX.3 at all (imports diffusers)."""
     try:
         import diffusers
         return all(
@@ -459,7 +447,6 @@ def flux3_available() -> bool:
 
 
 def _live_cache_dir() -> str:
-    """The live hub cache root (see diffusion_krea2._live_cache_dir for why it is pinned)."""
     from utils.hf_cache_settings import active_hf_hub_cache
     return active_hf_hub_cache()
 
@@ -499,7 +486,7 @@ FLUX3_FAMILY_BLOCKS = {
     FLUX3_KLEIN_BASE_FAMILY_NAME: FLUX3_BASE_BLOCKS,
 }
 _BLOCKS_FAMILY = {blocks: family for family, blocks in FLUX3_FAMILY_BLOCKS.items()}
-# A manifest's ``_class_name`` names the pipeline; either it or ``_blocks_class_name`` identifies the variant.
+# Either ``_class_name`` or ``_blocks_class_name`` identifies the variant.
 _PIPELINE_FAMILY = {
     "Flux3DistilledModularPipeline": FLUX3_KLEIN_FAMILY_NAME,
     "Flux3ModularPipeline": FLUX3_KLEIN_BASE_FAMILY_NAME,
@@ -507,7 +494,6 @@ _PIPELINE_FAMILY = {
 
 
 def flux3_index_family(index: Optional[dict]) -> Optional[str]:
-    """The FLUX.3 family a ``modular_model_index.json`` declares, or None when it says nothing recognisable."""
     if not isinstance(index, dict):
         return None
     blocks = index.get("_blocks_class_name")
@@ -520,7 +506,7 @@ def flux3_index_family(index: Optional[dict]) -> Optional[str]:
 def flux3_family_blocks_mismatch(
     family_name: Optional[str], declared: Optional[str], source: str
 ) -> Optional[str]:
-    """Why ``source`` (declaring the FLUX.3 family or block class ``declared``) cannot load as ``family_name``."""
+    """Why ``source`` cannot load as ``family_name``; ``declared`` is a family or block class name."""
     declared = _BLOCKS_FAMILY.get(declared, declared) if declared else None
     if (
         family_name not in FLUX3_FAMILY_BLOCKS
@@ -536,8 +522,7 @@ def flux3_family_blocks_mismatch(
 
 
 def flux3_blocks_class(index: dict, transformer: Any = None) -> str:
-    """The loaded denoiser decides first: flow-map DiT (has target_timestep_embedder) runs distilled
-    graph, CFG DiT the base, whatever repo gave companions; else the index names it."""
+    """The loaded denoiser decides first, whatever repo gave the companions; else the index names it."""
     flow_map = None
     if transformer is not None:
         if hasattr(transformer, "target_timestep_embedder"):
@@ -554,8 +539,6 @@ def flux3_blocks_class(index: dict, transformer: Any = None) -> str:
 
 @dataclass
 class Flux3PipelineOutput:
-    """``.images``, the one field the generate path reads (``ImagePipelineOutput``'s shape)."""
-
     images: list
 
 
@@ -563,14 +546,12 @@ class _Flux3Interrupted(Exception):
     """Raised out of the denoise loop when the step callback set ``_interrupt``."""
 
 
-# Each reference is scaled to this area before the VAE, aspect kept, Lanczos: ComfyUI's
-# ``ReferenceMultiLatent`` ``["resize", 1]`` and BFL's multi-reference rule. Diffusers alone keeps a
-# single reference up to 4 MiP (16 MiP before 0.42.0); ``prepare_reference`` then crops to the 16-px grid.
+# ComfyUI ``ReferenceMultiLatent`` and BFL's multi-reference area; diffusers alone allows larger.
 REFERENCE_AREA = 1024 * 1024
 
 
 def resize_reference(image: Any) -> Any:
-    """``image`` at ~1 MiP, aspect kept (ComfyUI: ``round(side * sqrt(area / (w * h)))``, Lanczos)."""
+    """ComfyUI's rounding: ``round(side * sqrt(area / (w * h)))``, Lanczos."""
     import math
 
     from PIL import Image
@@ -588,9 +569,7 @@ REFERENCE_GRID = 16
 
 
 def crop_reference_to_grid(image: Any) -> Any:
-    """``image`` center-cropped to multiples of ``REFERENCE_GRID``, as the reference VAE encode does. The blocks'
-    single-reference step would reflect-pad instead (1365 -> 1376), shifting the token grid. Sides under one token
-    are kept (the blocks pad them)."""
+    """The blocks' single-reference step would reflect-pad off-grid sides, shifting the token grid."""
     width, height = image.size
     keep_w = width // REFERENCE_GRID * REFERENCE_GRID or width
     keep_h = height // REFERENCE_GRID * REFERENCE_GRID or height
@@ -605,12 +584,7 @@ def prepare_reference(image: Any) -> Any:
 
 
 def reference_noise(seed: int, height: int, width: int):
-    """The BFL reference's initial noise as the blocks' (1, 128, h, w) latent.
-
-    The reference draws ``randn((h * w, 128))`` row-major on a CPU generator and rounds it to bf16;
-    diffusers draws ``(B, 128, h, w)`` on the request's generator. Same seed, different image. This
-    makes a Studio seed render what the BFL CLI renders for that seed (verified against its outputs),
-    on any device."""
+    """BFL draws (h * w, 128) row-major on a CPU generator and rounds to bf16; the layout must match its seeds."""
     import torch
 
     h, w = height // 16, width // 16
@@ -632,13 +606,12 @@ _PIPELINE_CLASS: Optional[type] = None
 
 
 def flux3_pipeline_class() -> type:
-    """``Flux3KleinPipeline``, built on first use so importing this module never imports diffusers."""
+    """Built on first use so importing this module never imports diffusers."""
     global _PIPELINE_CLASS
     if _PIPELINE_CLASS is None:
         from diffusers import DiffusionPipeline
 
-        # The pinned build's FLUX.3 LoRA loader (transformer-only, like the FLUX.2 one): load_lora_weights,
-        # set_adapters and unload_lora_weights act on self.transformer, the same module the blocks run.
+        # The FLUX.3 LoRA loader acts on self.transformer, the same module the blocks run.
         try:
             from diffusers.loaders import Flux3LoraLoaderMixin as lora
         except ImportError:
@@ -653,8 +626,7 @@ def flux3_pipeline_class() -> type:
 
 
 def _guider_runs_both(mp: Any) -> bool:
-    """Both CFG branches on every step. A guidance interval answers False throughout: mixed prefix / no-prefix steps
-    would change the CUDA graph key and the sealed scope would send the later key eager."""
+    """A guidance interval answers False: mixed steps would change the CUDA graph key."""
     guider = getattr(mp, "guider", None)
     if guider is None or int(getattr(guider, "num_conditions", 1)) <= 1:
         return False
@@ -670,8 +642,7 @@ def _guider_runs_both(mp: Any) -> bool:
 
 
 def _reset_guider_step(mp: Any) -> None:
-    """Rewind the guider's step state. diffusers keeps the last call's step: after a call whose last steps ran past a
-    Fast CFG stop, the next text step would read one condition and skip the negative embeddings its CFG steps need."""
+    """diffusers keeps the last call's step, which could make the next text step skip the negative embeddings."""
     guider = getattr(mp, "guider", None)
     if guider is None:
         return
@@ -681,8 +652,6 @@ def _reset_guider_step(mp: Any) -> None:
 
 
 class _Flux3KleinPipelineMixin:
-    """FLUX.3 Klein (distilled or base) as a ``DiffusionPipeline``; the denoise runs in the modular blocks."""
-
     model_cpu_offload_seq = "text_encoder->transformer->vae"
     _optional_components: list = []
     _callback_tensor_inputs = ["latents"]
@@ -717,7 +686,6 @@ class _Flux3KleinPipelineMixin:
         return self._interrupt
 
     def modular_pipeline(self):
-        """The modular pipeline over THIS pipeline's current component objects."""
         import diffusers
 
         if self._modular is None:
@@ -743,7 +711,7 @@ class _Flux3KleinPipelineMixin:
         pad_multiple: Optional[int] = None,
         hidden_states_layers: Any = None,
     ):
-        """One prompt's FLUX.3 text embeddings via diffusers' text step helper; ``None`` takes the step's defaults."""
+        """``None`` takes the text step's defaults."""
         import torch
 
         step, helper = _text_step(self.modular_pipeline())
@@ -772,8 +740,7 @@ class _Flux3KleinPipelineMixin:
         guidance_scale: Optional[float],
         guidance_stop: Optional[float] = None,
     ) -> None:
-        """Install a guider for this call's scale and interval. ``guidance_stop`` < 1 drops the unconditional
-        branch for the steps from that fraction on (diffusers ``ClassifierFreeGuidance(stop = ...)``)."""
+        """``guidance_stop`` < 1 drops the unconditional branch for the steps from that fraction on."""
         from .diffusion_cfg_batch import set_guided_step_probe
 
         guider = getattr(mp, "guider", None)
@@ -996,7 +963,7 @@ class _Flux3KleinPipelineMixin:
         trajectories = [0]
 
         def next_trajectory() -> None:
-            # The engine resets the static skip schedule once per chunk; each modular call here is its own trajectory.
+            # The engine resets the skip schedule once per chunk; each modular call here is its own trajectory.
             if trajectories[0]:
                 rewind_static_step_skip(self)
             trajectories[0] += 1
@@ -1041,8 +1008,7 @@ class _Flux3KleinPipelineMixin:
         seeded_noise: bool,
         references: Optional[list] = None,
     ) -> tuple:
-        """``(groups, encoded, text_args)``. Groups share text window (the transformer attends to padding),
-        negative and reference sizes; anything that could couple rows renders every call alone."""
+        """Grouped rows share a text window (the transformer attends to padding); if rows could couple, all run alone."""
         alone = ([[i] for i in range(len(calls))], {}, None)
         if len(calls) < 2 or latents is not None or batch_rows_disabled():
             return alone
@@ -1094,9 +1060,7 @@ class _Flux3KleinPipelineMixin:
     def _step_hooks(
         self, mp, callback: Optional[Callable], *, num_inference_steps: int, first_call: bool
     ):
-        """Fire ``callback_on_step_end`` after every scheduler step, and open ``self.progress_bar`` at
-        the first denoiser forward, which is where every classic pipeline opens its loop (the
-        generate path's denoise-phase hook watches it)."""
+        """Opens the progress bar at the first denoiser forward: the denoise-phase hook watches it."""
         import contextlib
 
         pipe = self
@@ -1194,8 +1158,7 @@ def batch_rows_disabled() -> bool:
     return (os.environ.get(BATCH_ROWS_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
-# Concurrent requests on a two-card distilled Klein load share one prompts-list call, so their same-window rows run
-# one per card (the rows pairs); ``0`` renders each request alone.
+# "0" renders each concurrent request alone on a two-card distilled Klein load.
 COALESCE_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_COALESCE_PAIRS"
 _WINDOW_TAG = "flux3 window"
 
@@ -1206,11 +1169,11 @@ def coalesce_pairs_disabled() -> bool:
 
 
 def is_window_key(prompt_key: Any) -> bool:
-    """A coalesce key from :func:`flux3_row_key`: its call must run as a plain prompts list (rows alone / pairs)."""
+    """A call with this key must run as a plain prompts list."""
     return isinstance(prompt_key, tuple) and len(prompt_key) == 2 and prompt_key[0] == _WINDOW_TAG
 
 
-# Per-row references render one by one until GPU-proven neighbour-independent; ``=1`` batches them (to measure).
+# Per-row references render one by one until GPU-proven neighbour-independent; "1" batches them.
 ROW_REFS_BATCH_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROW_REFS_BATCH"
 
 
@@ -1220,7 +1183,7 @@ def row_refs_batch_enabled() -> bool:
 
 
 def _per_call_scaled(module: Any) -> Optional[str]:
-    """The denoiser's first layer whose activation scale comes from the whole call (cached), or None."""
+    """The denoiser's first layer whose activation scale comes from the whole call, or None."""
     if module is None or not hasattr(module, "named_modules"):
         return None
     cached = module.__dict__.get("_unsloth_per_call_scaled")
@@ -1238,13 +1201,13 @@ HALF_STORAGE_ENV = "UNSLOTH_DIFFUSION_FLUX3_HALF_STORAGE"
 
 
 def half_storage_disabled() -> bool:
-    """``UNSLOTH_DIFFUSION_FLUX3_HALF_STORAGE=0``: a float16 load widens every component on the host again."""
+    """``UNSLOTH_DIFFUSION_FLUX3_HALF_STORAGE=0``: a float16 load widens every component on the host."""
     import os
     return (os.environ.get(HALF_STORAGE_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
 def flux3_storage_dtype(target: Any, dtype: Any) -> Any:
-    """bf16 for a CUDA fp32/fp16 load: mmap stored bf16 and cast per op (exact); else None."""
+    """For a CUDA fp32/fp16 load: mmap the stored bf16 and cast per op (exact); else None."""
     from .diffusion_manual_cast import manual_cast_disabled
 
     if manual_cast_disabled() or getattr(target, "device", None) != "cuda":
@@ -1282,7 +1245,7 @@ def transformer_storage_dtype(
     return None
 
 
-# "0": always widen a dense fp16 transformer on host. Conversion peaks ~1.6x stored (klein ~18 GB, killed a 12.7 GB T4).
+# "0": always widen a dense fp16 transformer on the host; conversion peaks at ~1.6x the stored size.
 DENSE_STORAGE_ENV = "UNSLOTH_DIFFUSION_FLUX3_DENSE_STORAGE"
 _WIDEN_PEAK = 1.6
 _FLOAT_KEYS = frozenset({"bfloat16", "float16", "float32", "f8_e4m3", "f8_e5m2"})
@@ -1339,7 +1302,7 @@ def transformer_load_storage(
     local_files_only: bool,
     revision: Optional[str] = None,
 ) -> Any:
-    """``transformer_storage_dtype``, but by default a same-width transformer reads as stored when widening won't fit."""
+    """By default, a same-width transformer reads as stored when widening would not fit in host memory."""
     picked = transformer_storage_dtype(storage_dtype, dtype, transformer_storage)
     if picked is not None or transformer_storage is not None or storage_dtype is None:
         return picked
@@ -1357,7 +1320,6 @@ def _component_files(
     local_files_only: bool,
     revision: Optional[str] = None,
 ) -> list[Path]:
-    """Safetensors files from_pretrained reads for ``subfolder``; empty when unresolvable."""
     from .diffusion_small_host import _weight_files
 
     root = Path(str(repo_id)).expanduser()
@@ -1457,13 +1419,7 @@ def _manual_cast_load(
 
 
 def _pin_compute_dtype(transformer: Any, dtype: Any) -> None:
-    """Make ``transformer.dtype`` answer the compute dtype for a GGUF denoiser.
-
-    The FLUX.3 denoise block casts the latents to ``components.transformer.dtype``. diffusers reads that as the first
-    floating parameter outside ``_keep_in_fp32_modules``; in a GGUF FLUX.3 every 2-D weight is packed uint8 and the
-    only float tensors are the fp32-kept QK norms, so it falls through to uint8 and the first Linear refuses a uint8
-    input. A float buffer is what it reads next, so one empty non-persistent buffer at ``dtype`` fixes the answer
-    without touching any weight."""
+    """A GGUF FLUX.3 otherwise reports uint8, its packed weight dtype, and the denoise block casts latents to it."""
     try:
         import torch
 
@@ -1493,24 +1449,7 @@ def load_flux3_pipeline(
     transformer_storage: Optional[bool] = None,
     with_transformer: bool = True,
 ) -> Any:
-    """A ready ``Flux3KleinPipeline`` for ``repo_id`` (on CPU; the caller places it).
-
-    ``with_transformer=False`` (the LoRA trainer's conditioning phase): only the text encoder, processor and VAE load,
-    and the block graph comes from the manifest; ``pipe.transformer`` is None.
-
-    ``storage_dtype`` (``flux3_storage_dtype``): the text encoder loads at that dtype and casts per op to ``dtype``.
-    The transformer does too when ``transformer_storage`` is True (a native quant rebuilds its Linears from the
-    stored weights, so a same-width float16 conversion would only be a host copy thrown away). None (default): only
-    when ``dtype`` is wider than the storage (float32), since a dense same-width transformer would cast every step.
-    False: never.
-
-    ``family_name`` (the family the load resolved) must agree with the block graph the checkpoint runs: a base
-    pipeline loaded as the distilled family would run CFG while Studio suppresses its negative prompt, and the
-    reverse. The pre-eviction preflight refuses that from the manifest; this is the backstop.
-
-    ``transformer`` / ``text_encoder`` let a quantised or pre-cast build hand in a component;
-    the rest load from the repo's own subfolders. ``local_files_only`` keeps a load that was
-    cleared as fully local from reaching the Hub (see diffusion_krea2.load_krea2_pipeline)."""
+    """Returns it on CPU (caller places it); transformer_storage=None casts per op only if dtype is wider than storage."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     if not flux3_available():
@@ -1531,7 +1470,6 @@ def load_flux3_pipeline(
         common["token"] = token
     from . import diffusion_hub_snapshot as snap
 
-    # One Hub call: an unchanged, already validated snapshot reads every component from the cache.
     components = {
         "loader": "flux3",
         "text_encoder": text_encoder is None,
@@ -1540,8 +1478,7 @@ def load_flux3_pipeline(
         "storage_dtype": str(storage_dtype),
         "transformer_storage": transformer_storage,
     }
-    # The validated commit: every read below pins it, so a concurrent download that moves the cache's refs/main
-    # mid-load, or a Hub repair of one missing component after main moved, cannot mix in another commit's files.
+    # Every read below pins this commit, so a concurrent download cannot mix in another commit's files.
     commit = (
         None
         if local_files_only
@@ -1580,7 +1517,7 @@ def load_flux3_pipeline(
     check_cancelled()
     from .diffusion_te_vision import drop_enabled, drop_vision_tower, vision_tower_skipped
 
-    # No FLUX.3 mode hands the encoder pixels (references go through the VAE): its vision tower is never read.
+    # No FLUX.3 mode hands the encoder pixels: references go through the VAE.
     drop_vision = drop_enabled()
 
     def _te_load(load_dtype: Any, local: bool) -> Any:

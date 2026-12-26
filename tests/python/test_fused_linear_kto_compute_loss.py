@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL 1.6 - 1.14 KTO ``_compute_loss`` + ``_compute_kl_logps`` and TRL 0.29 - 1.14 DPO precomputed reference
-log-probs scored from hidden states by unsloth_zoo's fused linear op: TRL's own methods against the rewritten
-ones on the same tiny model (loss, gradients, every logged metric), plus sabotaged rewrites the comparison must
-catch."""
 
 from __future__ import annotations
 
@@ -35,7 +31,6 @@ _MASK = re.compile(
 
 
 def _break_mask(source, anchor):
-    """Score every row in the fused call that follows ``anchor`` instead of TRL's completion mask."""
     start = source.index(anchor)
     end = source.index("\n", start)
     line = source[start:end]
@@ -44,7 +39,6 @@ def _break_mask(source, anchor):
 
 
 def _kto_module():
-    """TRL's KTO trainer module that defines ``_compute_kl_logps`` (1.6 - 1.9: experimental, 1.10+: trainer)."""
     pytest.importorskip("trl")
     for name in ("trl.trainer.kto_trainer", "trl.experimental.kto.kto_trainer"):
         try:
@@ -99,7 +93,7 @@ def _batch(old_keys, label_list):
         mask[row, a:b] = 1
     for row, (a, b) in enumerate(((3, 12), (5, 10), (4, 12), (6, 11))):
         kl_mask[row, a:b] = 1
-    # KL completions the policy (not the reference) likes, so the clamped KL term is not 0.
+    # These KL completions are ones the policy likes, so the clamped KL term is not 0.
     policy = _TinyLM(0)
     with torch.no_grad():
         for t in range(kl_ids.shape[1] - 1):
@@ -178,7 +172,6 @@ def test_kto_rewrite_is_anchored():
         compile(textwrap.dedent(new[name]), name, "exec")
         assert rl.kto_trainer_compute_loss_chunked(name, new[name]) == new[name]
         assert rl.kto_trainer_compute_loss_chunked("compute_loss", sources[name]) == sources[name]
-    # Another reader of the policy logits the rewrite does not know leaves TRL's body alone.
     extra = sources["_compute_loss"].replace(
         "        return (loss, outputs)",
         "        _ = outputs.logits.sum()\n        return (loss, outputs)",
@@ -208,7 +201,7 @@ def test_kto_rewrite_matches_trl(loss_type):
         metrics
     )
     if loss_type == "kto":
-        assert metrics["kl"] > 0  # the KL pass reaches the loss
+        assert metrics["kl"] > 0
     if (
         "entropy_from_logits" in sources["_compute_loss"]
         or "_and_entropy" in sources["_compute_loss"]
@@ -247,7 +240,7 @@ def test_kto_comparison_catches_a_broken_rewrite(sabotage, monkeypatch):
         stats = "stats = True" in new["_compute_loss"]
         if sabotage == "entropy" and not stats:
             pytest.skip(reason = "this TRL logs no entropy")
-        # TRL 1.6 - 1.8 log the logits sums over every position instead of the masked row means.
+        # TRL 1.6 - 1.8 log the logits sums over every position, not masked row means.
         if sabotage == "logits_metric" and "_unsloth_fused_pass_vocab_sums" in new["_compute_loss"]:
             real_sums = rl._unsloth_fused_pass_vocab_sums
             monkeypatch.setattr(
@@ -322,7 +315,6 @@ def test_dpo_precomputed_reference_matches_trl(monkeypatch):
     assert want_calls == 0 and got_calls == 1 and trainer._unsloth_dpo_chunked_calls == 1
     assert not got.requires_grad
     torch.testing.assert_close(got, want, atol = 1e-5, rtol = 1e-5)
-    # Broken: score every row, not only the completion.
     bad, _, _ = _dpo_ref_run(name, _break_mask(new, "self, _unsloth_dpo_ref, ref_shift_logits, "))
     with pytest.raises(AssertionError):
         torch.testing.assert_close(bad, want, atol = 1e-5, rtol = 1e-5)
@@ -335,9 +327,7 @@ _KTO_REF_NAMES = ("_compute_ref_log_probs", "compute_ref_log_probs", "compute_re
 
 
 def _kto_ref_source(text = None):
-    """``(module, name, source)`` of TRL's KTO reference log-prob precompute that builds the logits: TRL < 1.6
-    ``compute_reference_log_probs``, 1.6 - 1.13 ``compute_ref_log_probs``, 1.14 ``_compute_ref_log_probs``. ``text``
-    scores another TRL's file in the installed module's namespace (historical layouts)."""
+    """`text` scores another TRL version's file in the installed module's namespace."""
     pytest.importorskip("trl")
     module = None
     for name in ("trl.trainer.kto_trainer", "trl.experimental.kto.kto_trainer"):
@@ -381,7 +371,7 @@ def _kto_ref_batch():
     attn[1, 9:] = 0
     kl_attn[1, 10:] = 0
     batch = {"completion_mask": mask, "KL_completion_mask": kl_mask}
-    # TRL < 1.8 names the ids completion_*; TRL < 1.6 scores completion_labels (-100 outside the completion).
+    # TRL < 1.8 names the ids completion_*, and TRL < 1.6 scores completion_labels.
     for prefix in ("", "completion_"):
         batch[f"{prefix}input_ids"], batch[f"{prefix}attention_mask"] = ids, attn
         batch[f"KL_{prefix}input_ids"], batch[f"KL_{prefix}attention_mask"] = kl_ids, kl_attn
@@ -402,7 +392,6 @@ def _kto_ref_run(module, name, source, calculate_KL, peft):
         model, ref = peft_lib.get_peft_model(_TinyLM(0), config), None
     else:
         model, ref = _TinyLM(0), _TinyLM(1)
-        # A trainable reference head must still get no graph from the precompute.
         ref.requires_grad_(True)
     trainer = types.SimpleNamespace(
         model = model,
@@ -449,7 +438,6 @@ def _kto_ref_case(
         torch.testing.assert_close(got[1], want[1], atol = 1e-5, rtol = 1e-5)
     else:
         assert want[1] is None and got[1] is None
-    # Broken: score every row, not only the completion; the comparison must catch it.
     real = rl._unsloth_fused_pass_logps
 
     def no_mask(self, chunked, hidden_states, labels, mask, *args, **kwargs):
@@ -460,7 +448,6 @@ def _kto_ref_case(
         bad = _kto_ref_run(module, name, new, calculate_KL, peft)
     with pytest.raises(AssertionError):
         torch.testing.assert_close(bad[0], want[0], atol = 1e-5, rtol = 1e-5)
-    # Kill switch: TRL's path, bit for bit.
     monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", "0")
     off = _kto_ref_run(module, name, new, calculate_KL, peft)
     assert off[2] == 0 and off[3]._unsloth_dpo_chunked_fallbacks
@@ -479,26 +466,22 @@ def test_kto_precomputed_reference_rewrite_is_anchored():
     new = rl.kto_trainer_ref_log_probs_chunked(name, source)
     compile(textwrap.dedent(new), name, "exec")
     assert rl.kto_trainer_ref_log_probs_chunked("compute_loss", source) == source
-    # Another reader of the logits leaves TRL's body alone.
     extra = source.replace(
         "        return completion_logps, KL_logps",
         "        _ = completion_logits.sum()\n        return completion_logps, KL_logps",
     )
     assert extra != source
     assert rl.kto_trainer_ref_log_probs_chunked(name, extra) == extra
-    # A second completion log-prob statement (anchor no longer unique) leaves it alone too.
     stmt = (rl._KTO_REF_BATCH_LOGPS.search(source) or rl._KTO_REF_LOGPS_RE.search(source)).group(0)
     twice = source.replace(stmt, stmt + stmt, 1)
     assert rl.kto_trainer_ref_log_probs_chunked(name, twice) == twice
-    # The rewritten method runs through the full RL_FUNCTIONS chain unchanged by later edits.
     chained = source
     for edit in rl.RL_FUNCTIONS["kto_trainer"]:
         chained = edit(name, chained)
     assert chained == new
 
 
-# TRL 1.6's KTOTrainer.compute_ref_log_probs (trl/experimental/kto/kto_trainer.py, v1.6.0), verbatim: the only
-# layout kto_trainer_align_completion_logps clamps, which its fallback branch must keep doing.
+# Verbatim from TRL v1.6.0: the only layout kto_trainer_align_completion_logps clamps.
 _TRL16_KTO_REF = '''
     def compute_ref_log_probs(self, inputs):
         """Computes reference log probabilities for a single padded batch."""
@@ -559,7 +542,7 @@ _TRL16_KTO_REF = '''
 
 
 class _TruncatingLM(_TinyLM):
-    """Drops input_ids past ``max_len`` like an Unsloth forward capped at max_seq_length: logits are shorter."""
+    """Drops input_ids past max_len like an Unsloth forward capped at max_seq_length."""
 
     max_len = 9
 
@@ -611,15 +594,12 @@ def _kto_chain(name, source):
 
 @pytest.mark.parametrize("fallback", ["kill_switch", "hooked_head", "fused"])
 def test_kto16_reference_fallback_keeps_truncation_clamp(fallback, monkeypatch):
-    """TRL 1.6 + a model that truncates input_ids: the rewritten method's TRL branch keeps the clamp the pre-PR
-    pipeline (kto_trainer_align_completion_logps alone) gave it, and the fused branch agrees with it."""
     pytest.importorskip("trl")
     source = textwrap.indent(textwrap.dedent(_TRL16_KTO_REF).strip("\n") + "\n", "    ")
     pre_pr = rl.kto_trainer_align_completion_logps("compute_ref_log_probs", source)
     assert pre_pr != source and "_uns_n" in pre_pr and "_uns_kl_n" in pre_pr
     new = _kto_chain("compute_ref_log_probs", source)
     assert "_unsloth_kto_ref_chunked_forward" in new
-    # The fallback branches carry the clamp exactly once each (not on the fused branch).
     assert new.count("_uns_n = min(") == 1 and new.count("_uns_kl_n = min(") == 1
     with pytest.raises(Exception):
         _kto_ref16_run(source)  # TRL alone breaks on the shorter logits: the case is real
@@ -677,8 +657,6 @@ def _compute_kl_logps(self, model, batch):
 
 
 def test_kto16_kl_fallback_keeps_truncation_clamp():
-    """TRL 1.6's _compute_kl_logps: kto_trainer_align_completion_logps clamps the KL logits to the ids it is given;
-    the rewritten method's TRL branch must keep that clamp (the rewrite moves those lines into its else branch)."""
     source = textwrap.indent(textwrap.dedent(_TRL16_KTO_KL).strip("\n") + "\n", "    ")
     pre_pr = rl.kto_trainer_align_completion_logps("_compute_kl_logps", source)
     assert pre_pr != source and "_uns_kl_n = min(" in pre_pr

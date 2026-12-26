@@ -40,7 +40,7 @@ test("a row shared by the owner has no edit, delete or on/off action", () => {
 });
 
 test("sync maps the flags and never writes back to a row shared by the owner", () => {
-  assert.match(sync, /shared: config\.shared === true,/);
+  assert.match(sync, /\.\.\.savedConnectionFields\(config\),/);
   assert.match(sync, /sharedByOwner: config\.shared_by_owner === true,/);
   assert.match(sync, /if \(!config\.shared_by_owner && \(needsModelBackfill \|\| needsAvailableBackfill\)\)/);
   assert.match(autoReload, /p\.autoReloadModels === true && !p\.sharedByOwner/);

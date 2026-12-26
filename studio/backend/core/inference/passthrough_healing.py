@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turns text tool calls into structured ones for declared tools only, response side; never deletes
-unmatched output; response_format requests untouched; auto_heal_tool_calls false and
-UNSLOTH_DISABLE_TOOL_CALL_HEALING=1 opt out"""
+"""Structures text tool calls (declared tools only); off: auto_heal_tool_calls=false, UNSLOTH_DISABLE_TOOL_CALL_HEALING=1"""
 
 import bisect
 import hashlib
@@ -45,13 +43,13 @@ from core.tool_healing import (
 
 parse_tool_calls_from_text = partial(_parse_text, client_calls = True)
 
-# Only formats this parser can promote, narrower than TOOL_XML_SIGNALS: a loop-only marker would buffer a streamed call as prose unpromoted.
+# A loop-only marker here would buffer a streamed call as prose without promoting it.
 _HEAL_SIGNALS = (
     "<tool_call>",
     "<|tool_call>",
     "<function=",
     "[TOOL_CALLS]",
-    # TML Inkling native call marker (leaks as text when the server-side parser misses a narration-then-call turn).
+    # TML Inkling native call marker, which leaks as text when the server-side parser misses a call.
     "<|content_invoke_tool_json|>",
 )
 
@@ -60,9 +58,7 @@ def _has_heal_signal(text: str) -> bool:
     return any(s in text for s in _HEAL_SIGNALS)
 
 
-# Read once at import (same convention as the other UNSLOTH_* switches).
 _HEALING_DISABLED = os.environ.get("UNSLOTH_DISABLE_TOOL_CALL_HEALING", "0") == "1"
-# Nudging is opt-in: per-request nudge_tool_calls=true or UNSLOTH_TOOL_CALL_NUDGE=1 by default.
 _NUDGE_DEFAULT = os.environ.get("UNSLOTH_TOOL_CALL_NUDGE", "0") == "1"
 
 
@@ -77,7 +73,7 @@ def nudge_enabled(request_flag: Optional[bool], *, response_format: Any = None) 
 
 
 _MAX_SIGNAL_LEN = max(len(s) for s in _HEAL_SIGNALS)
-# Hold limit: a suspected tool block longer than this is declared a false alarm and flushed as text, bounding memory on a rambling model.
+# A suspected tool block longer than this is flushed as text, bounding memory.
 _MAX_HOLD_CHARS = 64 * 1024
 # Each closer a native block fails to parse at costs a reparse of the whole block.
 _MAX_NATIVE_CLOSERS = 16
@@ -90,7 +86,7 @@ def heal_gate(
     *,
     response_format: Any = None,
 ) -> Optional[set]:
-    """Declared tool names, the promotion allowlist so healing never invents a tool; none under tool_choice none or a constraining response_format."""
+    """Declared tool names that may be promoted, so healing never invents a tool; None disables healing."""
     if _HEALING_DISABLED or auto_heal is False:
         return None
     if tool_choice == "none":
@@ -204,7 +200,7 @@ def _matches_schema(
 def _coerce_promoted_arguments(
     raw_args: Any, tool_name: str, tool_schemas: Optional[dict]
 ) -> Optional[dict]:
-    """Promoted args are typed to the schema; XML arrives as raw strings and truncation is healed here."""
+    """XML arguments arrive as raw strings, so they are typed to the schema here."""
     parameters = (tool_schemas or {}).get(tool_name)
     properties = parameters.get("properties") if isinstance(parameters, Mapping) else None
     parsed = raw_args
@@ -259,8 +255,7 @@ def _promote(
 
 
 class NativeToolFormat(NamedTuple):
-    """A model's own tool-call block format. llama-server parses these itself, but an in-process
-    model's output reaches the client healer raw; as there, only the template's format is healed."""
+    """A model's own tool-call block format: llama-server parses it, but in-process output reaches the healer raw."""
 
     open: str
     close: str
@@ -398,8 +393,7 @@ _FORCED_CALL_OPENERS = {
 
 
 def forced_call_prefix(names: Optional[set], *templates: Any) -> str:
-    """Opening of the model's own call markup for a forced tool_choice (in-process engines have no
-    grammar to force one); empty unless every template body with a call format agrees on it."""
+    """Opening of the model's call markup for a forced tool_choice; empty unless templates with a format agree."""
     from core.inference.engine_adapters import tool_parser_for_template
 
     parsers = {
@@ -415,7 +409,6 @@ def forced_call_prefix(names: Optional[set], *templates: Any) -> str:
 
 
 def native_tool_format(*templates: Any) -> Optional[NativeToolFormat]:
-    """The block format the model's chat template writes tool calls in, if it is one of these."""
     bodies = [body for template in templates for body in _template_strings(template)]
     for marker, fmt in _NATIVE_TOOL_FORMATS:
         if any(marker in body for body in bodies):
@@ -495,8 +488,7 @@ def _heal_native_text(
     allow_incomplete: bool,
     start: int = 0,
 ) -> Optional[tuple[list, dict]]:
-    """Events for ``text[start:]`` with every block promoted, and each call's source; None keeps the
-    text. All or nothing: other-format markup outside the blocks could quote a block that would run."""
+    """All or nothing: other-format markup outside the blocks could quote a block that would run."""
     blocks: list = []
     # Markup quoted in a leading JSON answer is data, as on the generic path.
     lead = len(text) - len(text.lstrip())
@@ -693,7 +685,7 @@ def _inside_open_wrapper(buffer: str, start: int) -> bool:
     return False
 
 
-# A strict parse needs a JSON/Gemma close tag or </function>; else only a balanced Mistral/rehearsal bracket call parses.
+# A strict parse needs one of these close tags, or else a balanced Mistral or rehearsal bracket call.
 _STRICT_CLOSE_TOKENS = ("</tool_call>", "<|end_message|>", "<tool_call|>", "</function>")
 _CALLS_TAG = "[TOOL_CALLS]"
 _ARGS_TAG = "[ARGS]"
@@ -706,7 +698,7 @@ _BRACKET_SKIP_RE = re.compile(r'[^"\[\]{}]*')
 
 
 def _resume_json_span(text: str, state: list) -> Optional[int]:
-    """``_balanced_json_span`` resumed from ``state`` (i, depth, in_string, escape) over appended text."""
+    """Resumes _balanced_json_span from state (i, depth, in_string, escape) over appended text."""
     i, depth, in_string, escape = state
     n = len(text)
     while i < n:
@@ -736,7 +728,7 @@ def _resume_json_span(text: str, state: list) -> Optional[int]:
 
 
 def _resume_bracket_end(text: str, state: list) -> Optional[int]:
-    """``_balanced_bracket_end`` resumed from ``state`` (i, depth, in_string); a string escape at EOF waits."""
+    """Resumes _balanced_bracket_end from state; a string escape at the end of the text waits for more."""
     i, depth, in_string, _escape = state
     n = len(text)
     while i < n:
@@ -770,9 +762,7 @@ def _resume_bracket_end(text: str, state: list) -> Optional[int]:
 
 
 class _StrictParseGate:
-    """Per-healer scan of a held, append-only buffer: False only when a strict parse of it is provably empty.
-
-    Each chunk scans only the appended text; any buffer that does not extend the last one starts over."""
+    """False only when a strict parse of the held, append-only buffer is provably empty."""
 
     __slots__ = ("_buf", "_closer", "_calls", "_args", "_scans", "_brace_close", "_any_close")
 
@@ -791,7 +781,6 @@ class _StrictParseGate:
         self._any_close = -1
 
     def release(self) -> None:
-        """Drop the scan once the healer lets go of its held text."""
         if self._buf:
             self._reset()
 
@@ -822,7 +811,7 @@ class _StrictParseGate:
         brace_close = self._brace_close
         any_close = max(buffer.rfind("]", prev_len), brace_close, self._any_close)
         self._any_close = any_close
-        # Openers _iter_bracket_spans would scan; regexes rerun since a tail match can still change.
+        # Regexes rerun because a match at the tail can still change.
         opens = []
         calls = self._calls
         for pos in calls[: bisect.bisect_right(calls, any_close)]:
@@ -856,7 +845,6 @@ def _partial_signal_suffix(
     signals: tuple = _HEAL_SIGNALS,
     longest: int = _MAX_SIGNAL_LEN,
 ) -> int:
-    """Length of the longest buffer suffix that is a proper prefix of a signal."""
     for length in range(min(len(buffer), longest - 1), 0, -1):
         tail = buffer[-length:]
         if any(signal.startswith(tail) for signal in signals):
@@ -865,16 +853,7 @@ def _partial_signal_suffix(
 
 
 class StreamToolCallHealer:
-    """Buffer-and-repair state machine for streamed passthrough content.
-
-    ``feed(text)`` / ``finalize()`` yield ``("text", str)`` events for content
-    to relay and ``("tool_call", dict)`` events carrying an OpenAI-shaped call
-    (string ``function.arguments``). Normal prose is forwarded immediately; only
-    a trailing partial-signal window (< max signal length) or a suspected tool
-    block is ever withheld, so streaming latency stays bounded. A false alarm
-    (the buffer can no longer become a parseable declared call) flushes the held
-    text verbatim.
-    """
+    """Withholds only a trailing partial signal or a suspected tool block; a false alarm is flushed verbatim."""
 
     def __init__(
         self,
@@ -897,7 +876,7 @@ class StreamToolCallHealer:
         # Promotion is destructive; keep spans so a discarded call can return the model's words.
         self._promoted_spans: dict[str, str] = {}
         self._strict_gate = _StrictParseGate()
-        # Structured delta.tool_calls upstream: grammar mode already works, so healing goes dormant.
+        # Set once upstream sends structured delta.tool_calls, so healing stops.
         self.dormant = False
 
     @property
@@ -1002,7 +981,7 @@ class StreamToolCallHealer:
                 and _closed_signal_span(self._buffer) is None
             ):
                 parsed, spans = [], []
-            # Qwen3.5's <function=...> closes inside a still-open <tool_call>; promoting it now would relay the wrapper as text.
+            # Qwen3.5's <function=...> closes inside an open <tool_call>; promoting it would relay the wrapper as text.
             if (
                 parsed
                 and len(self._buffer) <= _MAX_HOLD_CHARS
@@ -1027,7 +1006,7 @@ class StreamToolCallHealer:
             pos = 0
             run_end = spans[0][1]
             for order, (call, (start, end)) in enumerate(zip(parsed, spans)):
-                # Stop at the first gap or incomplete trailing block, so it re-holds and does not flush text early.
+                # Stop at the first gap, so what follows is held again and not flushed early.
                 if order and start != run_end:
                     break
                 promoted = _promote(
@@ -1037,7 +1016,6 @@ class StreamToolCallHealer:
                     tool_schemas = self._tool_schemas,
                 )
                 if promoted:
-                    # Flush any leading text, then drop the promoted markup span.
                     if self._buffer[pos:start]:
                         events.append(("text", self._buffer[pos:start]))
                     events.append(("tool_call", promoted[0]))
@@ -1048,12 +1026,11 @@ class StreamToolCallHealer:
                     events.append(("text", self._buffer[pos:end]))
                 pos = end
                 run_end = end
-            # Everything past the drained run (later blocks) stays and is rescanned.
             self._buffer = self._buffer[run_end:]
             self._holding = False
 
     def finalize(self, promote: bool = True) -> list:
-        """Keeps event order; only promoted call markup is dropped and all other residue flushes as text."""
+        """Only promoted call markup is dropped; all other residue is flushed as text."""
         if self._think is not None:
             lead, self._think = self._feed_gated(self._think.flush()), None
             return lead + self.finalize(promote)
@@ -1126,7 +1103,6 @@ def _first_choice_message(data: Any) -> Optional[dict]:
 
 
 def _last_assistant_text(data: Any) -> str:
-    """First-choice assistant content of a non-streaming chat response, or ''."""
     message = _first_choice_message(data)
     content = message.get("content") if message else None
     return content if isinstance(content, str) else ""
@@ -1137,7 +1113,6 @@ def _heal_would_promote(
     allowed_tools: set,
     tools: Optional[list] = None,
 ) -> bool:
-    """Whether ``heal_openai_message`` would promote at least one call."""
     parsed = parse_tool_calls_from_text(text, allow_incomplete = True)
     tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
     return bool(_promote(parsed, allowed_tools, tool_schemas = tool_schemas))

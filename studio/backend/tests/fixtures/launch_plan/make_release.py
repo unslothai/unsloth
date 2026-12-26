@@ -45,6 +45,7 @@ _LIBRARY = re.compile(
 )
 _STRING = re.compile(rb"[\x20-\x7e]{5,300}(?=\0)")
 _VARIABLE = re.compile(rb"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+")
+_WIDE = re.compile(rb"(?:[A-Z0-9_]\0){8,}\0\0")  # a variable a DLL reads with _wgetenv
 _NEEDED = re.compile(rb"lib[\w-]+\.so[.\d]*|[\w-]+\.dll")
 _STAMP = b"Cuda compilation tools"
 _MARKER_NAME = re.compile(r"_MARKERS?$")
@@ -116,7 +117,10 @@ def names_in(data, wanted):
                 hi += 1
             if 5 <= hi - lo <= 300:
                 kept.add(data[lo:hi].strip(b"\0"))
-    return {s.decode("ascii", "replace") for s in kept}
+    wide = {m[:-2:2] for m in _WIDE.findall(data)}
+    return {s.decode("ascii", "replace") for s in kept} | {
+        "utf-16 " + s.decode() for s in wide if _VARIABLE.fullmatch(s)
+    }
 
 
 def members(name, blob):

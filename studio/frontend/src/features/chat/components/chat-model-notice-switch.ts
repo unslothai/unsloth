@@ -27,12 +27,11 @@ export type ChatModelSwitchTarget = {
   ggufVariant?: string | null;
 };
 
-// External and Ollama ids are opaque and case-sensitive: folding them would merge distinct models.
+// External and Ollama ids are case-sensitive; folding would merge models.
 function isExactOnlyIdentity(id: string): boolean {
   return isExternalModelId(id) || isOllamaModelId(id);
 }
 
-/** Same HF cache repo: snapshot path vs repo id, either direction, or two snapshots of one repo. */
 function sameHfCacheIdentity(left: string, right: string): boolean {
   if (left === right) {
     return true;
@@ -75,14 +74,13 @@ export type LoadedChatModelSlot = {
   checkpoint?: string;
 };
 
-/** The loaded slot already serving a chat's model, or null. Another quant of the same repo is a different load. */
 export function chatModelLoadedTarget(
   createdModel: ChatModelSwitchTarget,
   loadedModels: readonly LoadedChatModelSlot[],
 ): ChatModelSwitchTarget | null {
   for (const slot of loadedModels) {
     const checkpoint = withoutNamedQuant(slot.checkpoint ?? slot.id, slot.quant);
-    // undefined = the slot's quant is still being looked up: wait for it rather than guess.
+    // undefined means the quant lookup is pending, so wait.
     if (
       slot.quant === undefined ||
       !sameHfCacheIdentity(checkpoint, createdModel.modelId)
@@ -120,7 +118,6 @@ export function chatModelAutoSwitchTarget(
 
 export type ChatModelAutoSwitch = { threadId?: string; settled: boolean };
 
-/** Settles once the open chat is on its model, so a later pick inside it is never undone. */
 export function stepChatModelAutoSwitch(
   previous: ChatModelAutoSwitch,
   input: {
@@ -152,12 +149,10 @@ export function stepChatModelAutoSwitch(
   }
   return {
     state: { ...state, settled: true },
-    // A load already running is a newer pick than the one this chat saved.
     switchTo: input.modelLoading ? null : input.loadedTarget,
   };
 }
 
-/** The live picker id Switch Back loads: the exact id, else a row of the same HF cache repo. */
 export function chatModelSelectableId(
   modelId: string,
   selectableModelIds: ReadonlySet<string>,
@@ -224,7 +219,7 @@ export function createChatModelHistoryReader(
 ) {
   let disposed = false;
   let updateSeen = false;
-  // undefined until the first emit, so an opening read of null still reaches the caller.
+  // undefined until first emit, so an initial null reaches the caller.
   let emitted: ChatModelSwitchTarget | null | undefined;
   const emit = (model: ChatModelSwitchTarget | null): void => {
     if (emitted !== undefined && sameSwitchTarget(emitted, model)) {
@@ -240,7 +235,6 @@ export function createChatModelHistoryReader(
       }
       emit(chatModelSwitchTargetFromThread(thread));
     },
-    // Renames and archives land here too, so compare the model before emitting.
     applyUpdate(thread: ChatModelThreadSnapshot): void {
       if (disposed || thread.id !== threadId) {
         return;
@@ -248,7 +242,6 @@ export function createChatModelHistoryReader(
       updateSeen = true;
       emit(chatModelSwitchTargetFromThread(thread));
     },
-    // Another tab's change: no model until a fresh read lands, and no in-flight opening read answers.
     invalidate(): void {
       if (disposed) {
         return;
@@ -263,9 +256,7 @@ export function createChatModelHistoryReader(
   };
 }
 
-/** Picker metadata a Switch back must carry, or undefined. Local/fine-tuned rows are in no list,
- *  so without it isGguf resolves false and /load drops the llama.cpp flags. Hub repos need only
- *  the variant. */
+/** Without this, local rows resolve isGguf false and /load drops llama.cpp flags. */
 export function chatModelSwitchMeta(
   target: ChatModelSwitchTarget,
   loraModels: readonly LoraModelOption[],

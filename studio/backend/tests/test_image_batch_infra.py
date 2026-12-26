@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batching infrastructure: the per-family capability, the measured race verdicts that may lift today's serial rules,
-the seeded-join gate, the trace counters and the idle direct dispatch."""
-
 from __future__ import annotations
 
 import asyncio
@@ -43,13 +40,10 @@ def _fresh_trace():
 
 @pytest.fixture(autouse = True)
 def _quality_passes(monkeypatch):
-    # These tests are about the speed race; the G2c quality gate has its own (test_image_batch_quality).
+    # The quality gate is stubbed to pass so only the speed race is tested.
     from core.inference import diffusion_batch_quality as quality
     monkeypatch.setattr(quality, "quality_ok", lambda state, path: True)
     monkeypatch.setattr(quality, "any_quality_ok", lambda state: True)
-
-
-# ------------------------------------------------------------------------------------------- capability
 
 
 @pytest.mark.parametrize(
@@ -64,7 +58,6 @@ def test_families_that_loop_one_image_per_forward_default_to_serial(name):
     family = types.SimpleNamespace(name = name)
     assert adapters.batched_forward(family) is False
     assert adapters.adapter_for(family) is None
-    # The family saying so lifts the refusal (angle B's batched forward).
     assert adapters.batched_forward(types.SimpleNamespace(name = name, batched_forward = True)) is True
 
 
@@ -78,7 +71,6 @@ def test_layered_and_qwen21_default_to_serial_and_others_batch():
     )
     assert adapters.batched_forward(types.SimpleNamespace(name = "qwen-image"), None) is True
     assert adapters.batched_forward(types.SimpleNamespace(name = "z-image")) is True
-    # A family can also opt out.
     assert (
         adapters.batched_forward(types.SimpleNamespace(name = "z-image", batched_forward = False))
         is False
@@ -129,7 +121,7 @@ def test_in_request_chunks_follow_the_capability():
     assert _generation_chunks(flux3, jobs, 0) == [[j] for j in jobs]
     fused = types.SimpleNamespace(name = FLUX3_FAMILY_NAMES[0], batched_forward = True)
     assert _generation_chunks(fused, jobs, 0) == [jobs]
-    # MiniMax-H3 / MOSS keep one call per request (their lockstep / per-sample loops share the upload): unchanged.
+    # MiniMax-H3 and MOSS keep one call per request: their per-sample loops share the upload.
     for name in ("minimax-h3-image", "moss-image"):
         assert _generation_chunks(types.SimpleNamespace(name = name), jobs, 0) == [jobs]
 
@@ -191,14 +183,11 @@ def test_a_flux3_load_without_the_capability_renders_alone_and_says_why(studio):
     assert all(r.status_code == 200 for r in responses)
     assert _alone(backend) == ["a fox", "a cat"]
     assert _batched_calls(backend) == []
-    # The route admits FLUX.3; this load's family (no batched_forward) is refused by the engine plan.
+    # The route admits FLUX.3; the engine plan refuses this family without batched_forward.
     from core.inference.diffusion_families import detect_family
 
     assert adapters.batched_forward(detect_family("", name))
     assert trace.snapshot()["fallbacks"].get("engine policy or prompt layout") == 2
-
-
-# ------------------------------------------------------------------------------------------- policy
 
 
 def _engine(**state):
@@ -302,7 +291,6 @@ def test_an_adapted_load_never_consumes_the_adapter_free_verdicts(monkeypatch):
     assert _engine(pipe = zeroed).coalesce_batch_sizes(1024, 1024, 4.0) == frozenset({2})
     for pipe in (applied, at_load):
         engine = _engine(pipe = pipe)
-        # Today's rule for a resident load: serial, and no seeded join on the base model's exactness.
         assert engine.coalesce_batch_sizes(1024, 1024, 4.0) == frozenset()
         assert engine.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
         streamed = _engine(pipe = pipe, offload_policy = "sequential")
@@ -351,16 +339,13 @@ def test_a_seeded_request_joins_when_the_engine_says_its_path_is_exact():
     assert trace.snapshot()["call_sizes"] == {"2": 1}
 
 
-# ------------------------------------------------------------------------------------------- verdicts
-
-
 def test_promotion_needs_the_lower_bound_and_enough_repeats():
     fast = [([1.0, 1.0], 1.5), ([1.02, 0.98], 1.49), ([0.99, 1.01], 1.52), ([1.0, 1.0], 1.5)]
     verdict = race.judge(fast)
     assert verdict["promoted"] is True and verdict["speedup_lb"] >= race.PROMOTE_LB
     marginal = [([1.0, 1.0], 1.92), ([1.0, 1.0], 1.9), ([1.0, 1.0], 1.93), ([1.0, 1.0], 1.91)]
-    assert race.judge(marginal)["promoted"] is False  # about 1.04x
-    assert race.judge(fast[:2])["promoted"] is False  # fewer than MIN_REPEATS
+    assert race.judge(marginal)["promoted"] is False
+    assert race.judge(fast[:2])["promoted"] is False
     noisy = [([1.0, 1.0], 1.2), ([1.0, 1.0], 2.3), ([1.0, 1.0], 1.3), ([1.0, 1.0], 2.2)]
     assert race.judge(noisy)["promoted"] is False  # median speedup above 1.05, lower bound below
 
@@ -439,7 +424,6 @@ class _Image:
 
 
 def _fake_generate(cost, *, leak = False):
-    """Time per call from ``cost(rows)``; each image derives from its own (prompt, seed) unless ``leak``."""
     clock = {"t": 0.0}
     calls = []
 
@@ -462,8 +446,7 @@ def _fake_generate(cost, *, leak = False):
 
 
 def test_the_race_warms_its_batches_inside_the_off_request_scope(monkeypatch):
-    """Qwen-Image-2.1 compiles a mixed-length batch only off-request: the race's warm-ups must open that scope,
-    or it splits the prompts by length and races separate forwards instead of the shared one."""
+    """Qwen-Image-2.1 compiles mixed-length batches only off-request, so warm-ups must open that scope."""
     import contextlib
 
     from core.inference import diffusion_qwenimage21 as q21
@@ -632,11 +615,7 @@ def test_the_engine_race_records_its_batched_graphs_under_batch_rows(monkeypatch
     assert (2, True) in seen and None in seen
 
 
-# ------------------------------------------------------------------------------------------- trace
-
-
 def test_idle_dispatch_reads_no_key_policy_or_status(monkeypatch):
-    """G1: a free slot dispatches at once: no status read, no prompt key, no policy, no timer."""
     from routes.inference import _coalesced_image_generate
 
     import core.inference.diffusion_engine_router as router
@@ -730,7 +709,6 @@ def _toy_pipe(looped: bool):
 
 @pytest.mark.parametrize("looped", [False, True])
 def test_the_trace_tells_a_fused_call_from_a_pipeline_loop(monkeypatch, looped):
-    """G3: a list call that loops inside the pipeline shows invocations and block runs growing with the rows."""
     monkeypatch.setenv(trace.TRACE_ENV, "1")
     pipe = _toy_pipe(looped)
     with trace.denoiser_calls(pipe, 4):
@@ -780,7 +758,6 @@ def test_a_losing_size_drops_its_batched_graphs(monkeypatch):
 def test_a_resident_load_with_a_measured_win_coalesces_at_the_winning_size_only(
     studio, monkeypatch
 ):
-    """Three waiting requests and a promoted size of 2: one call of two, the third renders alone (2 + 1)."""
     from core.inference.diffusion import DiffusionBackend
 
     app, backend, _saved = studio
@@ -797,8 +774,6 @@ def test_a_resident_load_with_a_measured_win_coalesces_at_the_winning_size_only(
 
 
 def test_members_a_batch_left_out_coalesce_again_behind_it():
-    """Admitted size 2, four requests waiting: two calls of two, nobody renders alone (the left-out pair waits for the
-    first call and then shares the next one)."""
     state = {"blocker": True, "running": 0}
     calls = []
 
@@ -846,9 +821,7 @@ def test_members_a_batch_left_out_coalesce_again_behind_it():
 
 
 def test_fbcache_decides_skips_from_the_whole_batch():
-    """Why FBCache loads never coalesce: a row that alone would skip its blocks is computed because its neighbour
-    changed, so one request decides another's image. (Studio's length guard and counter may wrap the method; both
-    pass equal-shape calls through.)"""
+    """FBCache decides skips over the whole batch, so one request can change another's image."""
     torch = pytest.importorskip("torch")
     fbc = pytest.importorskip("diffusers.hooks.first_block_cache")
 
@@ -862,8 +835,8 @@ def test_fbcache_decides_skips_from_the_whole_batch():
     prev = torch.ones(2, 4, 8)
     moved = prev.clone()
     moved[1] *= 3.0
-    assert decide(prev[:1].clone(), prev[:1]) is False  # row 0 alone: skip
-    assert decide(moved, prev) is True  # the same row 0 beside a changed neighbour: computed
+    assert decide(prev[:1].clone(), prev[:1]) is False
+    assert decide(moved, prev) is True
 
 
 @pytest.mark.parametrize("cache", ["fbcache", "static", None])
@@ -891,8 +864,7 @@ def test_an_auto_cache_batches_only_below_the_fbcache_step_count():
 
 
 def test_the_halved_retry_runs_after_the_failed_call_released_its_frames():
-    """G5: an out-of-memory batch is split into halves only once the failed call's traceback (and every tensor its
-    frames hold) is gone; on a GPU the halves would otherwise start with the dead call's activations still allocated."""
+    """The halved retry must wait until the failed call's traceback frees its tensors."""
     import gc
     import weakref
 
@@ -908,7 +880,7 @@ def test_the_halved_retry_runs_after_the_failed_call_released_its_frames():
         owners = None,
     ):
         if len(seeds) == 4:
-            big = Activations()  # what the failed call's frame pins (latents, activations)
+            big = Activations()
             held.append(weakref.ref(big))
             raise RuntimeError("CUDA out of memory. Tried to allocate 8.00 GiB")
         gc.collect()
@@ -951,7 +923,6 @@ def _queue_four(run_batch):
 
 
 def test_the_batched_eager_arm_really_runs_eager(monkeypatch):
-    """The eager arm flips every graph handle's set_bypass around its calls (and only its calls)."""
     monkeypatch.setattr(race, "record", lambda *a, **k: True)
     seen = []
     state_flag = {"bypassed": False}
@@ -983,7 +954,6 @@ def test_the_batched_eager_arm_really_runs_eager(monkeypatch):
 
 
 def test_a_verdict_is_keyed_by_the_card_topology(monkeypatch):
-    """A verdict on one card says nothing about a two-card split of the same load (or a CFG replica)."""
     import core.inference.diffusion_multigpu as mg
 
     pipe = types.SimpleNamespace()
@@ -1007,8 +977,6 @@ def test_a_verdict_is_keyed_by_the_card_topology(monkeypatch):
 
 
 def test_a_graphed_verdict_admits_a_size_only_while_its_graph_exists(monkeypatch):
-    """A verdict won on the graphed arm says nothing once that batch-size graph is gone (restart, LoRA reset, OOM):
-    the size is then admitted only if the eager arm passed on its own."""
     graphed_win = {
         "promoted": True,
         "arm": "batched",
@@ -1026,7 +994,7 @@ def test_a_graphed_verdict_admits_a_size_only_while_its_graph_exists(monkeypatch
         cache = {"k2": object()}, _batched = {"k2": 2}, _batched_canvas = {"k2": {"c"}}
     )
     with_graph = types.SimpleNamespace(cuda_graphs = (handle,))
-    # step-graph handles (GraphedForward) can drop their batched graphs, so an eager fallback is enforceable
+    # GraphedForward handles can drop batched graphs, so an eager fallback is enforceable.
     without = types.SimpleNamespace(
         cuda_graphs = (
             types.SimpleNamespace(cache = {"k1": 1}, _batched = {}, drop_batched = lambda size: 0),
@@ -1045,8 +1013,7 @@ def test_a_graphed_verdict_admits_a_size_only_while_its_graph_exists(monkeypatch
 
 
 def test_an_eager_win_is_withheld_once_a_later_race_records_a_graph_of_that_size():
-    """An eager-arm win at one canvas stands only while no batch-size graph of its size exists: a later race at another
-    canvas or step count can record one with the same tensor shapes, which GraphedForward would replay for it."""
+    """A later race can record a same-shaped graph that GraphedForward would replay for an eager win."""
     eager_win = {"promoted": True, "arm": "batched_eager", "neighbour_exact": True, "b_exact": True}
     graphed_elsewhere = {
         "promoted": True,
@@ -1069,13 +1036,12 @@ def test_an_eager_win_is_withheld_once_a_later_race_records_a_graph_of_that_size
     for verdict in (eager_win, graphed_elsewhere):
         got = race.effective_verdict(verdict, 2, later, layout = ("bucket", 2))
         assert got["promoted"] is False and not race.seeded_join_ok(got)
-    # Another size's graph replays nothing for size 2; a graphed win at its own canvas still holds.
     assert race.effective_verdict(eager_win, 4, later)["promoted"] is True
     assert race.effective_verdict(graphed_elsewhere, 2, later, layout = ())["promoted"] is True
 
 
 def test_a_seeded_request_joins_only_when_every_size_it_could_render_at_is_exact(monkeypatch):
-    """A streamed load (policy any) still admits the unmeasured sizes: one exact size 2 says nothing about 3-8."""
+    """A streamed load admits unmeasured sizes, so one exact size is not enough."""
     from core.inference.image_request_batching import batch_max
 
     exact = {"promoted": True, "neighbour_exact": True, "b_exact": True, "rows_exact": True}
@@ -1084,14 +1050,13 @@ def test_a_seeded_request_joins_only_when_every_size_it_could_render_at_is_exact
     assert streamed.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
     _verdicts(monkeypatch, {k: exact for k in range(2, batch_max() + 1)})
     assert streamed.coalesce_seeded_ok(1024, 1024, 4.0, 1) is True
-    # A measured (resident) load admits only the winners: one exact size is enough there.
+    # A resident load admits only measured winners, so one exact size is enough.
     _verdicts(monkeypatch, {2: exact, 4: {"promoted": False}})
     assert _engine().coalesce_seeded_ok(1024, 1024, 4.0, 1) is True
 
 
 def test_an_eager_win_drops_the_graphs_dispatch_would_otherwise_replay(monkeypatch):
-    """Dispatch never bypasses graphs: when the eager arm wins, the size's race-recorded graphs go, so requests run the
-    arm that was measured."""
+    """Dispatch never bypasses graphs, so an eager win must drop the race-recorded ones."""
     monkeypatch.setattr(race, "record", lambda *a, **k: True)
     dropped = []
     flag = {"bypassed": False}
@@ -1119,8 +1084,7 @@ def test_an_eager_win_drops_the_graphs_dispatch_would_otherwise_replay(monkeypat
 
 
 def test_a_static_compile_limits_the_race_on_a_resident_or_graphed_load(monkeypatch):
-    """Resident weights return serial (measurable) before the static-compile rule: the race must still skip sizes the
-    compile cache lacks."""
+    """Resident weights return serial before the static-compile rule, yet the race must still obey it."""
     import core.inference.diffusion as diffusion_module
 
     monkeypatch.setattr(diffusion_module, "compiled_shapes_are_static", lambda pipe, mode: True)
@@ -1139,7 +1103,7 @@ def test_a_static_compile_limits_the_race_on_a_resident_or_graphed_load(monkeypa
 
 
 def test_the_eager_arm_holds_a_forced_eager_scope_through_generate(monkeypatch):
-    """The per-chunk set_bypass(False) in generate() cannot undo it: the arm runs under cuda_graph.forced_eager()."""
+    """generate() calls set_bypass(False) per chunk, so the arm needs forced_eager()."""
     from core.inference import diffusion_cuda_graph as cg
 
     monkeypatch.setattr(race, "record", lambda *a, **k: True)
@@ -1167,8 +1131,6 @@ def test_the_eager_arm_holds_a_forced_eager_scope_through_generate(monkeypatch):
 
 
 def test_a_graphed_verdict_holds_only_for_the_prompt_layout_it_was_raced_at(monkeypatch):
-    """A FLUX.1 prompt in another T5 bucket runs the same canvas through other shapes: no graph of the race's layout
-    serves it, so only the eager arm's verdict applies there (and when the layout is unknown)."""
     graphed_win = {
         "promoted": True,
         "arm": "batched",
@@ -1183,7 +1145,6 @@ def test_a_graphed_verdict_holds_only_for_the_prompt_layout_it_was_raced_at(monk
     assert race.effective_verdict(graphed_win, 2, state, layout = ("t5", 256))["promoted"] is True
     assert race.effective_verdict(graphed_win, 2, state, layout = ("t5", 512))["promoted"] is False
     assert race.effective_verdict(graphed_win, 2, state)["promoted"] is False
-    # The engine threads the request's layout through to the verdict.
     _verdicts(monkeypatch, {2: graphed_win})
     engine = _engine(cuda_graphs = (handle,))
     assert engine.coalesce_batch_sizes(1024, 1024, 4.0, layout = ("t5", 256)) == frozenset({2})
@@ -1263,8 +1224,6 @@ def test_a_failure_that_is_not_capacity_still_raises(monkeypatch):
 
 
 def test_an_aborted_size_drops_the_batched_graphs_its_warm_up_recorded(monkeypatch):
-    """A request arriving after the batched warm-up (calls [1, 4]) aborts the size with no verdict: an otherwise serial
-    load can never use the graph that warm-up recorded, so it goes before the aborted report returns."""
     monkeypatch.setattr(race, "record", lambda *a, **k: True)
     dropped = []
     handle = types.SimpleNamespace(
@@ -1287,8 +1246,7 @@ def test_an_aborted_size_drops_the_batched_graphs_its_warm_up_recorded(monkeypat
 
 
 def test_block_graph_handles_never_count_a_graphed_winner_as_missing():
-    """BlockGraphSet (offloaded / layer-split loads) records each layout on demand, user calls included, and keeps no
-    per-batch-size labels: only handles that refuse to record on a user's request (GraphedForward) decide."""
+    """BlockGraphSet records on demand, even on a user's request; only GraphedForward handles decide."""
     import inspect
 
     from core.inference.diffusion_block_graph import BlockGraphSet
@@ -1307,16 +1265,13 @@ def test_block_graph_handles_never_count_a_graphed_winner_as_missing():
         )["promoted"]
         is True
     )
-    # Beside a step-graph handle, that handle still decides.
     step = types.SimpleNamespace(cache = {"k1": object()}, _batched = {})
     mixed = types.SimpleNamespace(cuda_graphs = (blocks, step))
     assert race.effective_verdict(graphed_win, 4, mixed, layout = ())["promoted"] is False
 
 
 def test_a_live_graph_at_one_canvas_never_admits_a_graphed_verdict_raced_at_another():
-    """After a restart, racing 512x512 records a live batch-2 graph; a persisted batch-2 verdict for 1024x1024 that won
-    only on the graphed arm must not ride it (graphs key on tensor shapes, so the 1024 batch runs eager): it falls back
-    to its own eager arm, which lost, and seeded joins stay off."""
+    """Graphs key on tensor shapes, so a live graph at one canvas must not admit another canvas's verdict."""
     layout = ("t5", 256)
     small = race.canvas_token(512, 512, None, None, layout)
     large = race.canvas_token(1024, 1024, None, None, layout)
@@ -1337,10 +1292,9 @@ def test_a_live_graph_at_one_canvas_never_admits_a_graphed_verdict_raced_at_anot
     applied = race.effective_verdict(graphed_win_large, 2, state, layout = layout)
     assert applied["promoted"] is False and applied["graph_missing"] is True
     assert not race.seeded_join_ok(applied)
-    # The same verdict holds once a live batch-2 graph of its own canvas exists.
     live_small._batched_canvas["k512"].add(large)
     assert race.effective_verdict(graphed_win_large, 2, state, layout = layout)["promoted"] is True
-    # A verdict persisted before canvases were tracked proves no graph shape: only its eager arm counts.
+    # A persisted verdict without graph_canvas counts only its eager arm.
     legacy = {k: v for k, v in graphed_win_large.items() if k != "graph_canvas"}
     assert race.effective_verdict(legacy, 2, state, layout = layout)["promoted"] is False
 
@@ -1377,8 +1331,7 @@ def test_the_race_labels_its_batched_calls_and_verdicts_with_its_canvas(monkeypa
 
 
 def test_hidream_requests_batch_across_users():
-    # G2a on L4 (int8, streamed, compiled): a target row is bit-identical whatever its neighbour is; the batched-vs-solo
-    # move equals a one-rounding nudge of a solo run, so it is batch-size numerics, not cross-row coupling.
+    # A batched-vs-solo difference is batch-size numerics, not cross-row coupling.
     from core.inference import diffusion_families as families
     for name in ("hidream-i1-full", "hidream-i1-dev", "hidream-i1-fast"):
         assert adapters.batched_forward(families.detect_family("", name)) is True

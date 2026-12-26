@@ -287,8 +287,6 @@ def test_a_tool_enabled_chat_starts_from_the_saved_boundary(monkeypatch):
 
 
 def test_an_external_checkpoint_reset_restates_the_previous_reply(monkeypatch):
-    """Connections that reset epochs (local tools, managed engines) keep the reply a follow-up
-    points at, as GGUF chats do."""
     from core.inference import llama_cpp
 
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)

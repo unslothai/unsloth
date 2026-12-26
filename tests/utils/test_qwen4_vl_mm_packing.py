@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padding-free multimodal packing for Qwen4 VLMs (qwen4_exp), on a tiny random model built from the real
-transformers classes: per-token loss and gradients of a packed row equal the padded batch, with images in
-several documents and documents whose image tokens sit right at a packed boundary. The vision tower never
-sees the text model's packed-row kwargs. GDN gets exact per-document reference kernels (CPU)."""
+"""GDN gets exact per-document CPU reference kernels."""
 
 import pytest
 import torch
@@ -108,7 +105,6 @@ def _tiny_vlm():
 
 
 def _doc(g, pre, grids, post):
-    """One processor-style document: text, then per image <start> image tokens <end>, then text."""
     ids = list(torch.randint(8, 400, (pre,), generator = g).tolist())
     pixels = []
     for t, h, w in grids:
@@ -133,10 +129,10 @@ def _doc(g, pre, grids, post):
 def _documents():
     g = torch.Generator().manual_seed(1)
     return [
-        _doc(g, 5, [(1, 4, 4)], 9),  # image mid document
+        _doc(g, 5, [(1, 4, 4)], 9),
         _doc(g, 0, [(1, 4, 8)], 6),  # image tokens open the document, right after a packed boundary
-        _doc(g, 13, [], 4),  # text only
-        _doc(g, 3, [(1, 2, 4), (1, 4, 4)], 0),  # two images, the last one closes the document
+        _doc(g, 13, [], 4),
+        _doc(g, 3, [(1, 2, 4), (1, 4, 4)], 0),
         _doc(g, 7, [], 2),
     ]
 
@@ -161,7 +157,6 @@ def _padded(docs):
 
 
 def _token_losses(model, batch):
-    """Per-token next-token loss [rows, T - 1] (ignored targets 0) and the model's own mean loss."""
     out = model(**batch, use_cache = False)
     labels = batch["labels"]
     losses = torch.nn.functional.cross_entropy(
@@ -204,7 +199,6 @@ def test_packed_qwen4_vlm_matches_padded_loss_and_grads(reference_gdn_kernels, m
     row_grads = _grads(model)
     assert ple._unsloth_varlen_conv_hit and ple._unsloth_varlen_embedding_hit
 
-    # Per document, its tokens' losses in the packed row equal its row of the padded batch.
     start = 0
     for i, d in enumerate(docs):
         n = d["input_ids"].shape[1]

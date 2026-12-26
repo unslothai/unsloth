@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NULL and SPIKE run in every batch; if either misreads, nothing in that batch is quotable."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -78,13 +76,11 @@ SPIKE_INIT_JS = """
 
 
 def spike_init_script(spike_ms: float) -> str:
-    """Init script that burns `spike_ms` of main-thread time per DOM update batch."""
-
     return SPIKE_INIT_JS % {"spike_ms": float(spike_ms)}
 
 
 def null_arm(arm_id: str = "NULL", *, reference_id: str = "shipping") -> Arm:
-    """A byte-identical rebuild under another arm id, which must read EQUAL; its spread measures noise."""
+    """A byte-identical rebuild that must read EQUAL; its spread measures noise."""
 
     return Arm(
         arm_id = arm_id,
@@ -110,8 +106,6 @@ def null_arm(arm_id: str = "NULL", *, reference_id: str = "shipping") -> Arm:
 
 
 def spike_arm(spike_ms: float) -> Arm:
-    """A known d ms of main-thread work per update. It must read +d."""
-
     return Arm(
         arm_id = f"SPIKE{spike_ms:g}",
         title = f"SPIKE calibration ({spike_ms:g} ms burned per DOM update batch)",
@@ -148,8 +142,6 @@ class CalibrationMissing(AssertionError):
 
 
 def assert_batch_includes_calibration(planned_arm_ids: Iterable[str]) -> None:
-    """Calibration arms are non-droppable. A plan that omits one is refused before it runs."""
-
     planned = set(planned_arm_ids)
     missing = [arm_id for arm_id in CALIBRATION_ARM_IDS if arm_id not in planned]
     if missing:
@@ -163,8 +155,6 @@ def assert_batch_includes_calibration(planned_arm_ids: Iterable[str]) -> None:
 
 @dataclass
 class SpikeRecovery:
-    """One spike arm's result: what was burned, what was seen, and the ratio."""
-
     spike_ms: float
     burned_ms_per_update: Measure
     observed_delta: Measure
@@ -185,8 +175,6 @@ class SpikeRecovery:
 
 @dataclass
 class CalibrationVerdict:
-    """Whether anything in this batch may be quoted, and the two numbers that decide it."""
-
     quotable: bool
     reason: str
     noise_floor_ms: Measure
@@ -348,8 +336,6 @@ def evaluate_batch(
 
 
 def null_delta_from_outcomes(reference: ArmOutcome, null_outcome: ArmOutcome) -> Measure:
-    """The NULL arm's difference from its reference, or an explicit non-reading."""
-
     if null_outcome.status is ArmStatus.VOIDED:
         return Measure.failed("ms/update", f"NULL arm voided: {null_outcome.reason}")
     if not (reference.cost.has_reading and null_outcome.cost.has_reading):

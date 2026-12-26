@@ -52,11 +52,9 @@ import { notifyArchiveChanged, notifyGalleryChanged } from "@/lib/gallery-flags"
 import { translate, useLocale, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 
-/** Matches ArchivedChatsView. */
 const ARCHIVED_PAGE_SIZE = 20;
 const SEARCH_PAGE_SIZE = 200;
 
-// Far smaller than the gallery's 192 MB: these are 40px rows and only loaded pages show.
 const ARCHIVED_THUMB_BUDGET_BYTES = 32 * 1024 * 1024;
 
 // Capped so a row whose file is gone stops retrying.
@@ -68,7 +66,7 @@ export type ArchivedMediaKind = "images" | "videos" | "audio";
 interface ArchivedRow {
   id: string;
   title: string;
-  /** Epoch ms, normalised from image epoch seconds and video ISO 8601. */
+  /** Epoch ms. */
   createdAt: number;
   url: string;
 }
@@ -79,7 +77,6 @@ interface ArchivedPage {
   nextAudioCursor: AudioGalleryCursor | null;
 }
 
-/** Modelled on ArchivedChatsView, with a thumbnail since results have no readable title. */
 export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
   const t = useT();
   const locale = useLocale();
@@ -90,7 +87,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
   const rowsRef = useRef<ArchivedRow[]>([]);
   const audioCursor = useRef<AudioGalleryCursor | null>(null);
   const mutations = useRef(0);
-  // Restores and deletes in flight; a page applies only while this is zero.
+  // A page applies only while no restore or delete is in flight.
   const pendingMutations = useRef(0);
   const loadingMore = useRef(false);
   const putRows = useCallback((next: ArchivedRow[]) => {
@@ -135,9 +132,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
   }
   const [loading, setLoading] = useState(true);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
-  // Object URLs would pin bytes until unmount, so budget them like the main galleries.
   const blobs = useRef(new BlobUrlCache(ARCHIVED_THUMB_BUDGET_BYTES));
-  // Only visible rows fetch and only hidden rows are evicted, so memory stays bounded.
   const listRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState<ReadonlySet<string>>(new Set());
 
@@ -258,14 +253,13 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
     };
   }, [displayed, loading]);
 
-  // A ref so a landing thumbnail cannot re-enter this effect.
   const requested = useRef<Set<string>>(new Set());
-  // Latest visibility, so a late fetch prunes against current rows, not its closure.
+  // A late fetch must prune against current visibility, not its closure.
   const visibleRef = useRef<ReadonlySet<string>>(visible);
   useEffect(() => {
     visibleRef.current = visible;
   }, [visible]);
-  // Prune on visibility too: at the end of a shelf nothing fetches, so the budget stopped binding.
+  // Prune on visibility too: at the end of a shelf nothing fetches to enforce the budget.
   useEffect(() => {
     const evicted = blobs.current.prune(visible);
     if (evicted.length === 0) return;
@@ -276,13 +270,12 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
       return next;
     });
   }, [visible]);
-  // The tick schedules a retry for a visible failed row; the count stops a broken row looping.
   const failures = useRef(new Map<string, number>());
   const [retryTick, setRetryTick] = useState(0);
   // Only an unmount discards completed fetches; `requested` outlives effect re-runs.
   const alive = useRef(true);
   useEffect(() => {
-    // Set on entry too: StrictMode runs setup, cleanup, setup.
+    // StrictMode runs setup, cleanup, setup.
     alive.current = true;
     return () => {
       alive.current = false;
@@ -296,7 +289,6 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
         if (cancelled) return;
         if (!visible.has(row.id)) continue;
         if (requested.current.has(row.id)) continue;
-        // Also checked here, since a failure clears `requested`.
         if ((failures.current.get(row.id) ?? 0) > THUMB_RETRY_LIMIT) continue;
         requested.current.add(row.id);
         try {
@@ -316,9 +308,8 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
               return;
             }
             blobs.current.set(row.id, url, bytes);
-            // Reset failures on success so a later transient failure does not hit the cap.
+            // Reset on success so a later transient failure does not hit the cap.
             failures.current.delete(row.id);
-            // Evicted rows are off screen by definition; clearing `requested` lets them refetch later.
             const evicted = blobs.current.prune(visibleRef.current);
             setThumbs((prev) => {
               const next = { ...prev, [row.id]: url };
@@ -349,7 +340,6 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
     };
   }, [rows, isImages, isAudio, kind, visible, retryTick]);
 
-  // Top the page back up so the list never dead-ends behind a hidden "Show more".
   const dropRow = useCallback(
     (id: string) => {
       putRows(rowsRef.current.filter((r) => r.id !== id));
@@ -375,7 +365,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
   );
 
   async function handleRestore(row: ArchivedRow) {
-    // Held for the round trip: the server shortens the shelf while processing this.
+    // Held for the round trip: the server shortens the shelf meanwhile.
     mutations.current += 1;
     pendingMutations.current += 1;
     try {
@@ -395,7 +385,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
   }
 
   async function handleDelete(row: ArchivedRow) {
-    // Held for the round trip: the server shortens the shelf while processing this.
+    // Held for the round trip: the server shortens the shelf meanwhile.
     mutations.current += 1;
     pendingMutations.current += 1;
     try {
@@ -494,7 +484,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
       }
     } finally {
       if (restored) notifyGalleryChanged(kind);
-      // A delete leaves the strip as it was, but the Images page tracks whether the archive is empty.
+      // Deletes must notify too: the Images page tracks whether the archive is empty.
       if (changed) notifyArchiveChanged(kind);
       running.current = false;
       setBusy(false);

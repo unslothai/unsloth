@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLX (mflux) image engine for Apple Silicon on Studio's GGUF.
-
-Same duck-typed surface as the other image engines; selected only by ``diffusion_engine_router``.
-"""
+"""MLX (mflux) image engine for Apple Silicon on Studio's GGUF."""
 
 from __future__ import annotations
 
@@ -81,7 +78,7 @@ _LINKED_SUBDIRS = ("text_encoder", "tokenizer", "vae")
 _TE_GROUP_SIZE = 64
 _ENCODING_CACHE_SIZE = 8
 _LOW_RAM_BYTES = 16 * 1024**3
-# Unset / 0: stock matmuls. auto: unsloth_zoo's int8-activation DiT route where it runs (M5); 1: auto, loud on failure.
+# Unset / 0: stock matmuls. auto: the zoo's int8-activation DiT route where it runs. 1: auto, loud on failure.
 INT8_PREFILL_ENV = "UNSLOTH_DIFFUSION_MLX_INT8_PREFILL"
 # Rows for the eager first-use check: past the zoo's small-row route, inside its int8 range.
 _INT8_PREVERIFY_ROWS = 256
@@ -92,7 +89,7 @@ class MlxCancelled(Exception):
 
 
 def clear_exception_locals(exc: Optional[BaseException]) -> None:
-    """Drop the locals of every finished frame in an exception chain, keeping the traceback text."""
+    """Clears frame locals but keeps the traceback text."""
     import traceback
 
     seen: set[int] = set()
@@ -104,7 +101,7 @@ def clear_exception_locals(exc: Optional[BaseException]) -> None:
 
 
 def drop_exception_frames(exc: Optional[BaseException]) -> None:
-    """Clear frame locals along an exception chain: a retained traceback otherwise keeps the model alive."""
+    """Clears frame locals along an exception chain: a retained traceback otherwise keeps the model alive."""
     import traceback
 
     seen: set[int] = set()
@@ -168,7 +165,7 @@ _DENSE_BIT_OPTIONS = (0, 8, 4)
 def dense_bit_options(
     family: Optional[DiffusionFamily], model_config: Optional[str]
 ) -> tuple[int, ...]:
-    """``_DENSE_BIT_OPTIONS`` without the rungs below the config's ``mlx_min_dense_bits`` (0 = bf16 stays)."""
+    """Drops the rungs below the config's mlx_min_dense_bits (0 = bf16 stays)."""
     floor = dict(getattr(family, "mlx_min_dense_bits", ()) or ()).get(model_config or "")
     if not floor:
         return _DENSE_BIT_OPTIONS
@@ -177,16 +174,14 @@ def dense_bit_options(
 
 # Group-64 affine: one bf16 scale and one bf16 bias per 64 weights.
 _TE_GROUP_OVERHEAD_BITS = 2 * 16 / _TE_GROUP_SIZE
-# Live activations above the weights during a step, and the VAE decode at 1024x1024 when it is tiled (512 px tiles).
+# Live activations above the weights during a step, and a tiled VAE decode at 1024x1024.
 ACTIVATION_HEADROOM_BYTES = 2 * 1024**3
-# The untiled VAE decode at 1024x1024 above the weights (mflux Z-Image VAE, bf16, Apple M1 Metal): 6.64 GiB. Reserved
-# whenever the runtime cannot tile the decode.
+# Untiled 1024x1024 VAE decode above the weights, reserved whenever the runtime cannot tile.
 UNTILED_DECODE_HEADROOM_BYTES = int(6.64 * 1024**3)
 _VAE_TILING_OFF = ("0", "off", "false", "no")
 
 
 def decode_headroom_bytes(runtime: Any) -> int:
-    """Low-memory decode peak when ``runtime`` can take it (``vae_tiled``, not forced off), else the 1024x1024 peak."""
     can_tile = callable(getattr(runtime, "vae_tiled", None))
     forced_off = (
         os.environ.get("UNSLOTH_DIFFUSION_MLX_VAE_TILING", "").strip().lower() in _VAE_TILING_OFF
@@ -224,15 +219,14 @@ def text_encoder_resident_bytes(
     bits: Optional[int],
     retained_bytes: int = 0,
 ) -> int:
-    """``bf16_bytes`` of quantizable weights at ``bits`` plus ``retained_bytes`` (norms, biases, weights whose last
-    dimension is not a multiple of the group size) left as they are."""
+    """retained_bytes: weights left unquantized (norms, biases, widths not a multiple of the group size)."""
     if not bits:
         return int(bf16_bytes) + int(retained_bytes)
     return int(bf16_bytes * (bits + _TE_GROUP_OVERHEAD_BITS) / 16) + int(retained_bytes)
 
 
 def working_set_bytes(ram_bytes: Optional[int] = None) -> int:
-    """Metal's recommendedMaxWorkingSetSize: what one process can keep resident before macOS starts paging it."""
+    """Metal's recommendedMaxWorkingSetSize: what one process can keep resident before macOS pages it."""
     try:
         from utils.hardware.hardware import _metal_recommended_working_set_bytes
         recommended = int(_metal_recommended_working_set_bytes() or 0)
@@ -255,9 +249,7 @@ def plan_quantization(
     text_encoder_retained_bytes: int = 0,
     dense_options: tuple[int, ...] = _DENSE_BIT_OPTIONS,
 ) -> QuantPlan:
-    """The most accurate (text encoder bits, dense bits) whose resident set fits ``budget_bytes``; the smallest when
-    none does. ``dense_options`` is the config's ladder (``dense_bit_options``). ``UNSLOTH_DIFFUSION_MLX_TE_BITS`` /
-    ``_DENSE_BITS`` pin their axis."""
+    """Most accurate (text encoder, dense) bits fitting budget_bytes, else the smallest; env vars can pin either."""
     forced_te = _env_int("UNSLOTH_DIFFUSION_MLX_TE_BITS", (4, 8, 16))
     forced_dense = _env_int("UNSLOTH_DIFFUSION_MLX_DENSE_BITS", (0, 4, 8))
     te_options = (forced_te,) if forced_te is not None else _TE_BIT_OPTIONS
@@ -285,14 +277,11 @@ def plan_quantization(
 
 
 def _safetensors_numel(folder: Path) -> int:
-    """Element count of every tensor in ``folder``'s safetensors, from the headers alone."""
     return sum(_safetensors_numel_split(folder))
 
 
 def _safetensors_numel_split(folder: Path) -> tuple[int, int]:
-    """(quantizable, retained) element counts of ``folder``'s safetensors, from the headers alone. Quantizable is what
-    ``MfluxRuntime.build`` can quantize: matrices whose last dimension is a multiple of the group size. Everything else
-    (norms, biases, odd-width weights) stays at full precision."""
+    """(quantizable, retained) element counts; quantizable must match what MfluxRuntime.build can quantize."""
     import struct
 
     quantizable = 0
@@ -327,8 +316,7 @@ def plan_for_load(
     headroom_bytes: int = ACTIVATION_HEADROOM_BYTES,
     dense_options: tuple[int, ...] = _DENSE_BIT_OPTIONS,
 ) -> QuantPlan:
-    """The load's plan: header sizes of the GGUF and the base repo's text encoder / VAE against the working set.
-    Any unreadable input falls back to the RAM-size rule (``text_encoder_bits`` / ``dense_bits``)."""
+    """Any unreadable input falls back to the RAM-size rule."""
     try:
         sizes = convert.planned_output_bytes(gguf_path)
         # mflux holds the text encoder and VAE in bf16 (2 bytes per element) before any quantization.
@@ -371,7 +359,6 @@ def _chip_name() -> str:
 
 
 def fp16_safe_on_mlx(family: Optional[DiffusionFamily], model_config: Optional[str]) -> bool:
-    """False for an ``fp16_incompatible`` family's config not listed in its ``mlx_fp16_configs``."""
     if family is None or not getattr(family, "fp16_incompatible", False):
         return True
     return (model_config or "") in (getattr(family, "mlx_fp16_configs", ()) or ())
@@ -394,15 +381,13 @@ def compute_precision_name(
     return "float16" if fp16_safe_on_mlx(family, model_config) else "bfloat16"
 
 
-# Untiled VAE decode above weights ~0.44 GiB plus 6.35 KB per output pixel (mflux Z-Image VAE, bf16,
-# Apple M1 Metal); tiled at 512 px it stays near 2.0 GiB at 1024x1024
+# Untiled VAE decode peak above the weights, fitted on mflux's Z-Image VAE in bf16.
 _VAE_DECODE_FIXED_BYTES = int(0.44 * 1024**3)
 _VAE_DECODE_BYTES_PER_PIXEL = 6350
 VAE_TILING_ENV = "UNSLOTH_DIFFUSION_MLX_VAE_TILING"
 
 
-# mflux >= 0.24 decode above weights: ``full_precision`` measured 2.07 / 4.61 / 6.30 GiB at 512 / 768 / 1024 (line is an
-# upper bound); ``low_memory`` 128-row strips, whole-image GroupNorm (no seams, ~50 dB from untiled).
+# mflux >= 0.24 decode peaks above the weights: whole image (upper bound) and 128-row strips.
 _FULL_DECODE_FIXED_BYTES = int(1.40 * 1024**3)
 _FULL_DECODE_BYTES_PER_PIXEL = 5875
 _STRIP_DECODE_FIXED_BYTES = int(0.15 * 1024**3)
@@ -427,10 +412,7 @@ def vae_tiling_needed(
     free_bytes: Optional[int],
     whole_image_bytes: Optional[int] = None,
 ) -> bool:
-    """Take the low-memory decode (tiles, or mflux >= 0.24's strips) only when the whole-image one would not fit what
-    the working set has left, as ComfyUI tiles only after an out-of-memory decode; unified memory pages instead of
-    failing, so the check comes first. ``whole_image_bytes`` defaults to the untiled decode's peak.
-    ``UNSLOTH_DIFFUSION_MLX_VAE_TILING=1`` / ``0`` forces it on / off."""
+    """Tile only if a whole-image decode won't fit: unified memory pages, not fails. VAE_TILING_ENV overrides."""
     raw = os.environ.get(VAE_TILING_ENV, "").strip().lower()
     if raw in ("1", "on", "true", "yes"):
         return True
@@ -444,7 +426,7 @@ def vae_tiling_needed(
 
 
 def _mflux_decodes_in_strips() -> bool:
-    """mflux >= 0.24 (VAEBlockDecoder), read from metadata so planning never imports mflux."""
+    """Strips need mflux >= 0.24; read from metadata so planning never imports mflux."""
     try:
         from importlib.metadata import version
         major, minor = (int(part) for part in version("mflux").split(".")[:2])
@@ -479,8 +461,7 @@ def _te_snapshot_path(model_path: str, te_bits: Optional[int]) -> str:
 
 
 def release_buffer_cache(mx: Any) -> None:
-    """Synchronize, then clear MLX's buffer cache (clearing with work in flight can free buffers the GPU still writes).
-    Best effort: runs in cleanup paths and must not mask the caller's exception."""
+    """Synchronize first: clearing with work in flight can free buffers the GPU still writes. Must not raise."""
     try:
         mx.synchronize()
     except Exception as exc:  # noqa: BLE001
@@ -492,8 +473,7 @@ def release_buffer_cache(mx: Any) -> None:
 
 
 def int8_prefill_mode() -> tuple[str, Optional[str]]:
-    """(``auto`` | ``on`` | ``off``, the raw env value) for ``UNSLOTH_DIFFUSION_MLX_INT8_PREFILL``. Unset is off: int8
-    activations redraw fine detail (Z-Image on an M5 Max, 24 prompts: LPIPS 0.061, upper bound 0.080) for 1.09x."""
+    """Unset is off: int8 activations redraw fine detail for a small speedup."""
     raw = os.environ.get(INT8_PREFILL_ENV)
     value = (raw or "").strip().lower()
     if value == "":
@@ -511,7 +491,6 @@ def int8_prefill_mode() -> tuple[str, Optional[str]]:
 
 
 def _int8_prefill_zoo() -> tuple[Any, str]:
-    """(unsloth_zoo's MLX inference module, "") when it can run int8 prefill, else (None, reason)."""
     try:
         zoo = importlib.import_module("unsloth_zoo.mlx.inference")
     except Exception as exc:  # noqa: BLE001 -- no zoo, no mlx, or a broken install: stock path
@@ -526,13 +505,7 @@ def _int8_prefill_zoo() -> tuple[Any, str]:
 
 
 def resolve_int8_prefill(runtime: Any, model: Any) -> tuple[dict[str, Any], Optional[Callable]]:
-    """Decide Int8 Prefill for a freshly built model: (status dict, the zoo scope or None).
-
-    Engaging puts the DiT in eval mode (mflux leaves nn.Module's training=True, which the zoo's
-    route skips) and runs one eager call per projection shape inside the scope: mflux traces the
-    DiT under mx.compile, where the zoo cannot run its first-use check. Any failure leaves the
-    model exactly as built (stock path) with the reason recorded; it never fails the load.
-    """
+    """Never fails the load: any failure leaves the model on the stock path with the reason recorded."""
     mode, _raw = int8_prefill_mode()
     info: dict[str, Any] = {
         "mode": mode,
@@ -613,7 +586,6 @@ def resolve_int8_prefill(runtime: Any, model: Any) -> tuple[dict[str, Any], Opti
 
 
 def _int8_prefill_resolved(info: Optional[dict[str, Any]]) -> dict[str, Any]:
-    """The status ``resolved`` entry (DiffusionResolvedControl shape) for Int8 Prefill."""
     info = info or {}
     mode = info.get("mode", "auto")
     raw = os.environ.get(INT8_PREFILL_ENV)
@@ -685,8 +657,7 @@ def _lycoris_names(stem: str) -> list[str]:
 
 
 def with_lokr_patterns(targets: list[Any]) -> list[Any]:
-    """mflux's Z-Image mapping (0.22.0 / 0.24.0) names LoRA tensors only, so every LoKr layer fails as
-    "Missing required LoRA matrices". Fused attention.qkv targets get no LoKr: a Kronecker factor cannot be split."""
+    """mflux 0.22/0.24 Z-Image mapping names only LoRA tensors. Fused qkv gets no LoKr: factors can't be split."""
     import dataclasses
 
     out = []
@@ -724,7 +695,7 @@ def with_lokr_patterns(targets: list[Any]) -> list[Any]:
     return out
 
 
-# Every tensor name mflux's loader derives from a lokr_w1 / lokr_w2 pattern (LoRALoader._lokr_factor_pattern_matches).
+# Every tensor name mflux's LoRALoader derives from a lokr_w1 / lokr_w2 pattern.
 _LOKR_FACTORS = {
     "lokr_w1": ("lokr_w1", "lokr_w1_a", "lokr_w1_b"),
     "lokr_w2": ("lokr_w2", "lokr_w2_a", "lokr_w2_b", "lokr_t2"),
@@ -741,7 +712,7 @@ def check_lokr_adapter(path: str, targets: list[Any]) -> None:
         return
     dora = sorted(key for key in keys if key.endswith(".dora_scale"))
     if dora:
-        # mflux folds the user scale and alpha / dim outside the DoRA norm, which LyCORIS applies inside it.
+        # mflux applies the user scale and alpha / dim outside the DoRA norm, LyCORIS inside it.
         raise ValueError(
             f"{name}: LoKr modules trained with DoRA (dora_scale) are not supported "
             f"({len(dora)} tensors, e.g. {dora[0]})"
@@ -792,9 +763,7 @@ _LOKR_INIT_PARAMS = (
 
 @contextmanager
 def exact_lokr_width(lokr_cls: type, quantized_cls: type):
-    """While attaching LoKr: size it on a QuantizedLinear as packed_cols * 32 // bits. mflux's own
-    ``from_linear`` uses packed_cols * (32 // bits), 3600 instead of 3840 for the 5-bit layers a Q4_K_M /
-    Q5_K_* GGUF builds, and then refuses the Kronecker product. Same result for 2 / 4 / 8 bits and dense."""
+    """mflux's from_linear uses packed_cols * (32 // bits), which is wrong for 5-bit layers."""
     try:
         params = tuple(inspect.signature(lokr_cls.__init__).parameters)[1:]
     except (TypeError, ValueError):
@@ -847,7 +816,7 @@ def _set_text_window(model: Any, prompts: list) -> None:
 
 
 class MfluxRuntime:
-    """The only code that imports mlx / mflux. Tests replace it with a fake (``backend.runtime_factory``)."""
+    """The only code that imports mlx / mflux; tests replace it through backend.runtime_factory."""
 
     def build(
         self, model_path: str, *, model_config: str, precision: str, te_bits: Optional[int]
@@ -928,9 +897,7 @@ class MfluxRuntime:
         mx.eval([v for v in (value if isinstance(value, tuple) else (value,)) if v is not None])
 
     def int8_prefill_preverify(self, model: Any, scope: Callable) -> dict[str, int]:
-        """One eager call per (N, K, group, bits, dtype) of the DiT's int8-routed projections inside
-        ``scope``, so the zoo's first-use check runs outside mflux's mx.compile. Returns the shape
-        and projection counts and how many shapes the zoo verified."""
+        """Runs eagerly because the zoo's first-use check cannot run inside mflux's mx.compile."""
         import mlx.core as mx
         import mlx.nn as nn
 
@@ -962,7 +929,7 @@ class MfluxRuntime:
         return {"shapes": len(seen), "verified": ok, "projections": projections}
 
     def apply_loras(self, model: Any, loras: list[tuple[str, float]]) -> None:
-        """Swap in ``loras`` ((path, scale) pairs) unbaked, since baking requantizes; [] restores the base layers."""
+        """LoRAs stay unbaked, since baking requantizes; [] restores the base layers."""
         import mlx.core as mx
         from mflux.models.common.lora.mapping.lora_loader import LoRALoader
         from mflux.models.z_image.weights.z_image_lora_mapping import ZImageLoRAMapping
@@ -1193,6 +1160,8 @@ class _MlxState:
     load_lora_specs: tuple[tuple[str, float], ...] = ()
     int8_prefill: dict = field(default_factory = dict)
     int8_scope: Optional[Callable] = None
+    # Dropped with the last user of this state, so a render that outlives an unload keeps its files.
+    copy_lease: Any = None
 
 
 @dataclass
@@ -1289,8 +1258,7 @@ def fetch_base_snapshot(
     local_files_only: bool,
     cancel_event: Optional[threading.Event] = None,
 ) -> str:
-    """The base repo's text encoder / tokenizer / VAE snapshot dir. Online, each file goes through the
-    same cancellable downloader as the GGUF, so an unload stops the transfer between and within files."""
+    """Online, files go through the cancellable downloader, so an unload stops the transfer."""
     local_root = Path(base_repo).expanduser()
     if local_root.is_dir():
         return str(local_root)
@@ -1363,7 +1331,7 @@ def fetch_base_snapshot(
         ]
 
     info, wanted = _listing(base_repo)
-    # The repo the delegated download plan staged from: the ungated mirror unless the upstream is cached.
+    # Must match the repo the delegated download plan staged from.
     fetch_repo = prefer_ungated_mirror(base_repo, hf_token, files = wanted) if wanted else base_repo
     if fetch_repo != base_repo:
         info, wanted = _listing(fetch_repo)
@@ -1419,8 +1387,7 @@ def resolve_variant_base(
     fallback: str,
     local_files_only: bool = False,
 ) -> str:
-    """Base the diffusers loader resolves: trusted base_model tag, then named variant, then family
-    default; shared by both engines; cache-only reads use recorded base, then name, then default"""
+    """Same base as the diffusers loader: trusted base_model tag, variant name, default; cache-only: recorded first."""
     if local_files_only or (_offline_cache_enabled() and hub_reachability.offline_mode()):
         return _cached_variant_base(repo_id, fam, gguf_filename, fallback)
     if Path(repo_id).expanduser().exists():
@@ -1472,9 +1439,7 @@ def _cached_variant_base(
 
 
 def _named_mlx_base(fam: DiffusionFamily, *names: Optional[str]) -> Optional[str]:
-    """The ``mlx_model_config_by_base`` base the names spell, or None. Per name the longest spelling wins, so a Turbo
-    name (which also spells the undistilled ``Z-Image``) keeps the family default, and any name spelling the family
-    default (a Turbo repo holding a short file name) keeps it too."""
+    """The longest spelling wins per name: a Turbo name also spells the undistilled Z-Image."""
 
     def fold(text: str) -> str:
         return "".join(c for c in text.lower() if c.isalnum())
@@ -1500,7 +1465,7 @@ def _named_mlx_base(fam: DiffusionFamily, *names: Optional[str]) -> Optional[str
 
 
 def mlx_config_for_base(fam: DiffusionFamily, base: str) -> Optional[str]:
-    """The mflux config a load of ``base`` builds; a local base directory is named by its folder."""
+    """A local base directory is named by its folder."""
     named = _named_mlx_base(fam, base) if _is_local_path(base) else None
     return mlx_model_config_for(fam, named or base)
 
@@ -1557,7 +1522,7 @@ class MlxDiffusionBackend:
         self._unloading = 0
         self._teardown_lock = threading.Lock()
         self._free_pending = False
-        # Repos a cancelled load may still be reading until its worker is joined; see draining_repo_ids().
+        # Repos a cancelled load may still be reading until its worker is joined.
         self._draining_repos: dict[int, tuple[str, ...]] = {}
         self.last_timings: dict[str, Any] = {}
         diffusion_gc_settle.register_busy(self._gc_settle_busy)
@@ -1574,8 +1539,6 @@ class MlxDiffusionBackend:
     @property
     def is_loaded(self) -> bool:
         return self._state is not None
-
-    # ── Load ─────────────────────────────────────────────────────────────────
 
     @pauses_background_embedding
     @diffusion_gc_settle.quiet_load_request
@@ -1705,15 +1668,14 @@ class MlxDiffusionBackend:
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         timings: dict[str, Any] = {}
-        model = state = displaced = None
+        model = state = displaced = lease = None
         building = published = False
         try:
             from utils.torch_warmup import hand_media_imports_to_load
 
             hand_media_imports_to_load("image load", logger)
             if not explicit_base:
-                # The repo's base_model card tag can name the undistilled base: resolve it the way the
-                # diffusers loader and the delegated download plan do, before picking the mflux config.
+                # The base_model card tag can name the undistilled base: resolve it before picking the mflux config.
                 base = resolve_variant_base(
                     repo_id,
                     fam,
@@ -1765,13 +1727,15 @@ class MlxDiffusionBackend:
             if revision is None:
                 st = os.stat(gguf_path)
                 revision = f"local-{st.st_size}-{int(st.st_mtime)}"
-            out_dir = convert.cache_dir_for(repo_id, revision, gguf_filename, dense_bits = bits)
+            out_dir, lease = convert.claim_copy(
+                convert.cache_dir_for(repo_id, revision, gguf_filename, dense_bits = bits),
+                source_path = gguf_path,
+            )
             self._set_phase(_load_token, "finalizing", 0.0)
             t1 = time.perf_counter()
             if convert.conversion_complete(out_dir, source_path = gguf_path):
                 timings["convert_cached"] = True
             else:
-                out_dir.mkdir(parents = True, exist_ok = True)
 
                 def _progress(done: int, total: int) -> None:
                     self._set_phase(_load_token, "finalizing", (done / total) if total else 0.0)
@@ -1810,7 +1774,7 @@ class MlxDiffusionBackend:
             if _cancel_event.is_set():
                 return
             building = True
-            # The runtime outlives its models: the last decode's tiling belongs to the model it ran on.
+            # The runtime outlives its models, so the last decode's tiling must be reset.
             if hasattr(runtime, "last_vae_tiled"):
                 runtime.last_vae_tiled = False
             model = runtime.build(
@@ -1842,6 +1806,7 @@ class MlxDiffusionBackend:
                 load_lora_specs = normalize_load_lora_specs(loras),
                 int8_prefill = int8_info,
                 int8_scope = int8_scope,
+                copy_lease = lease,
             )
             with self._lock:
                 if self._load_token != _load_token:
@@ -1869,6 +1834,7 @@ class MlxDiffusionBackend:
                 int8_info,
                 timings,
             )
+            convert.remove_replaced_copies(out_dir, source_path = gguf_path)
         except Exception as exc:  # noqa: BLE001 -- surfaced via load_progress
             clear_exception_locals(exc)
             if self._load_token != _load_token or _cancel_event.is_set():
@@ -1891,12 +1857,12 @@ class MlxDiffusionBackend:
                     self._loading.error = redact_native_paths(str(exc))
         finally:
             # A cached exception can retain this frame, keeping any model in its locals alive.
-            model = state = displaced = int8_scope = None
+            model = state = displaced = lease = int8_scope = None
             if building and not published and self._runtime is not None:
                 self._runtime.free()
 
     def download_plan(self, repo_id: str, **kwargs: Any) -> dict[str, Any]:
-        """The diffusers GGUF plan stages exactly the files this engine opens; its memory verdict does not apply."""
+        """The diffusers GGUF plan stages the files this engine opens; its memory verdict does not apply."""
         from core.inference.diffusion import get_diffusion_backend
 
         kwargs["memory_verdict"] = False
@@ -1950,8 +1916,7 @@ class MlxDiffusionBackend:
             )
 
     def draining_repo_ids(self) -> tuple[str, ...]:
-        """Repos a cancelled load is still reading until unload() has joined its worker, for the cache-deletion guards
-        only (``loading_repo_ids()`` reads as ownership elsewhere)."""
+        """For the cache-deletion guards only: loading_repo_ids() reads as ownership elsewhere."""
         with self._lock:
             return tuple(dict.fromkeys(r for repos in self._draining_repos.values() for r in repos))
 
@@ -1961,8 +1926,6 @@ class MlxDiffusionBackend:
             if state is None:
                 return ()
             return tuple(dict.fromkeys((state.repo_id, state.base_repo)))
-
-    # ── Generate ─────────────────────────────────────────────────────────────
 
     @holds_inference
     @diffusion_gc_settle.quiet_first_render
@@ -1992,7 +1955,7 @@ class MlxDiffusionBackend:
         expected_load: Optional[LoadIdentity] = None,
         expected_load_loras: Optional[tuple] = None,
         allow_oversized: bool = False,
-        # Interface parity with the other engines; status advertises no Hires fix here, so a request is refused.
+        # Interface parity with the other engines; a Hires fix request is refused.
         hires: Any = None,
     ) -> dict[str, Any]:
         if hires is not None:
@@ -2072,7 +2035,7 @@ class MlxDiffusionBackend:
                         "repo_id": state.display_repo_id or state.repo_id,
                         "model_kind": "gguf",
                         "gguf_filename": state.gguf_filename,
-                        # The MLX build on top of the GGUF: on-load quantization varies with RAM and env.
+                        # On-load quantization varies with RAM and env.
                         "transformer_quant": _dense_quant_name(state.dense_bits),
                         "text_encoder_quant": _te_quant_name(state.te_bits),
                         "memory_mode": None,
@@ -2227,8 +2190,6 @@ class MlxDiffusionBackend:
             cancel.set()
             return True
 
-    # ── Unload / status ──────────────────────────────────────────────────────
-
     @_invalidates_gpu_memory("mlx diffusion unload")
     def unload(
         self,
@@ -2282,8 +2243,7 @@ class MlxDiffusionBackend:
                 # Barrier: on return the cancelled generation has released the model.
                 with self._generate_lock:
                     pass
-                # And a superseded load has stopped: a build in progress cannot be interrupted, and the
-                # caller treats this return as "memory is free" before activating another engine or load.
+                # A build cannot be interrupted, and callers treat this return as "memory is free".
                 if worker is not None and worker is not threading.current_thread():
                     worker.join()
                 with self._lock:
@@ -2356,7 +2316,7 @@ class MlxDiffusionBackend:
             "gguf_variant": extract_quant_token(state.gguf_filename),
             "cpu_offload": False,
             "offload_policy": "none",
-            # Decided per generation from its size and the free working set; this is the last one's.
+            # Decided per generation; this is the last one's.
             "vae_tiling": bool(getattr(self._runtime, "last_vae_tiled", False)),
             "memory_mode": None,
             "speed_mode": None,
@@ -2381,7 +2341,7 @@ class MlxDiffusionBackend:
             "load_lora_specs": format_load_lora_specs(state.load_lora_specs),
             "supports_controlnet": False,
             "supports_negative_prompt": guided,
-            # CFG, and with it the negative prompt, engages only above guidance 1 (cache_text_encodings, generate).
+            # CFG, and with it the negative prompt, engages only above guidance 1.
             "negative_prompt_min_guidance": 1.0 if guided else None,
             "supports_guidance": guided,
             "supports_live_preview": False,
@@ -2393,12 +2353,7 @@ class MlxDiffusionBackend:
 
 @contextmanager
 def _int8_prefill_scope(state: _MlxState):
-    """Hold the zoo's Int8 Prefill scope on the DiT for one render (yields whether it is held).
-
-    The scope swaps the DiT's quantized linears, LoRA-wrapped bases included (the wrappers call
-    them), for the int8 route while mflux traces its compiled predict, and restores them after.
-    A scope that fails to open renders stock; the render's own errors propagate unchanged.
-    """
+    """A scope that fails to open renders stock; the render's own errors propagate unchanged."""
     scope = state.int8_scope
     transformer = getattr(state.model, "transformer", None)
     if scope is None or transformer is None:

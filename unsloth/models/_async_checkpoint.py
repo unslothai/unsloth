@@ -406,8 +406,7 @@ def _rotate_up_to(trainer, deferral):
 
 
 def _quarantine(output_dir):
-    """get_last_checkpoint would resume from a folder without trainer_state.json; the new name
-    also keeps it out of checkpoint-* globs (save_total_limit rotation, Studio's checkpoint list)."""
+    """Rename an incomplete checkpoint folder so get_last_checkpoint and checkpoint-* globs skip it."""
     directory = os.path.normpath(os.fspath(output_dir))
     if not os.path.isdir(directory):
         return

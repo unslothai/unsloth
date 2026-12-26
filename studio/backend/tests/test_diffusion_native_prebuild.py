@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""First start on NVIDIA: the native INT8 checks' kernels are compiled on several threads beside the load. CPU only."""
-
 from __future__ import annotations
 
 import contextlib
@@ -22,8 +20,6 @@ _DEVICE = torch.device
 
 
 class _Kernel:
-    """Stands in for a Triton kernel: notes the binary a call needs, and whether it was launched or only built."""
-
     def __init__(self, name, scalars, seen):
         self.name, self.scalars, self.seen = name, scalars, seen
 
@@ -41,7 +37,6 @@ class _Kernel:
 
 @pytest.fixture
 def card(monkeypatch):
-    """A card of capability ``card.cap`` whose tensors live on the CPU."""
     monkeypatch.delenv(cq.PROBE_PREWARM_ENV, raising = False)
     state = types.SimpleNamespace(cap = (12, 0), seen = [], stored = set())
     monkeypatch.setattr(torch, "device", lambda *_a, **_k: _DEVICE("cpu"))
@@ -54,7 +49,7 @@ def card(monkeypatch):
     )
     monkeypatch.setitem(__import__("sys").modules, "triton", triton)
     monkeypatch.setattr(g8, "triton", triton, raising = False)
-    # M is not specialised, so it is left out of the key by passing it through as a multiple of 16.
+    # M is not specialised: passing a multiple of 16 leaves it out of the key.
     gemm = types.SimpleNamespace(
         i8mm_dq = _Kernel("dq", 9, state.seen), i8mm_dq_tma = _Kernel("tma", 7, state.seen)
     )
@@ -85,7 +80,6 @@ def card(monkeypatch):
 
 
 def _run_checks(card, monkeypatch):
-    """Every check of a first start on its own operands, the maths they compare with switched off."""
     one = lambda *_a, **_k: torch.zeros(1)
     monkeypatch.setattr(torch, "equal", lambda *_a: True)
     monkeypatch.setattr(cr, "bf16_close", lambda *_a: True)
@@ -108,9 +102,9 @@ def _run_checks(card, monkeypatch):
 def test_the_early_builds_are_exactly_the_kernels_the_checks_launch(card, monkeypatch, cap, count):
     card.cap = cap
     cr._prebuild(0)
-    assert {how for how, _ in card.seen} == {"build"}  # nothing ran on the card
+    assert {how for how, _ in card.seen} == {"build"}
     built = [key for _, key in card.seen]
-    assert len(built) == len(set(built)) == count  # each once
+    assert len(built) == len(set(built)) == count
     card.seen.clear()
     _run_checks(card, monkeypatch)
     assert {how for how, _ in card.seen} == {"launch"}
@@ -118,7 +112,7 @@ def test_the_early_builds_are_exactly_the_kernels_the_checks_launch(card, monkey
 
 
 def test_a_card_with_a_settled_cutlass_tile_builds_the_native_race_ahead_too(card, monkeypatch):
-    """RTX 30: the compiled layers skip the tile race there, the native kernels still run it (``settled`` False)."""
+    """RTX 30: compiled layers skip the tile race, native kernels still run it (settled False)."""
     card.cap = (8, 6)
     monkeypatch.setattr(g8, "_cutlass_settled", lambda *_a, **_k: ((0,), (0,)))
     monkeypatch.setattr(g8, "_race_key", lambda *_a: None)
@@ -201,7 +195,7 @@ def test_a_stopped_load_decides_nothing_and_a_new_load_follows_it(card, monkeypa
     assert cr.start_prebuild("cuda:0", first)
     gone[0] = True
     assert cr.prepare("cuda:0") is False
-    assert 0 not in cr._STATE["devices"]  # no verdict for this card yet
+    assert 0 not in cr._STATE["devices"]
     assert cr.start_prebuild("cuda:0", second)
     cr.end_prebuild(first)  # the stopped load unwinds after the new one began
     assert cr._PREBUILD[0][1] is second

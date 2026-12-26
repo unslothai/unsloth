@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_sentence_transformer_ddp_gc.py. No unsloth import at module level: a spawned rank must set up the GPU-free harness first."""
+"""No module-level unsloth import: set up the GPU-free harness first."""
 
 from __future__ import annotations
 
@@ -31,7 +31,6 @@ def run_rank(rank, port, checkpoint, queue):
             modules = [transformer, Pooling(transformer.get_word_embedding_dimension())],
             device = "cpu",
         )
-        # The fast encoder route from_pretrained takes for BERT-family models with gradient checkpointing on.
         model._unsloth_fast_encoder = True
         model._compile_mode = None
         model = FastSentenceTransformer.get_peft_model(
@@ -48,7 +47,6 @@ def run_rank(rank, port, checkpoint, queue):
         try:
             for _ in range(2):
                 ddp.zero_grad(set_to_none = True)
-                # MultipleNegativesRankingLoss: the query and the passage go through the model separately.
                 emb = []
                 for _ in range(2):
                     ids = torch.randint(2, 64, (4, 8), generator = g)

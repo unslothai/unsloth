@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers = "auto" re-planned at Trainer init for the real batch size; helpers extracted
-from _utils.py with ast, so no GPU or model is needed."""
-
 import ast, inspect, os, re, types, weakref
 
 import numpy as np
@@ -67,8 +64,7 @@ def _load(
     host_budget = None,
     disk_tier = False,
 ):
-    """`free`: bytes the card has; the fake reserve is `per_row` per batch row and every swapped
-    layer frees 1 GiB, so the planner picks ceil((reserve - free) / 1 GiB) layers."""
+    """The planner swaps ceil((reserve - free) / 1 GiB) layers; each frees 1 GiB."""
     mod = ast.parse(SRC)
     nodes = {
         n.name: n

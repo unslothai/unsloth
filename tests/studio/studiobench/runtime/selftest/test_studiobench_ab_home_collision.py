@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two A/B arms sharing one home share one checkout, so both serve the last build installed."""
+"""Arms sharing one home share one checkout, so both serve the last build."""
 
 from __future__ import annotations
 
@@ -18,13 +18,12 @@ def _source() -> str:
 def test_a_shared_home_under_ab_is_refused_rather_than_warned():
     source = _source()
     assert "if not args.attach and args.home:" in source, "the A/B path must refuse a shared home"
-    # A refusal, not a log line that scrolls past; return 2 is the CLI usage-error code.
+    # Return code 2 is the CLI usage error.
     guard = source[source.index("if not args.attach and args.home:") :]
     assert "return 2" in guard[:900], "the guard must exit non-zero, not merely print"
 
 
 def test_the_refusal_says_what_to_do_instead():
-    """A refusal must name what to do instead, or it becomes an obstacle people work around."""
     source = _source()
     guard = source[source.index("--home cannot be used with --ab") :][:700]
     assert "Drop --home" in guard
@@ -32,7 +31,6 @@ def test_the_refusal_says_what_to_do_instead():
 
 
 def test_the_guard_sits_before_any_install_runs():
-    """The guard must sit before any install, or a refusal leaves a half-built home behind."""
     source = _source()
     assert source.index("if not args.attach and args.home:") < source.index(
         "side_install = install_studio(ref, home)"
@@ -40,8 +38,6 @@ def test_the_guard_sits_before_any_install_runs():
 
 
 def test_the_guard_sits_before_the_payload_is_archived():
-    """A refusal must cost the previous run nothing, so the guard sits before the payload is archived."""
-
     source = _source()
     run_body = source[source.index("def run(args, ab_ref = None) -> int:") :]
     for sink in ("archived = prepare_payload(", "invalidate_stale_reports(paths.out"):
@@ -54,7 +50,6 @@ def test_the_guard_sits_before_the_payload_is_archived():
 
 
 def test_a_single_arm_run_still_accepts_home():
-    """`--home` alone is legitimate (one build, no collision); the guard covers only the combination."""
     source = _source()
     guard_line = next(
         line for line in source.split("\n") if "if not args.attach and args.home:" in line
@@ -65,7 +60,6 @@ def test_a_single_arm_run_still_accepts_home():
 
 
 def test_the_reason_is_recorded_where_the_next_person_reads_it():
-    """The mechanism is not guessable from the flag names, so it is written where the guard is."""
     source = _source()
     comment = source[source.index("ONE HOME CANNOT HOLD TWO BUILDS") :][:1400]
     assert "overwrites the first" in comment

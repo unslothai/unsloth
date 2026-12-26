@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""UNSLOTH_HIGH_PRECISION_LAYERNORM is per load: a leak gave the next family float32 norms
-("float != BFloat16"), and a cached recompile must replay the family's own decision."""
+"""A leaked env var gave the next family float32 norms."""
 
 import os
 import subprocess

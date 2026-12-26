@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp-exact GGUF dequant: fp32 bit-identical to ggml-quants.c (vendored digests of its output, no C compiler
-needed) and to gguf-py, NaN / inf / subnormal / -0 scale bits included, one rounding to the compute dtype, eager and
-compiled (no graph breaks, one dynamic graph per type), install / uninstall / kill switch, and the GGUFLinear
-forward. Runs on CPU."""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,8 +39,7 @@ SPECIAL = (
     0x0400,
 )
 ORACLE_BLOCKS = {name: 37 for name in F16_OFFSETS}  # odd: no even-count assumption
-# ggml-org/llama.cpp ggml-quants.c dequantize_row_* (f477f79, -O0, no FMA) on oracle_blocks(name, 37): sha256 of the
-# fp32 output, NaN canonicalised. Regenerate with scripts/ggml_parity/make_oracle.py against a compiled ggml-quants.c.
+# ggml-quants.c f477f79 (-O0, no FMA) digests; regenerate with scripts/ggml_parity/make_oracle.py.
 GGML_DIGESTS = {
     "Q4_0": "11f2f408ad3ecc40298fc34e7d36e010e5a7f3338b2e49c3d67d1c1ea801c95f",
     "Q4_1": "ea2dc4832791b6bb8c0a1800d75a153840f29b89064a6909109786ec0a6538b6",
@@ -62,8 +56,6 @@ GGML_DIGESTS = {
 
 
 def oracle_blocks(name: str, n: int):
-    """Deterministic blocks: sha256 counter bytes; the fp16 fields cycle through SPECIAL for the first 24 blocks,
-    then take normal values of either sign with exponents 2^-6 .. 2^-1."""
     bs, sz = gguf.GGML_QUANT_SIZES[getattr(T, name)]
     stream = b"".join(
         hashlib.sha256(f"{name}:{i}".encode()).digest() for i in range((n * sz) // 32 + 1)
@@ -85,7 +77,6 @@ def canonical_digest(values) -> str:
 
 
 def _same(got, ref) -> bool:
-    """Equal bits wherever not NaN, NaN at the same places (fp32 / bf16 / fp16)."""
     got = got.reshape(-1)
     ref = ref.reshape(-1)
     int_dtype = torch.int32 if got.dtype == torch.float32 else torch.int16
@@ -166,7 +157,6 @@ def test_a_compute_dtype_is_one_rounding_of_the_fp32_result(name, dtype):
 
 
 def test_diffusers_fp16_functions_are_not_exact():
-    # if diffusers' own function were already exact, this module would be redundant
     bs, sz = gguf.GGML_QUANT_SIZES[T.Q4_K]
     raw = torch.from_numpy(_random_blocks("Q4_K", 512, seed = 5))
     stock = gguf_utils.dequantize_functions[T.Q4_K](raw, bs, sz)
@@ -183,7 +173,7 @@ def _gguf_py(raw, qtype):
 
 @pytest.mark.parametrize("compiled", [False, True])
 def test_q8_0_bf16_is_not_rounded_through_fp16(compiled):
-    # d = 1371 / 4096, q = 3: fp16 d * q = 1 + 2**-8 (a bf16 tie, to 1); ggml's fp32 1 + 2**-8 + 2**-12 -> 1 + 2**-7
+    # fp16 d * q would round to a bf16 tie and give 1; ggml's fp32 product gives 1 + 2**-7.
     raw = torch.zeros(1, 34, dtype = torch.uint8)
     raw[0, :2] = torch.tensor([np.float16(1371 / 4096)]).view(torch.uint8)
     raw[0, 2:] = 3
@@ -204,7 +194,7 @@ def test_q8_0_bf16_is_not_rounded_through_fp16(compiled):
 
 @pytest.mark.parametrize("compiled", [False, True])
 def test_iq4_xs_large_scale_does_not_overflow_in_fp16(compiled):
-    # d = 4096, ls - 32 = -32: ggml's fp32 dl = -131072 (fp16 would be -inf); * kvalue -127 is finite in fp32
+    # ggml's fp32 dl = -131072 would be -inf in fp16; times kvalue -127 it stays finite in fp32.
     bs, sz = gguf.GGML_QUANT_SIZES[T.IQ4_XS]
     raw = torch.zeros(1, sz, dtype = torch.uint8)
     raw[0, :2] = torch.tensor([np.float16(4096)]).view(torch.uint8)
@@ -237,8 +227,7 @@ def test_dequantize_cast_keeps_rows_of_whole_blocks(name, rows):
 @pytest.mark.parametrize("name", TYPES)
 @pytest.mark.parametrize("cast_on_store", [True, False], ids = ["cpu_cuda_store", "mps_cast"])
 def test_no_op_sees_a_tensor_above_rank_4(monkeypatch, name, cast_on_store):
-    # Z-Image Q4_K_M's exact dequant ran 7x its stock one on an M5 Max (MPS); its Q6_K weights were the only rank-6
-    # path (Q2_K / Q3_K rank 5). Both _emit branches: MPS takes the scale * q one.
+    # Rank-6 ops made the exact Q6_K dequant much slower than stock on MPS.
     from torch.utils._python_dispatch import TorchDispatchMode
 
     class MaxRank(TorchDispatchMode):
@@ -314,7 +303,6 @@ def test_uninstall_leaves_a_later_replacement_alone():
 
 @pytest.mark.parametrize("name", TYPES)
 def test_compiled_has_no_graph_breaks_and_one_graph_for_every_weight(name):
-    # as the patched GGUFLinear forward runs it: one compile per type, only the block count dynamic
     from torch._dynamo.testing import CompileCounter
 
     qtype = getattr(T, name)
@@ -352,7 +340,7 @@ def test_inductor_dequant_cast_is_bit_identical(name, emulate):
 
 @pytest.mark.parametrize("name", ["Q2_K", "Q4_K", "Q5_K"])
 def test_a_zero_code_under_a_negative_scale_and_zero_min_is_negative_zero(name):
-    # ggml: d1 * 0 - (+0) = -0 when d1 < 0. A lowering of ``-m + d1 * q`` as ``(0 - m) + ...`` gives +0.
+    # ggml: d1 * 0 - (+0) = -0 when d1 < 0; lowering it as (0 - m) + d1 * q gives +0.
     qtype = getattr(T, name)
     bs, sz = gguf.GGML_QUANT_SIZES[qtype]
     raw = np.zeros((4, sz), dtype = np.uint8)
@@ -453,7 +441,6 @@ def test_eager_forward_leaves_other_types_to_diffusers(monkeypatch):
 
 @pytest.mark.parametrize("name", ["Q8_0", "Q4_K", "Q6_K"])
 def test_a_compiled_block_traces_the_eager_forward_without_graph_breaks(name):
-    # the max tier compiles whole blocks around GGUFLinear: the forward and dequant must trace in one graph
     from torch._dynamo.testing import CompileCounter
 
     ex.install_exact_dequant()
@@ -468,7 +455,6 @@ def test_a_compiled_block_traces_the_eager_forward_without_graph_breaks(name):
 def test_install_order_with_the_compiled_forward_does_not_matter():
     stock = gguf_utils.GGUFLinear.forward_native
     assert ex._stock_forward(gguf_utils.GGUFLinear) is stock
-    # compiled forward first: its wrapper stays, diffusers' own forward is what the exact path falls back to
     assert gc.install_compiled_dequant()
     wrapper = gguf_utils.GGUFLinear.forward_native
     assert ex.install_exact_dequant() == TYPES
@@ -476,7 +462,6 @@ def test_install_order_with_the_compiled_forward_does_not_matter():
     assert ex.stock_forward() is stock
     gc.uninstall_all()
     assert gguf_utils.GGUFLinear.forward_native is stock
-    # exact first, compiled on top, then out-of-order teardown: still back to diffusers' forward
     ex.install_exact_dequant()
     assert gguf_utils.GGUFLinear.forward_native is ex._exact_forward
     assert gc.install_compiled_dequant()

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""How much memory the NPU can map, shared by the catalog's fit warning and Auto context."""
-
 from __future__ import annotations
 
 import logging
@@ -11,10 +9,9 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# Windows caps NPU RAM at about half (lemonade-sdk/lemonade#839, FastFlowLM#904); not measured.
+# Windows caps NPU RAM at about half (lemonade-sdk/lemonade#839); not measured.
 _WINDOWS_NPU_RAM_SHARE = 0.5
 _NPU_OS_RESERVE_GB = 2.0
-# Flat 1 GB covers context buffers and runtime at default 8192 context; borderline models pass.
 _NPU_LOAD_MARGIN_GB = 1.0
 
 

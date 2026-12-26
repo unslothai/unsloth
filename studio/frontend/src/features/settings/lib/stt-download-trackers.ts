@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** One poller per model: STT engines run downloads concurrently. */
 export class SttDownloadTrackers {
   private readonly running = new Map<string, () => void>();
 
@@ -23,7 +22,6 @@ export class SttDownloadTrackers {
 
 export type SttReplacementAction = "track" | "retry" | "ignore";
 
-/** Decide a confirmed replacement without letting an older response displace a newer one. */
 export function sttReplacementAction(
   hasTracker: boolean,
   currentDownloadId: string | null | undefined,
@@ -52,7 +50,7 @@ export function shouldRecheckSttReplacement(
   return currentDownloadId !== candidateDownloadId;
 }
 
-/** An adopter's attempt is already tracked; a missing id (older backend) matches by row. */
+/** A missing download id (older backend) matches by row. */
 export function isSameSttAttempt(
   hasTracker: boolean,
   trackedDownloadId: string | null | undefined,

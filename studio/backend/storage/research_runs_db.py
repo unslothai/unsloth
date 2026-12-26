@@ -338,7 +338,7 @@ def _unbind_assistant_locked(
     if not previous_id or previous_id == next_id:
         return
     row = conn.execute(
-        "SELECT metadata_json FROM chat_messages WHERE id=?", (previous_id,)
+        "SELECT metadata_json, content_json FROM chat_messages WHERE id=?", (previous_id,)
     ).fetchone()
     if row is None:
         return
@@ -347,6 +347,8 @@ def _unbind_assistant_locked(
         return
     for key in ("researchRunId", "researchStatus", "researchPlanRevision", "serverManaged"):
         metadata.pop(key, None)
+    if not _loads(row["content_json"], []):
+        metadata["incomplete"] = {"reason": "cancelled"}
     conn.execute(
         "UPDATE chat_messages SET metadata_json=? WHERE id=?",
         (json.dumps(metadata, ensure_ascii = False), previous_id),
@@ -439,8 +441,7 @@ def rebind_cancelled(
             plan_revision = revision,
             created = now,
         )
-        # retry_count is the event attempt epoch; bump it per question so old reasoning is not joined.
-        # The retry budget is counted per question, so this spends no retry.
+        # retry_count is the attempt epoch; bumping it per question keeps old reasoning out, spends no retry.
         conn.execute(
             "UPDATE research_runs SET user_message_id=?, assistant_message_id=?, "
             "status='planning', cancel_requested=0, plan_json=NULL, plan_hash=NULL, "
@@ -842,9 +843,6 @@ def request_cancel(
     *,
     original_attempt_only: bool = False,
 ) -> str | None:
-    """Cancels run_id only if expected_attempt is still current, else None; the check shares the
-    cancel's transaction, so a newer retry or rebind is never cancelled on its predecessor's
-    behalf"""
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")

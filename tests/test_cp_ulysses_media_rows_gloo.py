@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism on Qwen2-VL / Qwen2.5-VL image batches: 2 gloo ranks vs 1 process, loss and grads."""
-
 import importlib
 import inspect
 import os

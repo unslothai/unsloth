@@ -4,8 +4,7 @@
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "../auth/session-events.ts";
 
-// Keyed by composer attachment target so only the fresh chat picks the files up.
-// Kept import-free: the chat thread reads it and must not pull the Library in.
+// Keep light: the chat thread must not pull the Library in.
 export interface LibraryChatHandoff {
   files: File[];
 }
@@ -68,7 +67,7 @@ export async function attachLibraryChatFiles(
   return refused.length;
 }
 
-// Module state outlives a sign-out; the next account must not be handed these files.
+// The next account must not get these files.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     session += 1;

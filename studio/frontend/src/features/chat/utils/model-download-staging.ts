@@ -62,7 +62,6 @@ export function engramSwitchCandidate(
   );
 }
 
-/** A standalone Engram table not on disk yet; a null `variant` (unlisted or unreachable) leaves the load alone. */
 export function engramTableNeedsDownload(
   x: { id: string; ggufVariant?: string; nativePathToken?: string; isLora?: boolean },
   engramPrecision: string | null | undefined,

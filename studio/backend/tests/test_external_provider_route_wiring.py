@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Route seams the loop tests cannot reach: tool-call budget and Deep Research saved connections."""
-
 import ast
 import pathlib
 
@@ -28,7 +26,7 @@ class _Request:
 
 
 def test_a_zero_tool_call_budget_is_not_rewritten_to_the_default():
-    """0 documents "disabled"; ``or 25`` turned it into a 25-call budget."""
+    """0 means disabled; ``or 25`` would make it a 25-call budget."""
     tree = ast.parse(_ROUTE_SOURCE.read_text(encoding = "utf-8"))
     budgets = [
         node
@@ -53,7 +51,7 @@ def test_a_bearer_that_is_not_an_unsloth_key_is_never_internal(authorization):
 
 
 def test_an_sk_unsloth_bearer_is_internal_only_when_storage_says_so(monkeypatch):
-    """The prefix is public, so a caller could send one; storage decides."""
+    """The key prefix is public, so storage decides."""
     from auth.authentication import API_KEY_PREFIX
     from routes import inference as route_mod
 

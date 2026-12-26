@@ -11,8 +11,7 @@ import { downloadRecipeJobDataset } from "../../api";
 import type { RecipeExecutionRecord } from "../../execution-types";
 import { hasCompleteLocalDataset } from "../../executions/execution-helpers";
 
-/** "started": a browser anchor click resolves before the request is sent. "partial": rows
- * this client still holds, when the server no longer has the run. */
+/** "started" means a browser download was only triggered. */
 export type DownloadOutcome = "saved" | "started" | "partial";
 
 function sanitizeFilenameStem(value: string): string {
@@ -57,7 +56,7 @@ export async function downloadExecutionDataset(
       if (isDownloadCancelled(error)) {
         throw error;
       }
-      // An artifact-backed run keeps images beside the parquet; a bare JSONL would lose them.
+      // A bare JSONL would lose an artifact run's images.
       if (execution.artifact_path) {
         throw error;
       }

@@ -387,9 +387,7 @@ def test_container_client_rejects_openai_lookalike_host(monkeypatch):
 
 
 def test_list_route_filters_expired_containers(monkeypatch):
-    """OpenAI keeps containers in /v1/containers with status="expired"
-    after their idle TTL passes — unusable but still listed. The list
-    route must drop them so the picker shows only usable containers."""
+    """OpenAI still lists expired containers."""
     from models.inference import OpenAIContainerRequest
     from routes import inference as inf_mod
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan's untiled decode with two latent frames per decoder call: same frames as the one-frame loop, taken only when
-the second frame's activations fit, off under the kill switch, and back to one frame on OOM."""
-
 import os
 
 import pytest
@@ -94,7 +91,7 @@ def test_gate_takes_pairs_when_they_fit(monkeypatch):
 
 
 def test_gate_keeps_one_frame_when_only_untiled_fits(monkeypatch, tmp_path):
-    # The preceding test saves a pair plan for the same shape. Exercise a fresh fit decision.
+    # Use a fresh plan store: the preceding test saves a pair plan for this shape.
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     vae, family = _gated(monkeypatch, 1000)
     big = (1, 4, 5, 60, 104)
@@ -169,7 +166,6 @@ def test_pair_oom_falls_back_to_one_frame_untiled(monkeypatch):
     with torch.no_grad():
         ref = vae._decode(z).sample
     assert torch.equal(out, ref)
-    # never retried at this size
     vae.use_tiling = True
     _frames(vae, z)
     assert vae._unsloth_untiled_stats["untiled"] == 2 and vae._unsloth_untiled_stats["paired"] == 0

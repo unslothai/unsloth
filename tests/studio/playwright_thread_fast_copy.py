@@ -87,7 +87,6 @@ class MissingPrerequisite(Exception):
     """Something the run needs is not installed. Reported as a SKIP, never as a pass."""
 
 
-# The only thing restated here is `scopeElement`, which is module-private.
 SHIM = """
 window.__fastCopy = function () {
   const M = window.SBFastCopy;
@@ -115,7 +114,6 @@ PAGE = """<!doctype html><meta charset=utf-8>
 
 SELECT_ALL = "window.getSelection().selectAllChildren(document.getElementById('v'))"
 
-# Partial selections: the range boundaries are what alt-text insertion could disturb.
 PARTIALS = """
   const v = document.getElementById('v');
   const walk = document.createTreeWalker(v, NodeFilter.SHOW_TEXT);
@@ -137,7 +135,6 @@ FORM_CONTROL = "form-control"
 
 
 def build_module() -> str:
-    """The shipped TypeScript, compiled to an IIFE bundle, as source text."""
     if not (FRONTEND / "node_modules").is_dir():
         raise MissingPrerequisite(
             f"{FRONTEND.relative_to(REPO)}/node_modules is missing; "
@@ -160,7 +157,6 @@ def build_module() -> str:
 
 
 def launch(playwright, engine: str):
-    """The browser, or a MissingPrerequisite if its executable was never downloaded."""
     args = {"args": ["--no-sandbox"]} if engine == "chromium" else {}
     try:
         return getattr(playwright, engine).launch(**args)
@@ -175,11 +171,6 @@ def launch(playwright, engine: str):
 
 
 def prime_clipboard(page, sentinel: str) -> None:
-    """Put a known string on the clipboard, so a copy that writes nothing is visible as such.
-
-    Without it, a selection the engine considers empty leaves the clipboard untouched and the
-    paste below reports the PREVIOUS construct's result as this one's.
-    """
     page.evaluate(
         "(s) => { const t = document.getElementById('sink');"
         " t.value = s; t.focus(); t.select(); document.execCommand('copy');"
@@ -189,7 +180,6 @@ def prime_clipboard(page, sentinel: str) -> None:
 
 
 def read_clipboard(page, sentinel: str, restore: str) -> str | None:
-    """What the engine's own copy of this selection puts on the clipboard, or None for nothing."""
     page.evaluate(f"() => {{ {restore} }}")
     page.evaluate("() => document.execCommand('copy')")
     page.click("#sink")
@@ -200,7 +190,6 @@ def read_clipboard(page, sentinel: str, restore: str) -> str | None:
 
 
 def compare(engine: str, label: str, verdict: dict, native: str) -> list[str]:
-    """One answered-or-refused verdict against one real clipboard string."""
     if verdict["text"] is None:
         if verdict["reason"] == UNMAPPED:
             return []
@@ -250,7 +239,6 @@ FORMATTED = {
 
 
 def check_formatted(engine: str, page, candidate: str, name: str) -> list[str]:
-    """The formatted copy keeps its structure, without styles, next to the browser's own plain text."""
     body, restore, expected = FORMATTED[name]
     page.set_content(PAGE.replace("__BODY__", body))
     page.add_script_tag(content = candidate)
@@ -276,13 +264,10 @@ def check_formatted(engine: str, page, candidate: str, name: str) -> list[str]:
     return problems
 
 
-# A run that skipped every comparison would print CLEAN having proven nothing.
 EXPECTED_VERDICTS = len(CONSTRUCTS) - len(MUST_REFUSE) - len(NO_COPY)
 
 
 class Tally:
-    """What a run reached a verdict on, so an empty run cannot read as a clean one."""
-
     def __init__(self) -> None:
         self.problems: list[str] = []
         self.compared = 0
@@ -303,7 +288,6 @@ FORMULAS = (
     r'<p id="h"><i>x\in\mathbb{R}</i> and <i>3\hspace{-1pt}.14</i></p>'
 )
 
-# KaTeX's own drawing, copied through the listeners the app attaches.
 DRAW_FORMULAS = """() => {
   for (const at of document.querySelectorAll('i')) katex.render(at.textContent, at);
   SBFastCopy.attachThreadFastCopy(document.getElementById('v'));
@@ -334,7 +318,6 @@ FORMULA_COPIES = {
 
 
 def check_formulas(engine: str, page, candidate: str) -> list[str]:
-    """Each formula lands on the clipboard once, and the page and the selection stay as they were."""
     problems: list[str] = []
     katex = FRONTEND / "node_modules" / "katex" / "dist"
     page.set_content(PAGE.replace("__BODY__", FORMULAS))
@@ -359,7 +342,6 @@ def check_formulas(engine: str, page, candidate: str) -> list[str]:
         if (got or "").strip() != expected:
             problems.append(f"{engine}/{name}: copied {got!r}, not {expected!r}")
 
-    # Headless WebKit starts no drag of text.
     if engine != "chromium":
         return problems
     page.evaluate("""() => {
@@ -381,7 +363,6 @@ def check_formulas(engine: str, page, candidate: str) -> list[str]:
 
 
 def check(engine: str, candidate: str) -> Tally:
-    """Every claim in the module docstring, driven against one real engine."""
     tally = Tally()
     problems = tally.problems
     with sync_playwright() as playwright:
@@ -393,7 +374,6 @@ def check(engine: str, candidate: str) -> Tally:
             page.add_script_tag(content = candidate)
             sentinel = f"__s{index}__"
             page.evaluate(f"() => {{ {SELECT_ALL} }}")
-            # Check the serialised DOM: removeAttribute does not remove a touched style attribute, leaving `style=""`.
             dom_before = page.evaluate("() => document.getElementById('v').outerHTML")
             verdict = page.evaluate("() => window.__fastCopy()")
             dom_after = page.evaluate("() => document.getElementById('v').outerHTML")
@@ -408,13 +388,11 @@ def check(engine: str, candidate: str) -> Tally:
             if after != before:
                 problems.append(f"{engine}/{name}: the serialiser did not restore the selection")
 
-            # Both engines' clipboards fold no-break spaces and `toString()` does not.
             raw = before.replace("\u00a0", " ")
             prime_clipboard(page, sentinel)
             native = read_clipboard(page, sentinel, SELECT_ALL)
 
             if name in MUST_REFUSE:
-                # The gate must refuse for the stated reason, not just because the engine was unmapped.
                 if verdict["text"] is not None:
                     problems.append(f"{engine}/{name}: ANSWERED a construct measured as divergent")
                 elif verdict["reason"] not in (FORM_CONTROL, UNMAPPED):
@@ -425,12 +403,10 @@ def check(engine: str, candidate: str) -> Tally:
                 continue
             if name in NO_COPY or native is None:
                 continue
-            # An engine-wide refusal is only honest if the clipboard really differs from `toString()`.
             if verdict["reason"] == UNMAPPED and native != raw:
                 tally.diverged += 1
             tally.record(engine, name, verdict, native)
 
-        # Alt holders are inserted before their images, so raw child offsets point at different children.
         for label, selection_js in (
             ("element offsets forward", "s.setBaseAndExtent(p, 0, p, 3)"),
             ("element offsets backward", "s.setBaseAndExtent(p, 3, p, 0)"),
@@ -452,7 +428,6 @@ def check(engine: str, candidate: str) -> Tally:
                 continue
             tally.record(engine, label, verdict, native)
 
-        # A cloned Range has no direction, so rebuilding with addRange turns a backward selection forward.
         page.set_content(
             PAGE.replace(
                 "__BODY__",

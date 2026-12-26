@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tool result must fit the room the thread has left, not a fixed share of the window."""
-
 from __future__ import annotations
 
 import hashlib
@@ -37,26 +35,24 @@ def _window(monkeypatch, ctx):
 
 
 def _spill_path(out: str) -> str:
-    """The spill path out of a notice, without the punctuation that follows it."""
     return out.split("saved to ")[1].split(" ")[0].rstrip(".,)")
 
 
 @pytest.fixture(autouse = True)
 def _records(tmp_path_factory, monkeypatch):
-    """Tests get their own spill-record directory so they never write into the real one."""
+    """Keeps tests from writing into the real spill-record directory."""
     where = tmp_path_factory.mktemp("tool-output-records")
     monkeypatch.setattr(tools, "_spill_records_dir", lambda: str(where))
 
 
 def _own(workdir) -> "os.PathLike":
-    """Creates the spill directory and records it as ours; _own_spill_root refuses unrecorded ones."""
+    """_own_spill_root refuses unrecorded spill directories."""
     root = workdir / tools._SPILL_DIR
     assert tools._own_spill_root(str(root))
     return root
 
 
 def _spills(directory) -> list:
-    """Everything in a spill directory. The ownership record is not in there."""
     return list(directory.iterdir())
 
 
@@ -64,7 +60,6 @@ def _room(value):
     tools._REQUEST_RESULT_BUDGET.set(value)
 
 
-# Dense ASCII, which is what a printed file is: no spaces to tokenise cheaply.
 def _dense(chars: int) -> str:
     line = "x" * 79
     out = "\n".join(line for _ in range(chars // 80 + 1))
@@ -73,7 +68,6 @@ def _dense(chars: int) -> str:
 
 class TestTheBudgetFollowsTheRoom:
     def test_it_shrinks_as_the_conversation_grows(self):
-        """The whole point: the same window, three different answers."""
         ctx, target = 4096, prompt_budget(4096, None)
         early = tool_result_budget(ctx, None, 200)
         middle = tool_result_budget(ctx, None, target // 2)
@@ -83,13 +77,11 @@ class TestTheBudgetFollowsTheRoom:
         assert early <= target
 
     def test_a_full_thread_gets_nothing_rather_than_a_share(self):
-        """At or past the budget the answer is zero; a floor would overflow the newest turn."""
         target = prompt_budget(4096, None)
         assert tool_result_budget(4096, None, target) == 0
         assert tool_result_budget(4096, None, target + 5_000) == 0
 
     def test_it_reserves_the_reply_room_rather_than_filling_the_window(self):
-        """Sized against prompt_budget, not context_length: a 99% fill leaves no reply room."""
         room = tool_result_budget(4096, None, 0)
         assert room < prompt_budget(4096, None) <= 4096
         assert 4096 - room > 1_000
@@ -97,7 +89,6 @@ class TestTheBudgetFollowsTheRoom:
 
 class TestTheCharacterCapHonoursIt:
     def test_a_nearly_full_thread_cannot_spend_the_window_share(self, monkeypatch):
-        """With 120 tokens of room, the 5,734-character window share must not be granted."""
         _window(monkeypatch, 4096)
         text = _dense(40_000)
 
@@ -109,7 +100,6 @@ class TestTheCharacterCapHonoursIt:
         assert narrow < 2_000
 
     def test_the_floor_yields_when_the_room_is_smaller_than_it(self, monkeypatch):
-        """_MIN_PAGE_CHARS is a comfort: 2,000 dense characters with 30 tokens left overflow."""
         _window(monkeypatch, 4096)
         _room(30)
 
@@ -118,7 +108,6 @@ class TestTheCharacterCapHonoursIt:
         assert limit < tools._MIN_PAGE_CHARS
 
     def test_the_floor_yields_on_the_measured_leg_too(self, monkeypatch):
-        """The room floor must yield on the measured tokenizer leg too, or the cap overshoots the budget."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         _room(100)
@@ -129,7 +118,6 @@ class TestTheCharacterCapHonoursIt:
         assert limit < tools._MIN_PAGE_CHARS
 
     def test_an_unpriced_call_behaves_exactly_as_before(self, monkeypatch):
-        """Unpriced callers (external providers, hosted path) keep the old window-share cap."""
         _window(monkeypatch, 4096)
         text = _dense(40_000)
 
@@ -140,11 +128,9 @@ class TestTheCharacterCapHonoursIt:
         assert after == before
 
     def test_an_unknown_window_with_no_room_keeps_the_caller_cap(self):
-        """Nothing measured at all, so there is nothing to lower the cap with."""
         assert tools._dense_char_limit(_dense(40_000), 9_000) == 9_000
 
     def test_a_known_room_holds_even_with_an_unknown_window(self, monkeypatch):
-        """A known room must still cap results when the window size is unknown, as on the native path."""
         monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: None)
         _room(50)
 
@@ -182,7 +168,6 @@ class TestPagingTheRest:
         assert tools._model_text_fits(out)
 
     def test_the_hint_names_a_range_that_resumes_where_the_head_stopped(self, tmp_path):
-        """The hint must name the line after the last one shown; off by one repeats or loses a line."""
         text = "\n".join(f"line {i}" for i in range(1, 501))
 
         out = tools._truncate(text, 200, workdir = str(tmp_path))
@@ -196,7 +181,6 @@ class TestPagingTheRest:
         assert full[shown] == f"line {shown + 1}"
 
     def test_the_head_stops_on_a_line_boundary(self, tmp_path):
-        """So the hint's line number is exact rather than approximate."""
         text = "\n".join(f"line {i}" for i in range(1, 501))
 
         out = tools._truncate(text, 200, workdir = str(tmp_path))
@@ -206,14 +190,12 @@ class TestPagingTheRest:
         assert head.splitlines()[-1] == f"line {head.count(chr(10)) + 1}"
 
     def test_one_enormous_line_is_still_cut_rather_than_dropped(self, tmp_path):
-        """No newline to rewind to in minified text; rewinding would discard the whole result."""
         out = tools._truncate("A" * 40_000, 500, workdir = str(tmp_path))
 
         head = out.split("\n\n... (truncated")[0]
         assert len(head) == 500
 
     def test_a_mid_line_cut_resumes_by_bytes_rather_than_by_line(self, tmp_path):
-        """A mid-line cut resumes by byte offset; a line number would skip the rest of that line."""
         out = tools._truncate("A" * 40_000, 500, workdir = str(tmp_path))
 
         assert "sed -n" not in out, "a line number cannot resume a mid-line cut"
@@ -222,7 +204,6 @@ class TestPagingTheRest:
         assert (tmp_path / spill).read_text()[500:501] == "A"
 
     def test_a_boundary_cut_still_resumes_by_line(self, tmp_path):
-        """The byte fallback must not swallow the readable case."""
         out = tools._truncate(
             "\n".join(f"line {i}" for i in range(1, 501)), 200, workdir = str(tmp_path)
         )
@@ -231,7 +212,6 @@ class TestPagingTheRest:
         assert "tail -c" not in out
 
     def test_a_multibyte_mid_line_cut_counts_bytes_not_characters(self, tmp_path):
-        """tail -c counts bytes; a character count resumes mid-codepoint on non-ASCII output."""
         out = tools._truncate("你好" * 10_000, 300, workdir = str(tmp_path))
 
         head = out.split("\n\n... (truncated")[0]
@@ -248,8 +228,6 @@ class TestPagingTheRest:
         assert (tmp_path / spill).read_text() == text
 
     def test_the_spill_is_hidden_from_the_created_files_card(self, tmp_path):
-        """It lives in a dot-directory, which `_snapshot_workdir_files` skips. Without
-        that, every truncated result would grow a phantom download beside it."""
         before = tools._snapshot_workdir_files(str(tmp_path))
         tools._truncate("\n".join(str(i) for i in range(5_000)), 200, workdir = str(tmp_path))
         after = tools._snapshot_workdir_files(str(tmp_path))
@@ -257,9 +235,6 @@ class TestPagingTheRest:
         assert after == before
 
     def test_a_cmd_only_windows_host_gets_no_command_it_cannot_run(self, tmp_path, monkeypatch):
-        """`_get_shell_cmd` falls back to `cmd /c` when the host has no trusted bash, and
-        cmd has no sed, tail or head. Naming one anyway hands the model a command that
-        fails, and the likely next move is re-running the call that truncated."""
         monkeypatch.setattr(tools.sys, "platform", "win32")
         monkeypatch.setattr(tools, "_windows_bash", lambda: None)
 
@@ -273,7 +248,6 @@ class TestPagingTheRest:
             assert tool not in out
 
     def test_a_windows_host_with_bash_still_gets_the_command(self, tmp_path, monkeypatch):
-        """The guard must not strip paging from the Windows hosts that can page."""
         monkeypatch.setattr(tools.sys, "platform", "win32")
         monkeypatch.setattr(tools, "_windows_bash", lambda: r"C:\Program Files\Git\bin\bash.exe")
 
@@ -285,7 +259,7 @@ class TestPagingTheRest:
         assert "sed -n" in out
 
     def test_the_spill_is_written_without_newline_translation(self, tmp_path, monkeypatch):
-        """Spill is written untranslated; on Windows os.linesep would shift the byte offsets in the hint."""
+        """On Windows, newline translation would shift the byte offsets in the hint."""
         seen = {}
         real_fdopen = os.fdopen
 
@@ -295,7 +269,7 @@ class TestPagingTheRest:
             *args,
             **kwargs,
         ):
-            # Spill is opened O_NOFOLLOW by descriptor; the newline kwarg matches either way.
+            # The spill is opened by descriptor (O_NOFOLLOW), hence patching fdopen.
             if "w" in mode:
                 seen.update(kwargs)
             return real_fdopen(fd, mode, *args, **kwargs)
@@ -308,7 +282,6 @@ class TestPagingTheRest:
         assert (tmp_path / _spill_path(out)).read_bytes() == text.encode("utf-8")
 
     def test_no_workdir_falls_back_to_the_plain_notice(self):
-        """A hint naming a file that is not there is worse than admitting it is gone."""
         out = tools._truncate("\n".join(str(i) for i in range(5_000)), 200)
 
         assert "truncated to" in out
@@ -316,7 +289,7 @@ class TestPagingTheRest:
         assert "saved to" not in out
 
     def test_spills_do_not_accumulate_without_bound(self, tmp_path):
-        # Identical output is content-addressed onto one file and would never exercise the prune.
+        # Identical output shares one content-addressed file and would never exercise the prune.
         for n in range(tools._SPILL_KEEP + 6):
             tools._truncate(
                 f"run {n}\n" + "\n".join(str(i) for i in range(5_000)), 200, workdir = str(tmp_path)
@@ -325,7 +298,6 @@ class TestPagingTheRest:
         assert len(_spills(tmp_path / tools._SPILL_DIR)) <= tools._SPILL_KEEP
 
     def test_the_same_output_twice_reuses_one_spill(self, tmp_path):
-        """Streaming and non-streaming runs share one content-addressed spill and notice."""
         text = "\n".join(f"line {i}" for i in range(1, 2_000))
 
         first = tools._truncate(text, 200, workdir = str(tmp_path))
@@ -335,13 +307,11 @@ class TestPagingTheRest:
         assert len(_spills(tmp_path / tools._SPILL_DIR)) == 1
 
 
-# Code tools print nearer three chars per token than the estimate's four.
-# `_loaded_token_counter` is the seam llama_cpp fills with the serving model.
+# Code tools print nearer 3 chars per token.
 _CHARS_PER_TOKEN = 3
 
 
 def _tokenizer(monkeypatch):
-    # The stub's token_budget defaults to no budget, as the real counter's does.
     monkeypatch.setattr(
         tools,
         "_loaded_token_counter",
@@ -350,7 +320,6 @@ def _tokenizer(monkeypatch):
 
 
 def _cat_game_html(monkeypatch, page, *, price_the_room):
-    """Run `cat game.html` three times and return what the thread ends up spending."""
     ctx = 4096
     spent = 300
     for _ in range(3):
@@ -363,7 +332,6 @@ def _cat_game_html(monkeypatch, page, *, price_the_room):
 
 class TestTheReportedScenario:
     def test_repeated_prints_of_one_file_stay_inside_the_window(self, monkeypatch):
-        """Three game.html reads each fit alone; priced against room left, together they fit."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         target = prompt_budget(4096, None)
@@ -376,7 +344,6 @@ class TestTheReportedScenario:
         )
 
     def test_the_same_loop_overflows_when_the_room_is_ignored(self, monkeypatch):
-        """Control: non-vacuous only if, with room unset, the same three prints overflow."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         target = prompt_budget(4096, None)
@@ -386,7 +353,6 @@ class TestTheReportedScenario:
         assert spent > target
 
     def test_without_a_tokenizer_the_margin_still_keeps_it_inside(self, monkeypatch):
-        """Without a tokenizer the room is halved, as the English estimate overspends on dense output."""
         _window(monkeypatch, 4096)  # deliberately NO _tokenizer()
         target = prompt_budget(4096, None)
 
@@ -396,14 +362,13 @@ class TestTheReportedScenario:
 
 
 def _within_room(out: str, room: int) -> None:
-    """The body and its cut notice must together fit the room the caller was given."""
     body = out.split("\n\n... (")[0]
     assert len(body) // _CHARS_PER_TOKEN <= room, "the body alone overruns the room"
     assert len(out) // _CHARS_PER_TOKEN <= room, "the notice is not inside the room"
 
 
 class TestEveryToolIsHeldToTheRoom:
-    """Every tool is held to the room; only python and terminal cap themselves, and MCP is unbounded."""
+    """Only python and terminal cap themselves; MCP is unbounded."""
 
     def test_a_web_search_result_is_capped_by_the_room(self, monkeypatch):
         _window(monkeypatch, 4096)
@@ -444,7 +409,6 @@ class TestEveryToolIsHeldToTheRoom:
         _within_room(out, 120)
 
     def test_an_unpriced_thread_keeps_todays_result_exactly(self, monkeypatch):
-        """Hosted and external providers measure no room, so unpriced results stay uncapped."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         page = _dense(40_000)
@@ -455,9 +419,6 @@ class TestEveryToolIsHeldToTheRoom:
         )
 
     def test_a_short_result_survives_a_thread_with_no_room(self, monkeypatch):
-        """At zero room the notice IS the message, but only while it is the cheaper of the
-        two. Replacing "done" with a longer sentence about "done" being gone spends more
-        tokens and loses the answer."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         monkeypatch.setattr(tools, "_web_search", lambda *a, **k: "done")
@@ -466,8 +427,7 @@ class TestEveryToolIsHeldToTheRoom:
 
 class TestPruningOnlyTouchesStudioSpills:
     def test_files_studio_did_not_write_are_left_alone(self, tmp_path):
-        """The sandbox can be a directory the user already had, including one that already
-        holds a `.unsloth_tool_output`. Pruning by extension deletes their files."""
+        """The sandbox may be a user's directory, so never prune by extension."""
         target = _own(tmp_path)
         mine = [target / f"{i:012x}.txt" for i in range(tools._SPILL_KEEP + 5)]
         for path in mine:
@@ -488,7 +448,6 @@ class TestPruningOnlyTouchesStudioSpills:
         )
 
     def test_a_spill_named_file_this_did_not_write_is_not_pruned(self, tmp_path):
-        """The marker records the directory: a file's name is no evidence of who wrote it."""
         target = _own(tmp_path)
         theirs = target / "abcdef123456.txt"
         theirs.write_text("mine")
@@ -504,7 +463,6 @@ class TestPruningOnlyTouchesStudioSpills:
         assert not tools._holds_no_user_files(str(tmp_path))
 
     def test_an_unowned_directory_is_not_pruned_at_all(self, tmp_path):
-        """Without a marker, the directory came with the sandbox; every file is the user's."""
         target = tmp_path / tools._SPILL_DIR
         target.mkdir()
         theirs = [target / f"{i:012x}.txt" for i in range(tools._SPILL_KEEP + 5)]
@@ -516,8 +474,6 @@ class TestPruningOnlyTouchesStudioSpills:
         assert all(path.exists() for path in theirs)
 
     def test_an_unowned_directory_is_never_written_to(self, tmp_path):
-        """And nothing is added to it either, so the notice falls back to no paging hint
-        rather than putting Unsloth's files among the user's."""
         (tmp_path / tools._SPILL_DIR).mkdir()
         (tmp_path / tools._SPILL_DIR / "notes.txt").write_text("mine")
 
@@ -527,7 +483,6 @@ class TestPruningOnlyTouchesStudioSpills:
         assert [p.name for p in (tmp_path / tools._SPILL_DIR).iterdir()] == ["notes.txt"]
 
     def test_a_file_named_like_a_spill_in_an_unowned_directory_is_user_content(self, tmp_path):
-        """And the cleanup reads it the same way, so deleting the chat does not take it."""
         target = tmp_path / tools._SPILL_DIR
         target.mkdir()
         (target / "abcdef123456.txt").write_text("mine")
@@ -536,8 +491,6 @@ class TestPruningOnlyTouchesStudioSpills:
 
 
 class TestTheFrontendEnvelopeSurvivesTheCap:
-    """The trailing __MCP_IMAGES__ array is stripped before measuring, never cut into a fragment."""
-
     @staticmethod
     def _envelope(pixels: int) -> str:
         return '\n__MCP_IMAGES__:[{"data": "%s", "mimeType": "image/png"}]' % ("A" * pixels)
@@ -568,7 +521,6 @@ class TestTheFrontendEnvelopeSurvivesTheCap:
         _within_room(strip_result_for_model(out, "mcp"), 120)
 
     def test_the_envelope_is_not_charged_to_the_room(self, monkeypatch):
-        """Its size cannot shrink the body: the model never sees those bytes."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         page = _dense(40_000)
@@ -579,7 +531,6 @@ class TestTheFrontendEnvelopeSurvivesTheCap:
         assert small.split("\n__MCP_IMAGES__")[0] == large.split("\n__MCP_IMAGES__")[0]
 
     def test_text_that_merely_mentions_the_marker_is_still_capped(self, monkeypatch):
-        """No valid JSON array or envelope means ordinary output, which is still capped."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
 
@@ -589,8 +540,6 @@ class TestTheFrontendEnvelopeSurvivesTheCap:
 
 
 class TestTheSpillStaysInsideTheSandbox:
-    """A symlinked spill directory is refused: following it would write outside the sandbox."""
-
     def test_a_symlinked_spill_directory_is_refused(self, tmp_path):
         workdir = tmp_path / "sandbox"
         workdir.mkdir()
@@ -617,7 +566,6 @@ class TestTheSpillStaysInsideTheSandbox:
         out = tools._truncate(text, 200, workdir = str(workdir))
 
         assert victim.read_text() == "do not overwrite me"
-        # Whatever is at that path is not a recorded spill, so it is the user's.
         assert "saved to" not in out
         assert (target / f"{digest}.txt").is_symlink()
 
@@ -637,14 +585,13 @@ class TestTheSpillStaysInsideTheSandbox:
 
         tools._prune_spills(str(target))
 
-        # os.remove unlinks only the link (target safe); a name filter spares unowned names.
         assert (target / ("f" * 12 + ".txt")).is_symlink()
         assert victim.read_text() == "keep me"
 
 
 class TestSpillsAreBoundedInBytes:
     def test_one_enormous_result_is_capped_on_disk(self, tmp_path, monkeypatch):
-        """Pipe output escapes the file-size limit: without a byte cap one cat is kept whole."""
+        """Pipe output escapes the file-size limit, hence a byte cap on spills."""
         monkeypatch.setattr(tools, "_SPILL_MAX_BYTES", 4_096)
         text = _dense(50_000)
 
@@ -656,7 +603,6 @@ class TestSpillsAreBoundedInBytes:
         assert "first 4096 bytes" in out
 
     def test_the_directory_is_bounded_in_bytes_not_just_in_files(self, tmp_path, monkeypatch):
-        """Twenty large-but-legal spills are still tens of gigabytes of the host's disk."""
         monkeypatch.setattr(tools, "_SPILL_MAX_TOTAL_BYTES", 20_000)
         for n in range(10):
             tools._truncate(f"run {n}\n" + _dense(9_000), 200, workdir = str(tmp_path))
@@ -666,7 +612,6 @@ class TestSpillsAreBoundedInBytes:
         assert spills, "the newest spill has to survive; it is the one just named"
 
     def test_the_spill_just_named_is_never_pruned(self, tmp_path, monkeypatch):
-        """The notice names this spill, so pruning it would leave a dangling hint."""
         monkeypatch.setattr(tools, "_SPILL_MAX_TOTAL_BYTES", 100)
 
         out = tools._truncate(_dense(50_000), 200, workdir = str(tmp_path))
@@ -674,7 +619,6 @@ class TestSpillsAreBoundedInBytes:
         assert (tmp_path / _spill_path(out)).exists()
 
     def test_a_result_served_whole_leaves_no_spill_behind(self, tmp_path):
-        """At zero room a short result is served whole, so no spill file or directory is written for it."""
         assert tools._truncate("done", 0, workdir = str(tmp_path)) == "done"
 
         assert not (tmp_path / tools._SPILL_DIR).exists()
@@ -682,9 +626,6 @@ class TestSpillsAreBoundedInBytes:
 
 class TestTheHintCountsTheLinesItShowed:
     def test_a_head_ending_in_a_newline_does_not_claim_an_extra_line(self, tmp_path):
-        """At a limit of 1 on output starting with a blank line the head is "\\n" alone:
-        one line shown, so the hint has to resume at line 2. Counting two skips a line the
-        reader never saw."""
         text = "\n" + "\n".join(f"line {i}" for i in range(2, 400))
 
         out = tools._truncate(text, 1, workdir = str(tmp_path))
@@ -695,7 +636,6 @@ class TestTheHintCountsTheLinesItShowed:
 
 class TestTheSpillCannotBeAimedElsewhere:
     def test_a_hard_link_at_the_spill_path_is_not_written_through(self, tmp_path):
-        """A hard link at the predictable spill name shares an outside inode, so O_TRUNC writes through."""
         workdir = tmp_path / "sandbox"
         workdir.mkdir()
         victim = tmp_path / "victim.txt"
@@ -720,9 +660,8 @@ class TestTheSpillCannotBeAimedElsewhere:
 
 class TestAZeroCapStaysZero:
     def test_real_tokenizer_framing_does_not_buy_a_character(self, monkeypatch):
-        """A zero room must not return one character, which skips the stub path and spends a full notice."""
         _window(monkeypatch, 4096)
-        # Nonzero for an empty probe, which is what a chat template does.
+        # Nonzero for an empty probe, as a chat template is.
         monkeypatch.setattr(
             tools, "_loaded_token_counter", lambda ctx: (lambda chunk: 4 + len(chunk) // 3)
         )
@@ -736,8 +675,6 @@ class TestAZeroCapStaysZero:
 
 
 class TestOneChatsOutputStaysItsOwn:
-    """Spills in the shared default or project sandbox would be readable by other chats."""
-
     @staticmethod
     def _spill_args(
         monkeypatch,
@@ -767,27 +704,24 @@ class TestOneChatsOutputStaysItsOwn:
         assert self._spill_args(monkeypatch, tmp_path, None)["workdir"] is None
 
     def test_a_project_chat_without_a_thread_does_not_spill(self, monkeypatch, tmp_path):
-        """The session is shared with the whole project, so nothing is private to this chat."""
         session = tools.project_session_id("proj-1")
 
         assert self._spill_args(monkeypatch, tmp_path, session)["scope"] is None
 
     def test_a_project_chat_retains_nothing_even_with_a_thread(self, monkeypatch, tmp_path):
-        """A sub-directory is a name, not access control: sibling chats share the sandbox, so no spill."""
+        """A sub-directory is not access control: sibling project chats share the sandbox."""
         session = tools.project_session_id("proj-1")
 
         assert self._spill_args(monkeypatch, tmp_path, session, "chat-a")["scope"] is None
         assert self._spill_args(monkeypatch, tmp_path, session, "chat-b")["scope"] is None
 
     def test_a_private_session_still_spills(self, monkeypatch, tmp_path):
-        """Control: spilling must still work where the sandbox belongs to the conversation."""
         seen = self._spill_args(monkeypatch, tmp_path, "chat-1")
 
         assert seen["workdir"] == str(tmp_path)
         assert seen["scope"] == ""
 
     def test_a_scope_puts_the_spill_in_its_own_directory(self, tmp_path):
-        """And the notice names that path, so paging still works from the sandbox cwd."""
         text = "\n".join(str(i) for i in range(5_000))
 
         out = tools._truncate(text, 200, workdir = str(tmp_path), scope = "abc123abc123")
@@ -805,12 +739,9 @@ class TestOneChatsOutputStaysItsOwn:
 
 
 class TestTheRetryHintIsInsideTheCap:
-    """The missing-path hint goes to the model with the result, so it is charged to the cap too."""
-
     _HINT = " " + "x" * 400
 
     def test_the_hint_is_charged_to_the_limit(self):
-        """The hint is charged to the limit at token cost; punctuation tokenises densely."""
         text = "\n".join(str(i) for i in range(5_000))
 
         capped = tools._truncate(text, 4_000, hint = self._HINT)
@@ -821,7 +752,6 @@ class TestTheRetryHintIsInsideTheCap:
         assert len(body) + len(self._HINT) <= len(plain.split("\n\n... (")[0])
 
     def test_a_hint_too_large_for_the_room_is_dropped(self):
-        """Past half the room the output is worth more than the advice about it."""
         text = "\n".join(str(i) for i in range(5_000))
 
         capped = tools._truncate(text, 900, hint = self._HINT)
@@ -829,7 +759,6 @@ class TestTheRetryHintIsInsideTheCap:
         assert self._HINT not in capped
 
     def test_a_dense_hint_costs_more_than_its_length(self, monkeypatch):
-        """Paths tokenise densely, so subtracting the hint's LENGTH from the cap buys less than it costs."""
         _window(monkeypatch, 4096)
         monkeypatch.setattr(
             tools,
@@ -857,15 +786,12 @@ class TestTheRetryHintIsInsideTheCap:
 
 
 class TestTheSafetensorsLoopPricesItToo:
-    """The native path has no rolling fit, so a cat of a fresh file cannot be evicted later."""
-
     @staticmethod
     def _run(
         context_length,
         messages = None,
         calls = 1,
     ):
-        """One `terminal` call through the real loop, returning the kwargs it was given."""
         import threading
 
         from core.inference.safetensors_agentic import run_safetensors_tool_loop
@@ -901,19 +827,16 @@ class TestTheSafetensorsLoopPricesItToo:
         return seen[0]
 
     def test_it_prices_the_room_for_the_tool(self):
-        """Without it execute_tool takes the None default and every cap is disabled here."""
+        """Without it execute_tool defaults to None, which disables every cap."""
         room = self._run(4096).get("result_budget_tokens")
 
         assert isinstance(room, int)
         assert 0 < room < prompt_budget(4096, 512)
 
     def test_it_passes_the_window_as_well_as_the_room(self):
-        """A room with no window to size against is not a cap: `_dense_char_limit` has no
-        share to take and hands back the window-independent constant."""
         assert self._run(4096).get("context_tokens") == 4096
 
     def test_a_result_already_in_the_thread_is_priced_densely(self):
-        """Results already in the thread are priced densely, unlike the same text in a user turn."""
         body = "abcd " * 800
         as_result = self._run(
             4096,
@@ -933,20 +856,17 @@ class TestTheSafetensorsLoopPricesItToo:
         assert as_result < as_prose
 
     def test_a_parallel_batch_splits_the_room(self):
-        """A parallel batch splits the room, since each result is appended only as its call runs."""
         alone = self._run(4096)["result_budget_tokens"]
         first_of_three = self._run(4096, calls = 3)["result_budget_tokens"]
 
         assert first_of_three <= alone // 3
 
     def test_an_unknown_window_prices_nothing(self):
-        """The same leg the GGUF loop takes: no window, no budget, today's behaviour."""
         assert self._run(None).get("result_budget_tokens") is None
 
 
 class TestAProjectIsBoundedAsOneWorkspace:
     def test_the_byte_budget_spans_every_scope(self, tmp_path, monkeypatch):
-        """A project's byte budget covers all its chat scopes, not each chat on its own."""
         monkeypatch.setattr(tools, "_SPILL_MAX_TOTAL_BYTES", 30_000)
         for chat in range(6):
             tools._truncate(
@@ -974,7 +894,6 @@ class TestAProjectIsBoundedAsOneWorkspace:
 
 class TestDeletingAChatIsNotBlockedByItsSpills:
     def test_a_sandbox_holding_only_spills_is_still_removable(self, tmp_path):
-        """Spills are Unsloth's own, so counting them as user files would block deleting the chat."""
         tools._truncate(
             "\n".join(str(i) for i in range(5_000)),
             200,
@@ -985,7 +904,6 @@ class TestDeletingAChatIsNotBlockedByItsSpills:
         assert tools._holds_no_user_files(str(tmp_path))
 
     def test_a_real_file_beside_them_still_counts(self):
-        """The control: this must not turn into "delete any sandbox"."""
         import tempfile
         with tempfile.TemporaryDirectory() as workdir:
             tools._truncate(
@@ -996,7 +914,7 @@ class TestDeletingAChatIsNotBlockedByItsSpills:
             assert not tools._holds_no_user_files(workdir)
 
     def test_a_user_file_inside_the_spill_directory_still_counts(self, tmp_path):
-        """Skipping the whole spill tree would let deleting a chat delete a user's own file."""
+        """Skipping the whole spill tree would let chat deletion delete a user's own file."""
         tools._truncate(
             "\n".join(str(i) for i in range(5_000)),
             200,
@@ -1008,17 +926,12 @@ class TestDeletingAChatIsNotBlockedByItsSpills:
         assert not tools._holds_no_user_files(str(tmp_path))
 
     def test_a_file_named_like_a_spill_but_placed_elsewhere_counts(self, tmp_path):
-        """A spill-like name proves nothing; outside the spill root, nothing here wrote it."""
         (tmp_path / "abcdef123456.txt").write_text("mine")
 
         assert not tools._holds_no_user_files(str(tmp_path))
 
 
 class TestTheNativePathIsBoundedWithoutATokenizer:
-    """`_loaded_token_counter` answers only for a resident GGUF, so on a safetensors model
-    the room is converted with the four-characters-per-token English estimate and never
-    corrected. Dense ASCII runs nearer two, and that loop has no rolling fit to recover."""
-
     def test_an_unmeasurable_room_is_halved(self, monkeypatch):
         _window(monkeypatch, 4096)
         monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: None)
@@ -1030,7 +943,6 @@ class TestTheNativePathIsBoundedWithoutATokenizer:
         )
 
     def test_a_measurable_room_is_not(self, monkeypatch):
-        """Control: a measurable room uses the exact fit, with no blanket margin on top."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         _room(400)
@@ -1042,8 +954,6 @@ class TestTheNativePathIsBoundedWithoutATokenizer:
 
 
 class TestOwnershipIsNotKeptWhereToolCodeCanWriteIt:
-    """Ownership is recorded in Unsloth's own storage, never in the sandbox the model can rewrite."""
-
     def test_nothing_about_ownership_is_written_into_the_sandbox(self, tmp_path):
         out = tools._truncate("\n".join(str(i) for i in range(5_000)), 200, workdir = str(tmp_path))
 
@@ -1060,9 +970,7 @@ class TestOwnershipIsNotKeptWhereToolCodeCanWriteIt:
         assert not tools._holds_no_user_files(str(tmp_path))
 
     def test_a_replaced_directory_loses_the_record(self, tmp_path):
-        """Tool code can delete `.unsloth_tool_output` and make its own in the same place.
-        Same path, different directory, and a record that only knew the path would hand
-        the new one's contents to the prune."""
+        """Tool code can recreate the spill directory, so a path-only record would prune its files."""
         spilled = tools._truncate(
             "\n".join(str(i) for i in range(5_000)), 200, workdir = str(tmp_path)
         )
@@ -1070,7 +978,6 @@ class TestOwnershipIsNotKeptWhereToolCodeCanWriteIt:
         root = tmp_path / tools._SPILL_DIR
         shutil.rmtree(root)
         root.mkdir()
-        # Same NAME the record knows, so the path alone is insufficient.
         theirs = root / name
         theirs.write_text("mine")
         for n in range(tools._SPILL_KEEP + 5):
@@ -1080,7 +987,6 @@ class TestOwnershipIsNotKeptWhereToolCodeCanWriteIt:
         assert not tools._is_spill_artifact(str(tmp_path), str(root), name)
 
     def test_a_spill_written_over_stops_being_ours(self, tmp_path):
-        """Content written over a spill in place is the user's, so pruning and cleanup must leave it."""
         spilled = tools._truncate(
             "\n".join(str(i) for i in range(5_000)), 200, workdir = str(tmp_path)
         )
@@ -1094,7 +1000,6 @@ class TestOwnershipIsNotKeptWhereToolCodeCanWriteIt:
         assert not tools._holds_no_user_files(str(tmp_path))
 
     def test_an_untouched_spill_is_still_ours(self, tmp_path):
-        """Control: reading a spill back must not turn it into user content."""
         spilled = tools._truncate(
             "\n".join(str(i) for i in range(5_000)), 200, workdir = str(tmp_path)
         )
@@ -1105,7 +1010,6 @@ class TestOwnershipIsNotKeptWhereToolCodeCanWriteIt:
 
 class TestConcurrentSpillsKeepTheirRecords:
     def test_a_spill_recorded_during_a_prune_is_not_dropped(self, tmp_path):
-        """Append and prune both rewrite one manifest, so a concurrent spill must not be lost."""
         import threading
 
         workdir = str(tmp_path)
@@ -1136,7 +1040,7 @@ class TestConcurrentSpillsKeepTheirRecords:
         assert on_disk <= recorded, "a spill on disk that the manifest does not record"
 
     def test_a_spill_restored_to_its_old_mtime_is_still_not_ours(self, tmp_path):
-        """mtime is forgeable via os.utime; ctime moves on any write and cannot be set from userspace."""
+        """mtime is forgeable via os.utime; ctime cannot be set from userspace."""
         spilled = tools._truncate(
             "\n".join(str(i) for i in range(5_000)), 200, workdir = str(tmp_path)
         )
@@ -1153,7 +1057,7 @@ class TestConcurrentSpillsKeepTheirRecords:
         not tools._DIR_FD_WRITES, reason = "no dir_fd support; the path-based write stands"
     )
     def test_the_spill_write_never_follows_a_swapped_directory(self, tmp_path):
-        """By-name writes after the directory check can follow a symlink swapped in between."""
+        """By-name writes can follow a symlink swapped in after the directory check."""
         outside = tmp_path / "outside"
         outside.mkdir()
         swapped = tmp_path / "scope"
@@ -1163,15 +1067,12 @@ class TestConcurrentSpillsKeepTheirRecords:
         assert list(outside.iterdir()) == [], "the spill was written outside the sandbox"
 
     def test_the_writer_still_works_on_a_real_directory(self, tmp_path):
-        """The control, so the refusal above is not simply "never writes"."""
         assert tools._write_spill_file(str(tmp_path), "abcdef123456.txt", "x" * 100)
 
         assert (tmp_path / "abcdef123456.txt").read_text() == "x" * 100
 
 
 class TestARemovedSandboxTakesItsRecordWithIt:
-    """Deleting a sandbox must remove its record too, or one file per chat piles up."""
-
     @staticmethod
     def _sandbox(tmp_path, monkeypatch, session):
         monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sb"))
@@ -1183,7 +1084,6 @@ class TestARemovedSandboxTakesItsRecordWithIt:
         return workdir, record
 
     def test_an_empty_sandbox_takes_its_record(self, tmp_path, monkeypatch):
-        """Only spills are left in it, so the sandbox goes without opting into files."""
         workdir, record = self._sandbox(tmp_path, monkeypatch, "__LOCALID_spill111")
 
         assert tools.remove_session_sandbox("__LOCALID_spill111") is True
@@ -1200,7 +1100,6 @@ class TestARemovedSandboxTakesItsRecordWithIt:
         assert not os.path.exists(record)
 
     def test_the_fallback_deletion_takes_it_too(self, tmp_path, monkeypatch):
-        """The rmtree fallback deletes as much as the rename would, so it must forget the record too."""
         workdir, record = self._sandbox(tmp_path, monkeypatch, "__LOCALID_spill444")
 
         def _no_rename(*args, **kwargs):
@@ -1214,7 +1113,6 @@ class TestARemovedSandboxTakesItsRecordWithIt:
         assert not os.path.exists(record)
 
     def test_a_sandbox_that_stays_keeps_its_record(self, tmp_path, monkeypatch):
-        """Control: user files keep the sandbox and its record of Unsloth's own spills."""
         workdir, record = self._sandbox(tmp_path, monkeypatch, "__LOCALID_spill333")
         open(os.path.join(workdir, "game.html"), "w").close()
 
@@ -1223,7 +1121,6 @@ class TestARemovedSandboxTakesItsRecordWithIt:
         assert os.path.exists(record)
 
     def test_rerunning_a_command_does_not_overwrite_replaced_content(self, tmp_path):
-        """A rerun must not overwrite a user file that replaced the spill, since it is no longer ours."""
         text = "\n".join(str(i) for i in range(5_000))
         spilled = tools._truncate(text, 200, workdir = str(tmp_path))
         theirs = tmp_path / _spill_path(spilled)
@@ -1235,7 +1132,6 @@ class TestARemovedSandboxTakesItsRecordWithIt:
         assert "saved to" not in again
 
     def test_the_same_output_twice_still_reuses_its_own_spill(self, tmp_path):
-        """An untouched spill is still ours, so repeating the same output reuses it."""
         text = "\n".join(str(i) for i in range(5_000))
 
         first = tools._truncate(text, 200, workdir = str(tmp_path))
@@ -1245,9 +1141,6 @@ class TestARemovedSandboxTakesItsRecordWithIt:
         assert len(_spills(tmp_path / tools._SPILL_DIR)) == 1
 
     def test_a_first_spill_is_not_disowned_by_a_racing_one(self, tmp_path):
-        """Two first-time spills in one sandbox can both see the directory absent. The
-        slower one must not write an empty record over the winner's: that would leave the
-        winner's spill owned by nobody, never pruned and counted as the user's content."""
         import threading
 
         ready = threading.Barrier(6)
@@ -1270,16 +1163,12 @@ class TestARemovedSandboxTakesItsRecordWithIt:
 
 
 class TestTheContinuationChunkDecodes:
-    """head -c counts bytes; a round offset can split a code point and mangle the continuation."""
-
     @staticmethod
     def _resume(out: str) -> "tuple[int, int]":
-        """The byte offset and chunk size out of a `tail -c +N | head -c M` hint."""
         tail, _, head = out.rsplit("tail -c +", 1)[1].partition(" | head -c ")
         return int(tail.split()[0]), int(head.rstrip(")").strip())
 
     def test_the_chunk_ends_on_a_character_boundary(self, tmp_path):
-        # Mid-line cut with multi-byte chars: the hint is byte-based.
         text = "a" * 299 + "€" * 4_000
 
         out = tools._truncate(text, 300, workdir = str(tmp_path))
@@ -1287,7 +1176,7 @@ class TestTheContinuationChunkDecodes:
 
         blob = (tmp_path / _spill_path(out)).read_bytes()
         chunk = blob[offset - 1 : offset - 1 + span]
-        # Strict, because errors="replace" is exactly what hides this.
+        # Strict, because errors="replace" hides a split code point.
         assert chunk.decode("utf-8")
 
     def test_the_chunk_resumes_where_the_head_stopped(self, tmp_path):
@@ -1305,7 +1194,7 @@ class TestTheContinuationChunkDecodes:
 
 
 class TestInstallingASpillNeverReplacesAnything:
-    """Another call can create the name during the write; POSIX rename would overwrite it, link does not."""
+    """POSIX rename would overwrite a name created during the write; link does not."""
 
     def test_a_name_taken_during_the_write_is_not_overwritten(self, tmp_path):
         theirs = tmp_path / "abcdef123456.txt"
@@ -1323,7 +1212,6 @@ class TestInstallingASpillNeverReplacesAnything:
         assert [p.name for p in tmp_path.iterdir()] == ["abcdef123456.txt"]
 
     def test_an_unchanged_spill_is_reused_without_writing(self, tmp_path, monkeypatch):
-        """The name is the text digest, so an existing spill at that name needs no write."""
         text = "\n".join(str(i) for i in range(5_000))
         first = tools._truncate(text, 200, workdir = str(tmp_path))
 
@@ -1335,7 +1223,6 @@ class TestInstallingASpillNeverReplacesAnything:
         assert tools._truncate(text, 200, workdir = str(tmp_path)) == first
 
     def test_the_record_names_what_was_installed_not_what_is_there_now(self, tmp_path):
-        """Record the installed content, not a later stat: a file replaced after install is the user's."""
         root = _own(tmp_path)
         name = "abcdef123456.txt"
         stamp = tools._write_spill_file(str(root), name, "the spill")
@@ -1350,11 +1237,9 @@ class TestInstallingASpillNeverReplacesAnything:
 
 
 class TestPruningDeletesOnlyWhatItChecked:
-    """Manifest lock covers only Unsloth's threads, not other processes swapping files mid-delete."""
-
     @staticmethod
     def _swap_after_check(monkeypatch, victim, content):
-        """Swaps the file between verification and delete, since an earlier swap is caught by the check."""
+        """Swap between verification and delete; an earlier swap is caught by the check."""
         real = os.path.getmtime
 
         def _getmtime(path):
@@ -1370,7 +1255,7 @@ class TestPruningDeletesOnlyWhatItChecked:
             tools._truncate(f"run {n}\n" + _dense(3_000), 200, workdir = str(tmp_path))
         root = tmp_path / tools._SPILL_DIR
         victim = sorted(_spills(root), key = lambda p: p.stat().st_mtime)[0]
-        # Lowered so there are files to prune; each spill already prunes back to the limit.
+        # Lowered so there are files to prune; each spill already prunes to the limit.
         monkeypatch.setattr(tools, "_SPILL_KEEP", 5)
         self._swap_after_check(monkeypatch, str(victim), "the user's own data")
 
@@ -1380,8 +1265,6 @@ class TestPruningDeletesOnlyWhatItChecked:
         assert victim.read_text() == "the user's own data"
 
     def test_an_untouched_spill_is_still_pruned(self, tmp_path):
-        """The control: the budget still has to bite, or the fix above is just "never
-        delete anything"."""
         for n in range(tools._SPILL_KEEP + 5):
             tools._truncate(f"run {n}\n" + _dense(3_000), 200, workdir = str(tmp_path))
 
@@ -1396,7 +1279,7 @@ class TestPruningDeletesOnlyWhatItChecked:
 
 
 class TestReadingASpillCannotBeRedirected:
-    """Open by name would follow a symlink swapped in after the stamp and block forever on a FIFO."""
+    """Open by name would follow a swapped-in symlink and block forever on a FIFO."""
 
     def test_a_symlink_at_the_name_is_not_followed(self, tmp_path):
         elsewhere = tmp_path / "elsewhere.txt"
@@ -1407,7 +1290,7 @@ class TestReadingASpillCannotBeRedirected:
         assert tools._file_digest(str(link)) is None
 
     def test_without_o_nofollow_a_symlink_is_still_refused(self, tmp_path, monkeypatch):
-        """Windows has no O_NOFOLLOW, so the guard above cannot rest on the open flag alone."""
+        """Windows has no O_NOFOLLOW, so the symlink guard cannot rest on the open flag."""
         monkeypatch.delattr(os, "O_NOFOLLOW", raising = False)
         elsewhere = tmp_path / "elsewhere.txt"
         elsewhere.write_text("someone else's file")
@@ -1443,7 +1326,7 @@ class TestReadingASpillCannotBeRedirected:
         fifo = tmp_path / "abcdef123456.txt"
         os.mkfifo(fifo)
 
-        # Would block forever on a plain open, so a hang here is the failure.
+        # A plain open would block forever, so a hang here is the failure.
         assert tools._file_digest(str(fifo)) is None
 
     def test_a_file_of_the_wrong_size_is_refused_before_it_is_read(self, tmp_path):
@@ -1454,7 +1337,6 @@ class TestReadingASpillCannotBeRedirected:
         assert tools._file_digest(str(real), 101) is None
 
     def test_an_ordinary_spill_still_reads(self, tmp_path):
-        """The control: everything above has to leave the normal case working."""
         spilled = tools._truncate(
             "\n".join(str(i) for i in range(5_000)), 200, workdir = str(tmp_path)
         )
@@ -1479,7 +1361,6 @@ class TestPruningNeverMovesSomethingItCannotPutBack:
 
     @staticmethod
     def _watch_renames(monkeypatch) -> list:
-        """Records each source os.rename is asked to move; restoring it is only a backstop."""
         moved = []
         real = os.rename
 
@@ -1510,14 +1391,12 @@ class TestPruningNeverMovesSomethingItCannotPutBack:
         os.mkfifo(spill)
         moved = self._watch_renames(monkeypatch)
 
-        # A plain open would block here with no timeout above it, so a hang is the failure.
         assert tools._unlink_verified_spill(root, spill, owned) is False
         assert spill not in moved, "a FIFO was moved to a private name"
         assert os.path.exists(spill)
         assert not self._private_names(root)
 
     def test_a_file_written_over_in_place_is_not_moved(self, tmp_path, monkeypatch):
-        """Same name and inode, new content: identity is checked beyond the file type."""
         root, spill, owned = self._a_recorded_spill(tmp_path)
         open(spill, "w").write("the user's own data")
         moved = self._watch_renames(monkeypatch)
@@ -1528,7 +1407,6 @@ class TestPruningNeverMovesSomethingItCannotPutBack:
         assert not self._private_names(root)
 
     def test_a_spill_moved_and_then_rejected_is_put_back(self, tmp_path, monkeypatch):
-        """Restore must work without os.link: check-to-rename window is narrow, not closed."""
         root, spill, owned = self._a_recorded_spill(tmp_path)
         was = open(spill).read()
         real_rename = os.rename
@@ -1549,7 +1427,6 @@ class TestPruningNeverMovesSomethingItCannotPutBack:
         assert not self._private_names(root)
 
     def test_an_untouched_spill_is_still_deleted(self, tmp_path):
-        """The control: everything above has to leave the prune able to prune."""
         root, spill, owned = self._a_recorded_spill(tmp_path)
 
         assert tools._unlink_verified_spill(root, spill, owned) is True
@@ -1558,13 +1435,10 @@ class TestPruningNeverMovesSomethingItCannotPutBack:
 
 
 def _refuses_directories(*args, **kwargs):
-    """`os.link` as it behaves on the case that motivates this: EPERM, always."""
     raise OSError(1, "Operation not permitted")
 
 
 class TestARejectedToolCallIsHeldToTheRoomToo:
-    """A rejected call returns before any output cap, so its message is held to the room too."""
-
     @staticmethod
     def _tampering(times: int) -> str:
         return "import signal\ndef h(a, b): pass\n" + "\n".join(
@@ -1593,7 +1467,6 @@ class TestARejectedToolCallIsHeldToTheRoomToo:
         _within_room(out, 400)
 
     def test_a_short_rejection_is_returned_whole(self, monkeypatch):
-        """The control: a cap that rewrote every rejection would hide what was wrong."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
 
@@ -1603,13 +1476,8 @@ class TestARejectedToolCallIsHeldToTheRoomToo:
 
 
 class TestTheNoticeIsChargedWhereTheCutIsDecided:
-    """The notice reserve is charged only where a cut is decided, so fitting results pay nothing."""
-
     @staticmethod
     def _room_for(text: str, spare: int) -> int:
-        """The room `tool_result_budget` reports for a thread that leaves `text` fitting
-        with `spare` tokens to go. Through the budget, because that is where the reserve
-        used to come off."""
         target = int(prompt_budget(4096, None) * 0.99)
         cost = len(text) // _CHARS_PER_TOKEN
         return tool_result_budget(4096, None, target - cost - spare)
@@ -1627,7 +1495,6 @@ class TestTheNoticeIsChargedWhereTheCutIsDecided:
         assert out == text, out[-200:]
 
     def test_the_notice_is_still_inside_the_room_when_it_is_needed(self, monkeypatch):
-        """The other half: charged late, it still has to be charged."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         text = _dense(200_000)
@@ -1640,7 +1507,7 @@ class TestTheNoticeIsChargedWhereTheCutIsDecided:
         _within_room(out, room)
 
     def test_a_caller_with_no_priced_room_is_unchanged(self, monkeypatch):
-        """With no priced room, a token reserve would cut legacy callers' character cap to nothing."""
+        """With no priced room, a token reserve would nearly erase legacy callers' character cap."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
 
@@ -1651,11 +1518,8 @@ class TestTheNoticeIsChargedWhereTheCutIsDecided:
 
 
 class TestACounterThatCannotAnswerIsNotACounter:
-    """A counter that answers None for every probe must not count as present, so the margin applies."""
-
     @staticmethod
     def _mute(monkeypatch):
-        """A backend that exposes a counter and can never price anything with it."""
         monkeypatch.setattr(
             tools, "_loaded_token_counter", lambda ctx: (lambda chunk, token_budget = 0.0: None)
         )
@@ -1674,8 +1538,6 @@ class TestACounterThatCannotAnswerIsNotACounter:
         assert mute <= 200 * 4 * tools._UNMEASURED_ROOM_MARGIN
 
     def test_a_hint_is_priced_conservatively_too(self, monkeypatch):
-        """`_text_token_cost` reads the same counter, and a hint priced at the English
-        rate is spent at the dense one."""
         _window(monkeypatch, 4096)
         hint = "\n\n(" + _dense(400) + ")"
 
@@ -1688,7 +1550,6 @@ class TestACounterThatCannotAnswerIsNotACounter:
         assert mute >= len(hint) * 0.25 / tools._UNMEASURED_ROOM_MARGIN
 
     def test_a_counter_that_answers_is_still_believed(self, monkeypatch):
-        """The control: the margin is for measurement that failed, not for measurement."""
         _window(monkeypatch, 4096)
         _room(200)
         text = _dense(100_000)
@@ -1700,8 +1561,6 @@ class TestACounterThatCannotAnswerIsNotACounter:
 
 
 class TestADenseNativeTurnIsPricedAsOne:
-    """The native loop has no tokenizer, so dense pasted text must be priced by its real density."""
-
     @staticmethod
     def _turn(text: str) -> list:
         return [{"role": "user", "content": text}]
@@ -1716,7 +1575,6 @@ class TestADenseNativeTurnIsPricedAsOne:
         )
 
     def test_prose_and_code_are_priced_as_before(self):
-        """The unbroken-run rule is for blobs; prose and indented code are priced as before."""
         for text in ("word " * 4_000, "def f(x):\n    return x + 1\n" * 500):
             turn = self._turn(text)
             assert estimate_messages_tokens_conservative(turn) == (
@@ -1732,7 +1590,6 @@ class TestADenseNativeTurnIsPricedAsOne:
         )
 
     def test_the_loop_hands_out_less_room_after_a_blob(self):
-        """Through the loop, a blob priced as tokens leaves less room for the next result."""
         blob = TestTheSafetensorsLoopPricesItToo._run(
             4096, messages = [{"role": "user", "content": _dense(4_000).replace("\n", "")}]
         )["result_budget_tokens"]
@@ -1744,8 +1601,6 @@ class TestADenseNativeTurnIsPricedAsOne:
 
 
 class TestSpillingDoesNotCopyTheResultAgain:
-    """Spilling copies at most _SPILL_MAX_BYTES, so memory stays bounded however large the result is."""
-
     def test_the_pass_is_bounded_by_the_cap_rather_than_the_result(self, tmp_path, monkeypatch):
         import tracemalloc
 
@@ -1771,7 +1626,6 @@ class TestSpillingDoesNotCopyTheResultAgain:
         assert spilled.endswith(f"{whole}.txt"), spilled
 
     def test_a_chunk_boundary_does_not_change_the_bytes(self, tmp_path, monkeypatch):
-        """3-char chunks straddle each multi-byte character; slicing never splits code points."""
         monkeypatch.setattr(tools, "_SPILL_HASH_CHUNK_CHARS", 3)
         text = "aé漢🙂" * 2_000
 
@@ -1794,8 +1648,6 @@ class TestSpillingDoesNotCopyTheResultAgain:
 
 
 class TestAToolResultIsPricedOnceOnTheNativePath:
-    """A tool result is priced once on the native path; a separate result total double-charges it."""
-
     @staticmethod
     def _budget(message: dict) -> int:
         return TestTheSafetensorsLoopPricesItToo._run(
@@ -1803,7 +1655,6 @@ class TestAToolResultIsPricedOnceOnTheNativePath:
         )["result_budget_tokens"]
 
     def test_a_wide_result_costs_what_the_same_text_costs_anywhere(self):
-        """CJK is one token per character; a tool result must not add a result charge on top."""
         text = "文字" * 700
 
         as_result = self._budget({"role": "tool", "content": text})
@@ -1813,7 +1664,6 @@ class TestAToolResultIsPricedOnceOnTheNativePath:
         assert as_prose - as_result < as_prose * 0.05, (as_result, as_prose)
 
     def test_a_spaced_ascii_result_is_still_priced_densely(self):
-        """Spaced ASCII output (hexdump, stack traces) still tokenises densely, not as prose."""
         text = "abcd " * 1_200
 
         as_result = self._budget({"role": "tool", "content": text})
@@ -1823,11 +1673,8 @@ class TestAToolResultIsPricedOnceOnTheNativePath:
 
 
 class TestTheResultIsPricedAsItWillBeSent:
-    """Price a result as it will be sent: control-markup sweeping changes its token count."""
-
     @staticmethod
     def _serving(monkeypatch, ctx):
-        """A loaded backend charging one token per character, so counts track the sweep."""
         from types import SimpleNamespace
 
         backend = SimpleNamespace(
@@ -1874,7 +1721,6 @@ class TestTheResultIsPricedAsItWillBeSent:
         assert cost <= 200, f"{kept} characters cost {cost} tokens of a 200 token room"
 
     def test_ordinary_text_is_unchanged_by_the_sweep(self, monkeypatch):
-        """The control: text with no markup in it is priced exactly as it was."""
         self._serving(monkeypatch, 4096)
         text = _dense(4_000)
 
@@ -1882,10 +1728,6 @@ class TestTheResultIsPricedAsItWillBeSent:
 
 
 class TestWhatTheLoopAppendsIsPricedToo:
-    """The tool hands its result back and the loop adds to it: a result that opens with a
-    tool-error prefix gets `TOOL_ERROR_NUDGE`, after this budget has already let the body
-    take the whole room, and a parallel batch of failed calls carries one nudge each."""
-
     @staticmethod
     def _fitted(monkeypatch, prefix: str) -> int:
         _window(monkeypatch, 4096)
@@ -1914,7 +1756,7 @@ class TestWhatTheLoopAppendsIsPricedToo:
         _within_room(out + TOOL_ERROR_NUDGE, 400)
 
     def test_a_result_whose_first_byte_is_a_newline_pays_for_one_too(self, monkeypatch):
-        """is_tool_error lstrips first, so a result starting with a newline still reserves the nudge."""
+        """is_tool_error lstrips first, so a leading newline still reserves the nudge."""
         from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
 
         failed = self._fitted(monkeypatch, "\nError: ")
@@ -1923,17 +1765,13 @@ class TestWhatTheLoopAppendsIsPricedToo:
         assert fine - failed >= len(TOOL_ERROR_NUDGE) * 0.9, (failed, fine)
 
     def test_an_ordinary_result_does_not_pay_for_one(self, monkeypatch):
-        """Control: the nudge is charged only to results that carry it, not to every result."""
         assert self._fitted(monkeypatch, "Alpha: ") == self._fitted(monkeypatch, "Bravo: ")
 
 
 class TestATimedOutCallIsPricedWithItsStatusLine:
-    """A timed-out call's status line shares the room with its output, so it must be reserved."""
-
     PRINTED = 40_000
 
     def _completed(self, monkeypatch, room: int) -> str:
-        """The same output from a run that finished, so nothing is appended to it."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         return tools.execute_tool(
@@ -1941,7 +1779,6 @@ class TestATimedOutCallIsPricedWithItsStatusLine:
         )
 
     def _timed_out(self, monkeypatch, room: int) -> str:
-        """The same output, from a run that then overran its limit."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
         code = (
@@ -1950,7 +1787,6 @@ class TestATimedOutCallIsPricedWithItsStatusLine:
         return tools.execute_tool("python", {"code": code}, timeout = 1, result_budget_tokens = room)
 
     def _captured_everything(self, out: str) -> None:
-        """The notice's char total proves the drain got all output, so a short capture fails."""
         assert f"{self.PRINTED + 1} chars total" in out, out[-200:]
 
     def test_the_status_line_is_deducted_from_what_the_output_may_take(self, monkeypatch):
@@ -1987,7 +1823,6 @@ class TestATimedOutCallIsPricedWithItsStatusLine:
         assert len(completed) - len(body) >= len(line) * 0.9, (len(body), len(completed))
 
     def test_the_output_and_the_status_line_fit_the_room_together(self, monkeypatch):
-        """The invariant the deduction buys: what the model is handed is inside the room."""
         out = self._timed_out(monkeypatch, 400)
 
         assert out.endswith("Execution timed out after 1 seconds.")
@@ -2002,7 +1837,6 @@ class TestATimedOutCallIsPricedWithItsStatusLine:
         _within_room(out, 20)
 
     def test_output_that_reads_as_an_error_pays_for_the_nudge_it_brings(self, monkeypatch):
-        """Error-looking output brings the retry nudge, so it is kept only where that fits."""
         from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
         from core.inference.tool_loop_controller import is_tool_error
 
@@ -2018,7 +1852,6 @@ class TestATimedOutCallIsPricedWithItsStatusLine:
         assert roomy.startswith("Error: failed"), roomy
 
     def test_a_silent_timeout_pays_nothing_for_output_it_never_had(self, monkeypatch):
-        """Control: a silent timeout is charged nothing and keeps its old sentence."""
         _window(monkeypatch, 4096)
         _tokenizer(monkeypatch)
 
@@ -2033,12 +1866,7 @@ class TestATimedOutCallIsPricedWithItsStatusLine:
 
 
 class TestTheResultIsFittedAsItIsReplayed:
-    """`_defuse_sentinels` inserts a space into every line that opens with a frontend
-    marker. Applied after the fit, output full of such lines grows once it has been
-    measured, and the text replayed to the model is larger than the prefix admitted."""
-
     def test_the_body_is_the_length_the_notice_claims(self, monkeypatch):
-        """The notice names the cut length, so a longer body means text was added after the measurement."""
         import re
 
         _window(monkeypatch, 4096)
@@ -2085,7 +1913,7 @@ class TestAPruneReadsTheRecordOnce:
     def test_a_record_forgotten_during_the_prune_does_not_get_its_identity_back(
         self, tmp_path, monkeypatch
     ):
-        """Sandbox removal drops the record without the spill lock; a recreated directory must not inherit it."""
+        """Sandbox removal drops the record without the spill lock."""
         for n in range(tools._SPILL_KEEP + 5):
             tools._truncate(f"run {n}\n" + _dense(3_000), 200, workdir = str(tmp_path))
         root = tmp_path / tools._SPILL_DIR
@@ -2151,8 +1979,6 @@ def test_a_cut_page_fills_its_room(monkeypatch, size):
 
 
 def test_exact_prefix_keeps_an_excerpt_when_token_count_plateaus(monkeypatch):
-    # The tokenizer measured 50 tokens across several successively shorter
-    # prefixes of the HTML file, with 49 tokens left for the excerpt.
     def count(text, budget):
         return 50 if len(text) >= 100 else (len(text) + 1) // 2
 

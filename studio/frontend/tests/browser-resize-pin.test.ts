@@ -13,7 +13,7 @@ const box = (left: number, top: number, width: number, height: number) => ({
   bottom: top + height,
 });
 
-// The panel's page area (below the toolbar, with a 1px top border) and the page box inside it.
+// Page area below the toolbar (1px top border) and the page box inside it.
 const style: Record<string, string> = { cssText: "" };
 const page = {
   style,

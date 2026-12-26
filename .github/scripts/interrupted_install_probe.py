@@ -28,7 +28,6 @@ from pathlib import Path
 
 
 def run(cmd: list[str], timeout: int = 120) -> tuple[int, str, str]:
-    """(rc, stdout, stderr), kept SEPARATE: preflight pipes stdout and sends stderr to /dev/null (managed.rs:358), so anything folded in here is text the desktop never sees."""
     try:
         p = subprocess.run(cmd, capture_output = True, text = True, timeout = timeout)
         return p.returncode, p.stdout or "", p.stderr or ""
@@ -37,12 +36,10 @@ def run(cmd: list[str], timeout: int = 120) -> tuple[int, str, str]:
 
 
 def merged(rc_out_err: tuple[int, str, str]) -> str:
-    """Both streams, for artefact logs only -- never for parsing."""
     return rc_out_err[1] + rc_out_err[2]
 
 
 def has_subcommand(bin_path: str, args: list[str]) -> bool:
-    """Whether the CLI knows the subcommand: older builds lack the verify commands, and 'absent' must not read as 'reported failure'."""
     rc, _, _ = run([bin_path, *args, "--help"], timeout = 60)
     return rc == 0
 
@@ -58,7 +55,6 @@ def main(argv: list[str]) -> int:
     ap.add_argument("bin", help = "path to the unsloth CLI")
     ap.add_argument("--port", type = int, default = 0, help = "0 picks a free port")
     ap.add_argument("--out", default = "probe", help = "directory for probe artefacts")
-    # Matches the desktop's 5 min BACKEND_STARTUP_GRACE_PERIOD.
     ap.add_argument("--boot-timeout", type = int, default = 300)
     a = ap.parse_args(argv)
 
@@ -75,8 +71,6 @@ def main(argv: list[str]) -> int:
         facts[k] = v
         print(f"[probe] {k:28} = {v}")
 
-    # ── the two probes Tauri preflight actually runs ─────────────────────────
-    # Matches the desktop preflight's 10s per call; longer would call a slow torn venv healthy.
     PREFLIGHT_TIMEOUT = 10
 
     t0 = time.time()
@@ -96,7 +90,6 @@ def main(argv: list[str]) -> int:
     say("capabilities_ok", caps_rc == 0)
     say("capabilities_seconds", round(time.time() - t0, 2))
 
-    # Parse stdout only, as the desktop does; only a literal JSON true counts as ok.
     install_ok: object = "absent"
     try:
         parsed = json.loads(caps_out)
@@ -114,12 +107,9 @@ def main(argv: list[str]) -> int:
         install_ok = "unparseable"
     say("capabilities.studio_install_ok", install_ok)
 
-    # The desktop treats an absent field as Stale, exactly like false.
     caps_ready = caps_rc == 0 and install_ok is True
     say("desktop_would_call_install_ok", caps_ready)
 
-    # ── the deeper probes the fix PRs add ────────────────────────────────────
-    # Recorded only: preflight runs just `-h` and desktop-capabilities, so these are not repair evidence.
     for label, args in (
         ("verify_install", ["studio", "verify-install"]),
         ("desktop_runtime_check", ["studio", "desktop-runtime-check"]),
@@ -131,21 +121,16 @@ def main(argv: list[str]) -> int:
         (out / f"{label}.log").write_text(merged(r), encoding = "utf-8", errors = "replace")
         say(label, "ok" if r[0] == 0 else "failed")
 
-    # Recorded only: both drivers always seed this marker, so it cannot be part of the verdict.
     home = Path(os.environ.get("UNSLOTH_STUDIO_HOME") or (Path.home() / ".unsloth" / "studio"))
     say("install_in_progress_marker", (home / ".desktop-install-in-progress").exists())
 
-    # ── ground truth: does the backend actually boot? ────────────────────────
-    # Own the whole process tree so children cannot hold the port for the next leg.
     popen_kw: dict = {}
     if os.name == "posix":
         popen_kw["start_new_session"] = True
     else:
         popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    # Write to a file, never a PIPE: an undrained pipe can block the backend before it binds.
     blog_path = out / "backend.log"
     blog_fh = blog_path.open("w", encoding = "utf-8", errors = "replace")
-    # An interrupted install can leave the CLI unlaunchable; still write a verdict.
     proc = None
     try:
         proc = subprocess.Popen(
@@ -180,7 +165,6 @@ def main(argv: list[str]) -> int:
         if os.name == "posix":
             import signal
 
-            # Read the pgid before the reap: os.getpgid() raises afterwards.
             try:
                 pgid = os.getpgid(proc.pid)
             except OSError:
@@ -195,13 +179,11 @@ def main(argv: list[str]) -> int:
                     break
                 except subprocess.TimeoutExpired:
                     continue
-            # Unconditional, and to the group: a uvicorn worker survives SIGTERM to the leader.
             try:
                 os.killpg(pgid, signal.SIGKILL)
             except OSError:
                 pass
         else:
-            # On win32 the CLI respawns the server as a child, so taskkill /T is needed for the tree.
             run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], timeout = 30)
             try:
                 proc.wait(timeout = 10)
@@ -224,8 +206,6 @@ def main(argv: list[str]) -> int:
     if missing:
         say("backend_error", missing)
 
-    # ── verdict ──────────────────────────────────────────────────────────────
-    # Healthy also requires desktop-capabilities ready and `-h` ok, as the desktop's preflight does.
     if backend_ok and caps_ready and facts.get("cli_h_ok"):
         verdict = "HEALTHY"
     elif not caps_ready or not facts.get("cli_h_ok"):

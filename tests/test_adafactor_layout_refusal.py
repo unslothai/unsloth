@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An Adafactor checkpoint of cut weights resumes on the layout it was saved on only; the refusal names that layout."""
+"""An Adafactor checkpoint of cut weights resumes only on the layout it was saved on."""
 
 import types
 

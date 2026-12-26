@@ -144,8 +144,6 @@ def test_whisper_ids_keep_the_default_engine():
 
 
 def test_the_studio_json_route_also_forwards_the_request(monkeypatch):
-    """The raw and OpenAI routes always passed the request; the base64 JSON route did not,
-    so a client that goes away left the sidecar transcribing under its lock."""
     import base64
 
     from fastapi import FastAPI
@@ -318,8 +316,7 @@ def test_a_dict_detail_never_strands_the_row(monkeypatch, detail):
 
 @pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
 def test_a_baseexception_still_closes_the_row(monkeypatch, exc):
-    """KeyboardInterrupt and SystemExit are not Exception, so they used to fall past
-    every handler and leave the row stuck at "running" for the life of the process."""
+    """KeyboardInterrupt and SystemExit are not Exception subclasses."""
 
     async def _boom(raw):
         raise exc("bang")

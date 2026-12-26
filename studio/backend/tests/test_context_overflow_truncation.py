@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""truncate_middle drops middle turn-groups on overflow and never orphans a tool result."""
-
 from __future__ import annotations
 
 import json
@@ -53,7 +51,6 @@ _NICK_ERROR = (
 
 
 def _tool_turn(i: int, result_chars: int = 400) -> list[dict]:
-    """An assistant tool_calls turn paired with its tool result."""
     return [
         {
             "role": "assistant",
@@ -351,7 +348,7 @@ def test_rolling_truncation_can_drop_assistant_after_instruction(instruction_rol
 
 @pytest.fixture
 def no_compaction_headroom(monkeypatch):
-    """Sets compaction headroom to zero, so minimum-eviction tests assert the fit, not the headroom."""
+    """Without headroom, minimum-eviction tests check only that the window fits."""
     monkeypatch.setattr(context_window, "_COMPACTION_HEADROOM_RATIO", 0.0)
 
 
@@ -466,7 +463,6 @@ def test_group_turns_matches_the_unit_truncation_drops():
 
 
 def test_reserve_tokens_does_not_trim_a_prompt_that_already_fits():
-    """A prompt inside the window is untouched, so the reply reserve must never trigger eviction."""
     messages = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "short"},
@@ -540,7 +536,6 @@ def test_rolling_fit_keeps_original_when_protected_messages_still_do_not_fit():
 
 
 def test_an_irreducible_fit_serves_the_eviction_when_the_original_is_past_the_window():
-    """Use an eviction that fits the window when the original does not."""
     latest = {"role": "user", "content": "latest" * 75}
     messages = [
         {"role": "user", "content": "old" * 100},
@@ -567,7 +562,6 @@ def test_an_irreducible_fit_serves_the_eviction_when_the_original_is_past_the_wi
 
 
 def test_an_irreducible_fit_keeps_the_original_while_it_still_fits_the_window():
-    """Keep full history when only the reply reserve is exhausted."""
     messages = [
         {"role": "user", "content": "old" * 10},
         {"role": "assistant", "content": "answer" * 5},
@@ -592,7 +586,6 @@ def test_an_irreducible_fit_keeps_the_original_while_it_still_fits_the_window():
 
 
 def test_an_irreducible_fit_refuses_an_eviction_that_fills_the_window():
-    """An eviction landing on `n_ctx` exactly is refused, so it is not a rescue."""
     messages = [
         {"role": "user", "content": "o" * 300},
         {"role": "assistant", "content": "a" * 600},
@@ -617,7 +610,6 @@ def test_an_irreducible_fit_refuses_an_eviction_that_fills_the_window():
 
 
 def test_an_irreducible_fit_serves_the_eviction_when_the_original_fills_the_window():
-    """An original of exactly `n_ctx` is refused too, so an eviction under it wins."""
     latest = {"role": "user", "content": "x" * 450}
     messages = [
         {"role": "user", "content": "o" * 20},
@@ -643,7 +635,6 @@ def test_an_irreducible_fit_serves_the_eviction_when_the_original_fills_the_wind
 
 
 def test_an_irreducible_fit_refuses_a_rescue_that_leaves_no_room_to_answer():
-    """An irreducible fit refuses a rescue that leaves no reply room, rather than evicting for one token."""
     latest = {"role": "user", "content": "x" * 495}
     messages = [
         {"role": "user", "content": "o" * 300},
@@ -685,7 +676,6 @@ def test_an_irreducible_fit_refuses_a_rescue_that_leaves_no_room_to_answer():
 
 
 def test_an_irreducible_fit_says_WHOSE_turn_does_not_fit():
-    """The diagnosis names whose turn does not fit, since tool output the user cannot edit has no remedy."""
     user_turn = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "what does this file contain"},
@@ -714,8 +704,6 @@ def test_an_irreducible_fit_says_WHOSE_turn_does_not_fit():
 
 
 def test_an_irreducible_fit_survives_a_template_that_refuses_a_lone_tool_result():
-    """The diagnosis must survive templates that refuse a lone tool result, not fall back untrimmed."""
-
     def strict_counter(messages):
         if len(messages) == 1 and messages[0].get("role") == "tool":
             raise RuntimeError("a tool result must follow an assistant tool call")
@@ -743,7 +731,6 @@ def test_an_irreducible_fit_survives_a_template_that_refuses_a_lone_tool_result(
 
 
 def test_an_irreducible_fit_says_whether_the_message_or_the_history_is_at_fault():
-    """The error must say whether the latest message or the history is too big; the advice differs."""
     huge_message = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "latest" * 200},
@@ -866,7 +853,6 @@ def test_tool_loop_context_truncation_accumulates_dropped_messages():
 
 
 def test_apply_overflow_truncation_clips_giant_protected_tool_results():
-    """Even one giant protected burst must shrink: stage 2 clips oversized tool contents."""
     msgs = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "task"},
@@ -940,9 +926,6 @@ def test_overflow_truncation_requested_reads_field(monkeypatch):
 
 
 def test_overflow_truncation_server_default_env(monkeypatch):
-    """UNSLOTH_CONTEXT_OVERFLOW enables the policy for clients that cannot
-    send custom body fields; an explicit per-request 'error' still wins."""
-
     class _Unset:
         context_overflow = None
 
@@ -983,7 +966,7 @@ def test_v1_models_exposes_real_context_window(monkeypatch):
 
 
 class _FakeSpillingLlamaBackend(_FakeLlamaBackend):
-    # #12571: a 100k load on a Mac whose Metal budget only fits 8k without spilling.
+    # Issue #12571: at 100k, Metal fits only 8k without spilling.
     context_length = 100000
     max_context_length = 8192
     vram_fit_context_length = 8192
@@ -1048,7 +1031,6 @@ def test_reasoning_clip_alone_prevents_middle_eviction():
 
 
 def test_compaction_headroom_does_not_trim_a_prompt_that_already_fits():
-    """Compaction headroom must never trigger eviction on a prompt that already fits."""
     messages = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "short"},
@@ -1118,7 +1100,6 @@ def _fit_with_appended(
 
 
 def test_sticky_boundary_holds_still_while_short_turns_are_appended():
-    """The sticky boundary is read back, not recomputed, so short appended turns do not slide it forward."""
     base = _long_thread()
     first = _fit_with_appended(base, 0)
     assert first is not None and first["dropped_messages"] > 0
@@ -1133,7 +1114,6 @@ def test_sticky_boundary_holds_still_while_short_turns_are_appended():
 
 
 def test_sticky_boundary_moves_again_once_the_headroom_is_used_up():
-    """It holds still, but it does not hold forever: enough new turns re-compact."""
     base = _long_thread()
     boundary = _fit_with_appended(base, 0)["dropped_messages"]
 
@@ -1149,7 +1129,6 @@ def test_sticky_boundary_moves_again_once_the_headroom_is_used_up():
 
 
 def test_sticky_boundary_never_causes_eviction_on_a_thread_that_fits():
-    """A stale boundary from a rolled-back branch must never report a compaction on a prompt that fits."""
     messages = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "short"},
@@ -1170,7 +1149,6 @@ def test_sticky_boundary_never_causes_eviction_on_a_thread_that_fits():
 
 
 def test_the_compaction_headroom_needs_a_boundary_to_be_worth_it():
-    """Extra headroom only helps where the cut is remembered; threadless requests get no boundary."""
     messages = []
     for index in range(20):
         messages.append({"role": "user", "content": f"q{index} " + "u" * 80})
@@ -1195,7 +1173,6 @@ def test_the_compaction_headroom_needs_a_boundary_to_be_worth_it():
 
 
 def test_a_request_can_override_compaction_headroom_ratio():
-    """Studio's extra-trim control is a per-request override of the process default."""
     messages = []
     for index in range(20):
         messages.append({"role": "user", "content": f"q{index} " + "u" * 80})
@@ -1320,7 +1297,6 @@ def test_a_governing_instruction_survives_filler_turns():
 
 
 def test_a_pinned_instruction_cannot_starve_the_window():
-    """An enormous pinned instruction could starve the window, so the ceiling drops it whole."""
     from core.inference import instruction_pin
 
     big = [_instruction("Please " + "consider this requirement carefully. " * 95) for _ in range(3)]
@@ -1335,7 +1311,6 @@ def test_a_pinned_instruction_cannot_starve_the_window():
 
 
 def test_later_long_user_turns_crowd_out_an_older_instruction():
-    """The instruction pin is bounded, so enough later long turns still crowd out an older instruction."""
     from core.inference import instruction_pin
 
     instruction = _instruction()
@@ -1377,9 +1352,7 @@ def test_a_short_follow_up_is_never_pinned():
 
 
 def test_an_upload_is_never_treated_as_filler():
-    """A one-word message with an image attached is a request, not a nudge."""
     from core.inference import instruction_pin
-
     message = {
         "role": "user",
         "content": [
@@ -1406,7 +1379,7 @@ def test_a_thin_query_is_recognised_but_a_short_real_question_is_not():
 
 
 def test_a_self_contained_two_word_request_is_not_thin():
-    """A self-contained short request is not thin: a thin-query anchor would take the only top_k=1 slot."""
+    """A thin-query anchor would take the only top_k=1 slot."""
     from core.inference import instruction_pin
 
     for request in ("review billing", "restart nginx", "fix authentication", "ZQXVARA123?"):
@@ -1417,7 +1390,7 @@ def test_a_self_contained_two_word_request_is_not_thin():
 
 
 def test_a_pin_is_charged_for_everything_it_holds():
-    """Charge the pin for its whole group, or it overshoots the ceiling and is dropped on retry."""
+    """Charge the whole group, or the pin overshoots the ceiling and is dropped on retry."""
     from core.inference import instruction_pin
 
     instruction = _instruction()
@@ -1438,7 +1411,6 @@ def test_a_pin_is_charged_for_everything_it_holds():
 
 
 def test_a_pinned_fit_that_only_missed_the_reserve_keeps_its_pins():
-    """The pinless retry fires only on a refusal; a rescued fit is servable, so it keeps its pins."""
     from core.inference import instruction_pin, llama_cpp
 
     instruction = _instruction("A" * 300)
@@ -1453,7 +1425,7 @@ def test_a_pinned_fit_that_only_missed_the_reserve_keeps_its_pins():
     counter = lambda candidate: sum(  # noqa: E731
         len(str(message.get("content", ""))) for message in candidate
     )
-    # ctx 1000: pinned floor 920 is a rescue; the pinless floor 460 fits but must not be retried.
+    # At ctx 1000, the pinless floor 460 fits, so it must not be retried.
     assert counter(messages) == 1480
 
     calls = []
@@ -1488,7 +1460,7 @@ def test_a_pinned_fit_that_only_missed_the_reserve_keeps_its_pins():
 
 
 def test_a_pin_charges_token_dense_text_at_its_real_rate():
-    """Four characters per token undercharges CJK and emoji by 2x or more, so pins need the real rate."""
+    """Four characters per token undercharges CJK and emoji, so pins need the real rate."""
     from core.inference import instruction_pin
 
     dense_instruction = {
@@ -1509,7 +1481,7 @@ def test_a_pin_charges_token_dense_text_at_its_real_rate():
 
 
 def test_a_pin_is_not_charged_for_a_tool_exchange_it_does_not_hold():
-    """A trailing tool exchange is its own eviction unit, so the pin must not be charged for it."""
+    """A trailing tool exchange is its own eviction unit, so the pin skips it."""
     from core.inference import instruction_pin
     from core.inference.context_window import truncate_oldest_messages
 
@@ -1831,7 +1803,7 @@ def test_a_counted_suffix_that_fits_is_kept_over_a_deeper_cut(monkeypatch):
 
 
 def test_an_older_tool_turn_kept_without_its_reply_is_no_overflow_proof():
-    # GPT-OSS renders a kept call's analysis once the final after it is cut, so the window can outgrow the history.
+    # GPT-OSS renders a kept call's analysis once its final is cut, so history undercounts the window.
     from core.inference.context_window import _counted_overflow
 
     def call(index):
@@ -1869,7 +1841,7 @@ def test_an_older_tool_turn_kept_without_its_reply_is_no_overflow_proof():
 
 
 def test_a_mixed_density_cut_refills_to_the_turns_that_fit(monkeypatch):
-    # The first probe already overflows, so the bite runs on its density and cuts past the recent exchange.
+    # The first probe overflows, so the bite, sized by density, cuts past recent turns.
     messages = []
     for content in ("a" * 12000, "中" * 4000, "中" * 971):
         messages += [{"role": "user", "content": content}, {"role": "assistant", "content": "ok"}]

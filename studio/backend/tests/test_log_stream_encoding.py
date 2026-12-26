@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A record the console cannot encode must not raise (CPU, simulated cp1252 streams).
-
-Seen on Windows ARM64: a diffusion load failed, and ``logger.error("diffusion.load_failed: %s", exc,
-exc_info = True)`` raised ``UnicodeEncodeError: 'charmap' codec`` from structlog's print to a cp1252 stdout, so the
-load thread died before stamping the error and the client waited for an answer that never came."""
-
 from __future__ import annotations
 
 import io
@@ -30,8 +24,6 @@ def _cp1252():
 
 
 class _NoReconfigure:
-    """A strict cp1252 stream that cannot be reconfigured (a tee, a capture wrapper)."""
-
     encoding = "cp1252"
     errors = "strict"
 
@@ -39,7 +31,7 @@ class _NoReconfigure:
         self.out = []
 
     def write(self, s):
-        s.encode(self.encoding)  # raises like the console would
+        s.encode(self.encoding)
         self.out.append(s)
 
     def flush(self):
@@ -56,11 +48,10 @@ def test_a_cp1252_stdout_escapes_instead_of_raising(monkeypatch):
     print(TEXT, file = stream)
     out = raw.getvalue().decode("cp1252")
     assert "\\u2192" in out and "\\U0001f680" in out
-    assert "J\u00f6rg" in out  # what cp1252 holds is written as before
+    assert "J\u00f6rg" in out
 
 
 def test_structlogs_default_print_logger_survives(monkeypatch):
-    """The embedded case: no LogConfig.setup_logging, so structlog's own PrintLogger prints to stdout."""
     raw, stream = _cp1252()
     monkeypatch.setattr(sys, "stdout", stream)
     make_std_streams_encoding_safe()
@@ -71,13 +62,12 @@ def test_structlogs_default_print_logger_survives(monkeypatch):
 def test_the_studio_logger_escapes_on_a_stream_it_cannot_reconfigure(monkeypatch):
     stream = _NoReconfigure()
     monkeypatch.setattr(sys, "stdout", stream)
-    make_std_streams_encoding_safe()  # nothing to reconfigure
+    make_std_streams_encoding_safe()
     _CurrentStdoutLogger().error(TEXT)
     assert "\\u2192" in "".join(stream.out)
 
 
 def test_utf8_streams_are_left_alone(monkeypatch):
-    """Linux / macOS (and Windows once Studio's entry points ran): nothing changes."""
     raw = io.BytesIO()
     stream = io.TextIOWrapper(
         raw, encoding = "utf-8", errors = "strict", newline = "\n", write_through = True
@@ -92,7 +82,6 @@ def test_utf8_streams_are_left_alone(monkeypatch):
 
 
 def test_a_load_failure_is_stamped_even_when_its_log_line_cannot_print(monkeypatch):
-    """diffusion._run_load: the error the client polls for must not depend on the console."""
     from core.inference import diffusion as D
 
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
@@ -131,7 +120,7 @@ def test_a_load_failure_is_stamped_even_when_its_log_line_cannot_print(monkeypat
 
 
 def test_a_c_locale_surrogateescape_stdout_is_made_safe(monkeypatch):
-    """C locale without UTF-8 coercion: ascii + surrogateescape still raises on ordinary non-ASCII text."""
+    """ascii with surrogateescape still raises on ordinary non-ASCII text."""
     raw = io.BytesIO()
     stream = io.TextIOWrapper(
         raw, encoding = "ascii", errors = "surrogateescape", newline = "\n", write_through = True
@@ -145,7 +134,7 @@ def test_a_c_locale_surrogateescape_stdout_is_made_safe(monkeypatch):
 
 
 def test_a_wrapper_reporting_utf8_over_a_narrow_stream_still_escapes(monkeypatch):
-    """A tee whose ``encoding`` says utf-8 while what it writes to is cp1252: the retry falls back to ASCII."""
+    """The stream claims utf-8 over cp1252, so the retry must fall back to ASCII."""
     stream = _NoReconfigure()
     stream.encoding = "utf-8"
     stream.write = lambda s, _out = stream.out: (s.encode("cp1252"), _out.append(s))
@@ -155,7 +144,7 @@ def test_a_wrapper_reporting_utf8_over_a_narrow_stream_still_escapes(monkeypatch
 
 
 def test_a_partly_escapable_message_on_a_mislabelled_stream_still_prints(monkeypatch):
-    """cp1252 reported over a cp437 stream: "\u20ac" passes the cp1252 escape but not cp437."""
+    """cp1252 over cp437: the euro sign passes the cp1252 escape but not cp437."""
     stream = _NoReconfigure()
     stream.write = lambda s, _out = stream.out: (s.encode("cp437"), _out.append(s))
     monkeypatch.setattr(sys, "stdout", stream)

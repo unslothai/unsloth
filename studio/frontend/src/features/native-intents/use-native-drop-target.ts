@@ -8,7 +8,7 @@ import {
   registerNativeDropTarget,
 } from "./native-drop-targets";
 
-/** Without this, drops go to the chat-wide handler, attaching dialog drops to the chat behind. */
+/** Without it, dialog drops hit the chat. */
 export function useNativeDropTarget(
   options: NativeDropTargetHandlers & { enabled?: boolean },
 ): (element: HTMLElement | null) => void {

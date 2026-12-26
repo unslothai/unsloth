@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted probe verdicts are keyed by the installed GPU driver; an unreadable driver persists nothing. CPU-only fakes."""
-
 from __future__ import annotations
 
 import builtins
@@ -21,7 +19,7 @@ _PROC = "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  {}  Release Bu
 
 @pytest.fixture
 def card(monkeypatch, tmp_path):
-    """A visible CUDA card with a UUID, torch without ``_cuda_getDriverVersion``, and a controllable driver."""
+    """The card has a UUID and torch lacks _cuda_getDriverVersion."""
     props = types.SimpleNamespace(name = "Fake GPU", uuid = "GPU-1234", major = 8, minor = 9)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)

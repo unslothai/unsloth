@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding for full finetuning. CPU; bitsandbytes on CUDA only."""
-
 import copy
 import importlib.util
 from pathlib import Path
@@ -10,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 STEPS = 30
 
@@ -166,8 +164,7 @@ def test_trainer_hook_enables_unsloth_models_only(sr):
         t.create_scheduler(10)
         return getattr(t.optimizer, "_unsloth_bf16_stochastic_rounding", 0)
 
-    # Full finetuning and LoRA loads (stamped False) both cover their trained bfloat16 weights; a model Unsloth
-    # did not load is left alone.
+    # Full finetuning and LoRA loads (stamped False) are covered; models Unsloth did not load are not.
     assert run(True) == 2 and run(False) == 2
     assert run(None) == 0
 
@@ -204,7 +201,7 @@ def test_bitsandbytes_keeps_the_float32_update(sr, name):
 
 @pytest.mark.parametrize("name", ["AdamW8bit", "AdamW4bit"])
 def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
-    # optim="adamw_torch_8bit" / "adamw_torch_4bit": torchao's own step rounds once its flag is set.
+    # torchao's own 8/4-bit AdamW step rounds stochastically once its flag is set.
     optim = pytest.importorskip("torchao.optim")
     cls = getattr(optim, name)
     g = torch.Generator().manual_seed(0)
@@ -260,8 +257,7 @@ def test_torchao_low_bit_adamw_rounds_stochastically(sr, name, monkeypatch):
 
 @pytest.mark.parametrize("optim", ["adamw_torch_8bit", "adamw_torch_4bit"])
 def test_hf_trainer_torchao_optim_rounds_stochastically(sr, optim, tmp_path):
-    # transformers 5 builds torchao with bf16_stochastic_round = strtobool("False"), an int 0, not a bool. The
-    # rounding still engages through a real Trainer, and an explicit optim_args opt-out is honoured.
+    # transformers 5 passes bf16_stochastic_round as int 0, not bool; rounding must still engage.
     pytest.importorskip("torchao.optim")
     transformers = pytest.importorskip("transformers")
 
@@ -368,8 +364,7 @@ def test_resume_draws_what_an_uninterrupted_run_draws(sr):
 
 
 def _inactive_first_resume(sr, opt_fn, device, cut):
-    """3 weights; step 0 only the last has a gradient, step 1 the last two, then all. Run 4 steps straight,
-    or `cut` steps, save weights + optimizer state, and continue in a fresh optimizer: same bits."""
+    """3 weights gain gradients one step apart; a resume after `cut` steps must give the same bits."""
     active = lambda step: range(max(0, 2 - step), 3)
 
     def run(steps, state = None):

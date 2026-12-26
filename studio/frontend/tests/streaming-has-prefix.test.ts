@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * hasPrefix replaces startsWith purely for speed; any behavioural difference silently
- * breaks cache resets. Surrogate pairs pin cuts inside astral characters.
- */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -56,7 +51,7 @@ test("hasPrefix agrees with startsWith on split points of astral text", () => {
 });
 
 test("hasPrefix agrees with startsWith under randomised growth", () => {
-  // mulberry32: low bits are usable, unlike multiply-and-mask whose product exceeds 2^53.
+  // mulberry32, as multiply-and-mask products exceed 2^53 and spoil low bits.
   let seed = 0x9e3779b9;
   const rand = () => {
     seed = (seed + 0x6d2b79f5) | 0;

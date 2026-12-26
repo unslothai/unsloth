@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""--residual: the two passes ruff-unsloth leaves to Python, skipped where they cannot apply.
-
-The prefilters only decide whether a file reaches the AST; when one does, the result
-must be exactly what the full post-pass (spacing and blank lines off) would write.
-"""
 
 from __future__ import annotations
 
@@ -23,7 +18,6 @@ import enforce_kwargs_spacing as K  # noqa: E402
 # The full pass only enters suites whose parent has 2+ statements, so pass cases need _TWO.
 _TWO = "import os\n"
 
-# Each changes under the full post-pass, so the prefilter must let it through.
 _CHANGES = {
     "same_line_concatenation": 'x = "a" "b"\n',
     "plain_into_f_string": 'x = f"{y}" "tail {z}"\n',
@@ -36,7 +30,6 @@ _CHANGES = {
     "pass_after_a_backslash_continuation": _TWO + "def f():\n    y = 1 + \\\n2\n    pass\n",
 }
 
-# None of these changes, and none needs the AST to know it.
 _UNTOUCHED = {
     "join_on_a_space": 'x = " ".join(parts)\n',
     "bytes_stay_side_by_side": 'x = b"a" b"b"\n',
@@ -91,7 +84,6 @@ def test_the_residual_flag_runs_only_the_residual_passes(tmp_path):
 
 
 def test_this_repos_scripts_agree_with_the_full_pass():
-    # Real files, not snippets: every one either skips the AST or matches the full pass.
     for path in sorted(Path(_SCRIPTS).glob("*.py")):
         text = path.read_text(encoding = "utf-8")
         assert K.residual(text) == _full(text), path.name

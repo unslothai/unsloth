@@ -16,8 +16,7 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** Opaque, stable identity for one saved connection at one endpoint. The endpoint itself stays out of message
- * metadata, while a provider edit changes the key and invalidates provider-owned compaction state. */
+/** A provider edit changes the key, invalidating compaction state; the URL stays out of metadata. */
 export function providerCompactionConnectionKey(
   providerId: unknown,
   baseUrl: unknown,
@@ -88,7 +87,6 @@ export function providerCompactionForTarget(
   return providerCompactionPart(record(metadata)?.providerCompaction);
 }
 
-/** Count only persisted calls that the OpenAI replay serializer will retain. */
 export function providerCompactionReplayToolCallCount(
   values: readonly unknown[],
 ): number {
@@ -109,8 +107,7 @@ export function providerCompactionReplayToolCallCount(
       SERVER_SIDE_BUILTIN_TOOL_NAMES.has(toolName) &&
       (args?._server_tool === true || hasNativePart);
 
-    // Provider-hosted cards without a native Gemini part serialize to no assistant call.
-    // Native cards need no role=tool result; ordinary calls do.
+    // Provider-hosted cards serialize only with a native Gemini part; no result needed.
     if (isServerSideBuiltin) return hasNativePart ? count + 1 : count;
     return part.result !== undefined && part.result !== null ? count + 1 : count;
   }, 0);

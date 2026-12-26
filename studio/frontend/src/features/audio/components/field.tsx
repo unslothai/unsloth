@@ -6,7 +6,6 @@ import type { MouseEvent, ReactNode } from "react";
 
 const CONTROL = "button, input, select, textarea, a[href], [role='switch']";
 
-/** `htmlFor` still names the control; a click on the title text is cancelled, one on a nested control is not. */
 export function FieldLabel({
   htmlFor,
   className,

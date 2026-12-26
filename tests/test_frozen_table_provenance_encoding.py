@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The frozen-table provenance sidecar is read and written as UTF-8 (Windows defaults to a code page)."""
 
 import ast
 import os

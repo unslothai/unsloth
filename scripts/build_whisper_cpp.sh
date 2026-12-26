@@ -7,7 +7,7 @@ set -eu
 WHISPER_CPP_SOURCE="${WHISPER_CPP_SOURCE:-https://github.com/ggml-org/whisper.cpp}"
 WHISPER_CPP_TAG="${WHISPER_CPP_TAG:-v1.9.1}"
 
-# Strip and tilde-expand first: ${VAR:-} treats only the empty string as unset.
+# ${VAR:-} treats only the empty string as unset, so strip whitespace first.
 _root_value() {
     _rv=$(printf '%s' "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
     case "$_rv" in
@@ -17,8 +17,7 @@ _root_value() {
     printf '%s' "$_rv"
 }
 
-# UNSLOTH_HOME first: whisper.cpp is a sibling of studio/ under the master root.
-_STUDIO_HOME_ALIAS="${STUDIO_HOME:-}"   # read before the name below is reassigned
+_STUDIO_HOME_ALIAS="${STUDIO_HOME:-}"   # Read before STUDIO_HOME is reassigned.
 STUDIO_HOME="$(_root_value "${UNSLOTH_HOME:-}")"
 [ -n "$STUDIO_HOME" ] || STUDIO_HOME="$(_root_value "${UNSLOTH_STUDIO_HOME:-}")"
 [ -n "$STUDIO_HOME" ] || STUDIO_HOME="$(_root_value "$_STUDIO_HOME_ALIAS")"
@@ -33,7 +32,7 @@ fi
 command -v git >/dev/null 2>&1 || { echo "ERROR: git is required" >&2; exit 1; }
 command -v cmake >/dev/null 2>&1 || { echo "ERROR: cmake is required" >&2; exit 1; }
 
-# Never delete a dir under a custom Unsloth home unless Unsloth created it (marker file).
+# Never delete a dir under a custom Unsloth home unless Unsloth created it.
 STUDIO_OWNED_MARKER=".unsloth-studio-owned"
 if [ "$CUSTOM_STUDIO_HOME" = true ] && [ -e "$INSTALL_DIR" ] && \
    [ ! -f "$INSTALL_DIR/$STUDIO_OWNED_MARKER" ]; then

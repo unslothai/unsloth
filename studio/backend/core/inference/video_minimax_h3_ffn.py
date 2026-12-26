@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 SwiGLU MLP: the int8 down projection reads value / gate halves straight from the input projection
-(``rotq_h16x``); anything ineligible per call runs the stock forward. Kill switch ``UNSLOTH_H3_FUSED_SWIGLU=0``."""
+"""H3 SwiGLU: int8 down proj reads value/gate halves if eligible, else stock; UNSLOTH_H3_FUSED_SWIGLU=0 disables."""
 
 from __future__ import annotations
 
@@ -14,7 +13,7 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 FUSED_SWIGLU_ENV = "UNSLOTH_H3_FUSED_SWIGLU"
 _MARK = "_unsloth_h3_fused_swiglu"
 _FIRST_CALL_KEY = "h3_fused_swiglu"
-# Engagement census, eager calls only (a traced forward counts nothing).
+# Engagement count of eager calls only: a traced forward counts nothing.
 _CALLS = [0]
 # Traced gates compare classes, never functions.
 _CLS: dict = {}
@@ -51,7 +50,7 @@ def _eligible(module: Any) -> bool:
 
 
 def _ready(ff: Any) -> bool:
-    """Per call: the fused path skips ``SwiGLU.forward``, the Dropouts and the down projection's own forward."""
+    """The fused path skips SwiGLU.forward, the Dropouts and the down projection's own forward."""
     from . import diffusion_int8_gemm as gemm
 
     net = ff.net
@@ -100,7 +99,7 @@ def install(
     device: Any = None,
     logger: Any = None,
 ) -> int:
-    """Call after the int8 GEMM swap, before the first (compiled) forward. Returns the patched count."""
+    """Call after the int8 GEMM swap, before the first (compiled) forward."""
     if transformer is None or not fused_swiglu_enabled():
         return 0
     modules = getattr(transformer, "modules", None)

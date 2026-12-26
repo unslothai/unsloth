@@ -85,11 +85,8 @@ AUTH_DIR = Path(
 POLL_INTERVAL_S = float(os.environ.get("STUDIO_MAC_VERDICT_POLL_S", "0.25"))
 STABLE_HOLD_S = float(os.environ.get("STUDIO_MAC_VERDICT_STABLE_S", "15"))
 SETTLE_BUDGET_S = float(os.environ.get("STUDIO_MAC_VERDICT_SETTLE_S", "300"))
-# The self-heal is scheduled behind the whole background warm, so it can take minutes.
 REPAIR_START_BUDGET_S = float(os.environ.get("STUDIO_MAC_VERDICT_REPAIR_START_S", "600"))
-# Must clear main._MLX_PRESTART_GRACE_AFTER_WARM_S so late samples prove the live worker holds the verdict.
 UV_SLEEP_S = float(os.environ.get("STUDIO_MAC_VERDICT_UV_SLEEP_S", "75"))
-# From the installer's start; comfortably past the 30s pre-start grace.
 WORKER_PROOF_MARGIN_S = float(os.environ.get("STUDIO_MAC_VERDICT_WORKER_PROOF_S", "45"))
 SETTLE_AFTER_REPAIR_S = float(os.environ.get("STUDIO_MAC_VERDICT_POST_REPAIR_S", "120"))
 
@@ -105,7 +102,6 @@ def step(msg: str) -> None:
 
 
 def fail(msg: str) -> None:
-    """Record a failure and keep going, so one run reports every broken invariant."""
     print(f"[verdict] FAIL {msg}", flush = True)
     _failed.append(msg)
 
@@ -119,7 +115,6 @@ def _get(
     token: str | None = None,
     timeout: float = 15.0,
 ):
-    """(status, parsed body) for a GET, or (None, None) when the socket is not there yet."""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     req = urllib.request.Request(url, method = "GET", headers = headers)
     try:
@@ -128,7 +123,6 @@ def _get(
     except urllib.error.HTTPError as exc:
         return exc.code, None
     except Exception:
-        # Refused connections and GIL-held read timeouts are not replies, so they are not samples.
         return None, None
 
 
@@ -160,24 +154,10 @@ class Sample:
 
     @property
     def authed(self) -> bool:
-        """True when the bearer was accepted, read off the reply rather than assumed.
-
-        /api/health answers an unusable bearer with the unauthenticated body instead of
-        401, and that body carries no chat_only_reason -- which reads exactly like a
-        training-capable Mac. `version` is authed-only and present in both the settled
-        and the provisional authed shapes, so it is the marker that cannot lie.
-        """
         return "version" in self.body
 
     @property
     def published(self) -> bool:
-        """True when this reply is a measurement rather than a placeholder.
-
-        `hardware_detecting` is exactly the marker config/hardware-verdict.ts reads to
-        keep the UI provisional, so its absence is what "the frontend will act on this"
-        means. chat_only is present either way and is the pre-detection default (True)
-        while the marker is up, which is why its value alone proves nothing.
-        """
         return "hardware_detecting" not in self.body
 
     @property
@@ -202,13 +182,6 @@ class Sample:
 
 
 class HealthPoller(threading.Thread):
-    """Reads /api/health in a loop and keeps every reply.
-
-    Started before the boot, so the first reply the server is capable of giving is the
-    first one recorded. A verdict that is wrong for two seconds and right afterwards is
-    the bug being guarded against, and only the sequence can show it.
-    """
-
     def __init__(self, base: str) -> None:
         super().__init__(daemon = True, name = "health-poller")
         self.base = base
@@ -242,12 +215,6 @@ class HealthPoller(threading.Thread):
             return list(self.samples)
 
     def wait_for(self, predicate, budget: float, what: str) -> Sample | None:
-        """First sample satisfying ``predicate``, or None once ``budget`` is spent.
-
-        Gives up early on a server that has exited. A boot that dies on a missing
-        dependency otherwise burns the whole budget answering nothing, and the timeout
-        message blames the verdict for a process that was never there to publish one.
-        """
         deadline = time.monotonic() + budget
         seen = 0
         while time.monotonic() < deadline:
@@ -264,8 +231,6 @@ class HealthPoller(threading.Thread):
         return None
 
     def report(self) -> None:
-        """Print one line per state change. Thousands of identical replies say nothing;
-        the transitions between them are the whole evidence."""
         samples = self.snapshot()
         first = f"t+{self.first_reply_at:.2f}s" if self.first_reply_at is not None else "never"
         info(f"{len(samples)} health replies recorded, first at {first}")
@@ -287,14 +252,6 @@ class HealthPoller(threading.Thread):
 
 
 class TokenGetter(threading.Thread):
-    """Logs in with the bootstrap password and hands the poller a bearer.
-
-    device_type and chat_only_reason are authed-only fields, so without this the run can
-    see THAT a verdict was published but not WHICH one. Runs concurrently with the poll
-    rather than before it: waiting for a login would spend the opening seconds of the
-    very window under test, and an unauthed reply already reveals a published verdict.
-    """
-
     def __init__(self, base: str, poller: HealthPoller) -> None:
         super().__init__(daemon = True, name = "token-getter")
         self.base = base
@@ -335,7 +292,6 @@ class TokenGetter(threading.Thread):
         if not token:
             self.error = "bootstrap login never returned a token"
             return
-        # The seeded must-change token sees /api/health as unauthenticated (chat_only_reason None), so rotate first.
         rotated = f"{password}-Rotated1!"
         status, _ = _post(
             f"{self.base}/api/auth/change-password",
@@ -351,20 +307,6 @@ class TokenGetter(threading.Thread):
 
 
 def _write_mlx_block_shim(directory: Path) -> Path:
-    """A sitecustomize that hides mlx from the import system, for the server we boot.
-
-    tests/studio/test_hardware_dispatch_matrix.py does this with monkeypatch inside one
-    process. A booted server is a different process (and spawns more), so the block has
-    to arrive through PYTHONPATH, which `site` reads for every interpreter that starts
-    under it.
-
-    PathFinder rather than a meta_path finder that raises: unsloth/__init__.py decides
-    _IS_MLX with importlib.util.find_spec("mlx") and does not guard it, so a finder that
-    raised would turn `import unsloth` into a crash instead of a Mac without MLX.
-    Returning None from the path finder is what an uninstalled package genuinely looks
-    like -- find_spec answers None, and `import mlx.core` raises ModuleNotFoundError,
-    which is the ImportError both _has_mlx() and the stack check already handle.
-    """
     directory.mkdir(parents = True, exist_ok = True)
     shim = directory / "sitecustomize.py"
     shim.write_text(
@@ -391,19 +333,6 @@ def _write_mlx_block_shim(directory: Path) -> Path:
 
 
 def _write_stub_uv(directory: Path, marker: Path) -> Path:
-    """A `uv` that records how it was called, takes its time, and fails.
-
-    utils.mlx_repair reaches its installer through shutil.which("uv"), so putting this
-    first on PATH is enough to drive the real self-heal without a real install. It fails
-    (exit 1) because a success would re-run the stack check, which the shim above still
-    refuses -- so the verdict settles chat-only either way, and failing gets there
-    without pretending an install happened.
-
-    The marker is written twice, atomically, so a reader can tell "installing" from
-    "finished" without racing a partial file. It carries argv because a run where the
-    self-heal never reached the installer would otherwise pass this file's assertions
-    while proving nothing.
-    """
     directory.mkdir(parents = True, exist_ok = True)
     stub = directory / "uv"
     stub.write_text(
@@ -445,18 +374,6 @@ def _read_marker(marker: Path) -> dict | None:
 
 
 def boot(port: int, log: Path, env: dict) -> int | None:
-    """Run the repo's boot script and return the server pid.
-
-    --api-only because mlx-ci.yml boots on a bare `pip install -e .` with no built
-    studio/frontend/dist, and without the flag the server prints "Unsloth frontend build
-    not found" and exits before it binds. The workflows that run install.sh do have a
-    dist and deliberately serve it, which is why the flag is theirs to pass, not the
-    script's to assume.
-
-    GITHUB_ENV is dropped for this call on purpose: with it set the script exports the
-    pid into the workflow environment instead of printing it, and this file needs the pid
-    in hand to stop the server before the next scenario boots on the next port.
-    """
     child_env = dict(env)
     child_env.pop("GITHUB_ENV", None)
     log.parent.mkdir(parents = True, exist_ok = True)
@@ -476,8 +393,6 @@ def boot(port: int, log: Path, env: dict) -> int | None:
 
 
 def wait_for_health(port: int, log: Path) -> bool:
-    """The repo's own health wait, used for what this file has no answer for: when the
-    server never comes up at all, it tails that server's log and says so."""
     result = subprocess.run(
         [
             "bash",
@@ -536,7 +451,6 @@ def tail_log(log: Path, lines: int = 80) -> None:
 
 
 def assert_watched_the_window(poller: HealthPoller) -> None:
-    """The poll has to have produced replies, or nothing below was actually tested."""
     samples = poller.snapshot()
     if not samples:
         fail("no /api/health reply was ever recorded; nothing below was actually tested")
@@ -545,7 +459,6 @@ def assert_watched_the_window(poller: HealthPoller) -> None:
     if provisional:
         ok(f"{len(provisional)} provisional replies seen before the verdict settled")
         return
-    # Not a failure: on a fast host the verdict can settle before the first connection succeeds.
     info(
         f"no provisional reply was observed; detection settled within "
         f"{poller.first_reply_at:.2f}s, before the socket answered"
@@ -565,7 +478,6 @@ def assert_never_published(poller: HealthPoller, predicate, what: str) -> None:
 
 
 def assert_settled_and_stable(poller: HealthPoller, chat_only: bool, reason, label: str) -> None:
-    """Watch a settled verdict for a while and require it to stay settled and unchanged."""
     step(f"holding {STABLE_HOLD_S:.0f}s to confirm the {label} verdict stays settled")
     mark = len(poller.snapshot())
     time.sleep(STABLE_HOLD_S)
@@ -590,7 +502,6 @@ def assert_settled_and_stable(poller: HealthPoller, chat_only: bool, reason, lab
 
 
 def request_hardware_detection(poller: HealthPoller, getter: TokenGetter) -> bool:
-    """Keep observing idle health, then make the authenticated demand a picker makes."""
     sample = poller.wait_for(
         lambda s: s.authed, 120, "an authenticated health reply before hardware demand"
     )
@@ -604,19 +515,12 @@ def request_hardware_detection(poller: HealthPoller, getter: TokenGetter) -> boo
     if status != 200 or not isinstance(body, dict) or "version" not in body:
         fail(f"authenticated hardware detection returned {status} without an accepted health reply")
         return False
-    # Replies may stay provisional during detection or MLX repair; stability checks still hold.
     return True
 
 
 def first_authed_published(
     poller: HealthPoller, getter: TokenGetter, budget: float
 ) -> Sample | None:
-    """The first published reply that also carries the authed-only fields.
-
-    chat_only_reason and device_type are what the greyed-row tooltip is built from, so a
-    scenario that only ever saw an unauthenticated published reply has not checked the
-    thing the user actually reads.
-    """
     sample = poller.wait_for(
         lambda s: s.published and s.authed,
         budget,
@@ -628,7 +532,6 @@ def first_authed_published(
 
 
 def assert_settled_verdict(sample: Sample, chat_only: bool, reason, label: str) -> bool:
-    """The fields the sidebar renders a row from, checked together."""
     before = len(_failed)
     if sample.chat_only is not chat_only:
         fail(f"the settled {label} verdict is chat_only={sample.chat_only}, expected {chat_only}")
@@ -646,7 +549,6 @@ def assert_settled_verdict(sample: Sample, chat_only: bool, reason, label: str) 
 
 @contextmanager
 def booted(port: int, log: Path, env: dict):
-    """Boot an Unsloth with ``env``, polling /api/health from before it can answer."""
     base = f"http://127.0.0.1:{port}"
     poller = HealthPoller(base)
     poller.start()
@@ -655,7 +557,6 @@ def booted(port: int, log: Path, env: dict):
     try:
         pid = boot(port, log, env)
         poller.server_pid = pid
-        # Start only now: the boot script wipes auth, so an earlier login would use a stale bootstrap password.
         getter.start()
         yield poller, getter
     finally:
@@ -666,10 +567,8 @@ def booted(port: int, log: Path, env: dict):
 
 
 def scenario_real_mlx(port: int, log: Path) -> None:
-    """A healthy Apple Silicon host must never look chat-only, not even briefly."""
     step("scenario real-mlx: the verdict on a Mac whose MLX stack works")
 
-    # Preflight with the product's criterion: on a broken stack the boot would take the chat-only path.
     sys.path.insert(0, str(REPO / "studio" / "backend"))
     from utils.mlx_repair import mlx_stack_available  # noqa: PLC0415
 
@@ -703,7 +602,6 @@ def scenario_real_mlx(port: int, log: Path) -> None:
         if authed is not None and assert_settled_verdict(authed, False, None, "training-capable"):
             ok("the settled verdict is chat_only=false with device_type mac")
 
-        # Only backend == mlx on /api/system proves the MLX branch was taken rather than a CPU fallthrough.
         if poller.token:
             status, body = _get(f"http://127.0.0.1:{port}/api/system", poller.token, timeout = 60)
             if status != 200 or not isinstance(body, dict):
@@ -720,7 +618,6 @@ def scenario_real_mlx(port: int, log: Path) -> None:
 
 
 def scenario_no_mlx_settles(port: int, log: Path, work: Path) -> None:
-    """A Mac nothing is coming to repair must still get a final answer, and quickly."""
     step("scenario no-mlx-settles: MLX blocked, self-heal opted out")
 
     shim_dir = work / "mlx_block"
@@ -762,7 +659,6 @@ def scenario_no_mlx_settles(port: int, log: Path, work: Path) -> None:
 
 
 def scenario_no_mlx_repair(port: int, log: Path, work: Path) -> None:
-    """While the self-heal is installing, the verdict it would overturn stays unpublished."""
     step("scenario no-mlx-repair: MLX blocked, self-heal running")
 
     shim_dir = work / "mlx_block"
@@ -836,7 +732,6 @@ def scenario_no_mlx_repair(port: int, log: Path, work: Path) -> None:
             else:
                 ok(f"{len(in_flight)} replies during the install, none published")
 
-            # The pre-start grace expires 30s after the warm, so a reply this late can only be held by the worker.
             proof = [s for s in in_flight if s.t >= uv_started + WORKER_PROOF_MARGIN_S]
             if not proof:
                 fail(

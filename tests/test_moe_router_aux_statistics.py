@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The statistics form of the MoE load-balancing loss equals transformers' own form (value and router gradients, with
-and without a padding mask), never allocates a [layers * tokens, top_k, E] tensor, and is never compiled."""
-
 import importlib
 
 import pytest
@@ -75,8 +72,8 @@ def test_statistics_form_matches_each_family(monkeypatch, dtype, masked, layers_
     mask = None
     if masked:
         mask = torch.ones(B, S, dtype = torch.long)
-        mask[0, :3] = 0  # left padding
-        mask[2, 5:] = 0  # right padding
+        mask[0, :3] = 0
+        mask[2, 5:] = 0
     tol = dict(rtol = 1e-5, atol = 1e-6) if dtype == torch.float32 else dict(rtol = 2e-2, atol = 2e-3)
     checked = []
     for family in families:
@@ -89,7 +86,7 @@ def test_statistics_form_matches_each_family(monkeypatch, dtype, masked, layers_
             continue
         got = ours(tuple(b), E, k, mask)
         if not torch.allclose(torch.as_tensor(expected).float(), got.float(), **tol):
-            # A variant formula (other normalisation) is left to transformers by the install guard.
+            # The install guard leaves a variant normalisation to transformers.
             assert not moe_router_aux._statistics_match(original, E, k), family
             continue
         expected.backward()
@@ -101,7 +98,7 @@ def test_statistics_form_matches_each_family(monkeypatch, dtype, masked, layers_
 
 
 def test_float16_padded_loss_is_not_zero():
-    """layers x real tokens past 65504: the float16 statistics form still equals the float32 loss."""
+    """layers x real tokens exceeds float16's 65504."""
     original = _reference("qwen3_moe")
     E, k, L, B, S = 16, 2, 17, 1, 4096
     ours = _statistics_load_balancing_loss(original)
@@ -136,7 +133,6 @@ class _Largest(TorchDispatchMode):
 @pytest.mark.parametrize("masked", [False, True])
 @pytest.mark.parametrize("layers_at_once", [1, 5, 99])
 def test_statistics_form_allocates_no_one_hot(monkeypatch, masked, layers_at_once):
-    """The bfloat16 probabilities of the layers handled at once, or one layer's float32 ones, are the largest tensor."""
     E, k, rows, L = 64, 8, 256, 12
     monkeypatch.setattr(pp_native, "_ROUTER_CHUNK", layers_at_once * rows * E)
     mask = torch.ones(2, rows // 2, dtype = torch.long) if masked else None
@@ -147,7 +143,7 @@ def test_statistics_form_allocates_no_one_hot(monkeypatch, masked, layers_at_onc
 
 
 def test_bfloat16_router_gradients_of_a_balanced_model_are_right():
-    """A balanced router gives every expert nearly the same share: its gradient is a small difference of large numbers."""
+    """Balanced shares make the gradient a small difference of large numbers."""
     E, k, rows, L = 256, 8, 8192, 1
     logits = [x.detach() for x in _logits(L, rows, E, torch.bfloat16)]
     loss = _statistics_load_balancing_loss(lambda *a: None)
@@ -156,14 +152,12 @@ def test_bfloat16_router_gradients_of_a_balanced_model_are_right():
         leaves = [x.to(dtype).requires_grad_(True) for x in logits]
         loss(tuple(leaves), E, k, None).backward()
         grads.append(torch.stack([x.grad.float() for x in leaves]))
-    assert (grads[1] - grads[0]).norm() / grads[
-        0
-    ].norm() < 0.03  # 0.022; 0.041 without the mean taken out
+    assert (grads[1] - grads[0]).norm() / grads[0].norm() < 0.03
 
 
 @pytest.mark.parametrize("autocast", [False, True])
 def test_only_the_router_logits_wait_for_the_backward(autocast):
-    """They are the layers' own outputs. Autocast would keep float32 probabilities: 320 MB for 40 layers of 8,192 tokens."""
+    """Autocast would keep large float32 probabilities for the backward."""
     E, rows = 16, 64
     logits = _logits(4, rows, E, torch.bfloat16)
     kept = []
@@ -179,7 +173,7 @@ def test_only_the_router_logits_wait_for_the_backward(autocast):
 
 @pytest.mark.parametrize("masked", [False, True])
 def test_statistics_stay_float32_under_autocast(masked):
-    """Training runs the loss under bfloat16 autocast, which would round the sums over all tokens."""
+    """Training's bfloat16 autocast would round the sums over all tokens."""
     E, k, rows = 8, 2, 512
     logits = [x.detach() for x in _logits(3, rows, E, torch.bfloat16)]
     mask = torch.ones(1, rows, dtype = torch.long) if masked else None
@@ -191,7 +185,7 @@ def test_statistics_stay_float32_under_autocast(masked):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_experts_are_counted_as_float32_probabilities_rank_them(dtype):
-    """Main's float32 softmax under autocast. A flat router's probabilities tie in bfloat16; its logits do not."""
+    """A flat router's probabilities tie in bfloat16, but its logits do not."""
     E, k, rows, L = 64, 8, 512, 6
     logits = [(x.detach() * 0.2).to(dtype) for x in _logits(L, rows, E, torch.float32)]
     expected = sum(
@@ -204,7 +198,6 @@ def test_experts_are_counted_as_float32_probabilities_rank_them(dtype):
 
 @pytest.mark.parametrize("masked", [False, True])
 def test_a_chain_of_layers_runs_in_the_fewest_operations(monkeypatch, masked):
-    """40 layers at 8 per run are 5 top-k and 5 softmax calls, not 40."""
     E, k, rows, L = 16, 4, 32, 40
     monkeypatch.setattr(pp_native, "_ROUTER_CHUNK", 8 * rows * E)
     calls = []
@@ -227,8 +220,7 @@ def test_a_chain_of_layers_runs_in_the_fewest_operations(monkeypatch, masked):
 
 
 def test_compiled_loss_is_replaced_without_compiling(monkeypatch):
-    """Zoo's generated module holds the function wrapped in torch.compile: neither the check at load nor training runs
-    the wrapper."""
+    """Zoo's generated module wraps the function in torch.compile."""
     import functools
 
     model = _tiny_qwen3_moe()
@@ -281,15 +273,15 @@ def _aux_and_router_grads(model, mask):
 @pytest.mark.parametrize("masked", [False, True])
 def test_installed_into_the_causal_lm_forward(monkeypatch, masked):
     model = _tiny_qwen3_moe()
-    # The CausalLM forward's own globals (Unsloth's fused forward runs in a copy of the modeling module's).
+    # Unsloth's fused forward runs in a copy of the modeling module's globals.
     scope = _forward_globals(model)
     original = scope["load_balancing_loss_func"]
     mask = torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]]) if masked else None
     expected, expected_grads = _aux_and_router_grads(model, mask)
-    monkeypatch.setitem(scope, "load_balancing_loss_func", original)  # restored after the test
+    monkeypatch.setitem(scope, "load_balancing_loss_func", original)
     assert install_statistics_load_balancing_loss(model)
     assert scope["load_balancing_loss_func"]._unsloth_statistics_original is original
-    assert install_statistics_load_balancing_loss(model)  # idempotent
+    assert install_statistics_load_balancing_loss(model)
     assert scope["load_balancing_loss_func"]._unsloth_statistics_original is original
     got, grads = _aux_and_router_grads(model, mask)
     torch.testing.assert_close(got, expected, rtol = 1e-5, atol = 1e-6)

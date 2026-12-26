@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Cosmos3 declares the frame rates NVIDIA lists (Edge 12-30, Nano 10/16/24/30); every other family keeps a
-// fixed rate, so its page and requests must not change.
+// Cosmos3 declares its frame rates; other families keep a fixed rate, so their requests must not change.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -45,7 +44,7 @@ function defaults(extra: Partial<VideoGenerationDefaults> = {}): VideoGeneration
   };
 }
 
-// What the Video page computed before the picker; a family without a window must still get exactly this.
+// A family without a window must still get exactly this.
 function previousDurationOptions(targets: number[], fps: number, step: number, offset: number) {
   const seen = new Set<number>();
   const out: Array<{ frames: number; seconds: number }> = [];
@@ -64,7 +63,6 @@ test("a family with no fps options keeps its fixed rate whatever was picked", ()
   assert.equal(videoFpsOptions(fixed), null);
   assert.equal(resolveVideoFps(fixed, null), 25);
   assert.equal(resolveVideoFps(fixed, 12), 25);
-  // An older backend sends neither field.
   assert.equal(videoFpsOptions(defaults()), null);
   assert.equal(resolveVideoFps(null, 30), 24);
 });
@@ -93,7 +91,6 @@ test("durations without a frame window are what the page computed before", () =>
       videoDurationOptions(targets, fps, step, offset),
       previousDurationOptions(targets, fps, step, offset),
     );
-    // A window the presets already sit inside changes nothing either.
     assert.deepEqual(
       videoDurationOptions(targets, fps, step, offset, offset, 2000),
       previousDurationOptions(targets, fps, step, offset),
@@ -138,9 +135,7 @@ test("the 256p presets and NVIDIA's 448x256 Jetson size pass the size check", ()
 
 test("a restored clip takes its frame count only when the loaded family's window offers it", () => {
   const edgeAt24 = videoDurationOptions([3, 5, 6], 24, 4, 1, 53, 149);
-  // An Edge clip restores as it was.
   assert.deepEqual(restoredClipDuration(edgeAt24, 121, 24), { frames: 121, seconds: 121 / 24 });
-  // A 189-frame Nano clip at 24 fps maps to Edge's nearest option, never 189.
   assert.deepEqual(restoredClipDuration(edgeAt24, 189, 24), { frames: 145, seconds: 145 / 24 });
   const edgeAt12 = videoDurationOptions([3, 5, 6], 12, 4, 1, 53, 149);
   assert.deepEqual(restoredClipDuration(edgeAt12, 25, 12), { frames: 53, seconds: 53 / 12 });
@@ -148,14 +143,12 @@ test("a restored clip takes its frame count only when the loaded family's window
 });
 
 test("a new frame rate keeps the picked length, not a frame count that is another length at that rate", () => {
-  // Nano at 24 fps, 2 s picked (49 frames). 49 is also an option at 10 fps, where it lasts 4.9 s.
+  // 49 frames is also an option at 10 fps, where it lasts 4.9 s.
   const nanoAt10 = videoDurationOptions([2, 5, 7.875], 10, 4, 1, 5, 397);
   assert.ok(nanoAt10.some((o) => o.frames === 49));
   assert.equal(keptNumFrames(nanoAt10, 49, 49 / 24, true), 21);
-  // Edge at 24 fps, 3 s (73 frames); at 12 fps 73 is 6.1 s, so the nearest to 3 s (53, 4.4 s) wins.
   const edgeAt12 = videoDurationOptions([3, 5, 6], 12, 4, 1, 53, 149);
   assert.equal(keptNumFrames(edgeAt12, 73, 73 / 24, true), 53);
-  // Same rate: a count still on offer stays, one that is not snaps to the picked length.
   const edgeAt24 = videoDurationOptions([3, 5, 6], 24, 4, 1, 53, 149);
   assert.equal(keptNumFrames(edgeAt24, 145, 145 / 24, false), 145);
   assert.equal(keptNumFrames(edgeAt24, 61, 5, false), 121);
@@ -165,7 +158,6 @@ test("a new frame rate keeps the picked length, not a frame count that is anothe
 test("a picked rate applies only to the family it was picked on", () => {
   const pick = { family: "cosmos3-edge", fps: 30 };
   assert.equal(pickedFpsFor(pick, "cosmos3-edge"), 30);
-  // Edge at 30 fps to Nano: Nano's defaults are seeded at its own 24 fps, not at Edge's pick.
   assert.equal(pickedFpsFor(pick, "cosmos3-nano"), null);
   const edge = defaults({ fps_range: [12, 30] });
   assert.equal(resolveVideoFps(edge, pickedFpsFor({ family: "cosmos3-nano", fps: 16 }, "cosmos3-edge")), 24);
@@ -175,11 +167,9 @@ test("a picked rate applies only to the family it was picked on", () => {
 test("a preset's stored rate is restored only when the loaded family offers it", () => {
   const nano = videoFpsOptions(defaults({ fps_choices: [10, 16, 24, 30] }));
   assert.equal(presetVideoFps(nano, 10), 10);
-  // A preset saved before rates were stored, or on another family, falls back to the family default.
   assert.equal(presetVideoFps(nano, null), null);
   assert.equal(presetVideoFps(nano, 12), null);
   assert.equal(presetVideoFps(null, 30), null);
-  // Nano's 7.875 s target: 77 frames at 10 fps, not the 237 a stale 30 fps pick would render.
   const at10 = videoDurationOptions([7.875], 10, 4, 1, 5, 397);
   assert.deepEqual(at10.map((o) => o.frames), [77]);
 });
@@ -187,7 +177,7 @@ test("a preset's stored rate is restored only when the loaded family offers it",
 test("a preset applied while Nano loads over Edge keeps its rate for Nano", () => {
   const edge = defaults({ fps_range: [12, 30] });
   const nano = defaults({ fps_choices: [10, 16, 24, 30] });
-  // Mid-load, status still describes Edge: the stored 30 fps stays pending instead of binding to Edge.
+  // Mid-load, status still describes Edge, so the stored 30 fps must stay pending.
   assert.equal(presetFamilyKnown(edge, true), false);
   assert.equal(presetFamilyKnown(nano, false), true);
   const rate = presetVideoFps(videoFpsOptions(nano), 30);
@@ -198,7 +188,6 @@ test("a preset applied while Nano loads over Edge keeps its rate for Nano", () =
 
 test("a pending preset without a rate resets to the family default, as it does when applied idle", () => {
   const edge = videoFpsOptions(defaults({ fps_range: [12, 30] }));
-  // Default picked during an Edge Reapply with 30 fps picked: 24, not the old 30.
   assert.equal(resolvePresetFps(edge, null, 24), 24);
   assert.equal(resolvePresetFps(edge, 30, 24), 30);
   assert.equal(resolvePresetFps(edge, 31, 24), 24);

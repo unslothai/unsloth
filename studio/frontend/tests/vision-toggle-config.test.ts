@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The per-model config store has no migration step, so a new field must survive old and new builds.
+// The config store has no migration step, so new fields must survive old builds.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -28,7 +28,7 @@ const { loadedConfigSignature } = await import(
 );
 
 const STORAGE_KEY = "unsloth_model_configs";
-// Ceiling of the last build before the toggle; records at or below it can be erased by it.
+// Last build before the toggle; records at or below this version can be erased by it.
 const PRE_VISION_CEILING = 3;
 
 function config(overrides: Partial<PerModelConfig> = {}): PerModelConfig {
@@ -49,7 +49,6 @@ test("vision is on by default", () => {
 });
 
 test("a blob written before the toggle existed still loads", () => {
-  // Genuinely absent, as an older build's JSON has it.
   const { disableVision: _omitted, ...legacy } = DEFAULT_PER_MODEL_CONFIG;
   assert.equal(
     normalizePerModelConfig(legacy as Record<string, unknown>).disableVision,
@@ -117,7 +116,6 @@ test("an older build cannot reach a vision-off record and erase it", () => {
 });
 
 test("a record with no new field stays inside an older build's reach", () => {
-  // Only records carrying a NEWER field are stamped out of reach, not the whole store.
   store.clear();
   savePerModelConfig("some/gguf", "Q4_K_M", config({ kvCacheDtype: "q8_0" }));
   assert.ok((storedRecord().version as number) <= PRE_VISION_CEILING);

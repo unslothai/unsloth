@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Released bf16 MiniMax-H3 beside a streamed conditioner: the VAE term is the built VAEs, not the hub figure."""
-
 import inspect
 
 import pytest
@@ -14,8 +12,6 @@ def _family():
 
 
 class _T:
-    """A weight that only reports its payload (no allocation)."""
-
     is_meta = False
 
     def __init__(self, gb):
@@ -115,11 +111,9 @@ def _plan(monkeypatch, free_gb, pipe):
 
 
 def test_a100_80_keeps_the_denoiser_resident_beside_a_streamed_conditioner(monkeypatch):
-    # Colab A100-80 reads 84.6 GB free at load; the built VAEs are 5.2 GB (bf16) + 0.61 GB (fp32 audio).
+    # A100-80 reads 84.6 GB free at load; built VAEs are 5.2 (bf16) + 0.61 GB (fp32 audio).
     assert _plan(monkeypatch, 84.6, _Pipe(5.2, 0.61)) == "pin_stream_te"
-    # The hub figure (11.1 GB) is what kept it in the whole-model rotation.
     assert _plan(monkeypatch, 84.6, None) is None
-    # G4 and 47 GB cards are unchanged.
     assert _plan(monkeypatch, 101.4, _Pipe(5.2, 0.61)) == "pin_stream_te"
     assert _plan(monkeypatch, 47.0, _Pipe(5.2, 0.61)) is None
 
@@ -132,7 +126,6 @@ def test_request_floor_takes_the_measured_vaes():
     assert default == M.estimate_h3_diffusers_vram_gb(864, 480, 124, vae_gb = None, **kw)
     measured = M.estimate_h3_diffusers_vram_gb(864, 480, 124, vae_gb = 4.61, **kw)
     assert default - measured == pytest.approx(M.H3_VAE_RESIDENT_GB - 4.61)
-    # Never above the shipped floor, and never below the streamed conditioner's footprint.
     assert M.estimate_h3_diffusers_vram_gb(864, 480, 124, vae_gb = 30.0, **kw) == default
     from core.inference.video_minimax_h3_te import H3_TE_STREAMED_GB
 
@@ -186,7 +179,7 @@ def test_tier_admitted_only_by_the_built_vaes(monkeypatch):
     kw = dict(denoiser = _Module(66.3), te_scheme = None, dtype = torch.bfloat16)
     # A100-80: the table figure refuses this tier, the built VAEs admit it.
     assert vid._h3_built_vae_admitted(fam, free_bytes = int(84.6e9), **kw) is True
-    # 96 GB (G4): the table figure already fits, so the tier is not new here.
+    # 96 GB (G4): the table figure already fits, so the tier is not new.
     assert vid._h3_built_vae_admitted(fam, free_bytes = int(101.4e9), **kw) is False
     assert vid._h3_built_vae_admitted(fam, free_bytes = None, **kw) is False
 

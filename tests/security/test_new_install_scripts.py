@@ -1,4 +1,5 @@
-"""Tests for scripts/check_new_install_scripts.py; network_blocker forces its offline path."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""network_blocker forces the script's offline path in these tests."""
 
 from __future__ import annotations
 
@@ -59,7 +60,6 @@ def _v2_lockfile(packages: dict, dependencies: dict) -> dict:
 
 
 def test_no_new_install_scripts_exit_0(tmp_path: Path):
-    """If base == head, nothing new can have been added."""
     same = _v3_lockfile(
         {
             "": {"name": "unsloth-theme", "version": "0.0.0"},
@@ -79,7 +79,6 @@ def test_no_new_install_scripts_exit_0(tmp_path: Path):
 
 
 def test_new_dep_with_postinstall_exits_1(tmp_path: Path):
-    """A NEW dep in head with `hasInstallScript: true` must exit 1."""
     base_pkgs = {
         "": {"name": "unsloth-theme", "version": "0.0.0"},
         "node_modules/react": {
@@ -106,7 +105,6 @@ def test_new_dep_with_postinstall_exits_1(tmp_path: Path):
 
 
 def test_existing_dep_with_postinstall_ignored(tmp_path: Path):
-    """An install-script dep present in BOTH base and head is not new."""
     base_pkgs = {
         "": {"name": "unsloth-theme", "version": "0.0.0"},
         "node_modules/node-gyp": {
@@ -139,7 +137,6 @@ def test_existing_dep_with_postinstall_ignored(tmp_path: Path):
 
 
 def test_v2_v3_lockfile_format_support(tmp_path: Path):
-    """A lockfileVersion 2 lockfile with the same shape parses the same."""
     base_pkgs = {
         "": {"name": "unsloth-theme", "version": "0.0.0"},
     }

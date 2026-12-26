@@ -52,8 +52,8 @@ def test_a_12_gb_nvidia_card_in_a_64_gb_pc_is_offered_the_int8_row():
 @pytest.mark.parametrize(
     "gpu_gib, ram_gib, nvidia",
     [
-        (12.0, 28.0, True),
-        (8.0, 28.0, True),
+        (12.0, 25.0, True),
+        (8.0, 25.0, True),
         (6.0, 54.0, True),
         (12.0, 54.0, False),
     ],

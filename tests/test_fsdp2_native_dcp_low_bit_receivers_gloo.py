@@ -1,14 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Sharded FSDP2 optimizer_dcp checkpoints resumed into a different low-bit optimizer.
-
-1. An AdamW4bit directory with packed row shards, read by a local-shard bitsandbytes AdamW8bit or by torchao
-   AdamW4bit / AdamW8bit, must restore the same moments as the dense export of the same state (bitsandbytes
-   used to keep the step and zero both moments; torchao raised KeyError 'exp_avg' on the next step).
-2. A torchao AdamW4bit directory read by torchao AdamW8bit, and the reverse, must load (dcp.load used to
-   fail copying one torchao subclass into the other) and hold the saved moments requantized.
-3. A mixed AdamW4bit directory (a replicated weight's 8-bit codes beside packed shards) read by bitsandbytes:
-   the 8-bit codes must be decoded, not cast to floats and requantized as moments."""
 
 from __future__ import annotations
 
@@ -265,8 +256,7 @@ def _run(tmp_path, section):
         UNSLOTH_CPU_SR_NATIVE = "0",
         OMP_NUM_THREADS = "1",
         GLOO_SOCKET_IFNAME = "lo",
-        # torchao's 4-bit and 8-bit steps compile one function; a shared inductor cache can hand the 8-bit
-        # optimizer the 4-bit kernel. Keep this run's cache private.
+        # torchao 4/8-bit steps compile one function; a shared inductor cache can mix up their kernels.
         TORCHINDUCTOR_CACHE_DIR = str(tmp_path / "inductor"),
         TORCHINDUCTOR_FX_GRAPH_CACHE = "0",
         TORCHINDUCTOR_AUTOGRAD_CACHE = "0",
@@ -298,7 +288,6 @@ def test_packed_adamw4bit_dcp_resumes_into_bnb_and_torchao(tmp_path):
         for kind in ("bnb", "ao4", "ao8"):
             row = result[kind]
             assert "error" not in row and row.get("stepped"), (rank, kind, row)
-            # The packed directory restores exactly what the dense export of the same state does.
             assert row["exact"] and row["nonzero"], (rank, kind, row)
             assert row["steps"] == [2, 2, 2], (rank, kind, row)
             # Requantized into the receiver: 8-bit stays close, 4-bit within its own resolution.

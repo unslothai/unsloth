@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A reply that never finished streaming must fail the cell, not complete it with a note."""
-
 from __future__ import annotations
 
 import json
@@ -29,8 +27,6 @@ CENSUS = {
 
 
 class _Clock:
-    """A monotonic clock the page's waits advance, so the drain loop reaches its deadline."""
-
     def __init__(self) -> None:
         self.t = 0.0
 
@@ -76,8 +72,6 @@ class _Page:
 
 
 class _Pacer:
-    """A stub pacer that completes every load in full; the planned-stream check reads its StreamStats."""
-
     def __init__(self, expected_ms: float) -> None:
         self.expected_ms = expected_ms
         self.streams: list[dict] = []
@@ -123,8 +117,6 @@ SCENE_ACTIONS = (
 
 
 class _SceneRunner:
-    """A stub scene runner writing three timed actions and one frame window to the real recorder."""
-
     def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
 
@@ -180,8 +172,6 @@ def _seed(plan):
 
 @pytest.fixture
 def cell_runner(monkeypatch, tmp_path):
-    """A `CellRunner` wired to the real session, the real recorder and a fake browser."""
-
     clock = _Clock()
     state = {"clock": clock, "expected_ms": 1000.0, "stops_running_after_ms": 0.0}
 
@@ -267,8 +257,6 @@ def _rows(state):
 
 
 def test_the_drain_reports_rather_than_raises_when_the_reply_never_ends(cell_runner):
-    """The premise, taken from the shipped `_drain_stream` rather than asserted about it."""
-
     cell_runner["stops_running_after_ms"] = None
     runner = cell_runner["build"]()
 
@@ -293,9 +281,6 @@ def test_a_cell_whose_reply_never_finished_does_not_complete(cell_runner):
 
 
 def test_the_rung_scores_incomplete_and_the_run_cannot_exit_zero(cell_runner):
-    """The consequence a reader sees: the ladder says INCOMPLETE and `completion_exit_code`
-    counts a cell that did not complete."""
-
     from studiobench.__main__ import completion_exit_code
 
     cell_runner["stops_running_after_ms"] = None
@@ -310,8 +295,6 @@ def test_the_rung_scores_incomplete_and_the_run_cannot_exit_zero(cell_runner):
 
 
 def test_a_cell_whose_reply_finished_still_completes(cell_runner):
-    """The control that matters: the ordinary cell is untouched, and its readings are scored."""
-
     cell_runner["stops_running_after_ms"] = 0.0
     runner = cell_runner["build"]()
 
@@ -324,9 +307,6 @@ def test_a_cell_whose_reply_finished_still_completes(cell_runner):
 
 
 def test_a_reply_that_ends_late_but_ends_still_completes(cell_runner):
-    """The other control, and the reason the deadline is what it is: a slow finish is a finding
-    the cell must KEEP, not a failure. Only a reply that never ends at all is one."""
-
     cell_runner["expected_ms"] = 1000.0
     cell_runner["stops_running_after_ms"] = 100_000.0
     runner = cell_runner["build"]()

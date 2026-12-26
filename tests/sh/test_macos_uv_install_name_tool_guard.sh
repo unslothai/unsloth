@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A Mac without CLT must never execute Apple's install_name_tool shim, while a selected CLT
-# or Xcode must keep uv's real libpython patch.
+# Never execute the install_name_tool shim.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

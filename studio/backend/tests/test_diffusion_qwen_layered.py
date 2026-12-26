@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-Layered on diffusers: repo detection, decomposition call and RGBA layer flattening."""
-
 from __future__ import annotations
 
 import base64
@@ -37,9 +35,6 @@ _LAYER_COLOURS = ((200, 10, 10, 255), (10, 200, 10, 0), (10, 10, 200, 128), (9, 
 
 
 class _FakeLayeredPipe(_FakePipe):
-    """QwenImageLayeredPipeline's call signature: no width / height, ``layers`` and ``resolution``,
-    and one LIST of RGBA layers per input in ``images``."""
-
     calls: list = []
 
     def __call__(
@@ -101,7 +96,7 @@ def _png(size = (96, 64), color = (120, 30, 30, 77)) -> str:
 def layered(fake_runtime, tmp_path, monkeypatch):
     import diffusers
 
-    # A fresh install: nothing cached, so the companions come from the unsloth mirror, not this host's cache.
+    # Pretend nothing is cached, so companions come from the unsloth mirror.
     monkeypatch.setattr(
         "core.inference.diffusion_families._upstream_is_cached",
         lambda repo_id, files = None, **_k: False,
@@ -160,7 +155,7 @@ def test_layered_family_contract():
     assert fam.edit is True and _family_workflows(fam) == ["edit"]
     assert fam.condition_image_mode == "RGBA"
     assert fam.cfg_kwarg == "true_cfg_scale"
-    # ComfyUI Image to Layers template: 20 steps, cfg 2.5, AuraFlow shift 1, 2 layers at 640
+    # ComfyUI Image to Layers template values.
     assert (fam.layer_count, fam.layer_resolution) == (2, 640)
     assert comfy_flow_shift_for(fam, "unsloth/Qwen-Image-Layered-GGUF") == 1.0
     for name in (
@@ -176,9 +171,7 @@ def test_layered_family_contract():
 
 def test_gguf_transformer_reads_the_layered_config(layered):
     assert layered._state.family.name == "qwen-image-layered"
-    # The GGUF supplies weights only; the layered transformer config (additional t cond, layer3d RoPE) comes from the
-    # base, and so do the RGBA VAE and the pipeline. Fetched from the official folders inside
-    # unsloth/Qwen-Image-Layered-GGUF; status keeps the upstream id.
+    # The GGUF supplies only weights; config, RGBA VAE and pipeline come from the base.
     assert _FakeTransformer.last["config"] == "unsloth/Qwen-Image-Layered-GGUF"
     assert _FakeTransformer.last["subfolder"] == "transformer"
     assert _FakeTransformer.last["path"].endswith("qwen-image-layered-UD-Q4_K_XL.gguf")
@@ -252,7 +245,6 @@ def test_saved_layered_pipeline_resolves_and_a_contradicting_one_is_refused(tmp_
     assert detect_family_for_pick(real).name == "qwen-image-layered"
     opaque = _saved(tmp_path / "0f3d1a2b4c5d", "QwenImageLayeredPipeline")
     assert detect_family_for_pick(opaque).name == "qwen-image-layered"
-    # a layered name over a plain QwenImagePipeline must not route to the layered pipeline
     wrong = _saved(tmp_path / "x" / "qwen-image-layered", "QwenImagePipeline")
     assert detect_family_for_pick(wrong) is None
 
@@ -280,13 +272,12 @@ def test_gguf_packed_embedding_is_dequantised_and_linears_are_left_packed():
     assert type(model.embed.weight) is torch.nn.Parameter
     assert model.embed.weight.dtype == torch.bfloat16 and tuple(model.embed.weight.shape) == (2, 8)
     assert torch.equal(model.embed(torch.tensor([1]))[0], table[1])
-    # the quantizer's own linears dequantise per forward and stay packed
     assert isinstance(model.proj.weight, utils.GGUFParameter)
     assert _dequantize_gguf_outside_linears(model, torch.bfloat16) == 0
 
 
 def test_load_planning_reserves_what_the_decomposition_guard_charges():
-    # the guard charges layers + 1 canvas frames, which once refused default offloaded renders
+    # The guard charges layers + 1 canvas frames.
     from core.inference import diffusion_memory as dm
 
     fam = detect_family("unsloth/Qwen-Image-Layered-GGUF")

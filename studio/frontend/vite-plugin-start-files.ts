@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Rolldown splits by which pages share a module, so a start fetched about 380 files, half of them
-// under 2 KB. All of them load on every start (main.tsx fetches the Chat page on any route), so
-// they ship as a few large files: what the entry imports, and what the Chat page imports on top.
-
 import { type Plugin, minifySync, normalizePath } from "vite";
 
 const CHAT_PAGE_MODULE = "/src/features/chat/chat-page.tsx";
 
-// One file each started the macOS app later than the many small ones: WebKit reads a file only once
-// it is complete. In a few parts it reads the first while the next arrive.
+// WebKit reads a file only once complete.
 const PARTS = 4;
 const SMALLEST_PART = 250_000;
 
@@ -23,11 +18,9 @@ type ModuleGraph = {
   } | null;
 };
 
-/** What `root` imports statically, in the order it runs: every module after its own imports. */
 export function runOrder(graph: ModuleGraph, root: string): string[] {
   const order: string[] = [];
   const seen = new Set([root]);
-  // Once per module: Rolldown builds the info anew on every call, and the icon index imports 6,059.
   const visit = (id: string) => ({
     id,
     imports: graph.getModuleInfo(id)?.importedIds ?? [],
@@ -51,17 +44,13 @@ export function runOrder(graph: ModuleGraph, root: string): string[] {
   return order;
 }
 
-/**
- * Module id to its part, for parts of about equal size that run one after the other. A cut through
- * an import cycle would change the order the cycle runs in, so there is none.
- */
+/** Never cut an import cycle: it would change its run order. */
 export function cutIntoParts(
   graph: ModuleGraph,
   order: string[],
   smallest = SMALLEST_PART,
 ): Map<string, number> {
   const position = new Map(order.map((id, index) => [id, index]));
-  // The icon package's index names every icon; nearly all are dropped from the build.
   const size = (id: string) =>
     id.includes("/core-free-icons/")
       ? 0
@@ -91,18 +80,16 @@ export function cutIntoParts(
 
 type StartParts = { entry: Map<string, number>; chat: Map<string, number> };
 
-/** The modules a start runs, by the part they ship in; a module left out is split as before. */
 export function startParts(graph: ModuleGraph, smallest?: number): StartParts {
   const ids = [...graph.getModuleIds()];
   const entries = ids.filter((id) => graph.getModuleInfo(id)?.isEntry);
-  // A file runs as a whole: with a second page in the build, one page would run the other's.
+  // A file runs as a whole; a second page entry would run the other page.
   if (entries.length !== 1) {
     return { entry: new Map(), chat: new Map() };
   }
   const chatPage = ids.find((id) =>
     normalizePath(id).endsWith(CHAT_PAGE_MODULE),
   );
-  // The page itself keeps its own small file: import("./chat-page") and the preload look for it.
   const chat = chatPage
     ? runOrder(graph, chatPage).filter((id) => id !== chatPage)
     : [];
@@ -112,7 +99,6 @@ export function startParts(graph: ModuleGraph, smallest?: number): StartParts {
   };
 }
 
-/** Escapes non-ASCII: one character above U+00FF makes a browser keep the whole file at two bytes per character. */
 export function asciiOnly(fileName: string, code: string): string {
   const { code: ascii, errors } = minifySync(fileName, code, {
     module: true,
@@ -140,7 +126,6 @@ export function joinStartFiles(smallest?: number): Plugin {
         rolldownOptions: {
           output: {
             codeSplitting: {
-              // A group takes its modules' imports along, so the one that runs first comes first.
               groups: [
                 ...numbers.map((part) => ({
                   name: `startup-${part}`,
@@ -167,7 +152,7 @@ export function joinStartFiles(smallest?: number): Plugin {
         parts = startParts(this, smallest);
       }
     },
-    // Not for every file: the catalogs of non-Latin scripts are smaller at two bytes.
+    // Not every file: non-Latin catalogs are smaller at two bytes.
     generateBundle(_options, bundle) {
       if (!minified || parts.entry.size === 0) {
         return;
@@ -182,7 +167,6 @@ export function joinStartFiles(smallest?: number): Plugin {
         }
       }
     },
-    // import() of a module in these files (a cycle breaker, say) splits nothing off them.
     onLog(_level, log) {
       if (
         log.code === "INEFFECTIVE_DYNAMIC_IMPORT" &&

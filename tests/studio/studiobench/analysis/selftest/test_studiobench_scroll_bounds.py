@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins scroll_travelled's two bounds and its extent allowance, beside the code they test."""
-
 from __future__ import annotations
 
 import sys
@@ -21,7 +19,6 @@ def _capture(
     total: int,
     digest: str = "d",
 ) -> dict:
-    """A parity capture in the shape scene/parity.js writes one; `mounted < total` is a window."""
     return {
         "parity_attempted": True,
         "root_kind": "thread",
@@ -73,7 +70,6 @@ def _scroll_row(
 
 
 def test_an_extent_inside_the_declared_allowance_is_not_reported_broken():
-    """An extent inside the declared allowance must not read BROKEN; a false red can void the plan."""
     base = _scroll_row(18, bottom = 9_200, client = 800)
     treat = _scroll_row(6, bottom = 8_600, client = 800)
     treat["census"]["viewport_scroll_height"] = 9_400  # 6% out: inside EXTENT_TOLERANCE
@@ -85,9 +81,6 @@ def test_an_extent_inside_the_declared_allowance_is_not_reported_broken():
 
 
 def test_an_extent_outside_the_declared_allowance_is_still_reported_broken():
-    """THE CONTROL. Widening this check must not stop it catching an extent that is a FRACTION of
-    the real one, which is the failure `EXTENT_TOLERANCE` was chosen against: a virtualizer that
-    drops rows instead of sizing spacers has a scrollbar that lies."""
     base = _scroll_row(18, bottom = 9_200, client = 800)
     treat = _scroll_row(6, bottom = 4_200, client = 800)
     treat["census"]["viewport_scroll_height"] = 5_000
@@ -97,7 +90,7 @@ def test_an_extent_outside_the_declared_allowance_is_still_reported_broken():
 
 
 def test_the_extent_is_reconstructed_so_both_checks_answer_about_one_scrollbar():
-    """Rebuild the scroll extent as bottom plus client height so both checks measure one scrollbar."""
+    """Extent is bottom plus client height, so both checks measure one scrollbar."""
     base = _scroll_row(18, bottom = 9_200, client = 800)
     treat = _scroll_row(6, bottom = 8_600, client = 800)
     treat["census"]["viewport_scroll_height"] = 9_400
@@ -108,7 +101,6 @@ def test_the_extent_is_reconstructed_so_both_checks_answer_about_one_scrollbar()
 
 
 def test_a_payload_with_no_client_height_falls_back_and_says_so():
-    """No client height (old checkout or failed census): compares `bottom`, and the detail says so."""
     base = _scroll_row(18, bottom = 9_200)
     treat = _scroll_row(6, bottom = 9_100)
     checks = {c["invariant"]: c for c in B.compare_behaviour(base, treat)["checks"]}
@@ -117,7 +109,6 @@ def test_a_payload_with_no_client_height_falls_back_and_says_so():
 
 
 def test_one_arm_missing_its_client_height_does_not_compare_an_extent_with_a_bottom():
-    """One arm missing its client height must not pair a scroll height with a bottom; both or neither."""
     base = _scroll_row(18, bottom = 1_200, client = 800)
     treat = _scroll_row(18, bottom = 1_200)
     for row in (base, treat):
@@ -130,7 +121,6 @@ def test_one_arm_missing_its_client_height_does_not_compare_an_extent_with_a_bot
 
 
 def test_client_heights_that_disagree_are_not_treated_as_a_shared_offset():
-    """Client heights that disagree are not a shared offset, so the check falls back to raw bottoms."""
     base = _scroll_row(18, bottom = 9_200, client = 800)
     treat = _scroll_row(18, bottom = 8_000, client = 2_000)
     got = B.compare_behaviour(base, treat)
@@ -142,7 +132,6 @@ def test_client_heights_that_disagree_are_not_treated_as_a_shared_offset():
 
 
 def test_client_heights_that_agree_are_still_treated_as_a_shared_offset():
-    """Positive control: equal client heights still compare as extents, not the fallback."""
     base = _scroll_row(18, bottom = 9_200, client = 800)
     treat = _scroll_row(6, bottom = 8_600, client = 800)
     treat["census"]["viewport_scroll_height"] = 9_400
@@ -152,11 +141,6 @@ def test_client_heights_that_agree_are_still_treated_as_a_shared_offset():
 
 
 def test_a_gesture_that_overshot_its_command_is_reported():
-    """THE UNBOUNDED SIDE. The predicate was `fraction >= 0.9` and nothing above it, so a treatment
-    arm whose viewport moved TWICE as far as the gesture asked passed exactly as 1.0 did and the
-    pair returned MATCH. `travelled` is a sum of `|scrollTop_after - target_before|`, so every
-    pixel above `commanded` is the viewport being moved by something other than the gesture --
-    which is the anchor instability this action exists to detect, in the other direction."""
     base = _scroll_row(18, fraction = 1.0, bottom = 9_200, client = 800)
     treat = _scroll_row(6, fraction = 2.0, bottom = 9_200, client = 800)
     got = B.compare_behaviour(base, treat)
@@ -165,7 +149,6 @@ def test_a_gesture_that_overshot_its_command_is_reported():
 
 
 def test_an_ordinary_estimate_correction_still_passes_the_ceiling():
-    """An ordinary estimate correction inside the ceiling derived from EXTENT_TOLERANCE still passes."""
     base = _scroll_row(18, fraction = 1.0, bottom = 9_200, client = 800)
     treat = _scroll_row(6, fraction = 1.1, bottom = 9_200, client = 800)
     got = B.compare_behaviour(base, treat)
@@ -175,8 +158,7 @@ def test_an_ordinary_estimate_correction_still_passes_the_ceiling():
 
 
 def test_the_ceiling_grants_the_tolerance_against_the_extent_not_against_bottom():
-    """The ceiling applies EXTENT_TOLERANCE to the extent, not to bottom, which grants less than
-    declared."""
+    """The ceiling applies EXTENT_TOLERANCE to the extent, not to bottom."""
     base = _scroll_row(18, fraction = 1.0, bottom = 9_200, client = 800)
     inside = _scroll_row(6, fraction = 1.16, bottom = 9_200, client = 800)
     got = B.compare_behaviour(base, inside)
@@ -194,14 +176,12 @@ def test_the_ceiling_grants_the_tolerance_against_the_extent_not_against_bottom(
 
 
 def test_the_ceiling_and_the_extent_check_enforce_one_tolerance_on_one_quantity():
-    """Extent drift and the travel ceiling must use one denominator, or a healthy arm reads as broken."""
     base = _scroll_row(18, fraction = 1.0, bottom = 9_200, client = 800)
     treat = _scroll_row(6, fraction = (5_880 + 950) / 5_880, bottom = 8_250, client = 800)
     treat["census"]["viewport_scroll_height"] = 9_050
 
     got = B.compare_behaviour(base, treat)
     checks = {c["invariant"]: c for c in got["checks"]}
-    # Inside the extent allowance, which is what makes the red false.
     assert checks["scroll_extent"]["ok"] is True, checks
     assert "9.5% drift, 10% allowed" in checks["scroll_extent"]["detail"], checks
     assert checks["scroll_travelled:treatment"]["ok"] is True, checks
@@ -219,7 +199,7 @@ def test_the_ceiling_and_the_extent_check_enforce_one_tolerance_on_one_quantity(
 
 
 def test_an_arm_with_no_extent_does_not_borrow_its_partners_ceiling():
-    """An arm with no extent gets the lower bound alone and says so; a ceiling could INVENT a red."""
+    """A ceiling borrowed from the partner arm could invent a failure."""
     base = _scroll_row(18, fraction = 1.0, bottom = 9_200, client = 800)
     treat = _scroll_row(6, fraction = 2.0, bottom = None, client = 800)
     treat["census"]["viewport_scroll_height"] = None
@@ -230,14 +210,13 @@ def test_an_arm_with_no_extent_does_not_borrow_its_partners_ceiling():
 
 
 def test_the_lower_bound_still_catches_a_gesture_that_was_snapped_back():
-    """Lower bound catches a programmatic move snapped back to the bottom, covering nothing."""
     base = _scroll_row(18, fraction = 1.0, bottom = 9_200, client = 800)
     treat = _scroll_row(6, fraction = 0.1, bottom = 9_200, client = 800)
     assert B.compare_behaviour(base, treat)["verdict"] == B.BROKEN
 
 
 def test_a_row_with_no_extent_gets_the_lower_bound_and_no_ceiling():
-    """Degrades to no ceiling, not a guess: a zero ceiling would fail every correct arm."""
+    """A zero ceiling would fail every correct arm."""
     base = _scroll_row(18, fraction = 1.0, bottom = 9_200, client = 800)
     treat = _scroll_row(6, fraction = 2.0, bottom = 9_200, client = 800)
     del treat["expect"]["bottom"]

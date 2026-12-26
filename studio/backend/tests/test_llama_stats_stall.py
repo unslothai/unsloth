@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stall report uses n_decode_total, since token counters freeze during healthy prefill and decode."""
-
 import pytest
 
 import core.inference.llama_stats as ls
@@ -30,7 +28,6 @@ def _drive(
     tick_s = 10.0,
     stall_timeout_s = 600.0,
 ):
-    """Runs the poller over snaps on a fake clock, advancing tick_s per scrape instead of sleeping."""
     cap = _Capture()
     clock = {"t": 1000.0}
     monkeypatch.setattr(ls.time, "monotonic", lambda: clock["t"])
@@ -58,7 +55,6 @@ def _stalls(cap):
 
 
 def _wedged(n, *, decode = 8192.0):
-    """User's signature: a held slot that never calls llama_decode(); /metrics reads the same table."""
     return [
         {
             "tokens_predicted_total": 4096.0,
@@ -82,7 +78,7 @@ def test_reproduces_the_reported_signature(monkeypatch):
 
 
 def test_held_slot_with_no_decode_calls_is_reported(monkeypatch):
-    cap = _drive(_wedged(120), monkeypatch)  # 120 x 10s = 1200s, past 600s
+    cap = _drive(_wedged(120), monkeypatch)
     stalls = _stalls(cap)
     assert len(stalls) == 1, "a stall episode must be reported exactly once"
     assert stalls[0]["running"] == 1
@@ -157,7 +153,6 @@ def test_a_stalled_gauge_does_not_mask_a_wedge(monkeypatch):
 
 
 def test_absent_decode_counter_disables_reporting(monkeypatch):
-    # Missing n_decode_total reads 0.0 forever; report once, then stay quiet.
     snaps = [{"requests_processing": 1.0} for _ in range(120)]
     cap = _drive(snaps, monkeypatch)
     assert not _stalls(cap)
@@ -181,7 +176,6 @@ def test_counter_reset_after_reload_is_not_a_stall(monkeypatch):
 
 @pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "NaN", "Infinity"])
 def test_a_non_finite_stall_timeout_falls_back_to_the_default(monkeypatch, raw):
-    """Non-finite stall timeouts (nan, inf) must fall back to the default, or the report never arms."""
     monkeypatch.setenv("UNSLOTH_STUDIO_ENGINE_STALL_TIMEOUT_S", raw)
     cap = _Capture()
     assert ls._env_float("UNSLOTH_STUDIO_ENGINE_STALL_TIMEOUT_S", 600.0, cap) == 600.0
@@ -190,13 +184,11 @@ def test_a_non_finite_stall_timeout_falls_back_to_the_default(monkeypatch, raw):
 
 @pytest.mark.parametrize("raw", ["nan", "inf"])
 def test_a_non_finite_interval_falls_back_to_the_default(monkeypatch, raw):
-    """An infinite interval parks the poll loop in stop.wait() until shutdown."""
     monkeypatch.setenv("UNSLOTH_STUDIO_ENGINE_STATS_INTERVAL_S", raw)
     assert ls._env_float("UNSLOTH_STUDIO_ENGINE_STATS_INTERVAL_S", 10.0, _Capture()) == 10.0
 
 
 def test_a_non_finite_timeout_still_leaves_the_stall_report_armed(monkeypatch):
-    """The end state: a malformed setting must not silence the wedge report."""
     monkeypatch.setenv("UNSLOTH_STUDIO_ENGINE_STALL_TIMEOUT_S", "nan")
     applied = ls._env_float("UNSLOTH_STUDIO_ENGINE_STALL_TIMEOUT_S", 600.0, _Capture())
     cap = _drive(_wedged(120), monkeypatch, stall_timeout_s = applied)
@@ -204,7 +196,6 @@ def test_a_non_finite_timeout_still_leaves_the_stall_report_armed(monkeypatch):
 
 
 def test_a_garbage_timeout_still_falls_back_without_warning(monkeypatch):
-    """Unparseable text was already handled; it must stay quiet, not warn."""
     monkeypatch.setenv("UNSLOTH_STUDIO_ENGINE_STALL_TIMEOUT_S", "not-a-number")
     cap = _Capture()
     assert ls._env_float("UNSLOTH_STUDIO_ENGINE_STALL_TIMEOUT_S", 600.0, cap) == 600.0
@@ -213,9 +204,7 @@ def test_a_garbage_timeout_still_falls_back_without_warning(monkeypatch):
 
 @pytest.mark.parametrize("raw", ["1e10", "1e18", "1e308"])
 def test_an_oversized_finite_interval_is_clamped(monkeypatch, raw):
-    """Event.wait() turns a timeout into an absolute deadline, and one far enough out
-    raises "timestamp out of range for platform time_t" as soon as the wait is entered,
-    killing the poll thread and taking the stats and the stall report with it."""
+    """A far-off Event.wait() deadline raises and kills the poll thread."""
     monkeypatch.setenv("UNSLOTH_STUDIO_ENGINE_STATS_INTERVAL_S", raw)
     cap = _Capture()
     applied = ls._env_float("UNSLOTH_STUDIO_ENGINE_STATS_INTERVAL_S", 10.0, cap)
@@ -224,7 +213,6 @@ def test_an_oversized_finite_interval_is_clamped(monkeypatch, raw):
 
 
 def test_the_clamped_interval_is_a_wait_every_platform_accepts():
-    """Clamped stall interval must stay under threading.TIMEOUT_MAX; the Windows ceiling is 49.7 days."""
     import threading
 
     assert ls._MAX_ENV_SECONDS <= threading.TIMEOUT_MAX

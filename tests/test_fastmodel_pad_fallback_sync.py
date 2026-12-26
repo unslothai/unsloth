@@ -1,25 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""FastModel's patch_tokenizer fallback must return a model whose config pad id is the returned tokenizer's pad.
-
-An older unsloth_zoo fix_pad_token added a pad, grew the embedding, then raised; vision.py swallowed that, reloaded a
-fresh tokenizer without the added pad and left config.pad_token_id naming the dropped token. Offline: the helper is
-extracted from source, not imported, so no unsloth import (and no GPU) is needed.
-"""
 
 import ast
 import importlib.util
@@ -38,7 +18,7 @@ FSDP2_LOAD = os.path.join(ROOT, "unsloth", "models", "fsdp2_load.py")
 
 @pytest.fixture
 def fsdp2_load(monkeypatch):
-    """Registered under its real name: the helper imports `table_rows` from it when it runs."""
+    """Registered under its real name: the helper imports `table_rows` from it."""
     name = "unsloth.models.fsdp2_load"
     spec = importlib.util.spec_from_file_location(name, FSDP2_LOAD)
     module = importlib.util.module_from_spec(spec)
@@ -55,7 +35,6 @@ def sync(fsdp2_load):
         None,
     )
     assert node is not None, "unsloth/tokenizer_utils.py has no _sync_pad_token_id"
-    # The names a relative import inside the helper resolves against.
     namespace = {"__name__": "unsloth.tokenizer_utils", "__package__": "unsloth"}
     exec(compile(ast.Module(body = [node], type_ignores = []), TOKENIZER_UTILS, "exec"), namespace)
     return namespace["_sync_pad_token_id"]
@@ -86,7 +65,7 @@ def _tok(pad_token_id):
 
 
 def test_stale_config_pad_follows_the_fallback_tokenizer(sync):
-    # The reported state: 258 rows, config pad 257 (the dropped <｜PAD▁TOKEN｜>), fallback tokenizer pads with id 256.
+    # Config pad 257 is the dropped token; the fallback tokenizer pads with 256.
     model = _Model(rows = 258, pad_token_id = 257)
     assert sync(model, _tok(256)) is model
     assert model.config.pad_token_id == 256 and model.generation_config.pad_token_id == 256

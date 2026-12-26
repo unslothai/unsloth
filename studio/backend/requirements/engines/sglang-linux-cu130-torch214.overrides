@@ -1,0 +1,3 @@
+# SGLang 1.0.0 declares pillow<13 because its Rust server copies how Pillow 12 resizes. That server is
+# off by default and Studio never starts it, and Pillow 12 has critical image decoder flaws.
+pillow>=13.0.0

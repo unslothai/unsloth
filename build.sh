@@ -4,16 +4,13 @@
 
 set -euo pipefail
 
-# Releases must use `./build.sh publish` (or stamp -> build -> verify-dist -> upload) so
-# artifacts carry the display-only release version.
+# Releases use `./build.sh publish` (or stamp, build, verify-dist, upload) for the version.
 
-# 1. Build frontend (Vite outputs to dist/)
 cd studio/frontend
 
 rm -rf dist
 
-# Tailwind v4's oxide scanner honours parent .gitignore files, and a venv's "*" .gitignore
-# hides the .tsx sources; hide them during the build.
+# Tailwind v4's oxide scanner honours parent .gitignore files, and a venv's "*" one hides the .tsx sources.
 _HIDDEN_GITIGNORES=()
 _dir="$(pwd)"
 while [ "$_dir" != "/" ]; do
@@ -31,13 +28,12 @@ _restore_gitignores() {
 }
 trap _restore_gitignores EXIT
 
-# UNSLOTH_NPM_REGISTRY overrides frontend/.npmrc's registry for corporate mirrors.
 _NPM_REGISTRY_ARGS=()
 if [ -n "${UNSLOTH_NPM_REGISTRY:-}" ]; then
     _NPM_REGISTRY_ARGS=(--registry "$UNSLOTH_NPM_REGISTRY")
 fi
 
-# package-lock.json always wins (`npm ci`); bun only without one, since bun.lock is gitignored.
+# bun only without package-lock.json: bun.lock is gitignored.
 _install_ok=false
 if [ ! -f package-lock.json ] && [ -f bun.lock ] && command -v bun &>/dev/null; then
     if bun install --frozen-lockfile "${_NPM_REGISTRY_ARGS[@]+"${_NPM_REGISTRY_ARGS[@]}"}"; then
@@ -62,7 +58,6 @@ npm run build
 _restore_gitignores
 trap - EXIT
 
-# Catch truncated Tailwind builds before packaging.
 MAX_CSS_SIZE=$(find dist/assets -name '*.css' -exec wc -c {} + 2>/dev/null | sort -n | tail -1 | awk '{print $1}')
 if [ -z "$MAX_CSS_SIZE" ]; then
     echo "❌ ERROR: No CSS files were emitted into dist/assets."
@@ -79,10 +74,8 @@ echo "✅ Frontend CSS validated (${MAX_CSS_SIZE} bytes)"
 
 cd ../..
 
-# 2. Clean old artifacts
 rm -rf build dist *.egg-info
 
-# 3. Stamp display-only Unsloth release metadata for packaged builds.
 _STUDIO_BUILD_INFO="studio/backend/utils/_studio_release_build.py"
 _STUDIO_BUILD_INFO_BACKUP="$(mktemp)"
 cp "$_STUDIO_BUILD_INFO" "$_STUDIO_BUILD_INFO_BACKUP"
@@ -98,7 +91,6 @@ else
     STUDIO_STAMPED_VERSION="$(python scripts/stamp_studio_release.py)"
 fi
 
-# 4. Build wheel/sdist.
 python -m build
 
 if [ "${1:-}" = "publish" ]; then
@@ -108,8 +100,7 @@ fi
 _restore_studio_build_info
 trap - EXIT
 
-# 5. Optionally publish. Wheel only: the sdist is still built for --verify-dist, but the
-# py3-none-any wheel covers every installer and halves the size against PyPI's limit.
+# Wheel only: py3-none-any covers every installer; the sdist is for --verify-dist.
 if [ "${1:-}" = "publish" ]; then
     python -m twine upload dist/*.whl
 fi

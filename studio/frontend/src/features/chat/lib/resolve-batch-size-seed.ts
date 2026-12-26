@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Generic because the rule is about the echo; string tuning controls share it. */
 export interface BatchSizeSeedState<T extends number | string = number> {
   value: T | null;
   loaded: T | null;
@@ -16,7 +15,6 @@ export function resolveBatchSizeSeed<T extends number | string = number>(options
   isGguf: boolean;
   previous: BatchSizeSeedState<T>;
   seedLoadParams: boolean;
-  /** On a model change the new echo wins even over a pending edit. */
   modelChanged?: boolean;
 }): BatchSizeSeed<T> {
   const {
@@ -31,7 +29,7 @@ export function resolveBatchSizeSeed<T extends number | string = number>(options
   }
   const effective = isGguf ? incoming : null;
   if (effective === undefined) {
-    // Clear the baseline too, or a rollback resends the departed model's batch.
+    // Or a rollback resends the old model's batch size.
     return modelChanged ? { value: null, loaded: null } : {};
   }
   if (previous.loaded === effective && !modelChanged) {

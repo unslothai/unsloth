@@ -17,7 +17,6 @@ from core.inference.diffusion_memory import (
     OVERSIZED_GENERATE_SETTING_LABEL,
     estimate_image_runtime_mib,
     estimate_tiled_image_runtime_mib,
-    image_activation_shortfall_message,
     image_activation_verdict,
 )
 
@@ -133,9 +132,9 @@ def test_the_env_var_still_overrides_for_server_installs(monkeypatch):
     v = _verdict(2048, 2048, _card(16), vae_tile_side = None)
     assert v.action == ACTIVATION_RUN and v.overridden
     assert (
-        image_activation_shortfall_message(
+        image_activation_verdict(
             device_memory = _card(16), width = 2048, height = 2048, family = _QWEN_HINT
-        )
+        ).message
         is None
     )
 

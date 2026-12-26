@@ -407,9 +407,7 @@ def _read_parquet_preview(
     preview_size: int,
     decoded_total: int | None = None,
 ):
-    """Leading ``preview_size`` rows + footer row count, typed as the datasets Parquet builder types them,
-    without the full load's cache write. ``None`` (full load decides) on differing schemas, any error, or a zero-row
-    file (the full load refuses those, so the preview must not pass them)."""
+    """None means the full load decides: differing schemas, any error, or a zero-row file."""
     try:
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -435,8 +433,7 @@ def _read_parquet_preview(
         arrow_schema = features.arrow_schema
         wanted = min(preview_size, total_rows)
         tables, decoded_rows = [], 0
-        # Decode every page (damage past the preview rows must still fail), one row group per batch at most.
-        # With decoded_total they all decoded before, so the read ends at the preview rows.
+        # Decode every page unless decoded_total is given: damage past the preview rows must still fail.
         for path in files:
             if decoded_total is not None and wanted <= 0:
                 break
@@ -501,8 +498,6 @@ def _load_local_preview_slice(*, dataset_path: Path, train_split: str, preview_s
         dataset_path = files[0]
 
     suffix = dataset_path.suffix.lower()
-    # Parquet/Arrow give a cheap exact total_rows from their metadata; JSON/JSONL/CSV stream the preview,
-    # then a bounded scan of one file counts its rows (None over the size caps or for several files).
     if suffix == ".parquet":
         if train_split == "train":
             preview = _parquet_preview_slice([dataset_path], preview_size)

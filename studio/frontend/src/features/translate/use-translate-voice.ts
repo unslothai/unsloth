@@ -11,7 +11,7 @@ import type { StudioDictationSession } from "@/features/chat/adapters/studio-web
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** A second stop while the last phrase transcribes cancels it. No `language`: models detect it. */
+/** No `language` means the models detect it. */
 export function useDictation(
   onTranscript: (transcript: string) => void,
   language?: string,
@@ -70,7 +70,6 @@ export function useDictation(
     }
     finalizingRef.current = true;
     setFinalizing(true);
-    // The session stays alive while the last phrase transcribes; onEnd clears it.
     void session.stop().catch(() => {
       session.cancel();
       end(session);
@@ -125,7 +124,7 @@ export function useReadAloud() {
     [stop],
   );
 
-  // Chrome lists its voices only after a first request, too late for the first reading.
+  // Chrome lists voices only after a first request, too late for the first reading.
   useEffect(() => {
     if (StudioSpeechSynthesisAdapter.systemVoicesSupported())
       window.speechSynthesis.getVoices();

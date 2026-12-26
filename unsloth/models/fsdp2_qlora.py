@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""QLoRA under FSDP2: packed 4-bit bytes stored as float dtype to shard, QuantState kept; mixed
-precision never casts them (foreach copy rewrites NaN bit patterns on CUDA); float storage only
-when patchable. Each weight's absmax (one scale per block, about 1/32 of the packed bytes) is sharded
-with it as a frozen sibling parameter and gathered in the same all-gather (`ShardedAbsmax`); the
-QuantState layout, its code / offset / nested scales and the checkpoint keys stay bitsandbytes'."""
+"""QLoRA under FSDP2: packed 4-bit bytes are stored as a float dtype to shard and must never be cast."""
 
 __all__ = [
     "is_params4bit",
@@ -58,12 +54,7 @@ def is_params4bit(tensor):
 
 
 def float_storage_survives_wrap(prepare_fn = None, native = False):
-    """Whether 4-bit weights may be packed in a float dtype for FSDP2. False when this torch's FSDP2
-    cannot be patched (`patch_fsdp2_params4bit`), checks frozen dtypes per unit (torch < 2.8), or when accelerate's FSDP2 wrap ends with
-    `model.to(torch.float32)` (accelerate < 1.13 with mixed precision), which converts float-stored
-    packed bytes as if they were weights. uint8 storage is safe from both, so 4-bit weights then stay
-    uint8 (left replicated by accelerate, but correct). `native` is Unsloth's own fully_shard wrap
-    (`fsdp2_native`), which never upcasts the model: only the two FSDP2 conditions apply."""
+    """False if FSDP2 is unpatchable or checks frozen dtypes, or (unless `native`) accelerate casts to float32."""
     if native:
         return not _missing_fsdp2_anchors() and not _fsdp2_checks_frozen_dtypes()
     if prepare_fn is None:
@@ -72,11 +63,10 @@ def float_storage_survives_wrap(prepare_fn = None, native = False):
         except Exception:
             prepare_fn = None
     if _missing_fsdp2_anchors():
-        # Unpatched FSDP2 would scramble float-stored packed bytes (see 3 above).
+        # Unpatched FSDP2 would scramble float-stored packed bytes.
         return False
     if _fsdp2_checks_frozen_dtypes():
-        # torch < 2.8 wants one dtype per unit, frozen weights included: packed bytes in the compute
-        # dtype next to float32 LoRA / upcast weights would fail it, while uint8 is left out by accelerate.
+        # torch < 2.8 wants one dtype per unit, frozen weights included.
         return False
     if prepare_fn is None:
         return True
@@ -86,10 +76,6 @@ def float_storage_survives_wrap(prepare_fn = None, native = False):
     except (OSError, TypeError):
         return False
     return "model.to(torch.float32)" not in source
-
-
-# FSDP2's private modules, by static import on either layout: torch.distributed.fsdp._fully_shard.<name>
-# (torch >= 2.6) or torch.distributed._composable.fsdp.<name> (2.4 / 2.5).
 
 
 def _load_fsdp_param():
@@ -163,8 +149,6 @@ _FSDP_PRIVATE_LOADERS = {
 
 
 def _fsdp_private(submodule):
-    """FSDP2's private module `submodule` (_fsdp_param, _fsdp_state, _fsdp_common, _fsdp_param_group,
-    _fsdp_init, _fsdp_collectives, _fully_shard) on either layout (see _FSDP_PRIVATE_LOADERS)."""
     loader = _FSDP_PRIVATE_LOADERS.get(submodule)
     if loader is None:
         raise ImportError(f"no FSDP2 module {submodule}")
@@ -180,18 +164,19 @@ def _fsdp2_checks_frozen_dtypes():
 
 
 def fsdp2_quant_storage_dtype(dtype):
-    """The `bnb_4bit_quant_storage` FSDP2 can shard: the compute dtype, so the mixed precision cast
-    of the all-gather is a no-op on the packed bytes. None for a dtype bitsandbytes cannot store in."""
+    """The compute dtype, so the all-gather's mixed precision cast is a no-op on the packed bytes."""
     if isinstance(dtype, str):
         dtype = getattr(torch, dtype, None)
     return dtype if dtype in _FLOAT_STORAGE else None
 
 
 def _quantize_4bit_underallocates():
-    """bitsandbytes <= 0.50 under-allocates float packed storage when ceil(n / 2) bytes do not fill the
-    last element. A build without the op (0.45) counts as affected."""
+    """bitsandbytes <= 0.50 under-allocates float storage when ceil(n / 2) bytes do not fill the last element."""
     try:
-        import bitsandbytes  # noqa: F401
+        import bitsandbytes
+
+        if getattr(bitsandbytes, "__unsloth_shim__", False):
+            return False  # Unsloth's stand-in allocates enough
         packed = torch.ops.bitsandbytes.quantize_4bit(
             torch.empty(6, device = "meta", dtype = torch.bfloat16), 64, "nf4", torch.bfloat16
         )[0]
@@ -238,9 +223,7 @@ def _guard_float_storage_quantize():
 
 
 def set_fsdp2_quant_storage(quantization_config, dtype):
-    """Store the packed 4-bit bytes of a BitsAndBytesConfig in `dtype`. Returns True when changed.
-    A caller's explicit float storage is kept; only the uint8 default is replaced, and only when the
-    FSDP2 wrap will not upcast the whole model (`float_storage_survives_wrap`)."""
+    """Replaces only the default uint8 storage, and only if the FSDP2 wrap will not upcast the whole model."""
     changed = _set_fsdp2_quant_storage(quantization_config, dtype)
     if quantization_config is not None and getattr(quantization_config, "load_in_4bit", False):
         storage = getattr(quantization_config, "bnb_4bit_quant_storage", None)
@@ -272,15 +255,12 @@ def _unread_meta(param):
 
 
 def _own_experts(param):
-    """This rank's own 4-bit experts stay out of FSDP2 with their absmax: sharding would mix the ranks' scales."""
+    """This rank's own 4-bit experts stay out of FSDP2: sharding would mix the ranks' absmax scales."""
     return getattr(param, "_unsloth_ep", None) is not None
 
 
 def params4bit_to_float_storage(model, dtype):
-    """Reinterpret every uint8 Params4bit (a pre-quantized checkpoint) as `dtype` storage in place.
-    The bytes, the QuantState and the Parameter object are unchanged; only the element type of the
-    packed buffer differs, exactly what `bnb_4bit_quant_storage = dtype` would have produced.
-    Returns the number of weights converted."""
+    """Reinterprets uint8 Params4bit in place: bytes, QuantState and the Parameter object are unchanged."""
     storage = fsdp2_quant_storage_dtype(dtype)
     if storage is None:
         return 0
@@ -305,8 +285,7 @@ def params4bit_to_float_storage(model, dtype):
 
 
 def params4bit_to_uint8_storage(model):
-    """Inverse of `params4bit_to_float_storage`: reinterpret float-packed Params4bit as the uint8
-    bitsandbytes stores by default. Returns (converted, left), left = those that could not be viewed."""
+    """Returns (converted, left); left counts weights that could not be viewed as uint8."""
     converted = left = 0
     for module in model.modules():
         for name, param in list(module._parameters.items()):
@@ -331,10 +310,7 @@ def params4bit_to_uint8_storage(model):
 
 @contextlib.contextmanager
 def packed_4bit_as_uint8(model, enabled = True):
-    """Show float-packed 4-bit weights as the uint8 bitsandbytes stores by default for the duration.
-    Loader dtype passes (`module.to(module._pre_set_compute_dtype)`, forced float32) cast every
-    floating parameter of a module, so packed bytes held in float16 / bfloat16 would be converted as
-    if they were weights; as uint8 they are skipped, as they are without FSDP2. Restored afterwards."""
+    """Loader dtype passes would cast float-packed 4-bit bytes as if they were weights; they skip uint8."""
     packed = []
     if enabled:
         for module in model.modules():
@@ -372,8 +348,7 @@ def _packed_numel(param):
 
 
 def patch_size_based_wrap_policy():
-    """accelerate's FSDP2 SIZE_BASED_WRAP sums `p.numel()`, which float packing divides by the storage
-    itemsize; count those weights as the uint8 bytes they hold so the same blocks get wrapped."""
+    """accelerate's SIZE_BASED_WRAP sums p.numel(), which float packing divides by the storage itemsize."""
     try:
         import accelerate.utils.fsdp_utils as fsdp_utils
         from torch.distributed.fsdp.wrap import size_based_auto_wrap_policy
@@ -407,9 +382,7 @@ def patch_size_based_wrap_policy():
 
 @contextlib.contextmanager
 def nonfloat_frozen_unmanaged():
-    """While FSDP2 shards on torch < 2.8: leave frozen non-float parameters (uint8 Params4bit) out of
-    every unit, as accelerate >= 1.14 does with `ignored_params` on torch >= 2.7. torch < 2.8 asserts one
-    original dtype over all of a unit's parameters, so uint8 next to float LoRA weights cannot be sharded."""
+    """torch < 2.8 asserts one dtype per unit: leave frozen non-float parameters (uint8 Params4bit) out."""
     modules = []
     for name in ("_fully_shard", "_fsdp_init"):
         try:
@@ -462,11 +435,7 @@ def _restore_param_class(
     cls,
     module = None,
 ):
-    """FSDP2 rebuilds the all-gathered weight as a plain nn.Parameter. Give it back the class it was
-    sharded from (bitsandbytes Params4bit), so the `isinstance(weight, Params4bit)` checks of the
-    unsloth-zoo 4-bit MoE paths (and of bitsandbytes) see what they see without FSDP2. Same object,
-    same storage: only the Python type changes, plus the `module` Params4bit.__torch_function__ reads
-    on torch.chunk / torch.split. A DTensor (HSDP / TP) or another subclass is left as it is."""
+    """FSDP2 gathers into a plain nn.Parameter; isinstance(weight, Params4bit) checks need the class back."""
     if unsharded is None or cls is None or type(unsharded) is cls:
         return
     if type(unsharded) is not torch.nn.Parameter or not issubclass(cls, torch.nn.Parameter):
@@ -494,7 +463,7 @@ def _attach_quant_meta(tensor, meta):
 
 # A 4-bit weight's absmax held as an FSDP2 parameter: module attribute `<weight name>` + this suffix.
 _ABSMAX_SUFFIX = "_unsloth_absmax"
-# ShardedAbsmax of a holder parameter (and its sharded DTensor); {holder name: ShardedAbsmax} in a module's __dict__.
+# Holds the ShardedAbsmax on a holder parameter, or {holder name: ShardedAbsmax} in a module's __dict__.
 _ABSMAX_KEY = "_unsloth_fsdp2_absmax"
 
 
@@ -515,7 +484,7 @@ def _dtensor_cls():
 
 
 def _local_offset(dtensor):
-    """Global dim-0 offset of this rank's local shard of a 1-D DTensor (holders split evenly)."""
+    """Global dim-0 offset of this rank's local shard of a 1-D DTensor."""
     compute = None
     try:
         from torch.distributed.tensor._utils import compute_local_shape_and_global_offset as compute
@@ -536,8 +505,7 @@ def _local_offset(dtensor):
 
 
 def _even_local_offset(dtensor):
-    """`_local_offset` without torch's private helper: even dim-0 shards, one per coordinate of each
-    mesh dim that shards dim 0."""
+    """Assumes even dim-0 shards; fallback when torch's private helper is missing or fails."""
     mesh = dtensor.device_mesh
     coordinate = mesh.get_coordinate() or [0] * mesh.ndim
     local = dtensor.to_local().shape[0]
@@ -551,10 +519,7 @@ def _even_local_offset(dtensor):
 
 
 def absmax_shard_span(param, world_size):
-    """Weight elements per shard boundary unit when `param`'s absmax can be sharded over `world_size`
-    ranks with every shard self-contained (its packed bytes, its whole absmax blocks and, with double
-    quantization, whole groups of nested scales), else None (the absmax then stays replicated).
-    `param` must be a float-stored Params4bit with a real (not meta, not stand-in) 1-D absmax."""
+    """Elements per shard boundary unit keeping packed bytes, absmax blocks and nested scales whole, else None."""
     quant_state = getattr(param, "quant_state", None)
     if quant_state is None or not world_size or world_size <= 1:
         return None
@@ -589,14 +554,7 @@ def absmax_shard_span(param, world_size):
 
 
 class ShardedAbsmax:
-    """The absmax of one bitsandbytes 4-bit weight, sharded by FSDP2 as the frozen parameter `name`
-    of `module` (the scales' bytes in the packed weight's float storage dtype, so they take the same
-    uncast byte all-gather as the packed bytes, in the same collective). Two QuantStates share every
-    field but `absmax`: the gathered weight's (`quant_state`, the one bitsandbytes / Unsloth
-    dequantize with) holds a view of the gathered scales while the unit is unsharded; the sharded
-    weight's (`shard_state`) holds this rank's slice, the absmax of exactly its packed bytes.
-    `materialize` gives both the whole absmax for a save or load. `code`, `offset` and the nested
-    state are not split (they are small)."""
+    """quant_state views the gathered absmax; shard_state holds this rank's slice; both share all other fields."""
 
     def __init__(self, module, name, weight_name, quant_state, absmax):
         self.module = module
@@ -627,7 +585,7 @@ class ShardedAbsmax:
         return DTensor is not None and isinstance(self.holder(), DTensor)
 
     def local_scales(self):
-        """This rank's slice of the absmax (1-D, in the absmax dtype), a view of the FSDP2 shard."""
+        """A view of the FSDP2 shard, in the absmax dtype."""
         holder = self.holder()
         local = holder.to_local() if hasattr(holder, "to_local") else holder
         return local.detach().reshape(-1).view(torch.uint8).view(self.dtype)
@@ -647,9 +605,7 @@ class ShardedAbsmax:
                 self.shard_state.absmax = self.local_scales()
 
     def attach_shard_state(self):
-        """After fully_shard: the sharded weight gets its own QuantState with this rank's absmax, so
-        code that reads `weight.quant_state` between steps sees real scales; the gathered weight keeps
-        `quant_state`, whose absmax waits for the first all-gather."""
+        """Call after fully_shard; quant_state's absmax may be a placeholder until the first all-gather."""
         weight = self.module._parameters.get(self.weight_name)
         DTensor = _dtensor_cls()
         if DTensor is not None and isinstance(weight, DTensor):
@@ -660,7 +616,7 @@ class ShardedAbsmax:
         self.quant_state.absmax = self.live if self.live is not None else self.placeholder()
 
     def gather(self):
-        """The whole absmax on every rank (a collective over the holder's mesh), bytes unchanged."""
+        """Collective over the holder's mesh: every rank must call it."""
         holder = self.holder()
         DTensor = _dtensor_cls()
         if DTensor is None or not isinstance(holder, DTensor):
@@ -683,7 +639,6 @@ class ShardedAbsmax:
         return full.view(self.dtype).reshape(self.shape)
 
     def write_back(self, full):
-        """Copy this rank's slice of a whole absmax (a load restored it) into the local shard."""
         holder = self.holder()
         DTensor = _dtensor_cls()
         source = full.detach().reshape(-1).view(torch.uint8)
@@ -708,9 +663,7 @@ class ShardedAbsmax:
         device = None,
         keep = True,
     ):
-        """Every rank (a collective): both QuantStates hold the whole absmax, on `device` (default the
-        gathering device), until the matching `release`. `keep = False` only takes part in the gather
-        (a rank that writes nothing) and holds nothing."""
+        """Collective: every rank must call it and later `release`; `keep = False` only takes part in the gather."""
         if self.full is None and (self.depth == 0 or keep):
             full = self.gather()
             if device is not None:
@@ -754,7 +707,7 @@ class ShardedAbsmax:
         missing[:] = [k for k in missing if k != self.name and not k.endswith("." + self.name)]
 
     def unregister(self):
-        """Back to a replicated absmax (FSDP2 did not take the holder): the QuantState owns the scales."""
+        """For holders FSDP2 did not take: the QuantState owns the scales again."""
         holder = self.module._parameters.pop(self.name, None)
         if holder is not None:
             self.quant_state.absmax = self.as_scales(holder)
@@ -780,10 +733,7 @@ def absmax_shards(model):
 
 
 def register_absmax_shards(model, world_size):
-    """Before fully_shard: give every float-stored Params4bit whose absmax splits into self-contained
-    shards (`absmax_shard_span`) a frozen holder parameter with the absmax bytes, so FSDP2 shards and
-    gathers the scales with the packed bytes. Weights shared by several modules or QuantStates keep
-    a replicated absmax. Returns the ShardedAbsmax entries."""
+    """Call before fully_shard; weights shared by modules or QuantStates keep a replicated absmax."""
     users = {}
     for module in model.modules():
         for param in module._parameters.values():
@@ -791,7 +741,7 @@ def register_absmax_shards(model, world_size):
                 users[id(param)] = users.get(id(param), 0) + 1
                 state = getattr(param, "quant_state", None)
                 if state is not None:
-                    # Distinct weights sharing one QuantState (any of them, in any unit) keep it whole.
+                    # Distinct weights sharing one QuantState keep it whole.
                     users[id(state)] = users.get(id(state), 0) + 1
     entries = []
     states = set()
@@ -830,9 +780,7 @@ def register_absmax_shards(model, world_size):
 
 
 def finish_absmax_shards(entries):
-    """After fully_shard: drop the whole absmax FSDP2 sharded (`ShardedAbsmax.attach_shard_state`);
-    holders it left unmanaged (ignored_params, replicated layouts) are removed again. Returns the
-    number sharded."""
+    """Call after fully_shard; holders FSDP2 left unmanaged are removed again."""
     sharded = 0
     for entry in entries:
         if entry.fsdp_param is not None and entry.is_sharded():
@@ -850,8 +798,7 @@ def full_absmax(
     device = None,
     keep = True,
 ):
-    """Every rank: whole absmax in each sharded QuantState for the duration (saves, loads); a load
-    that rewrites them in place is copied back into the shards on exit."""
+    """Collective on every rank; a load that rewrites the absmax in place is copied back into the shards on exit."""
     entries = [e for e in absmax_shards(model) if e.is_sharded()] if enabled else []
     done = []
     try:
@@ -865,7 +812,7 @@ def full_absmax(
 
 
 def _check_fsdp_param_anchors(FSDPParam):
-    """The FSDPParam surface the wrappers rely on, in torch 2.6 .. 2.14. A string per missing anchor."""
+    """Anchors the wrappers rely on in torch 2.6 .. 2.14; returns the missing ones."""
     missing = []
     methods = {}
     for name in ("_init_sharded_param", "init_unsharded_param", "init_dtype_attrs"):
@@ -892,8 +839,7 @@ def _check_fsdp_param_anchors(FSDPParam):
 
 
 def _check_collectives_anchors(collectives):
-    """foreach_all_gather picks the collective dtype in `_get_all_gather_input_metadatas` (uint8 when
-    the inputs' dtypes differ) from what `_get_param_all_gather_inputs` returned, in torch 2.6 .. 2.14."""
+    """foreach_all_gather (torch 2.6 .. 2.14) gathers as uint8 when the inputs' dtypes differ."""
     missing = []
     for name in (
         "foreach_all_gather",
@@ -934,16 +880,13 @@ def _is_packed_fsdp_param(fsdp_param):
     )
 
 
-# Set by _get_param_all_gather_inputs, read by the _get_all_gather_input_metadatas call right after it
-# in the same foreach_all_gather.
+# Set by _get_param_all_gather_inputs for the metadata call right after it in the same foreach_all_gather.
 _BYTE_ALL_GATHER = [False]
 _PATCH_STATE = {"patched": False, "reason": None}
 
 
 def patch_fsdp2_params4bit():
-    """Wrap FSDPParam (and the all-gather's dtype choice) so bitsandbytes 4-bit weights keep their
-    QuantState and their packed bytes through FSDP2. Idempotent. Returns (ok, reason): ok is False, with the missing anchors, when this
-    torch has no FSDP2 or a FSDPParam this was not written against; nothing is patched then."""
+    """Idempotent; returns (ok, reason) and patches nothing when an FSDP2 anchor is missing."""
     if _PATCH_STATE["patched"]:
         return True, None
     missing = _missing_fsdp2_anchors()
@@ -1013,8 +956,7 @@ def patch_fsdp2_params4bit():
         out = original_init_dtype_attrs(self, mp_policy, *args, **kwargs)
         if getattr(self, "param_dtype", None) is None:
             return out
-        # A cast reinterprets nothing: it converts values, which destroys packed 4-bit bytes. Leave
-        # tensor subclasses with their own all-gather hooks (torchao NF4Tensor) to those hooks.
+        # Casting converts values and would destroy packed 4-bit bytes; subclasses with own all-gather hooks keep theirs.
         sharded = getattr(self, "sharded_param", None)
         local = getattr(sharded, "_local_tensor", sharded)
         packed = (
@@ -1064,9 +1006,7 @@ def patch_fsdp2_params4bit():
 
 @contextlib.contextmanager
 def nonfloat_param_guard(model = None):
-    """While FSDP2 shards: freeze non-float parameters, and make `nn.Parameter(x)` default to
-    requires_grad = False for non-float `x`. torch < 2.12 builds the sharded parameter with the default
-    requires_grad = True before copying the flag over, which raises on uint8. Restored on exit."""
+    """torch < 2.12 builds sharded parameters with requires_grad = True first, which raises on uint8."""
     if model is not None:
         for p in model.parameters():
             if p.requires_grad and not (p.is_floating_point() or p.is_complex()):
@@ -1100,10 +1040,7 @@ def prepare_fsdp2_qlora(
     dtype = None,
     float_storage = None,
 ):
-    """Make a bitsandbytes 4-bit model shardable by FSDP2: float packed storage (unless
-    `float_storage` is False, default `float_storage_survives_wrap()`), QuantState kept through
-    sharding, no mixed precision cast of packed bytes. A no-op on a model without Params4bit.
-    Returns a dict (`params4bit`, `converted`, `patched`, `reason`) for logging and tests."""
+    """Make a bitsandbytes 4-bit model shardable by FSDP2; a no-op on a model without Params4bit."""
     info = {"params4bit": 0, "converted": 0, "patched": False, "reason": None}
     params4bit = [p for p in model.parameters() if is_params4bit(p)]
     info["params4bit"] = len(params4bit)
@@ -1136,13 +1073,7 @@ def fsdp2_qlora_wrap(
     shard_absmax = True,
     world_size = None,
 ):
-    """Around an FSDP2 wrap (accelerate's `fsdp2_prepare_model` is `prepare_fn`, or Unsloth's own
-    fully_shard calls with `native = True`): prepare the 4-bit weights, and let uint8 ones still left
-    shard on torch < 2.12. Yields the `prepare_fsdp2_qlora` info, or None for a model without
-    bitsandbytes 4-bit weights (nothing is touched then). `dtype` is the float storage (default: the
-    weights' compute dtype). With float storage, `shard_absmax` (UNSLOTH_FSDP2_SHARD_ABSMAX=0 turns it
-    off) shards each weight's absmax with it when it splits evenly over `world_size` ranks (default
-    the process group's size); info["absmax_sharded"] counts them after the wrap."""
+    """Wrap the FSDP2 sharding call in this; yields None for a model without bitsandbytes 4-bit weights."""
     if not any(is_params4bit(p) for p in model.parameters()):
         yield None
         return
@@ -1151,9 +1082,7 @@ def fsdp2_qlora_wrap(
     info["reverted"] = 0
     info["absmax_sharded"] = 0
     if not survives or not info["patched"]:
-        # Float storage here comes only from the caller's own BitsAndBytesConfig. An unpatched FSDP2
-        # all-gather, accelerate < 1.13's `model.to(torch.float32)` or torch < 2.8's one dtype per unit
-        # would rewrite or refuse it; the same bytes as uint8 take the path uint8 loads take.
+        # The wrap would rewrite or refuse float storage here; the same bytes as uint8 shard safely.
         info["reverted"], left = params4bit_to_uint8_storage(model)
         if left:
             raise RuntimeError(

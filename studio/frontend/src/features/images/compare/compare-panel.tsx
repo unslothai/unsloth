@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Compare grid controls and result. Lazily loaded by the Images page, so none of it is on the startup path. */
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -106,8 +104,7 @@ async function composeGrid(
   );
   canvas.width = layout.width;
   canvas.height = layout.height;
-  // Placeholders and labels first, then one cell at a time decoded straight to its drawn size: a 64-cell grid of
-  // full-size decodes held at once would be gigabytes of RGBA.
+  // One cell is decoded at a time at drawn size; 64 full-size decodes would take gigabytes.
   drawGrid(ctx, layout, records.map(() => null));
   await drawCellsInTurn(
     records,
@@ -148,7 +145,7 @@ export default function ComparePanel(props: ComparePanelProps) {
 
   const defs = useMemo(() => availableAxes(context), [context]);
   const effective = axes.map((a) => (defs.some((d) => d.id === a.axisId) ? a : { axisId: NOTHING, text: "" }));
-  // Cheap (at most 64 cells), so it runs every render; the real plan is drawn again on click for fresh seeds.
+  // The real plan is drawn again on click for fresh seeds.
   const preview = planCompare(effective, context, { keepRandomSeeds: keepRandom, rng: () => 0 });
 
   useEffect(() => {
@@ -157,7 +154,6 @@ export default function ComparePanel(props: ComparePanelProps) {
       mounted.current = false;
     };
   }, []);
-  // Object URLs of replaced results are released; the last ones live as long as the page.
   useEffect(() => () => grids.forEach((g) => URL.revokeObjectURL(g.url)), [grids]);
 
   const setAxis = (i: number, next: Partial<AxisInput>) =>
@@ -191,8 +187,7 @@ export default function ComparePanel(props: ComparePanelProps) {
     active.current = true;
     setProgress(0);
     setRunning(tracked);
-    // Busy until the grid is composed too: a second run composing alongside would multiply canvas memory and race
-    // this one's result.
+    // Stay busy while composing: a second run would multiply canvas memory and race this result.
     try {
       await props.onRun(tracked);
       if (!mounted.current) return;
@@ -208,7 +203,7 @@ export default function ComparePanel(props: ComparePanelProps) {
         keepRandomSeeds: keepRandom,
       });
       try {
-        // One Z slice at a time, for the same memory reason as the cells.
+        // One Z slice at a time to limit canvas memory.
         const made: GridResult[] = [];
         const titles = gridTitles(plan);
         for (let iz = 0; iz < titles.length; iz++) {

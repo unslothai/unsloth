@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO under tensor parallel reaches every prompt of an epoch (gloo CPU ranks, dp 1 and 2)."""
-
 import json
 import os
 import subprocess
@@ -126,7 +124,6 @@ def _trl_repeat_sampler():
 
 def test_resize_follows_subclassed_repeat_sampler_and_split_batches():
     base = _trl_repeat_sampler()
-    # Unsloth's No-Positive-Resampling sampler subclasses the TRL one.
     npr = type("_UnslothNPRSampler", (base,), {})
     assert _fake_sampler_case("UnslothGRPOTrainer", npr).batch_size == 1
     assert _fake_sampler_case("UnslothRLOOTrainer", base, dp = 2).batch_size == 2

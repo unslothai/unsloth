@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DoRA (and other options PEFT's expert ParamWrapper rejects) on a fused-expert MoE model: the GPU route
-used to hand PEFT target_parameters for the expert stacks with use_dora = True, which raised
-"lora.ParamWrapper does not work with use_dora=True." mid get_peft_model."""
-
 import importlib.util
 import os
 
@@ -18,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _helper():
-    # Load the module file directly: importing the unsloth package needs a GPU.
+    # Load the file directly: importing the unsloth package needs a GPU.
     path = os.path.join(ROOT, "unsloth", "models", "_moe_lora_dropout.py")
     spec = importlib.util.spec_from_file_location("_moe_lora_dropout_under_test", path)
     module = importlib.util.module_from_spec(spec)
@@ -53,7 +49,7 @@ def _expert_parameters(model):
         if ".experts." in n
     }
     if not any(n.endswith("gate_up_proj") for n in names):
-        # transformers 4.x builds per-expert nn.Linear modules: no stacks, so nothing for the helper to drop.
+        # transformers 4.x builds per-expert Linears, so there are no fused stacks.
         pytest.skip(reason = "this transformers keeps per-expert Linears, no fused expert stacks")
     return sorted(names)
 

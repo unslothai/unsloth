@@ -8,7 +8,7 @@ import {
 } from "@/features/hub";
 import { modelInfoFacts } from "./model-info-facts";
 
-/** Hub facts for a repo; mounted only while its section is open, so a closed one fetches nothing. */
+/** Mount only while open, so a closed section fetches nothing. */
 export function ModelInfo({ repoId }: { repoId: string }) {
   const online = useOnlineStatus();
   const hfToken = useHfTokenStore((s) => s.token);

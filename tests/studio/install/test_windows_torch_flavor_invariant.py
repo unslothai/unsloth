@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Source/AST checks for the Windows torch-flavor invariant on the update path; no Windows needed."""
-
 import ast
 import importlib.util
 import json
@@ -33,7 +31,6 @@ _MANIFEST_SPEC.loader.exec_module(install_manifest)
 
 
 def _line_of(source: str, needle: str) -> int:
-    """1-based line number of the first line containing `needle`."""
     for number, line in enumerate(source.splitlines(), start = 1):
         if needle in line:
             return number
@@ -41,7 +38,6 @@ def _line_of(source: str, needle: str) -> int:
 
 
 def _publication_block() -> str:
-    """Sliced between two section markers, since a fixed character count breaks when a comment grows."""
     start = _SETUP_SRC.index("# -- Publish the torch flavor this run settled on --")
     end = _SETUP_SRC.index("# Ordered heavy dependency installation", start)
     return _SETUP_SRC[start:end]
@@ -64,7 +60,7 @@ class TestSetupPs1NoWipeEscape:
             :1200
         ]
         assert "$shouldRebuild = $false" in body
-        # Without this the index selection re-runs the same rescan and routes to /cpu.
+        # Without this, index selection re-runs the rescan and routes to /cpu.
         assert "$script:PreservedInstallerTorchTag = $installedTorchTag" in body
 
     def test_the_escape_is_narrow(self):
@@ -73,15 +69,14 @@ class TestSetupPs1NoWipeEscape:
         for clause in (
             "-not $InstallerManagedSetup",  # install.ps1 repairs in place instead
             "-not $_pinnedIdx",  # a cpu index PIN is deliberate and still rebuilds
-            "Test-CudaFamilyLeaf $installedTorchTag",  # only a cu* wheel is preserved
-            "-not $HasNvidiaSmi",  # only when the NVIDIA probe gave no answer
+            "Test-CudaFamilyLeaf $installedTorchTag",
+            "-not $HasNvidiaSmi",
             '$expectedTorchTag -eq "cpu"',
         ):
             assert clause in condition, f"the escape must be gated on {clause!r}"
 
     def test_the_installed_tag_is_tested_before_the_variables_it_implies(self):
-        # $_pinnedIdx/$expectedTorchTag are assigned only inside `if (-not $shouldRebuild)`;
-        # any other -and order is fatal under Set-StrictMode.
+        # $_pinnedIdx/$expectedTorchTag are unset if $shouldRebuild; order matters in StrictMode.
         start = _SETUP_SRC.index("if ($shouldRebuild -and -not $InstallerManagedSetup -and\n")
         condition = _SETUP_SRC[start : _SETUP_SRC.index("{", start)]
         assert condition.index("$installedTorchTag -and") < condition.index("$_pinnedIdx")
@@ -104,7 +99,6 @@ class TestSetupPs1PublishesTheFlavor:
         assert block.startswith('$_expectedTag = if ($ROCmIndexUrl) { "rocm" }')
         assert "Test-CudaFamilyLeaf $_expectedLeaf" in block
         assert "Test-PipRocmFamilyLeaf $_expectedLeaf" in block
-        # An unknown leaf publishes nothing rather than a tag nothing can verify.
         assert "else { $null }" in block
 
     def test_no_torch_mode_publishes_nothing(self):
@@ -125,10 +119,7 @@ class TestSetupPs1PublishesTheFlavor:
 
 
 class TestInstallPs1Parity:
-    """A venv repaired by studio update or install.ps1 must get the same wheels and log text."""
-
     def test_the_repair_trio_matches_install_ps1(self):
-        # install.ps1 builds the non-XPU trio as three scalars; a kept pin substitutes one by one.
         match = re.search(
             r'\$_fixTorchSpec\s*=\s*("[^"]+")\s*;\s*'
             r'\$_fixVisionSpec\s*=\s*("[^"]+")\s*;\s*'
@@ -193,7 +184,7 @@ def _install_stack_ast():
 
 
 def _calls_in(node) -> list:
-    """Depth first, not ast.walk: breadth-first order would place nested calls after their siblings."""
+    """Depth first: ast.walk is breadth-first and would misorder nested calls."""
     names = []
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         names.append(node.func.id)
@@ -203,7 +194,6 @@ def _calls_in(node) -> list:
 
 
 def _guards_containing(call_name: str) -> list:
-    """Every top-level if calling call_name: repairs run at two points, so one match is not enough."""
     found = [
         node
         for node in _install_stack_ast().body
@@ -231,7 +221,6 @@ class TestStepThirteenWiring:
         )
 
     def test_the_existing_repair_set_is_untouched(self):
-        # Step 2b (Windows enters it; the four helpers return early) and Linux-only step 13.
         guards = _guards_containing("_ensure_cuda_torch")
         assert [ast.unparse(guard.test) for guard in guards] == [
             "not IS_MACOS and (not NO_TORCH)",
@@ -248,10 +237,8 @@ class TestStepThirteenWiring:
             calls = _calls_in(guard)
             assert [c for c in calls if c in repairs] == repairs
             assert calls[:2] == ["_progress", "_torch_step_label"]
-        # str() coerces the probe label and does not represent a step.
+        # str() coerces the probe label and is not a step.
         step13 = [c for c in _calls_in(guards[1]) if c != "str"]
-        # repairs refresh torchao and flash-attn for final torch (#13244), then evict incompatible
-        # xFormers (#11545). causal-conv1d and mamba-ssm install when a model needs them, not here.
         assert step13 == (
             ["_progress", "_torch_step_label", "_probe_installed_torch_version"]
             + repairs
@@ -268,7 +255,6 @@ class TestStepThirteenWiring:
 
 
 def _base_total(**flags) -> int:
-    """re-execute the source step-total arithmetic so new steps cannot silently push progress past 100%."""
     lines = _STACK_SRC.splitlines()
     start = next(i for i, line in enumerate(lines) if line.strip().startswith("base_total = "))
     end = next(i for i, line in enumerate(lines) if line.strip().startswith("base_requirements ="))
@@ -287,24 +273,20 @@ def _base_total(**flags) -> int:
 
 class TestStepTotals:
     def test_windows_totals_include_torchcodec(self):
-        # Both carry the Windows-only accelerate repair (8c, ignores NO_TORCH) and diffusers main
-        # (11c, even when opting out); the no-torch case adds the runtime-deps slot; causal-conv1d
-        # and mamba-ssm have no slot; the HNSW slot (11e) is on demand by default.
         assert _base_total(IS_WINDOWS = True) == 19
         assert _base_total(IS_WINDOWS = True, NO_TORCH = True) == 17
 
     @pytest.mark.parametrize(
         "flags,total",
         [
-            ({}, 19),  # Linux, torch
-            ({"NO_TORCH": True}, 17),  # Linux, GGUF-only (incl. the no-torch runtime step)
-            # Two MLX slots (install + re-resolve) plus the grammar engine (11d).
-            ({"IS_MACOS": True, "IS_MAC_ARM": True}, 18),  # Apple Silicon
+            ({}, 19),
+            ({"NO_TORCH": True}, 17),
+            ({"IS_MACOS": True, "IS_MAC_ARM": True}, 18),
             (
                 {"IS_MACOS": True, "IS_MAC_ARM": True, "NO_TORCH": True},
                 19,
-            ),  # Apple Silicon, GGUF-only: the MLX slots plus the no-torch runtime step
-            ({"IS_MACOS": True}, 15),  # Intel Mac
+            ),
+            ({"IS_MACOS": True}, 15),
         ],
     )
     def test_the_other_platform_totals_include_torchcodec(self, flags, total):
@@ -328,7 +310,6 @@ class TestManifestRecordsTheFlavor:
         assert install_manifest.recorded_torch_flavor(tmp_path) == "cu128"
 
     def test_absent_reads_as_unknown_not_cpu(self, tmp_path):
-        # Claiming a flavor nobody selected would let a repair reinstall over a deliberate build.
         install_manifest.write_manifest(root = tmp_path, req_root = tmp_path)
         assert install_manifest.recorded_torch_flavor(tmp_path) is None
 
@@ -360,14 +341,12 @@ class TestManifestRecordsTheFlavor:
         assert "http" not in raw
 
     def test_the_stack_carries_a_previous_record_forward(self):
-        # A platform that never resolves a flavor must not erase the one already recorded.
         assert "expected_torch_tag = _recordable_torch_flavor_tag(torch_flavor_tag)," in _STACK_SRC
         helper = _STACK_SRC[_STACK_SRC.index("def _recordable_torch_flavor_tag(") :]
         helper = helper[: helper.index("\ndef ", 1)]
         assert 'return _RECORDED_TORCH_TAG or ""' in helper
 
     def test_a_usable_mirror_pin_does_not_carry_a_stale_flavor_forward(self):
-        # A mirror leaf naming no family makes the previous record stale; record the resident build.
         helper = _STACK_SRC[_STACK_SRC.index("def _recordable_torch_flavor_tag(") :]
         helper = helper[: helper.index("\ndef ", 1)]
         assert "if _explicit_torch_index_is_unusable():" in helper
@@ -396,8 +375,6 @@ if __name__ == "__main__":
 
 
 class TestTheFlavorProvenance:
-    """A recorded flavor is only a CHOICE when someone named it."""
-
     def test_install_sh_marks_a_derived_backend_as_derived(self):
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
         block = source[source.index('case "$_torch_index_leaf" in') :]
@@ -408,7 +385,6 @@ class TestTheFlavorProvenance:
         )
 
     def test_a_backend_the_caller_stated_is_not_marked_derived(self):
-        # On a GPU-less host the resolved value is cpu too, so check before overwriting.
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
         assert "_torch_backend_was_stated" in source
         check = source.index("_torch_backend_was_stated=true")
@@ -435,8 +411,6 @@ class TestTheFlavorProvenance:
 
 
 class TestABrokenTorchForcesItsOwnReinstall:
-    """A definitive import failure forces a reinstall, since the wheel on disk is the suspect."""
-
     def test_the_flag_clears_the_dependency_skip(self):
         clear = _SETUP_SRC.index(
             "if ($script:PinChangedForceReinstall -or $script:TorchImportDefinitivelyFailed) {"
@@ -480,8 +454,6 @@ class TestABrokenTorchForcesItsOwnReinstall:
 
 
 class TestTheProvenanceMarkerSurvivesAResolution:
-    """A stated backend that the resolution overwrote is not a stated choice."""
-
     def test_install_sh_only_keeps_a_stated_backend_that_agreed(self):
         source = (PACKAGE_ROOT / "install.sh").read_text(encoding = "utf-8")
         block = source[source.index("_torch_backend_was_stated=true") :]
@@ -499,8 +471,6 @@ class TestTheProvenanceMarkerSurvivesAResolution:
 
 
 class TestAnUnknownMirrorPinNamesNoFlavor:
-    """A mirror leaf with no family gives no flavor, so the old manifest must not supply one."""
-
     def test_the_expectation_stops_before_the_stale_manifest(self):
         body = _STACK_SRC[_STACK_SRC.index("def _expected_torch_flavor_tag(") :]
         body = body[: body.index("\ndef ", 1)]
@@ -561,7 +531,6 @@ class TestPinProvenanceMustBeABoolean:
 
 
 def test_the_rocm_arm_forces_a_reinstall_only_when_the_other_arms_would():
-    """The ROCm arm forces --force-reinstall only on the same conditions as the XPU and CPU arms."""
     text = _SETUP_PS1.read_text(encoding = "utf-8")
     start = text.index('substep "installing PyTorch (AMD ROCm, $ROCmGfxArch)..."')
     end = text.index('substep "GPU ROCm PyTorch installed', start)
@@ -571,24 +540,21 @@ def test_the_rocm_arm_forces_a_reinstall_only_when_the_other_arms_would():
     assert 'if ($installedTorchTag -ne "rocm") { $rocmForce = @("--force-reinstall") }' in arm
     assert "if ($script:PinChangedForceReinstall) { $rocmForce" in arm
     assert "if ($script:TorchImportDefinitivelyFailed) { $rocmForce" in arm
-    # This runs before the Python pass, so honour UNSLOTH_STUDIO_FULL_DEPS here too.
     assert '@("1", "true", "yes", "on") -contains' in arm
     assert '"$($env:UNSLOTH_STUDIO_FULL_DEPS)".Trim().ToLowerInvariant()' in arm
     # A PyPI companion satisfies its pin without ROCm; only a forced reinstall replaces it.
     companion = arm[arm.index("$_companionNames = ") :]
     companion = companion[: companion.index("while ($true)")]
-    # Both spellings: Windows on ARM installs no torchaudio, so it is not probed there.
+    # Windows on ARM installs no torchaudio, so it is not probed there.
     assert "('torchvision', 'torchaudio')" in companion
     assert "('torchvision',)" in companion
     assert "$WinArm64NoAudio" in companion
-    # +cpu, +cuNNN and +xpu companions beside a ROCm torch all force the trio.
     assert "t.startswith('cpu') or t.startswith('cu') or t.startswith('xpu')" in companion
     assert '$rocmForce = @("--force-reinstall")' in companion
     assert '"' not in companion[companion.index("-Code ") + 7 : companion.index("print(")]
 
 
 def test_the_rocm_trio_is_reinstalled_when_the_architecture_index_moves():
-    """The +rocm tag names only the family, so the recorded index is compared to catch an arch change."""
     text = _SETUP_PS1.read_text(encoding = "utf-8")
     force = text.index("$_recordedRocmIndex -ne $_rocmIndexIdentity")
     record = text.index("Set-Content -LiteralPath $script:RocmIndexRecord")
@@ -605,14 +571,12 @@ def test_the_rocm_trio_is_reinstalled_when_the_architecture_index_moves():
         text.index("function Get-IndexIdentity") : text.index("function Test-RocmGfx211Leaf")
     ]
     assert "]+@', '$1'" in identity and "-split '[?#]'" in identity
-    # The record follows the install, never precedes it: a failed trio must not be recorded.
+    # A failed trio must not be recorded.
     failed = text.index("AMD ROCm PyTorch could not be installed for")
     assert failed < record
 
 
 class TestSetupPs1WindowsOnArmCudaPreservation:
-    """The WoA CUDA shortcut applies only to an inferred expectation, never to an explicit pin."""
-
     _GUARD = "if ((Test-WinArm64Venv) -and $installedTorchTag -and"
 
     def _condition(self) -> str:

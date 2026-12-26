@@ -23,7 +23,6 @@ const EXTERNAL_QWEN = `external::openrouter::${encodeURIComponent(
 )}`;
 
 test("an external model picked during hydration does not claim the global", async () => {
-  // setCheckpoint records no adoption marker, so ownership must not follow absent load markers.
   settingsHttp.settings = {
     activePreset: "Default",
     activePresetSource: "builtin-default",

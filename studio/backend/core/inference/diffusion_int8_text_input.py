@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep an int8 denoiser's text projection in floating point (``FamilyProfile.int8_float_input``).
-
-FLUX.2 klein reads Qwen3 hidden states whose few massive channels set the int8 scale of the whole token, so the other
-channels share a handful of the 255 steps. Holds for the torchao builds and for the native W8A8 ones (fp16-only cards,
-streamed denoisers, ROCm); a weight-only build never rounds its inputs and keeps the layer int8."""
+"""FLUX.2 klein: massive Qwen3 channels set the int8 scale, so int8 builds that round inputs keep text proj float."""
 
 from __future__ import annotations
 
@@ -16,7 +12,6 @@ FLOAT_TEXT_INPUT_ENV = "UNSLOTH_DIFFUSION_INT8_FLOAT_TEXT_INPUT"
 
 
 def _float_inputs(scheme: Optional[str], family: Optional[str]) -> dict[str, int]:
-    """Linear name to input width; empty for other schemes or with the switch off."""
     return {} if _switched_off() else _family_rows(scheme, family)
 
 
@@ -33,12 +28,11 @@ def _family_rows(scheme: Optional[str], family: Optional[str]) -> dict[str, int]
 
 
 def cache_key_parts(scheme: Optional[str], family: Optional[str]) -> dict:
-    """Only the switched-off build gets its own key: builds cached before this layer was kept still load."""
+    """Only the switched-off build gets its own key, so builds cached earlier still load."""
     return {"int8_float_input": False} if _switched_off() and _family_rows(scheme, family) else {}
 
 
 def without_float_inputs(filter_fn: Any, scheme: str, family: Optional[str]) -> Any:
-    """``filter_fn`` of a load-time int8 build, minus those Linears (also as the ``base_layer`` of a LoRA wrapper)."""
     keep = _float_inputs(scheme, family)
     if not keep:
         return filter_fn
@@ -94,8 +88,7 @@ def unpack_float_inputs(
     family: Optional[str],
     logger: Any = None,
 ) -> int:
-    """Turn those Linears of a loaded int8 file into plain 16-bit ones and return their count. Hosted and cached files
-    quantise them and stay valid. Call before padding, pinning and kernels."""
+    """Call before padding, pinning and kernels."""
     import torch
 
     done = 0

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A call written twice in one reply runs once and is not counted as a repeat the model was told about."""
-
 import json
 import sys
 from pathlib import Path
@@ -104,7 +102,6 @@ def test_after_a_double_and_one_repeat_the_model_still_has_its_tools(monkeypatch
 @pytest.mark.parametrize("reply", [[SEARCH, SEARCH], [SEARCH, OTHER], [SEARCH, OTHER, SEARCH]])
 def test_the_same_calls_in_every_reply_still_end_the_run(monkeypatch, run, reply):
     ran, requests = run(monkeypatch, [reply] * 30)
-    # Run, refused, refused again; then the answer.
     assert requests == 4
     assert sorted(map(str, ran)) == sorted(set(map(str, reply)))
 

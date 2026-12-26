@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for :func:`utils.models.model_config.detect_mmproj_file` (#5347)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -22,7 +20,6 @@ _GGUF_MAGIC = 0x46554747
 
 
 def _gguf_with_general(path: Path, fields: dict) -> Path:
-    """Write a minimal GGUF with string and unsigned integer KVs."""
     body = b""
     for k, v in fields.items():
         kb = k.encode("utf-8")
@@ -42,7 +39,7 @@ def _gguf_with_general(path: Path, fields: dict) -> Path:
 
 
 def _touch(path: Path) -> Path:
-    """Headerless GGUF stub, non-empty since zero bytes now means an interrupted download."""
+    """Must be non-empty: a zero-byte file means an interrupted download."""
     path.parent.mkdir(parents = True, exist_ok = True)
     path.write_bytes(b"\0" * 32)
     return path
@@ -54,14 +51,12 @@ def test_returns_none_when_no_mmproj(tmp_path: Path):
 
 
 def test_single_matching_family_mmproj_picked(tmp_path: Path):
-    """Single same-family projector is returned (historical behaviour)."""
     model = _touch(tmp_path / "Qwen3.5-9B-Q4_K_M.gguf")
     mmproj = _touch(tmp_path / "Qwen3.5-9B-BF16-mmproj.gguf")
     assert detect_mmproj_file(str(model)) == str(mmproj.resolve())
 
 
 def test_hf_style_unprefixed_mmproj_still_works(tmp_path: Path):
-    """HF convention: weight + ``mmproj-F16.gguf`` sibling."""
     model = _touch(tmp_path / "model.gguf")
     mmproj = _touch(tmp_path / "mmproj-F16.gguf")
     assert detect_mmproj_file(str(model)) == str(mmproj.resolve())
@@ -75,7 +70,6 @@ def test_blocks_single_cross_family_projector(tmp_path: Path):
 
 
 def test_picks_matching_family_among_mixed_candidates(tmp_path: Path):
-    """Mixed Qwen + Gemma projectors: pick Qwen, drop Gemma."""
     model = _touch(tmp_path / "Qwen3.5-9B-Q4_K_M.gguf")
     qwen_mm = _touch(tmp_path / "Qwen3.5-9B-BF16-mmproj.gguf")
     _touch(tmp_path / "gemma-4-26B-A4B-it.mmproj-q8_0.gguf")
@@ -83,7 +77,6 @@ def test_picks_matching_family_among_mixed_candidates(tmp_path: Path):
 
 
 def test_prefers_longest_prefix_within_same_family(tmp_path: Path):
-    """Same family, different sizes: longest shared stem prefix wins."""
     model = _touch(tmp_path / "Qwen3.5-35B-A3B-UD-Q4_K_L.gguf")
     _touch(tmp_path / "Qwen3.5-9B-BF16-mmproj.gguf")
     big_mm = _touch(tmp_path / "Qwen3.5-35B-A3B-BF16-mmproj.gguf")
@@ -91,14 +84,12 @@ def test_prefers_longest_prefix_within_same_family(tmp_path: Path):
 
 
 def test_unrecognised_family_does_not_break_detection(tmp_path: Path):
-    """Unknown model family must not return None on a sole candidate."""
     model = _touch(tmp_path / "MyCustomBrand-7B-Q4_K_M.gguf")
     mmproj = _touch(tmp_path / "MyCustomBrand-7B-BF16-mmproj.gguf")
     assert detect_mmproj_file(str(model)) == str(mmproj.resolve())
 
 
 def test_directory_path_returns_first_candidate(tmp_path: Path):
-    """Directory path: no model stem to compare; legacy first-candidate."""
     _touch(tmp_path / "Qwen3.5-9B-BF16-mmproj.gguf")
     _touch(tmp_path / "gemma-4-26B-A4B-it.mmproj-q8_0.gguf")
     result = detect_mmproj_file(str(tmp_path))
@@ -107,7 +98,6 @@ def test_directory_path_returns_first_candidate(tmp_path: Path):
 
 
 def test_search_root_walk_still_works(tmp_path: Path):
-    """Snapshot layout: weight in quant subdir, mmproj at snapshot root."""
     snapshot = tmp_path / "snapshot"
     weight = _touch(snapshot / "BF16" / "Qwen3.5-9B-BF16.gguf")
     mmproj = _touch(snapshot / "Qwen3.5-9B-BF16-mmproj.gguf")
@@ -116,24 +106,20 @@ def test_search_root_walk_still_works(tmp_path: Path):
 
 
 def test_family_token_phi_does_not_match_sapphire():
-    """``phi`` substring inside ``sapphire`` must not tag Phi."""
     assert _detect_family_token("sapphire-7b-q4_k_m.gguf") is None
 
 
 def test_family_token_yi_does_not_match_tinyish_names():
-    """``yi`` must not cross letter boundaries (``yip``)."""
     assert _detect_family_token("yip-7b.gguf") is None
     assert _detect_family_token("yi-vl-6b.gguf") == "yi"
 
 
 def test_family_token_mimo_does_not_match_mimosa():
-    """``mimo`` must not tag ``mimosa``."""
     assert _detect_family_token("mimosa-rosa-7b.gguf") is None
     assert _detect_family_token("MiMo-VL-7B-RL-BF16.gguf") == "mimo"
 
 
 def test_family_token_mistral_does_not_match_ministral():
-    """Pin Mistral-derivative tagging."""
     assert _detect_family_token("Ministral-3-8B-Instruct-2512-BF16.gguf") == "ministral"
     assert _detect_family_token("Mistral-7B-Instruct-v0.3.gguf") == "mistral"
     assert _detect_family_token("Magistral-Small-2506-BF16.gguf") == "magistral"
@@ -141,14 +127,12 @@ def test_family_token_mistral_does_not_match_ministral():
 
 
 def test_family_token_picks_leftmost_when_multiple_present():
-    """Leftmost family token wins, not tuple order."""
     assert _detect_family_token("llama-phi-merge.gguf") == "llama"
     assert _detect_family_token("phi-llama-merge.gguf") == "phi"
     assert _detect_family_token("llama3-3b-instruct.gguf") == "llama"
 
 
 def test_family_token_new_families_recognised():
-    """Catalogue-audit additions tag correctly."""
     assert _detect_family_token("NVIDIA-Nemotron-3-Nano-Omni-30B.gguf") == "nemotron"
     assert _detect_family_token("Kimi-K2.6-BF16.gguf") == "kimi"
     assert _detect_family_token("Nanonets-OCR-s-BF16.gguf") == "nanonets"
@@ -158,14 +142,12 @@ def test_family_token_new_families_recognised():
 
 
 def test_blocks_cross_family_for_new_token_pair(tmp_path: Path):
-    """Nemotron weight + lone Gemma projector returns None."""
     model = _touch(tmp_path / "NVIDIA-Nemotron-3-Nano-Omni-30B-A3B-Reasoning-MXFP4_MOE.gguf")
     _touch(tmp_path / "gemma-4-26B-A4B-it.mmproj-q8_0.gguf")
     assert detect_mmproj_file(str(model)) is None
 
 
 def test_picks_devstral_mmproj_in_mixed_dir(tmp_path: Path):
-    """Devstral weight + Devstral mmproj + a Qwen mmproj: pick Devstral."""
     model = _touch(tmp_path / "Devstral-Small-2-24B-Instruct-2512-BF16.gguf")
     dev_mm = _touch(tmp_path / "Devstral-Small-2-mmproj-bf16.gguf")
     _touch(tmp_path / "Qwen3.5-9B-BF16-mmproj.gguf")
@@ -193,7 +175,6 @@ def test_mmproj_family_guard_allows_same_family():
 
 
 def test_mmproj_family_guard_allows_generic_hf_mmproj():
-    """No family token on the projector: wildcard."""
     assert (
         mmproj_matches_model_family(
             "/models/Qwen3.5-9B-Q4_K_M.gguf",
@@ -204,7 +185,6 @@ def test_mmproj_family_guard_allows_generic_hf_mmproj():
 
 
 def test_mmproj_family_guard_allows_unrecognised_model_family():
-    """No family token on the model: wildcard."""
     assert (
         mmproj_matches_model_family(
             "/models/Apriel-1.5-15b-Thinker-BF16.gguf",
@@ -215,7 +195,6 @@ def test_mmproj_family_guard_allows_unrecognised_model_family():
 
 
 def test_metadata_url_match_picked_over_filename_lookalike(tmp_path: Path):
-    """URL match beats a longer-prefix sibling."""
     weight = _gguf_with_general(
         tmp_path / "Qwen3.5-9B-Q4_K_M.gguf",
         {
@@ -247,7 +226,6 @@ def test_metadata_url_match_picked_over_filename_lookalike(tmp_path: Path):
 
 
 def test_metadata_url_mismatch_dropped(tmp_path: Path):
-    """Filenames match family but metadata disagrees: returns None."""
     weight = _gguf_with_general(
         tmp_path / "qwen-9b.gguf",
         {
@@ -293,7 +271,6 @@ def test_metadata_url_derivative_repack_accepts_base_mmproj(tmp_path: Path):
 
 
 def test_metadata_identifies_mmproj_without_filename_hint(tmp_path: Path):
-    """Projector named ``vision-projector.gguf`` discovered via header."""
     weight = _gguf_with_general(
         tmp_path / "Qwen3.5-9B.gguf",
         {
@@ -316,7 +293,6 @@ def test_metadata_identifies_mmproj_without_filename_hint(tmp_path: Path):
 
 
 def test_metadata_score_outranks_filename_prefix(tmp_path: Path):
-    """Score 100 (URL match) beats score 0 (long filename prefix)."""
     weight = _gguf_with_general(
         tmp_path / "Qwen3.5-9B-Q4_K_M.gguf",
         {
@@ -339,8 +315,7 @@ def test_metadata_score_outranks_filename_prefix(tmp_path: Path):
 
 
 def test_a_zero_byte_projector_is_not_offered_to_the_loader(tmp_path: Path):
-    """llama-server cannot open an interrupted download, and the inventory already reports such
-    a row text-only, so handing the path over would fail the whole load."""
+    """llama-server cannot open a zero-byte projector, so handing it over would fail the load."""
     weight = _touch(tmp_path / "Model-Q4_K_M.gguf")
     (tmp_path / "mmproj-F16.gguf").write_bytes(b"")
 
@@ -349,7 +324,6 @@ def test_a_zero_byte_projector_is_not_offered_to_the_loader(tmp_path: Path):
 
 
 def test_a_zero_byte_projector_does_not_shadow_a_whole_one(tmp_path: Path):
-    """Control: only the empty one is skipped, so a projector beside it is still found."""
     weight = _touch(tmp_path / "Model-Q4_K_M.gguf")
     (tmp_path / "mmproj-F16.gguf").write_bytes(b"")
     whole = _touch(tmp_path / "mmproj-Q8_0.gguf")
@@ -396,15 +370,13 @@ def test_a_containing_trusted_root_keeps_its_own_root_level_projector(tmp_path: 
 
 
 def test_finds_the_projector_hermes_stages_under_assets(tmp_path: Path):
-    """Hermes keeps a download's mmproj in models/assets/ so its router never lists it as a
-    model; the weight sits one level up. A sibling-only walk loads Qwen3.8-27B text-only."""
+    """Hermes stages the projector under models/assets/; a sibling-only walk misses it."""
     model = _touch(tmp_path / "Qwen3.8-27B-UD-Q4_K_M.gguf")
     mmproj = _touch(tmp_path / "assets" / "mmproj-Qwen3.8-27B-BF16.gguf")
     assert detect_mmproj_file(str(model)) == str(mmproj.resolve())
 
 
 def test_assets_holding_several_projectors_still_pairs_by_family(tmp_path: Path):
-    """Shared assets/ holds many families' projectors; the family gate picks the right one."""
     model = _touch(tmp_path / "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf")
     _touch(tmp_path / "assets" / "mmproj-Qwen3.8-27B-BF16.gguf")
     gemma = _touch(tmp_path / "assets" / "mmproj-gemma-4-26B-A4B-it-BF16.gguf")
@@ -412,8 +384,7 @@ def test_assets_holding_several_projectors_still_pairs_by_family(tmp_path: Path)
 
 
 def test_assets_holding_two_same_family_projectors_pairs_by_name(tmp_path: Path):
-    """Without header metadata, same-family projectors survive the gate, so the name tie-break must
-    skip the mmproj- marker; raw stems tie and the shorter, wrong name wins."""
+    """Name tie-break must skip the mmproj- marker, or raw stems tie and a wrong name wins."""
     model = _touch(tmp_path / "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf")
     _touch(tmp_path / "assets" / "mmproj-Qwen3.8-27B-BF16.gguf")
     mine = _touch(tmp_path / "assets" / "mmproj-Qwen3.6-35B-A3B-BF16.gguf")
@@ -471,7 +442,7 @@ def test_gemma4_finetune_pairs_by_functional_metadata(tmp_path, projection_dim, 
 def test_qwen35_projector_from_another_quantizer_pairs_by_function(
     tmp_path, arch, projection_dim, deepstack, paired
 ):
-    """#6305: an LM Studio Qwen3.6 weight next to Unsloth's projector; Qwen3-VL's deepstack one stays out."""
+    """Regression #6305: a Qwen3-VL deepstack projector must not pair with Qwen3.6."""
     model = _gguf_with_general(
         tmp_path / "Qwen3.6-35B-A3B-Q4_K_M.gguf",
         {
@@ -496,9 +467,73 @@ def test_qwen35_projector_from_another_quantizer_pairs_by_function(
     assert mmproj_matches_model_family(str(model), str(projector)) == paired
 
 
+@pytest.mark.parametrize("projection_dim, paired", [(3840, True), (2560, False)])
+def test_gemma4_12b_unified_projector_pairs_by_function(tmp_path, projection_dim, paired):
+    model = _gguf_with_general(
+        tmp_path / "gemma-4-12B-it-heretic-QAT-UD-Q4_K_XL.gguf",
+        {
+            "general.architecture": "gemma4",
+            "general.name": "Gemma 4 12B It Qat Q4_0 Unquantized Heretic",
+            "general.basename": "gemma-4",
+            "general.base_model.0.repo_url": (
+                "https://huggingface.co/google/gemma-4-12B-it-qat-q4_0-unquantized"
+            ),
+            "gemma4.embedding_length": 3840,
+        },
+    )
+    projector = _gguf_with_general(
+        tmp_path / "mmproj-BF16.gguf",
+        {
+            "general.architecture": "clip",
+            "general.type": "mmproj",
+            "general.name": "Gemma-4-12B-It",
+            "general.basename": "Gemma-4-12B-It",
+            "general.base_model.0.repo_url": "https://huggingface.co/google/gemma-4-12b-it",
+            "clip.vision.projector_type": "gemma4uv",
+            "clip.vision.projection_dim": projection_dim,
+        },
+    )
+    assert detect_mmproj_file(str(model)) == (str(projector.resolve()) if paired else None)
+    assert mmproj_matches_model_family(str(model), str(projector)) == paired
+
+
+@pytest.mark.parametrize("arch", ["qwen3vl", "qwen3vlmoe"])
+@pytest.mark.parametrize(
+    "projector_name, deepstack, paired",
+    [
+        ("Qwen3-Vl-2B-Instruct", [False, True], True),
+        ("Qwen3-Vl-30B-A3B-Instruct", [False, True], False),
+        ("Qwen3.5-2B", [False, False], False),
+    ],
+)
+def test_qwen3vl_pairs_only_with_a_deepstack_projector_of_its_size(
+    tmp_path, arch, projector_name, deepstack, paired
+):
+    model = _gguf_with_general(
+        tmp_path / "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+        {
+            "general.architecture": arch,
+            "general.basename": "qwen3vl",
+            f"{arch}.embedding_length": 2048,
+        },
+    )
+    projector = _gguf_with_general(
+        tmp_path / "mmproj-F16.gguf",
+        {
+            "general.architecture": "clip",
+            "general.type": "mmproj",
+            "general.basename": projector_name,
+            "clip.projector_type": "qwen3vl_merger",
+            "clip.vision.projection_dim": 2048,
+            "clip.vision.is_deepstack_layers": deepstack,
+        },
+    )
+    assert detect_mmproj_file(str(model)) == (str(projector.resolve()) if paired else None)
+
+
 @pytest.mark.parametrize("weight_name", ["Qwen_Qwen3.5 35B A3B", "Qwen3.5 Uncensored"])
 def test_qwen35_same_width_projector_of_another_size_is_not_picked(tmp_path, weight_name):
-    """Qwen3.5 2B and 35B-A3B share width 2048, not vision towers; bartowski-style names tie otherwise."""
+    """Another Qwen3.5 size shares width 2048 with the weight, so width alone is not proof."""
     model = _gguf_with_general(
         tmp_path / "Qwen3.5-35B-A3B-Q4_K_M.gguf",
         {
@@ -563,7 +598,7 @@ def test_mmproj_rejection_names_mismatched_fields(tmp_path, capsys):
 
 @pytest.mark.parametrize("projection_dim", [None, 3840, 4096])
 def test_hf_repo_case_mismatch_keeps_compatible_projector(tmp_path, projection_dim):
-    """#6305: repo URL casing must not reject a projector without dimension metadata."""
+    """Regression #6305: repo URL casing must not reject a projector."""
     model = _gguf_with_general(
         tmp_path / "gemma-4-12b-it-Q4_K_M.gguf",
         {

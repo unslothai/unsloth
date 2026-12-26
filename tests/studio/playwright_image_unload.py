@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A slow Images eject shows progress, sends one request, and allows retry on failure."""
-
 import os
 from urllib.parse import parse_qs, urlparse
 
@@ -64,7 +62,7 @@ def main():
         expect(shortcut).to_be_visible(timeout = 30_000)
         expect(page.get_by_role("button").filter(has_text = "Stop")).to_be_visible()
 
-        # Two clicks in one event turn also exercise the guard before React updates the DOM.
+        # Two clicks in one event turn exercise the guard before React updates the DOM.
         with page.expect_request("**/api/inference/images/unload"):
             shortcut.evaluate("(el) => { el.click(); el.click(); }")
         expect(unloading).to_be_visible()

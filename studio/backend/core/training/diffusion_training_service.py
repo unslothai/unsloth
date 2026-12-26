@@ -38,15 +38,13 @@ from loggers.job_errors import log_job_error, log_job_warning
 
 logger = get_logger(__name__)
 
-# Spawn (not fork): a fresh interpreter so parent CUDA/torch state never leaks into the trainer.
+# Spawn, not fork: parent CUDA/torch state must never leak into the trainer.
 _CTX = mp.get_context("spawn")
 
-# Terminal event types after which the pump stops.
 _TERMINAL = ("complete", "error")
 
 
 def _finite_or_none(value: Any) -> Optional[float]:
-    """NaN and Infinity are invalid in strict JSON, so non-finite values become None here."""
     if value is None:
         return None
     try:
@@ -57,8 +55,6 @@ def _finite_or_none(value: Any) -> Optional[float]:
 
 
 class _DownloadPhaseQueue:
-    """Publish the real child phase before its status message reaches the parent."""
-
     def __init__(self, queue, phase):
         self.queue = queue
         self.phase = phase
@@ -89,14 +85,16 @@ def _run_diffusion_child(
     config: dict,
     download_phase = None,
 ) -> None:
-    # Fresh spawned interpreter: re-apply network injections inside the secret scrub and before the trainer imports diffusers.
     from utils.native_tls import activate_native_tls
     from utils.happy_eyeballs import activate_happy_eyeballs
+    from utils.subprocess_compat import survive_refused_windows_libraries
 
     activate_native_tls()
     activate_happy_eyeballs()
+    # The trainer never imports unsloth, which does this: Triton takes its signed helper with Smart App Control on.
+    survive_refused_windows_libraries()
 
-    # Restore only Unsloth's own quiet default before Hub caches it at import.
+    # Must run before Hub caches the progress-bar default at import.
     try:
         from loggers.config import keep_progress_bars_countable, quiet_third_party_progress_bars
         quiet_third_party_progress_bars()
@@ -123,7 +121,7 @@ def _default_target(
     unsloth_stderr_mirror_path: Optional[str] = None,
     download_phase = None,
 ) -> None:
-    # First in the child, before torch: bind to parent death and scrub the native path secret; token policy precedes the returning account branch.
+    # Must run first, before torch is imported; token policy precedes the account branch because that returns.
     if unsloth_stderr_mirror_path:
         # Before the token setup below, so its failure is captured too.
         try:
@@ -169,7 +167,6 @@ def _default_target(
     )
 
 
-# Cap on retained metric points; past it the arrays are decimated so a long run stays bounded.
 _METRIC_CAP = 4000
 
 
@@ -182,7 +179,7 @@ class DatasetMutationInFlight(RuntimeError):
 
 
 def _llm_training_active() -> bool:
-    """Whether the LLM trainer holds the GPU; a failed check fails open so diffusion can start."""
+    """A failed check fails open so diffusion can start."""
     try:
         from core.training import get_training_backend
         return bool(get_training_backend().is_training_active())
@@ -190,7 +187,7 @@ def _llm_training_active() -> bool:
         return False
 
 
-# One JSON file per terminal run, not the LLM sqlite, so diffusion runs stay off the LLM Runs page.
+# Kept out of the LLM sqlite so diffusion runs stay off the LLM Runs page.
 def _runs_dir() -> Path:
     from utils.paths.storage_roots import tensorboard_root
 
@@ -210,12 +207,12 @@ def _resume_fields(
     source_checkpoint: Optional[str] = None,
     source_created_at: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Derived from disk; write_error is sticky and blocks resume; started_at and ended_at fence off bundles from other runs. Never raises."""
+    """Never raises; write_error is sticky and blocks resume."""
     try:
         from core.training.account_jobs import account_path
         from core.training.diffusion_checkpoint import describe_resume_state
 
-        # The scan probes (and may rename inside) output_dir: keep a managed record in its workspace.
+        # The scan may rename inside output_dir, so keep a managed record in its workspace.
         account_path(output_dir)
         account_path(source_checkpoint)
         state = describe_resume_state(
@@ -240,14 +237,13 @@ def _resume_fields(
     return {
         "can_resume": can_resume,
         "checkpoint_step": state.get("checkpoint_step"),
-        # The EXACT bundle this run would continue, not the newest in a folder two runs share.
         "checkpoint_path": state.get("checkpoint_path") if can_resume else None,
         "resume_blocked_reason": state.get("resume_blocked_reason"),
     }
 
 
 def _refresh_resume_state(rec: dict) -> dict:
-    """Backfills output_dir for old records, else can_resume would enable a resume the client refuses."""
+    """Old records lack output_dir; without it the client refuses a resume that can_resume enables."""
     config = rec.get("config")
     output_dir = rec.get("output_dir") or (
         config.get("output_dir") if isinstance(config, dict) else None
@@ -263,11 +259,11 @@ def _refresh_resume_state(rec: dict) -> dict:
             # Without total_steps, the manifest's older target would block Resume.
             total_steps = _resolved_total_steps(rec, config if isinstance(config, dict) else {}),
             write_error = rec.get("checkpoint_write_error"),
-            # Source bundle this run resumed from, so a run that died before its first save can still offer it.
+            # Lets a run that died before its first save still offer its source bundle.
             source_checkpoint = (
                 config.get("resume_from_checkpoint") if isinstance(config, dict) else None
             ),
-            # Identity of that source bundle; a slot another run has rewritten is not offered as lineage.
+            # Guards against a source slot another run has rewritten.
             source_created_at = rec.get("resumed_source_created_at"),
         )
     )
@@ -275,10 +271,8 @@ def _refresh_resume_state(rec: dict) -> dict:
 
 
 def list_diffusion_runs(limit: int = 20) -> list[dict]:
-    """Summaries of persisted diffusion runs, newest first. The heavy per-run payload
-    (metric logs, config) stays in the file; fetch it via ``get_diffusion_run``."""
     try:
-        # Sliced by limit below, so a companion per run would halve the history window.
+        # Filter before the limit slice, or companion files would halve the history.
         files = drop_appledouble_metadata(
             sorted(_runs_dir().glob("*.json"), key = lambda p: p.stat().st_mtime, reverse = True)
         )
@@ -290,12 +284,10 @@ def list_diffusion_runs(limit: int = 20) -> list[dict]:
             rec = json.loads(p.read_text(encoding = "utf-8"))
         except Exception:  # noqa: BLE001 -- a corrupt record never breaks the listing
             continue
-        # Skip wrong-shape records: one bad file must not break DiffusionTrainingRunSummary(**r) or panel.
         if not isinstance(rec, dict):
             continue
         if not (isinstance(rec.get("job_id"), str) and isinstance(rec.get("status"), str)):
             continue
-        # Resume state read from disk first; per record, since one nonnumeric total_steps broke the endpoint.
         try:
             _refresh_resume_state(rec)
             _restate_live_job(rec)
@@ -309,7 +301,6 @@ def list_diffusion_runs(limit: int = 20) -> list[dict]:
 
 
 def get_diffusion_run(job_id: str) -> Optional[dict]:
-    """The full persisted record for one run (summary + config + metric logs)."""
     # Reject non-uuid4-hex ids so a crafted id cannot traverse out of the dir.
     if not re.fullmatch(r"[0-9a-f]{32}", str(job_id or "")):
         return None
@@ -329,7 +320,7 @@ def get_diffusion_run(job_id: str) -> Optional[dict]:
 
 
 def _restate_live_job(rec: dict) -> dict:
-    """A live job reports running, not the interim interrupted state, so Resume is not offered."""
+    """The on-disk interim record says interrupted while the job is live."""
     global _service
     service = _service
     if service is None:
@@ -343,7 +334,7 @@ def _restate_live_job(rec: dict) -> dict:
     if rec.get("job_id") == live.get("job_id") and live.get("status") == "running":
         rec["status"] = "running"
         rec["message"] = live.get("message") or ""
-        # Running job's output dir is being written, so a Resume would race the live run (409).
+        # Resuming would race the live run on its output dir.
         rec["can_resume"] = False
         rec["checkpoint_path"] = None
     return rec
@@ -361,7 +352,6 @@ def _idle_state() -> dict[str, Any]:
         "avg_loss": None,
         "learning_rate": None,
         "grad_norm": None,
-        # The last per-modality losses of a joint run; None on families that train one modality.
         "video_loss": None,
         "audio_loss": None,
         "num_images": None,
@@ -372,7 +362,6 @@ def _idle_state() -> dict[str, Any]:
         "download_progress": None,
         "output_dir": None,
         "lora_path": None,
-        # The optional second (EMA-averaged) adapter, when ema_decay was enabled.
         "ema_path": None,
         "catalog_path": None,
         "family": None,
@@ -380,32 +369,28 @@ def _idle_state() -> dict[str, Any]:
         "instance_prompt": None,
         "samples_per_second": None,
         "peak_memory_gb": None,
-        # The trainer process's own peaks (utils.process_memory_peaks, bytes), as on the LLM status; None until reported.
+        # Bytes; the trainer process's own peaks.
         "memory_peaks": None,
-        # block_swap as resolved by the trainer (blocks swapped, host / pinned GiB); None when it did not run.
+        # Blocks swapped and host / pinned GiB; None when it did not run.
         "block_swap": None,
-        # Newest checkpoint-<N> path and step; why it failed to save (Resume tooltip); resumed-from step.
         "checkpoint_path": None,
         "checkpoint_step": None,
         "resume_blocked_reason": None,
         "resumed_from_step": None,
-        # A path is not identity: another run can overwrite checkpoint-<N>, so the fallback lineage is wrong.
+        # Another run can overwrite checkpoint-<N>, so a path alone is not identity.
         "resumed_source_created_at": None,
         "started_at": None,
         "updated_at": None,
-        # Bounded, paired history arrays for the live loss chart (see _append_metric).
         "metric_steps": [],
         "metric_loss": [],
         "metric_lr": [],
         "metric_grad_norm": [],
-        # Null for other families and H3 steps with only a combined loss; series stay aligned.
         "metric_video_loss": [],
         "metric_audio_loss": [],
         "samples": [],
     }
 
 
-# Past this the oldest half after the step-0 baseline is thinned, like the metrics.
 _SAMPLES_CAP = 400
 
 
@@ -415,7 +400,7 @@ def _append_samples(
     images: Any,
     output_dir: Optional[str] = None,
 ) -> None:
-    """Fold one ``sample`` event; thinned rounds' images are deleted so every file on disk stays listed."""
+    """Thinned rounds' images are deleted so every file on disk stays listed."""
     from core.training.diffusion_samples import SAMPLE_PATH_RE, delete_sample_files
 
     try:
@@ -441,7 +426,7 @@ def _append_samples(
         delete_sample_files(output_dir, [e["path"] for e in entries if e["step"] not in keep])
 
 
-# Values paired index-for-index with metric_steps; one list so no series is forgotten in decimation.
+# Paired index-for-index with metric_steps.
 _METRIC_SERIES: tuple[str, ...] = (
     "metric_loss",
     "metric_lr",
@@ -460,7 +445,6 @@ def _append_metric(
     video_loss: Any = None,
     audio_loss: Any = None,
 ) -> None:
-    """Only finite, positive-step points are kept; at the cap, every other point is dropped."""
     try:
         istep = int(step)
     except (TypeError, ValueError):
@@ -468,7 +452,7 @@ def _append_metric(
     if istep <= 0 or loss is None:
         return
     floss = _finite_or_none(loss)
-    if floss is None:  # non-numeric or non-finite: skip, keep the curve JSON-safe
+    if floss is None:
         return
     # Non-finite is nulled rather than dropped, to stay index-aligned.
     values = {
@@ -491,7 +475,7 @@ def _append_metric(
 
 
 def _resolved_total_steps(state: dict[str, Any], cfg: dict[str, Any]) -> int:
-    """In epoch mode train_steps is a stale request default, so return 0 and let the manifest answer."""
+    """In epoch mode train_steps is a stale default, so 0 lets the manifest answer."""
     live = int(state.get("total_steps") or 0)
     if live:
         return live
@@ -501,8 +485,6 @@ def _resolved_total_steps(state: dict[str, Any], cfg: dict[str, Any]) -> int:
 
 
 class DiffusionTrainingService:
-    """One diffusion LoRA training job at a time, spawned as a subprocess."""
-
     def __init__(
         self,
         *,
@@ -519,58 +501,54 @@ class DiffusionTrainingService:
         self._target = target if target is not None else _default_target
         self._stderr_capture = None
         self._lock = threading.Lock()
-        # Set by reserve() before GPU models are freed; load guards refuse concurrent loads.
+        # Set before GPU models are freed so load guards refuse concurrent loads.
         self._reserved = False
         # Two-sided under _lock: starts and dataset mutations exclude each other.
         self._dataset_mutations = 0
-        # A child killed after a no-save stop never reports it; remember it here.
+        # A child killed after a no-save stop never reports it.
         self._discard_requested = False
-        # Bundle paths this job wrote; a discard the child cannot finish removes only those, not older ones.
+        # A discard the child cannot finish removes only these bundles.
         self._own_checkpoints: list[str] = []
-        # The child already cleaned up; a parent pathname cleanup could delete another run's bundle.
+        # The child already cleaned up; a parent cleanup could delete another run's bundle.
         self._child_cleared_own = False
-        # Set by a checkpoint_saved event, cleared once the pump has written the record.
         self._persist_interim = False
-        # Only the first stop reaches the child, so only the first may set the parent's disposition.
+        # Only the first stop reaches the child, so only it may set the disposition.
         self._stop_signalled = False
         self._download_key: Optional[str] = None
         self._download_repo: Optional[str] = None
         self._download_phase = None
-        # GPU load admissions in flight; same two-sided rule as dataset mutations.
         self._gpu_admissions = 0
         self._proc: Any = None
         self._stop_queue: Any = None
-        # lend_vram(): request seq -> Event the pump sets on the child's acknowledgement.
+        # Request seq -> Event the pump sets on the child's acknowledgement.
         self._vram_acks: dict[int, threading.Event] = {}
         self._vram_seq = 0
         self._pump: Optional[threading.Thread] = None
         self._state: dict[str, Any] = _idle_state()
-        # The active job's start config, scrubbed of secrets, kept for the run record.
         self._config: dict[str, Any] = {}
 
-    # ── lifecycle ────────────────────────────────────────────────────────────
     def _clear_account_result(self):
         self._state = _idle_state()
         self._config = {}
 
     def is_active(self) -> bool:
+        # No lock: a stop holds it for seconds and async routes ask here. _reserved first, as start() sets _proc before it clears.
+        return self._reserved or ((proc := self._proc) is not None and proc.is_alive())
+
+    @property
+    def job_id(self) -> Optional[str]:
+        return self._state.get("job_id")
+
+    def wait_for_stop(self) -> None:
+        """Blocks until a stop in progress has ended the child and its pump, so start() need not."""
         with self._lock:
-            if self._reserved:
-                return True
-            return self._proc is not None and self._proc.is_alive()
+            pump = None if self._proc is None or self._proc.is_alive() else self._pump
+        if pump is not None:
+            pump.join(timeout = 5.0)
 
     @owned_job()
     def reserve(self) -> None:
-        """Mark a diffusion-training start as in flight so the image/video load guards (which read
-        is_active) refuse a concurrent load BEFORE the route frees resident GPU models. Without this
-        the training becomes active only at start(), after the free, so an overlapping load passes
-        its guard, acquires the GPU, and both workloads allocate VRAM.
-
-        Compare-and-set: raise if a start is already reserved or a job is already running, so a
-        second overlapping /diffusion/start is rejected (409) BEFORE it frees GPU residents, instead
-        of both requests tearing down residents and racing to start(). Paired with unreserve() in a
-        finally by the reserving caller, so a failed start never leaves training active.
-        """
+        """Reserve before freeing GPU residents; the caller must unreserve() in a finally."""
         with self._lock:
             if self._reserved or (self._proc is not None and self._proc.is_alive()):
                 raise RuntimeError("A diffusion training job is already running.")
@@ -595,14 +573,12 @@ class DiffusionTrainingService:
 
     @job_control
     def unreserve(self) -> None:
-        """Clear the reservation set by reserve(). Only touches the reservation flag, never
-        _proc, so a live job stays active on success and a failed start is fully rolled back."""
         with self._lock:
             self._reserved = False
 
     @contextlib.contextmanager
     def dataset_mutation(self):
-        """Registers under reserve()'s lock to close the is_active() check-then-mutate race."""
+        """Registers under reserve()'s lock to close the check-then-mutate race."""
         with self._lock:
             if self._reserved or (self._proc is not None and self._proc.is_alive()):
                 raise TrainingActiveError(
@@ -618,7 +594,7 @@ class DiffusionTrainingService:
 
     @contextlib.contextmanager
     def gpu_load_admission(self):
-        """Held only until the load registers, because a start preempts an in-flight load from then on."""
+        """Held only until the load registers; after that a start preempts it."""
         with self._lock:
             if self._reserved or (self._proc is not None and self._proc.is_alive()):
                 raise TrainingActiveError(
@@ -656,9 +632,7 @@ class DiffusionTrainingService:
         reason: str,
         timeout: float = 30.0,
     ):
-        """Frees the speed-only GPU cache (DiT nf4 dequant) before a model load; caches nothing
-        until exit, then re-sizes from free memory; waits up to timeout for an ack (answered
-        between steps), proceeds either way; yields True if acked; no-op when nothing trains."""
+        """Asks training to drop its speed-only GPU cache until exit; waits up to timeout s, yields True if acked."""
         waiter = self._send_vram_request("lend")
         acked = False
         if waiter is not None:
@@ -685,12 +659,8 @@ class DiffusionTrainingService:
     @owned_job()
     @pauses_background_embedding
     def start(self, config: dict) -> str:
-        """Validate ``config``, spawn the trainer, and start pumping its events.
-
-        Raises ValueError for an unusable config (before any spawn) and RuntimeError if a
-        job is already running. Returns the new job id."""
+        """Raises ValueError for an unusable config, RuntimeError if a job is already running."""
         validate_job_paths(config)
-        # Validate before spawning; keep the normalised config, whose resolved family keys recipe overrides.
         from .diffusion_lora_trainer import _config_from_dict
         from .diffusion_train_common import train_recipe_overrides
 
@@ -705,7 +675,6 @@ class DiffusionTrainingService:
             pump.join(timeout = 5.0)
 
         with self._lock:
-            # Re-check: another start() may have won the race while we joined.
             if self._proc is not None and self._proc.is_alive():
                 raise RuntimeError("A diffusion training job is already running.")
 
@@ -723,7 +692,6 @@ class DiffusionTrainingService:
                 "stop_queue": self._stop_queue,
                 "config": config,
             }
-            # Test targets take only the three job kwargs.
             if self._target is _default_target:
                 self._download_phase = (self._ctx.Event(), self._ctx.Lock())
                 self._download_phase[0].set()
@@ -745,7 +713,7 @@ class DiffusionTrainingService:
                 or config.get("model_name")
             )
             self._download_key = training_downloads.claim(self, job_id, self._download_repo)
-            # Keep the lease secret out of the child's env, as other orchestrators do.
+            # Keep the lease secret out of the child's env.
             from utils.native_path_leases import native_path_secret_removed_for_child_start
 
             try:
@@ -773,9 +741,8 @@ class DiffusionTrainingService:
                 started_at = now,
                 updated_at = now,
             )
-            # After the reset: records the source identity for a resume that dies during load.
+            # Must follow the state reset, which would clear the source identity.
             self._seed_source_identity(config)
-            # Record the recipe the family loop actually runs.
             self._config = {
                 k: v for k, v in dict(config).items() if k not in {"hf_token", "_job_account"}
             }
@@ -799,15 +766,12 @@ class DiffusionTrainingService:
         download_only: bool = False,
         download_generation: Optional[int] = None,
     ) -> bool:
-        """Request a clean stop: the trainer finishes the current step, then either saves
-        a partial adapter (``save=True``, the default) or discards the run (``save=False``,
-        matching the LLM trainer's cancel). Returns True if a stop was signalled, False if
-        nothing was running."""
+        """save=False discards the run instead of saving a partial adapter."""
         with (
             self._lock,
             self._download_phase[1] if self._download_phase else contextlib.nullcontext(),
         ):
-            # Check under the signalling lock: never cancel a different run or its training.
+            # Check under the signalling lock so a different run is never cancelled.
             if job_id is not None and self._state.get("job_id") != job_id:
                 return False
             if download_generation is not None:
@@ -832,7 +796,7 @@ class DiffusionTrainingService:
             if self._download_phase is not None:
                 loading = loading and self._download_phase[0].is_set()
             if loading and hasattr(self._proc, "terminate"):
-                # Native Xet ignores the cooperative queue; no optimizer runs yet, so terminate the worker.
+                # Native Xet ignores the stop queue; no optimizer runs yet, so terminating is safe.
                 self._proc.terminate()
                 self._proc.join(timeout = 2.0)
                 if self._proc.is_alive() and hasattr(self._proc, "kill"):
@@ -858,16 +822,15 @@ class DiffusionTrainingService:
                 training_downloads.settle(self._download_key, "cancelled")
                 return True
             if self._stop_signalled:
-                # Child consumes only the FIRST signal; a later stop-without-saving must not set a parent discard, which would delete checkpoints the child kept.
+                # The child reads only the first signal; a later discard would delete checkpoints it kept.
                 return True
             try:
-                # Bare True = older wire format; the dict form carries the no-save cancel flag.
+                # Bare True is the older wire format.
                 self._stop_queue.put(True if save else {"save": False})
             except Exception:  # noqa: BLE001
                 return False
             self._stop_signalled = True
             if not save:
-                # Kept so a child dying before a discarded completion still blocks the resume.
                 self._discard_requested = True
             self._state["message"] = (
                 "Stop requested; finishing the current step and saving a partial adapter..."
@@ -892,7 +855,7 @@ class DiffusionTrainingService:
         if settled():
             return True
         if proc is not None and proc.is_alive():
-            # The signal path runs as the owner, which job_control refuses for a managed account's run.
+            # The signal path runs as the owner, whom job_control refuses for a managed account's run, so use run_as.
             run_as(account, self.stop, save = True)
         deadline = time.monotonic() + max(0.0, timeout)
         while time.monotonic() < deadline:
@@ -911,14 +874,11 @@ class DiffusionTrainingService:
     def status(self) -> dict[str, Any]:
         with self._lock:
             snap = dict(self._state)
-            # Keep ``active`` honest even if the process died between events.
             snap["active"] = self._proc is not None and self._proc.is_alive()
             return snap
 
     def sample_source(self, job_id: str) -> Optional[tuple[Optional[str], list]]:
-        """(output_dir, samples) of the live job; None if foreign or not live (see run record)."""
         from core.training.account_jobs import job_is_foreign
-
         if job_is_foreign(self):
             return None
         with self._lock:
@@ -957,7 +917,6 @@ class DiffusionTrainingService:
             text,
         )
 
-    # ── event pump ───────────────────────────────────────────────────────────
     @job_pump
     def _pump_loop(self, event_queue: Any, proc: Any) -> None:
         while True:
@@ -974,12 +933,12 @@ class DiffusionTrainingService:
                             break
                     with self._lock:
                         if self._proc is not proc:
-                            return  # superseded by a newer job; don't touch its state
+                            return
                         if self._state.get("status") not in ("completed", "stopped", "error"):
                             self._state.update(
                                 active = False,
                                 status = "error",
-                                # A worker killed mid-load / mid-preparation sends no terminal event to clear these.
+                                # A worker killed mid-load sends no terminal event to clear these.
                                 in_model_load = False,
                                 preparation = None,
                                 model_load_stage = None,
@@ -1024,7 +983,6 @@ class DiffusionTrainingService:
                 return
 
     def _seed_source_identity(self, config: dict[str, Any]) -> None:
-        """Record which bundle the route accepted, before the child can report it itself."""
         source = config.get("resume_from_checkpoint")
         if not source:
             return
@@ -1037,7 +995,7 @@ class DiffusionTrainingService:
             self._state["resumed_source_created_at"] = manifest.get("created_at")
 
     def _apply_discard_intent(self, *, delete: bool = True) -> None:
-        """Keep bundles when the child already ran cleanup: its restore put back a predecessor's bundle."""
+        """delete=False when the child already cleaned up: it may have restored a predecessor's bundle."""
         if account_is_retired():
             delete = False
         with self._lock:
@@ -1067,7 +1025,7 @@ class DiffusionTrainingService:
             pass
 
     def _persist_run_record(self, *, interim: bool = False) -> None:
-        """Best-effort and never fatal. Interim mode records the run as interrupted so a checkpoint survives if Unsloth itself dies."""
+        """Never fatal; interim records the run as interrupted in case Unsloth itself dies."""
         if account_is_retired():
             return
         job_id = None
@@ -1102,7 +1060,6 @@ class DiffusionTrainingService:
                 "audio_loss": s.get("audio_loss"),
                 "samples_per_second": s.get("samples_per_second"),
                 "peak_memory_gb": s.get("peak_memory_gb"),
-                # Flat, like the LLM run record's columns; None when never reported or unmeasurable here.
                 **{k: (s.get("memory_peaks") or {}).get(k) for k in MEMORY_PEAK_FIELDS},
                 "num_images": s.get("num_images"),
                 "started_at": s.get("started_at"),
@@ -1111,7 +1068,6 @@ class DiffusionTrainingService:
                 "ema_path": s.get("ema_path"),
                 "catalog_path": s.get("catalog_path"),
                 "saved": bool(s.get("lora_path")),
-                # output_dir is recorded for Resume; can_resume and checkpoint_step re-derive from disk each time.
                 "output_dir": str(adapter) if adapter else None,
                 "resumed_from_job_id": cfg.get("resumed_from_job_id") or None,
                 "resumed_from_step": s.get("resumed_from_step"),
@@ -1121,7 +1077,6 @@ class DiffusionTrainingService:
                     str(adapter) if adapter else None,
                     status = s.get("status"),
                     started_at = s.get("started_at"),
-                    # Use the resolved total; epoch mode leaves train_steps at the default 500.
                     total_steps = _resolved_total_steps(s, cfg),
                     write_error = s.get("resume_blocked_reason"),
                     source_checkpoint = cfg.get("resume_from_checkpoint"),
@@ -1148,7 +1103,7 @@ class DiffusionTrainingService:
         ev: dict[str, Any],
         proc: Any = None,
     ) -> None:
-        """Events from a superseded process are dropped so a stale pump cannot touch state."""
+        """Drops events from a superseded process."""
         etype = ev.get("type")
         if etype == "vram_request_ack":
             with self._lock:
@@ -1227,7 +1182,6 @@ class DiffusionTrainingService:
             elif etype == "preparing":
                 s["model_load_stage"] = None
                 s["model_load_progress"] = None
-                # Long precompute such as the VAE latent cache, surfaced so the UI does not look stalled.
                 done, total = ev.get("done"), ev.get("total")
                 stage = str(ev.get("stage", "prepare")).replace("_", " ")
                 s.update(
@@ -1249,23 +1203,21 @@ class DiffusionTrainingService:
                 }
                 s["block_swap"] = swap or None
             elif etype == "warning":
-                # Non-fatal trainer notes; keep training state, surface the text.
                 s["message"] = str(ev.get("message", "warning"))
                 log_job_warning("diffusion training", s["message"], s.get("job_id"))
             elif etype == "resumed":
-                # This is the step resumed FROM, not a checkpoint this run wrote, so it does not touch checkpoint_step.
+                # The step resumed from, not a checkpoint this run wrote.
                 s.update(
                     resumed_from_step = ev.get("step"),
                     resumed_source_created_at = ev.get("source_created_at"),
                     message = f"Resuming from step {ev.get('step')}...",
                 )
-                # Seed live counters from the resume event, else they read 0/0 until the first post-resume progress.
+                # Seed the counters here, else they read 0/0 until the first progress event.
                 if ev.get("step") is not None:
                     s["step"] = int(ev["step"])
                 if ev.get("total_steps") is not None:
                     s["total_steps"] = int(ev["total_steps"])
             elif etype == "checkpoint_saved":
-                # Per bundle, so a crash stays resumable; a good write clears an old failure.
                 s.update(
                     checkpoint_path = ev.get("checkpoint_path"),
                     checkpoint_step = ev.get("step"),
@@ -1274,16 +1226,14 @@ class DiffusionTrainingService:
                 written = ev.get("checkpoint_path")
                 if written and written not in self._own_checkpoints:
                     self._own_checkpoints.append(str(written))
-                # Persist now: only terminal events write the run JSON.
+                # Persist now: otherwise only terminal events write the run JSON.
                 self._persist_interim = True
             elif etype == "checkpoint_failed":
                 # Sticky: resuming from an older bundle would silently lose steps.
                 s["resume_blocked_reason"] = str(ev.get("message", "checkpoint write failed"))
                 log_job_error("diffusion checkpoint", s["resume_blocked_reason"], s.get("job_id"))
-                # Persisted: in memory only, an exit left the record advertising an older checkpoint as resumable.
                 self._persist_interim = True
             elif etype == "progress":
-                # Null any non-finite float so the JSON stays strict-parseable; a missing key keeps the last value.
                 loss = _finite_or_none(ev["loss"]) if "loss" in ev else s["loss"]
                 avg_loss = _finite_or_none(ev["avg_loss"]) if "avg_loss" in ev else s["avg_loss"]
                 learning_rate = (
@@ -1294,7 +1244,6 @@ class DiffusionTrainingService:
                 grad_norm = (
                     _finite_or_none(ev["grad_norm"]) if "grad_norm" in ev else s["grad_norm"]
                 )
-                # Per-modality losses can reveal degradation the combined loss hides (H3).
                 video_loss = (
                     _finite_or_none(ev["video_loss"]) if "video_loss" in ev else s["video_loss"]
                 )
@@ -1318,12 +1267,10 @@ class DiffusionTrainingService:
                     audio_loss = audio_loss,
                     message = "Training...",
                 )
-                # Fold optional perf fields so the UI shows throughput + peak VRAM.
                 if ev.get("samples_per_second") is not None:
                     s["samples_per_second"] = ev.get("samples_per_second")
                 if ev.get("peak_memory_gb") is not None:
                     s["peak_memory_gb"] = ev.get("peak_memory_gb")
-                # Retain a bounded per-step history for the live charts.
                 _append_metric(
                     s,
                     ev.get("step"),
@@ -1341,7 +1288,7 @@ class DiffusionTrainingService:
                     s.get("output_dir") or self._config.get("output_dir"),
                 )
             elif etype == "complete":
-                # Reset in_model_load: a stop during load skips model_load_completed and would leave it stale.
+                # A stop during load skips model_load_completed.
                 s.update(
                     active = False,
                     in_model_load = False,
@@ -1367,18 +1314,16 @@ class DiffusionTrainingService:
                     s["family"] = ev.get("family")
                 if ev.get("base_model") is not None:
                     s["base_model"] = ev.get("base_model")
-                # Only the lineage is re-confirmed here, for a pump that missed the earlier "resumed" event.
                 if ev.get("resumed_from_step") is not None:
                     s["resumed_from_step"] = ev.get("resumed_from_step")
                 if ev.get("discarded"):
-                    # The child already cleaned up; never repeat by pathname, since a slot this run overwrote now holds a bundle from another run.
+                    # Never repeat cleanup by path: an overwritten slot may hold another run's bundle.
                     self._child_cleared_own = True
                     s["resume_blocked_reason"] = (
                         "This run was stopped without saving, so it was discarded."
                     )
                     s["samples"] = []
             elif etype == "error":
-                # Reset in_model_load too: an error during model loading has no model_load_completed.
                 s.update(
                     active = False,
                     in_model_load = False,
@@ -1424,7 +1369,6 @@ _service_lock = threading.Lock()
 
 
 def get_diffusion_training_service() -> DiffusionTrainingService:
-    """Process-wide singleton used by the route layer."""
     global _service
     with _service_lock:
         if _service is None:

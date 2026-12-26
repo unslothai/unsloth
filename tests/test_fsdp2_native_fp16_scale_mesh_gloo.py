@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 float16 start scale on context parallel and sub-mesh layouts (gloo CPU worlds).
-
-The Trainer multiplies every rank's loss by the number of processes (token mean over the world), so each rank's
-backward carries world x one GPU's per-token gradient whatever mesh FSDP2 shards over. The start scale must be
-divided by that factor:
-
-* CP = 2, DP = 1 (world 2, both ranks share one batch, each takes half of the sequence, CP divides the token
-  count by 2): factor 2 = the FSDP2 mesh (the world), the step one GPU takes is taken;
-* two disjoint 2-rank sub-meshes of a world of 4 (each rank its own quarter of the batch): factor 4, not the
-  2 of the mesh; dividing by the mesh left the scale 2x too large and the first step overflowed."""
-
 import multiprocessing
 import os
 
@@ -64,7 +53,6 @@ def _native(rank, world, layout):
     with torch.no_grad():
         model.weight.copy_(weight)
     if layout == "cp":
-        # CP = 2, DP = 1: native FSDP2 shards over the world; the CP peers share the batch, each its half.
         mesh = None
         share = TOKENS // world
         tokens = x[rank * share : (rank + 1) * share]
@@ -90,7 +78,6 @@ def _native(rank, world, layout):
     scaler = trainer.accelerator.scaler
     opt = torch.optim.SGD(model.parameters(), lr = 1e-3)
     out = model(tokens.half())
-    # transformers Trainer: sum / num_items_in_batch, times the number of processes.
     scaler.scale((out.float() * coef).sum() / num_items * world).backward()
     scaler.unscale_(opt)
     found_inf = float(

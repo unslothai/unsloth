@@ -293,12 +293,10 @@ test("only the expired-upload 404 expires uploads, and a re-upload clears it", (
   );
 });
 
-const CLONE_REFRESHES_AFTER_RUN =
-  /await showRunResult\(\{[\s\S]*?\}\);\s*(?:\/\/[^\n]*\n\s*)*await refreshStatus\(\);\s*\} catch \(error\)/;
-const CLONE_REFRESHES_AFTER_STOP =
-  /if \(!expired\) toast\.error\(message\);\s*\}\s*(?:\/\/[^\n]*\n\s*)*await refreshStatus\(\);\s*\} finally/;
+const CLONE_REFRESHES_AFTER_RUN_AND_STOP =
+  /refreshAfter: \["success", "stop"\],/;
 const CONVERT_REFRESHES_AFTER_STOPPED_SWITCH =
-  /\} else if \(switchNotice\) \{\s*(?:\/\/[^\n]*\n\s*)*await refreshStatus\(\);\s*\}\s*\} finally/;
+  /refreshAfter: switchNotice \? \["success", "stop"\] : \[\],/;
 const CONVERT_REFRESHES_ON_ARRIVAL =
   /useEffect\(\(\) => \{\s*if \(active && ttsWorkflow === "convert" && initialReadySent\.current\) \{\s*void refreshStatus\(\);\s*\}\s*\}, \[active, ttsWorkflow, refreshStatus\]\);/;
 const CONVERTS_ONLY =
@@ -310,8 +308,7 @@ const SPEAK_STATUS_LINE_CONVERTS =
 
 test("Convert's reload notice reads a status refreshed after a Clone run, a stopped Clone or a stopped switch", () => {
   const clone = readSrc("features/audio/hooks/use-clone-generation.ts");
-  assert.match(clone, CLONE_REFRESHES_AFTER_RUN);
-  assert.match(clone, CLONE_REFRESHES_AFTER_STOP);
+  assert.match(clone, CLONE_REFRESHES_AFTER_RUN_AND_STOP);
   const convert = readSrc("features/audio/hooks/use-convert-generation.ts");
   assert.match(convert, CONVERT_REFRESHES_AFTER_STOPPED_SWITCH);
   const page = readSrc("features/audio/audio-page.tsx");
@@ -391,7 +388,7 @@ test("an expired upload marks only its own side, the result opens on Converted, 
   assert.match(hook, /error\.message === CONVERT_EXPIRED_MESSAGE\.source\s*\?\s*"source"/);
   assert.match(hook, /error\.message === CONVERT_EXPIRED_MESSAGE\.target\s*\?\s*"target"/);
   assert.match(hook, /error\.message === REFERENCE_EXPIRED_MESSAGE\s*\?\s*"both"/);
-  assert.match(hook, /setCompareSide\("converted"\);\s*await showRunResult\(/);
+  assert.match(hook, /setCompareSide\("converted"\);\s*await show\(/);
   const page = readSrc("features/audio/pages/convert-page.tsx");
   assert.match(page, /fetchAudioBlob\(original\)\.catch\([\s\S]*return fetchAudioBlob\(savedUrl\)/);
 });

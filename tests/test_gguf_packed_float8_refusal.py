@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""`gguf_packed = True` with the fp8 / int8 LoRA base (float8_training, load_in_8bit = "int8"): refused before the
-load, since both re-quantize a 16-bit base and a packed load keeps the GGUF blocks as its base. Before, the load
-ran and get_peft_model then skipped every GGUF Linear as ineligible and said training stays in 16 bit."""
 
 import numpy as np
 import pytest
@@ -40,14 +37,13 @@ def test_no_float8_training_still_loads(monkeypatch, float8_training):
 
 
 def test_a_dense_gguf_load_keeps_float8_training():
-    # Without gguf_packed the GGUF is dequantized to 16-bit, which the fp8 / int8 base can run on.
     kwargs = {"gguf_file": "a.gguf", "float8_training": "int8_lora"}
     assert gp.check_gguf_packed_request(kwargs) is False
     assert kwargs["float8_training"] == "int8_lora"
 
 
 def test_load_in_8bit_int8_reaches_the_refusal():
-    # The from_pretrained decorator turns load_in_8bit = "int8" into float8_training = "int8_lora" first.
+    # The from_pretrained decorator first turns load_in_8bit="int8" into float8_training.
     from unsloth.models.onthefly_quant import resolve_int8_8bit
 
     arguments = {
@@ -73,7 +69,6 @@ def test_env_int8_sees_a_packed_base_as_quantized_without_decoding_it(monkeypatc
 
 
 def test_auto_load_in_8bit_keeps_a_packed_gguf_off_the_int8_base(monkeypatch):
-    # load_in_8bit = True is promoted to the int8 base only where it can run; a packed GGUF base cannot.
     from unsloth.models import onthefly_quant as oq
 
     for name in (

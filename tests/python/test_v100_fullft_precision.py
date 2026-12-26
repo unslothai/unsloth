@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On no-bf16 GPUs, full finetunes use float16 autocast, or pure float32 for FORCE_FLOAT32 models."""
-
 from __future__ import annotations
 
 import os
@@ -27,14 +25,13 @@ def _extract_mixed_precision_code() -> str:
     while lines[k].strip() != ")":
         body.append(lines[k])
         k += 1
-    return eval("(\n" + "\n".join(body) + "\n)")  # only string literals + comments
+    return eval("(\n" + "\n".join(body) + "\n)")
 
 
 CODE = _extract_mixed_precision_code()
 
 
 def _restore(mapping, saved):
-    """Restore a dict-like to its saved snapshot: pop keys that were absent."""
     for k, v in saved.items():
         if v is None:
             mapping.pop(k, None)
@@ -43,7 +40,6 @@ def _restore(mapping, saved):
 
 
 def _decide(dtype, *, bf16_supported, force_float32, full_finetuning, mixed_precision, fp16, bf16):
-    """Runs the real template block; stubs are restored on exit so no decision leaks into later tests."""
     uzu = types.ModuleType("unsloth_zoo.utils")
     uzu._get_dtype = lambda x: x
     uzd = types.ModuleType("unsloth_zoo.device_type")
@@ -79,8 +75,7 @@ def _decide(dtype, *, bf16_supported, force_float32, full_finetuning, mixed_prec
         )
         raised = None
         try:
-            # One namespace, as in the trainer's function scope: with separate locals, a
-            # generator or comprehension in the template cannot see `args` (NameError).
+            # One namespace, else comprehensions in the template cannot see `args` (NameError).
             exec(CODE, {"torch": torch, "os": os, "args": args, "model": model})
         except TypeError:
             raised = "TypeError"
@@ -149,7 +144,6 @@ def test_no_bf16_on_volta_in_auto_branch():
 
 
 def test_bf16_gpu_unchanged_auto_branch():
-    # On bf16 hardware a float32 model with unset precision must still pick bf16 autocast.
     fp16, bf16, amp, raised = _decide(
         torch.float32,
         bf16_supported = True,
@@ -177,8 +171,7 @@ def test_genuine_bf16_model_with_fp16_still_raises():
 
 
 def test_explicit_bf16_exports_bf16_env():
-    # Issue #4891: downstream readers default ACCELERATE_MIXED_PRECISION to fp16 when unset,
-    # which crashes GRPO on a bf16 model, so the env var must still be exported.
+    # Issue #4891: GRPO crashes on bf16 if ACCELERATE_MIXED_PRECISION is unset (read as fp16).
     fp16, bf16, amp, raised = _decide(
         torch.bfloat16,
         bf16_supported = True,

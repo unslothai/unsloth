@@ -129,8 +129,7 @@ export function useTrainingDownloads(enabled: boolean): void {
       }
       clearNotices();
     };
-    // Only a new session restarts polling. A signed-out poll gets a 401, which on
-    // desktop clears the session again, so restarting on that event would loop.
+    // Only a new session restarts polling: on desktop a signed-out 401 clears the session again, which would loop.
     const resetAndPoll = () => {
       reset();
       poller.restart();

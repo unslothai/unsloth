@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A UNet too large for whole-module offload streams leaf by leaf; a streamed UNet skips the deferred speed profile."""
-
 from __future__ import annotations
 
 import types
@@ -35,7 +33,7 @@ def _pipe(denoiser = "unet", unet_mib = 4):
 
 @pytest.fixture
 def cuda_free(monkeypatch):
-    """Fake one CUDA card with ``state['free']`` MiB free; record _apply_group_offload calls."""
+    """state['free'] is the fake card's free memory in MiB."""
     state = {"free": 0, "group": []}
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(
@@ -217,9 +215,6 @@ def test_deferred_speed_profile_skipped_only_for_a_streamed_unet(monkeypatch):
     assert ran == [states[False]]
 
 
-# ---- the decode borrows the resident leaves (UNSLOTH_DIFFUSION_UNET_STREAM_LEND)
-
-
 @pytest.mark.parametrize("free_mib", [3684, 5732])
 def test_lending_sizes_the_leaves_from_the_denoise_peak(free_mib, monkeypatch):
     monkeypatch.delenv(dm.UNET_STREAM_LEND_ENV, raising = False)
@@ -230,7 +225,7 @@ def test_lending_sizes_the_leaves_from_the_denoise_peak(free_mib, monkeypatch):
     )
     assert lent == free_mib - SDXL_VAE_MIB - reserve
     assert lent > kept
-    # the decode's own peak no longer has to fit beside every leaf; the 2048^2 denoise still does
+    # The decode peak need not fit beside every leaf; the 2048^2 denoise peak still must.
     assert dm._MEASURED_UNET_STREAMED_DENOISE_MIB < dm._MEASURED_UNET_STREAMED_PEAK_MIB
 
 
@@ -259,7 +254,7 @@ def test_streamed_unet_lends_its_leaves_to_the_decode(cuda_free, monkeypatch, en
         assert lend is None
         return
     assert lend == dm.unet_decode_lend(False)
-    # a 1024^2 decode needs the measured decode peak x margin; 4x the pixels needs 4x (tiled: an over-release)
+    # 4x the pixels needs 4x the memory (an over-release when tiled).
     need = dm.decode_need_mib(lend, width = 1024, height = 1024)
     assert need >= dm._MEASURED_UNET_STREAMED_PEAK_MIB * dm._MEASURED_PEAK_MARGIN
     assert dm.decode_need_mib(lend, width = 2048, height = 2048) >= 4 * need - 4
@@ -271,7 +266,7 @@ def test_fp32_decode_lends_the_fp32_peak():
 
 
 def test_release_for_decode_streams_the_unet_shortfall(monkeypatch):
-    """At decode start with 1500 MiB free, the 1024^2 decode (2435 x 1.15 + slack) borrows the shortfall."""
+    """The 1024^2 decode needs 2435 MiB x 1.15 plus slack."""
     pipe = types.SimpleNamespace(components = {})
     setattr(pipe, dm.DECODE_LEND_ATTR, dm.unet_decode_lend(False))
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1500 << 20, 24 << 30))

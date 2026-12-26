@@ -50,7 +50,7 @@ import {
   useState,
 } from "react";
 
-/** Opens an attachment in the Library's viewer; `load` is read on click, so nothing is copied until asked. */
+/** `load` is read on click, so nothing is copied until asked. */
 export const AttachmentViewer: FC<{
   trigger: ReactNode;
   open: boolean;
@@ -196,7 +196,7 @@ const DocumentBody: FC<{
   }
   const kind = documentKind(name, contentType);
   if (!loaded.blob || !kind) return <Spinner className="m-auto size-6" />;
-  // The Library's ceiling: a larger file was read on the server, and parsing it here blocks the main thread.
+  // Larger files were read server-side; parsing them here blocks the main thread.
   if (loaded.blob.size > MAX_DOCUMENT_PREVIEW_BYTES) {
     return <p className="m-auto text-sm text-muted-foreground">{t("library.preview.cannotPreview")}</p>;
   }
@@ -246,7 +246,7 @@ const DocumentDialog: FC<
               : truncateAttachmentPreviewText(await blob.text());
           next = { blob, text, truncated };
         } else if (textFallback && blob.type.startsWith("text/")) {
-          // A File decodes as the composer does (BOM, UTF-16); a code page it refuses still shows raw.
+          // A code page the composer's decoder refuses still shows raw.
           const { text, truncated } =
             blob instanceof File
               ? await readAttachmentText(blob, source.name, blob.type).catch(async () =>
@@ -319,7 +319,7 @@ const SentOriginalDialog: FC<
   );
 };
 
-/** Outside any message: pages, markdown or text read on open; a PDF opens at 1-based `page`. */
+/** `page` is 1-based. */
 export const LocalFileDialog: FC<
   PropsWithChildren<{ name: string; load: () => Promise<Blob>; page?: number }>
 > = ({ children, name, load, page }) => (

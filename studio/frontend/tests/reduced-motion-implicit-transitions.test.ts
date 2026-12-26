@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Reduce motion `*` blankets in index.css must use transition-duration initial (0s): transition-property
-// defaults to all, so a nonzero duration transitions every property of every element, and Chromium
-// starts a no-op scrollbar-color transition on each `* { scrollbar-color }` element per restyle
-// (2,550 per body-level restyle at 40 turns in Liquid Glass; thread scroll at 200 turns 0.6-1.2 s
-// of main-thread CPU against 0.17-0.21 s). Only class-declared transitions and the overlays
-// native-view.ts follows keep the 0.01ms that still fires transitionend. `initial`, not a written 0s:
-// both compute to 0s, but WebKit restyles far slower with the written one.
+// A nonzero `*` duration transitions everything; use initial, since WebKit is slow with a written 0s.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -37,7 +31,6 @@ function duration(body: string): string | null {
   return m ? m[1].trim() : null;
 }
 
-/** Reduce motion `*` blankets that give every element a nonzero transition-duration. */
 export function implicitTransitionBlankets(css: string): string[] {
   const bad: string[] = [];
   for (const rule of rules(css)) {
@@ -49,7 +42,6 @@ export function implicitTransitionBlankets(css: string): string[] {
   return bad;
 }
 
-/** The selector lists of the rules that hand class-declared transitions back their 0.01ms. */
 function exemptions(css: string): string[] {
   return rules(css)
     .filter((r) => duration(r.body) === "0.01ms" && r.selectors.join(",").includes('[class*="transition"]'))
@@ -89,7 +81,7 @@ test("both blocks keep 0.01ms for class-declared transitions and every overlay n
   assert.equal(found.length, 2, `one exemption per Reduce motion block, found: ${JSON.stringify(found)}`);
   assert.ok(found.some((s) => s.startsWith("html.force-reduced-motion ")));
   assert.ok(found.some((s) => s.startsWith("html:not(.force-motion) ")));
-  // native-view.ts measures these overlays while their transitions run; at 0s none would fire.
+  // native-view.ts measures these overlays during transitions; at 0s none would fire.
   const nativeView = read("src/features/browser/native-view.ts");
   const clickable = nativeView.match(/const CLICKABLE_SELECTOR =\s*"([^"]+)"/);
   assert.ok(clickable, "CLICKABLE_SELECTOR not found in native-view.ts");

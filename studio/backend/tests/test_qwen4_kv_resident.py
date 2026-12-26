@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--kv-resident 16384 (unslothai/llama.cpp#628) for a spilled single-slot Qwen4 above 32K on one Linux CUDA GPU."""
+"""--kv-resident is from unslothai/llama.cpp#628."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ def test_not_off_linux(monkeypatch):
         assert _flags() == []
 
 
-# The RTX 4060 Ti 16 GB projected 0.37 (UD-Q4_K_XL) and 0.58 (UD-IQ3_XXS) at 112K and lost 4-9% at 64-100K.
+# The 4060 Ti 16 GB projected 0.37 and 0.58 at 112K and lost speed at 64-100K.
 @pytest.mark.parametrize("share", [None, 0.3, 0.37, 0.58, 1.0])
 def test_not_where_the_expert_cache_is_not_short(share):
     assert _flags(resident_share = share) == []
@@ -162,8 +162,7 @@ def test_a_missing_binary_fails_closed(tmp_path):
 
 
 def test_the_emitted_pair_stays_recorded_for_the_whole_load():
-    # The flash-attention recovery restores an argv snapshot taken from the first launch; a retry must still
-    # strip its --kv-resident pair, so the record is set once and never cleared within a load.
+    # Flash-attention recovery restores the first argv, so the record is never cleared within a load.
     import ast
 
     tree = ast.parse(Path(lc.__file__).read_text(encoding = "utf-8"))

@@ -1,31 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 gradient reduce-scatter that moves 16-bit gradients as 16-bit and adds them in float32.
-
-With 16-bit compute (bf16, or fp16 on T4) and the default float32 `reduce_dtype`, FSDP2 upcasts each fresh
-gradient into a float32 buffer and reduce-scatters 4 bytes per element. When every gradient packed into that
-buffer is a 16-bit tensor, casting the buffer back is exact: exchanging the 16-bit copy with one all-to-all and
-adding the received chunks in float32 gives the float32 reduce-scatter's sum (bitwise at 2 ranks, float32
-summation order beyond) from half the bytes. AVG scales each contribution by 1 / world before adding, as NCCL
-does for float32, so a sum of finite values cannot overflow where the stock average does not.
-
-Every choice that changes which collective runs is agreed across the group's ranks:
-- per reduce: whether this rank's packed gradients are all 16-bit (a gradient FSDP2 accumulated in float32 over
-  micro-batches without a reduce, or a genuine float32 gradient, is not), voted over a CPU (gloo) group, so the
-  vote never waits on the GPU. One rank that cannot carry its gradients sends every rank to the stock collective.
-
-UNSLOTH_FSDP2_REDUCE_TRANSPORT:
-- "auto" (default): only float16 gradients on exactly 2 ranks, where the result is bitwise FSDP2's own.
-- "on": also bfloat16 gradients and 3+ ranks (float32 summation order differs from NCCL's).
-- "off" / "0" (kill switch): FSDP2's own reduce-scatter everywhere.
-UNSLOTH_FSDP2_REDUCE_SR (default off): also carry gradients FSDP2 accumulated in float32 over micro-batches
-(GA "skip" / "defer"), rounded to the 16-bit dtype stochastically (unbiased: the expected value of each sent element
-is its float32 value). Opt-in, not bitwise. float16 rows are first scaled by a power of two (sent alongside) so
-a sum above 65504 stays finite.
-UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB (default 32): 16-bit send buffer per all-to-all; a larger unit goes in pieces,
-so the scratch stays at most twice this however large the unit (the embedding / LM head root unit).
-"""
+"""FSDP2 reduce-scatter of 16-bit grads as 16-bit, summed in float32; by default only float16 on 2 ranks."""
 
 import contextlib
 import math
@@ -47,14 +23,14 @@ _DEFAULT_PIECE_BYTES = 32 * 2**20
 # Modes, ordered so the minimum over ranks is the most conservative choice.
 _OFF, _AUTO, _ON = 0, 1, 2
 _MODE_NAMES = {_OFF: "off", _AUTO: "auto", _ON: "on"}
-_AUTO_DTYPES = (torch.float16,)  # measured: 2x T4 fp16 full fine-tune; bf16 hardware untimed
+_AUTO_DTYPES = (torch.float16,)  # bf16 hardware is untimed
 _AUTO_WORLD = 2
 
 try:
     from torch.distributed.fsdp._fully_shard._fsdp_collectives import (
         DefaultReduceScatter as _DefaultReduceScatter,
     )
-except ImportError:  # torch without custom reduce-scatter comms: nothing is installed
+except ImportError:
     _DefaultReduceScatter = None
 try:
     from torch.distributed.fsdp._fully_shard._fsdp_collectives import (
@@ -104,8 +80,7 @@ _sr_kernel = None
 
 
 def _sr_grid(dtype):
-    # (mantissa bits, smallest grid exponent): float16 down to its subnormal step 2^-24; bfloat16 on a 2^-126
-    # grid below its normal range (still representable, still unbiased).
+    # (mantissa bits, smallest ulp exponent); bfloat16 uses a coarser 2^-126 grid below its normal range.
     return (10, -24) if dtype == torch.float16 else (7, -126)
 
 
@@ -115,8 +90,7 @@ def _sr_torch(
     generator,
     scale = None,
 ):
-    """dst <- src (* scale) rounded to dst.dtype stochastically: to the neighbour above |x| on the 16-bit grid
-    with probability (|x| - lo) / ulp, so the expected value is x. Non-finite values round to nearest."""
+    """Rounds |x| up with probability (|x| - lo) / ulp, so the expected value is x; non-finite values pass through."""
     mant, min_exp = _sr_grid(dst.dtype)
     flat_src, flat_dst = src.reshape(-1), dst.view(-1)
     for start in range(0, flat_src.numel(), _SR_CHUNK):
@@ -144,7 +118,7 @@ def _get_sr_kernel():
             _sr_kernel = False
             return False
 
-        # A fresh random seed every step, and per-row scale / offset: unspecialised, so no step recompiles.
+        # seed and offset change between launches: unspecialised, so no step recompiles.
         @triton.jit(do_not_specialize = ["scale_ptr", "seed", "offset"])
         def _kernel(
             src, dst, scale_ptr, n, seed, offset,
@@ -182,7 +156,7 @@ def _stochastic_round_(
     generator,
     scales = None,
 ):
-    """Writes src (float32 rows, row i times scales[i]) into dst (16-bit, same shape), stochastically rounded."""
+    """Stochastically rounds float32 src (row i times scales[i]) into 16-bit dst of the same shape."""
     global _sr_kernel
     kernel = _get_sr_kernel() if src.is_cuda else False
     if kernel:
@@ -203,7 +177,7 @@ def _stochastic_round_(
         except torch.cuda.OutOfMemoryError:
             raise
         except Exception:
-            _sr_kernel = False  # failed launch: torch fallback from now on
+            _sr_kernel = False
     with _on_device(src):
         for i in range(src.shape[0]):
             _sr_torch(src[i], dst[i], generator, None if scales is None else scales[i])
@@ -215,8 +189,7 @@ def _on_device(t):
 
 
 def _row_scales(rows):
-    """Power-of-two scale per row bringing its largest |value| under 2^15 (exact): a float32 sum of float16
-    gradients over micro-batches can exceed 65504, which a plain cast would send as inf."""
+    """Power-of-two scale per row, so float32 sums of float16 gradients above 65504 are not sent as inf."""
     with _on_device(rows):
         # inf-norm, not abs().amax: same values (NaN, inf included) with no float32 copy of the piece.
         amax = torch.linalg.vector_norm(rows, ord = math.inf, dim = 1)
@@ -226,7 +199,7 @@ def _row_scales(rows):
 
 
 def _piece_bytes():
-    # Bytes of 16-bit send buffer per all-to-all (the receive buffer is the same size).
+    # Bytes of 16-bit send buffer per all-to-all; the receive buffer is the same size.
     try:
         mib = float(os.environ.get("UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB", "32"))
         size = int(mib * 2**20) if math.isfinite(mib) else 0
@@ -266,11 +239,7 @@ _Base = _DefaultReduceScatter if _DefaultReduceScatter is not None else object
 
 
 class _HalfTransportReduceScatter(_Base):
-    """Wraps one param group's default reduce-scatter comm. A subclass of DefaultReduceScatter, so FSDP2's public
-    setters (set_allocate_memory_from_process_group, set_symm_mem) accept it and replace it. The setter may run on
-    some ranks only (stock FSDP2 runs the same collective either way), so a replacement is not acted on locally:
-    an allocator comm is adopted as `inner` and the next vote sends every rank to the stock collective for good,
-    after which the group holds the setter's comm again."""
+    """Subclasses DefaultReduceScatter so FSDP2's public setters accept and replace it."""
 
     def __init__(
         self,
@@ -287,7 +256,7 @@ class _HalfTransportReduceScatter(_Base):
         self.vote_group = vote_group
         self.dtype = None  # resolved on first use: FSDP2 sets the dtypes at lazy init
         self.resolved = False
-        self.inert = False  # every rank agreed the group has no 16-bit gradients: no further votes
+        self.inert = False  # every rank agreed on the stock collective for good: no further votes
         self.replaced = (
             False  # a public setter replaced this comm on this rank: `inner` is the setter's comm
         )
@@ -357,13 +326,11 @@ class _HalfTransportReduceScatter(_Base):
             and input_tensor.numel() == world * width
         )
         code = _CODES.get(dtype, 0)
-        # One CPU vote per reduce: [all ranks can carry, min dtype code, -max dtype code, no rank replaced,
-        # -(any rank rounds), every rank has SR on].
+        # MIN vote: [all can carry, min code, -max code, none replaced, -(any rounds), all have SR on]
         ok, lo, neg_hi, kept, neg_rounded, all_sr = _min_over(
             [int(local_ok), code, -code, int(keep), -int(rounded), int(self.sr)], self.vote_group
         )
-        # A rank whose group saw no earlier micro-batch gradient (fresh) next to one with float32 sums: all ranks
-        # must run the same protocol (float16 row scales add a collective), so all round, or all go stock.
+        # All ranks must round or all go stock: float16 row scales add a collective.
         rounded = neg_rounded < 0
         if rounded and not all_sr:
             ok = 0
@@ -374,17 +341,15 @@ class _HalfTransportReduceScatter(_Base):
             or not kept
             or (lo == -neg_hi and not _eligible(self.mode, agreed, world))
         ):
-            # inert for good: nothing in this group is carried under this mode, or a setter replaced a comm on some rank
+            # Inert for good: no gradients eligible under this mode, or a setter replaced a comm on some rank.
             self.inert = True
             if self.replaced and self.group._reduce_scatter_comm is self:
-                self.group._reduce_scatter_comm = (
-                    self.inner
-                )  # hand the group back the setter's comm
+                self.group._reduce_scatter_comm = self.inner
         if not ok or lo != -neg_hi:
             return self._stock(output_tensor, input_tensor, group, op, async_op)
         rows = input_tensor.view(world, width)  # row r: this rank's contribution to rank r's shard
         out_flat = output_tensor.view(-1)
-        # Pieces bound 16-bit scratch: a whole-unit copy grew peak memory by embedding size.
+        # Pieces bound the 16-bit scratch memory.
         piece = max(1, min(width, self.piece_bytes // (2 * world)))
         send_buffer = torch.empty(world * piece, dtype = dtype, device = input_tensor.device)
         recv_buffer = torch.empty_like(send_buffer)
@@ -395,7 +360,7 @@ class _HalfTransportReduceScatter(_Base):
             recv = recv_buffer[: world * count].view(world, count)
             src = rows[:, start : start + count]
             factors = None
-            if rounded:  # float32 sums: unbiased stochastic rounding to `dtype`
+            if rounded:
                 scales = _row_scales(src) if dtype == torch.float16 else None
                 _stochastic_round_(send, src, self.generator, scales)
                 if scales is not None:
@@ -455,8 +420,7 @@ def _static_grad_dtype(group):
 
 
 def _group_grad_dtype(group):
-    """Returns the 16-bit grad dtype of trainable params (frozen ignored) or None; a param reduced
-    outside DP (TP, DTensor, spmd) or with an explicit grad dtype makes the group stock."""
+    """16-bit grad dtype of the trainable params, or None (stock) if any may be reduced outside DP or overrides it."""
     params = [
         p
         for p in (getattr(group, "fsdp_params", None) or [])
@@ -486,8 +450,7 @@ def _all_have_dtype(grads, dtype):
 
 
 def _accumulated_of(grads, dtype):
-    # float32 sums of `dtype` gradients (FSDP2 accumulated over micro-batches without a reduce), maybe next to
-    # fresh `dtype` ones. Only meaningful once the group's trainable params all compute in `dtype`.
+    # FSDP2 sums micro-batch gradients in float32 when it skips the reduce; fresh `dtype` ones may coexist.
     kinds = {getattr(g, "dtype", None) for g in grads}
     return (
         bool(grads)
@@ -498,8 +461,7 @@ def _accumulated_of(grads, dtype):
 
 
 def _legacy_state(group, dtype):
-    # torch <= 2.14: unreduced float32 grads live in unsharded_accumulated_grad, rest in .grad.
-    # Returns (fresh, accumulated).
+    # torch <= 2.14: unreduced float32 grads live in unsharded_accumulated_grad. Returns (fresh, accumulated).
     grads, accumulated = [], False
     for p in group.fsdp_params:
         acc = getattr(p, "unsharded_accumulated_grad", None)
@@ -536,10 +498,8 @@ def _wrap_group(group, comm):
         current = group._reduce_scatter_comm
         if current is not comm:  # a public setter replaced the comm, possibly on this rank only
             if comm.inert or type(current) not in _ALLOCATION_ONLY:
-                # Inert (all ranks stock, no vote); other comms also change it, so defer.
                 return original(*args, **kwargs)
-            # Keep voting with the other ranks, which may still hold this comm: vote "replaced", reduce with the
-            # setter's comm, and agree on the stock collective everywhere.
+            # Keep voting: other ranks may still hold this comm, and all must agree on the stock collective.
             comm.inner, comm.replaced = current, True
             group._reduce_scatter_comm = comm
         comm.fresh = comm.accumulated = False
@@ -575,7 +535,7 @@ def _param_groups(modules):
             if type(mesh_info).__name__ != "FSDPMeshInfo":
                 continue  # HSDP / replicate meshes keep the stock path
             if getattr(mesh_info, "shard_mesh_size", 1) < 2:
-                continue  # one rank: FSDP2 skips the collective
+                continue
             yield group
 
 
@@ -594,7 +554,7 @@ def install_half_transport_reduce(modules, enabled = None):
     """Installs the half-transport comms; all ranks call. `enabled`: agreed mode; None reads the environment."""
     mode = _mode_code(half_transport_mode() if enabled is None else enabled)
     if (enabled is not None and mode == _OFF) or _DefaultReduceScatter is None:
-        return []  # agreed off by the caller (an environment "off" on one rank is agreed below)
+        return []  # agreed off by the caller; an environment "off" on one rank is agreed below
     if not dist.is_available() or not dist.is_initialized():
         return []
     if not dist.is_gloo_available():
