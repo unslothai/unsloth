@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import io
 import sys
+import threading
 
 import pytest
 from PIL import Image, ImageDraw
@@ -68,6 +69,35 @@ def test_deleting_an_edit_spares_the_upload_of_every_save_under_way(gallery):
     assert image_gallery.source_image(second, "init").is_file()
     image_gallery.delete(second)
     assert list((gallery / image_sources.SOURCES_DIR).iterdir()) == []
+
+
+def test_an_edit_saved_while_the_gallery_is_read_keeps_its_upload(gallery, monkeypatch):
+    first = _save(1.0, image_sources.record(gallery, init_image = _url("red")))
+    recorded, listed_first, saved = threading.Event(), threading.Event(), []
+
+    def save():
+        with image_sources.saving():
+            sources = image_sources.record(gallery, init_image = _url("red"))
+            recorded.set()
+            listed_first.wait(10)
+            saved.append(_save(2.0, sources))
+
+    saver = threading.Thread(target = save)
+    listing = image_gallery._listed_pngs
+
+    def listed(directory):
+        found = listing(directory)
+        listed_first.set()
+        # Finishes here unless the delete holds the save back.
+        saver.join(1)
+        return found
+
+    saver.start()
+    assert recorded.wait(10)
+    monkeypatch.setattr(image_gallery, "_listed_pngs", listed)
+    image_gallery.delete(first)
+    saver.join(10)
+    assert image_gallery.source_image(saved[0], "init").is_file()
 
 
 def test_clear_releases_uploads_but_spares_an_archived_edit(gallery):
