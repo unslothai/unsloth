@@ -96,6 +96,13 @@ _IMAGE_PROBE = (
 )
 
 
+_REASONING_PROBE = (
+    [_USER, {"role": "assistant", "reasoning_content": "Three groups of four.", "content": "12."}],
+    False,
+    False,
+)
+
+
 def _tokenizer_of(processing_class):
     from transformers import ProcessorMixin
     if isinstance(processing_class, ProcessorMixin):
@@ -159,11 +166,13 @@ def _conversation_signature(tokenizer, template):
         return None
 
 
-def _image_signature(tokenizer, template):
+def _image_signature(
+    tokenizer,
+    template,
+    probe = _IMAGE_PROBE,
+):
     try:
-        return tuple(
-            _render(tokenizer, template, *_IMAGE_PROBE, kwargs) for kwargs in _TEMPLATE_KWARGS
-        )
+        return tuple(_render(tokenizer, template, *probe, kwargs) for kwargs in _TEMPLATE_KWARGS)
     except Exception:
         return None
 
@@ -218,6 +227,14 @@ def _matching_families(trl_module, tokenizer, template, kind):
             if image_target is not None and _image_signature(tokenizer, known) != image_target:
                 continue
             found.append((name, known))
+        if kind == "conversation" and len(found) > 1:
+            reasoning = _image_signature(tokenizer, template, _REASONING_PROBE)
+            # Older TRL may know no family with the same reasoning: keep the matches it had.
+            found = [
+                item
+                for item in found
+                if _image_signature(tokenizer, item[1], _REASONING_PROBE) == reasoning
+            ] or found
     _matches[key] = found
     return found
 
