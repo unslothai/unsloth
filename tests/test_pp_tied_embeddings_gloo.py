@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Full finetuning over pipeline stages of a model whose input and output embeddings are one weight (Qwen3 up to 4B,
+Llama 3.2, Gemma): the first and the last stage hold a copy each; the first adds up both gradients, takes the step and sends the weight back. Losses,
+every gradient, the weights and the saved model equal one process. CPU gloo, fp32, tiny random checkpoints."""
+
+import os
+
+import pytest
+import torch
+from tests.pp_gloo_train import checkpoint, close, same_training, train
+
+
+LLAMA_32_ROPE = dict(
+    rope_type = "llama3",
+    rope_theta = 500000.0,
+    factor = 32.0,
+    low_freq_factor = 1.0,
+    high_freq_factor = 4.0,
+    original_max_position_embeddings = 64,
+)
+
+
+@pytest.mark.parametrize("clip", [1.0, 0.0], ids = ["clip", "no_clip"])
+@pytest.mark.parametrize("trainer", ["sft", "dpo"])
+@pytest.mark.parametrize(
+    "layout,world", [("pp=2", 2), ("pp=4", 4), ("pp=2,dp=2", 4)], ids = ["pp2", "pp4", "pp2_ddp2"]
+)
+def test_tied_embeddings_train_as_in_one_process(layout, world, trainer, clip, tmp_path):
+    pytest.importorskip("trl")
+    from safetensors.torch import load_file
+
+    if trainer == "dpo" and "dp=2" in layout:
+        pytest.skip(
+            "TRL writes the reference scores of an in-memory dataset where only rank 0 finds them"
+        )
+    checkpoint("qwen3", str(tmp_path / "model"), tie_word_embeddings = True)
+    path = str(tmp_path / "model")
+    args = dict(learning_rate = 1e-3, max_grad_norm = clip, gradient_accumulation_steps = 2)
+    if trainer == "dpo":
+        args["precompute_ref_log_probs"] = True
+    kw = dict(trainer = trainer, args = args, full = True, save = True)
+    ddp = "dp=2" in layout
+    one = train(str(tmp_path), "one", path, "dp=2" if ddp else "", 2 if ddp else 1, **kw)[0]
+    ranks = train(str(tmp_path), "many", path, layout, world, **kw)
+    last = world // (2 if ddp else 1) - 1
+    first = [r for r in ranks if "stage 0" in r["stage"]]
+    final = [r for r in ranks if f"stage {last}" in r["stage"]]
+    embed = "model.embed_tokens.weight"
+    for a, b in zip(first, final):  # one weight: the first stage's gradient holds both parts
+        assert torch.equal(a["weights"][embed], b["weights"].pop("lm_head.weight"))
+        for grads in b["grads"].values():
+            grad = grads.pop("lm_head.weight")
+            assert not clip or grad is None
+    if clip:  # the norm counts the weight once
+        norms = [[x["grad_norm"] for x in r["log"]] for r in (one, *ranks)]
+        for other in norms[1:]:
+            assert other == pytest.approx(norms[0], rel = 1e-5)
+    else:  # sent inside optimizer.step, after the test reads the gradients
+        for res in (*ranks, one):
+            res["grads"] = {
+                k: {n: g for n, g in v.items() if n != embed} for k, v in res["grads"].items()
+            }
+        # So does the average over the replicas on transformers 4.57: read then, each replica holds its own half.
+        for replicas in (first, final) if ddp else ():
+            for k, grads in replicas[0]["grads"].items():
+                other = replicas[1]["grads"][k]
+                for n in grads:
+                    grads[n] = other[n] = (grads[n] + other[n]) / 2
+    if ddp:
+        for pair in zip(first, final):
+            same_training(pair, one, limit = 5e-5)
+    else:
+        same_training(ranks, one, limit = 5e-5)
+    saved = [load_file(str(tmp_path / f"{n}_saved" / "model.safetensors")) for n in ("many", "one")]
+    close(*saved, 5e-5, "saved model")
+    assert sorted(os.listdir(tmp_path / "many_saved")) == sorted(os.listdir(tmp_path / "one_saved"))
+
+
+@pytest.mark.parametrize("family", ["gemma3_text", "gemma4", "llama3.2"])
+def test_other_tied_families_train_and_save_as_in_one_process(family, tmp_path):
+    pytest.importorskip("trl")
+    from safetensors.torch import load_file
+
+    if family == "gemma4":  # with its vision and audio towers, trained on text
+        pytest.importorskip("transformers.models.gemma4")
+    wide = {} if family == "gemma4" else dict(tie_word_embeddings = True)
+    if family == "llama3.2":
+        wide["rope_scaling"] = LLAMA_32_ROPE
+    path = str(tmp_path / "model")
+    checkpoint(family.split("3.2")[0], path, **wide)
+    kw = dict(trainer = "sft", args = dict(learning_rate = 1e-3), full = True, save = True)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    [head] = [k for k in two[1]["weights"] if k.endswith("lm_head.weight")]
+    [embed] = [k for k in two[0]["weights"] if k.endswith("embed_tokens.weight")]
+    assert torch.equal(two[1]["weights"].pop(head), two[0]["weights"][embed])
+    assert any(g[embed] is not None for g in one["grads"].values())
+    for grads in two[1]["grads"].values():
+        assert grads.pop(head) is None
+    same_training(two, one, limit = 5e-5)
+    saved = [load_file(str(tmp_path / f"{n}_saved" / "model.safetensors")) for n in ("two", "one")]
+    close(*saved, 5e-5, "saved model")
+
+
+def test_a_checkpoint_holds_one_copy_and_resumes(tmp_path):
+    pytest.importorskip("trl")
+    checkpoint("qwen3", str(tmp_path / "model"), tie_word_embeddings = True)
+    path = str(tmp_path / "model")
+    args = dict(max_steps = 4, save_strategy = "steps", save_steps = 2, optim = "adamw_8bit")
+    kw = dict(trainer = "sft", full = True, args = args)
+    whole = train(str(tmp_path), "whole", path, "pp=2", 2, **kw)
+    folder = tmp_path / "whole_run" / "checkpoint-2"
+    files = [
+        torch.load(folder / "unsloth_tp" / f"rank{r:05d}.pt", weights_only = False)["trainables"]
+        for r in range(2)
+    ]
+    assert "model.embed_tokens.weight" in files[0] and "lm_head.weight" not in files[1]
+    again = train(str(tmp_path), "again", path, "pp=2", 2, resume = str(folder), **kw)
+    for res in (whole, again):
+        assert torch.equal(
+            res[0]["weights"]["model.embed_tokens.weight"], res[1]["weights"]["lm_head.weight"]
+        )
+    for a, b in zip(again, whole):
+        close(a["weights"], b["weights"], 1e-6, "resumed weights")
+
+
+def test_a_save_refuses_copies_that_differ(tmp_path, monkeypatch):
+    pytest.importorskip("trl")
+    from tests import pp_gloo_train as g
+
+    line = 'if cfg.get("save"):\n'
+    assert line in g.RUN
+    part = (
+        'if os.environ.get("RANK") == "1":\n    with torch.no_grad():\n'
+        "        model.get_output_embeddings().weight[0, 0] += 1\n"
+    )
+    monkeypatch.setattr(g, "RUN", g.RUN.replace(line, part + line, 1))
+    checkpoint("qwen3", str(tmp_path / "model"), tie_word_embeddings = True)
+    with pytest.raises(AssertionError, match = "hold different values of the tied"):
+        train(
+            str(tmp_path),
+            "two",
+            str(tmp_path / "model"),
+            "pp=2",
+            2,
+            trainer = "sft",
+            full = True,
+            save = True,
+        )

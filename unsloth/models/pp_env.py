@@ -137,6 +137,7 @@ def pipeline_parallel_env_apply(model, layout):
                     text_only = text_only,
                     stages_per_rank = getattr(layout, "stages_per_rank", None),
                     replicas = layout.tp == 1 and not layout.fsdp2,
+                    sync_tied = layout.tp == 1 and not layout.fsdp2,
                 ),
             )
     except (ValueError, RuntimeError, NotImplementedError) as exc:
@@ -2389,6 +2390,7 @@ def _pp_clip(accelerator, stage):
             _dp_average(params, sync["mesh"])
             ep_sync_expert_grads(stage.model)
             sync["synced"] = True
+        stage.send_tied_grad()
         scaler = getattr(accelerator, "scaler", None)
         if scaler is not None and scaler.is_enabled():
             from torch.amp.grad_scaler import OptState
@@ -2421,6 +2423,8 @@ def _pp_load_from_checkpoint(self, *args, **kwargs):
     checkpoint = args[0] if args else kwargs.get("resume_from_checkpoint")
     if stage is not None and checkpoint is not None and stage._tower_trainables:
         stage.restore_tower_adapter(checkpoint)
+    if stage is not None:
+        stage.send_tied_weight()  # the checkpoint holds the first stage's copy only
     return out
 
 
@@ -2537,6 +2541,23 @@ def pp_trainer_setup(trainer):
 
         trainer.__dict__["create_optimizer"] = create_optimizer_pp
         sync["_unsloth_pp_hooked"] = True
+    if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
+        make_optimizer = trainer.create_optimizer
+
+        def create_optimizer_tied(*args, **kwargs):
+            from .fsdp2_native import _inner_optimizer
+
+            optimizer = make_optimizer(*args, **kwargs)
+            inner = _inner_optimizer(trainer.optimizer if optimizer is None else optimizer)
+            if not getattr(inner, "_unsloth_pp_tied_hooked", False):
+                # Registered after the DDP average. Clipping sent the gradient already; without clipping it goes here.
+                inner.register_step_pre_hook(lambda *_: stage.send_tied_grad())
+                inner.register_step_post_hook(lambda *_: stage.send_tied_weight())
+                inner._unsloth_pp_tied_hooked = True
+            return optimizer
+
+        trainer.__dict__["create_optimizer"] = create_optimizer_tied
+        trainer.__dict__["_unsloth_pp_tied_hooked"] = True
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
     if needs is not None:
         from .pp_driver import install

@@ -176,6 +176,9 @@ class PPConfig:
     frozen_table_memo_slots: Optional[int] = None
     # Train a multimodal checkpoint on text, without its towers; None refuses such a checkpoint.
     text_only: Optional[bool] = None
+    # Full finetuning with tied embeddings: the caller runs send_tied_grad before and send_tied_weight
+    # after every optimizer step (pp_env.py).
+    sync_tied: bool = False
 
 
 class _StageOutput(BaseException):
@@ -1391,6 +1394,7 @@ def _refuse_unsupported(
     parts,
     at_load = False,
     text_only = None,
+    sync_tied = False,
 ):
     """at_load: structural checks only; text-only is decided at the split."""
     text = _text_config(model)
@@ -1489,13 +1493,16 @@ def _refuse_unsupported(
                 f"Unsloth: pipeline parallelism splits the per-layer embedding table ({parts.ple.table}) by layer "
                 "and needs it frozen; leave it out of modules_to_save / trainable_token_indices."
             )
-    if parts.tied and parts.embed.weight.requires_grad and not at_load:
+    if parts.tied and parts.embed.weight.requires_grad and not at_load and not sync_tied:
         raise ValueError(
-            "Unsloth: pipeline parallelism v1 cannot train tied input / output embeddings (the first and "
-            "last stage would each update their own copy). Freeze them, or untie them before splitting."
+            "Unsloth: pipeline parallelism trains tied input / output embeddings only from a trainer, without "
+            "tensor parallel stages or FSDP2 (the first and last stage would each update their own copy). Use "
+            'UNSLOTH_PARALLEL="pp=2" or "pp=2,dp=2", freeze the embeddings, or untie them before splitting.'
         )
     # parts.tied misses PEFT trainable tokens on tied embeddings (.weight is re-merged per read); match by id.
     embed_trainables = {id(p) for p in parts.embed.parameters() if p.requires_grad}
+    if parts.tied and sync_tied:
+        embed_trainables.discard(id(parts.embed.weight))
     if (
         not at_load
         and embed_trainables
@@ -2867,6 +2874,8 @@ class PipelineParallel:
         )
         self._unsplit = []
         self._tied_keys = ()
+        self._tied_differ = False
+        self._tied_grad_sent = False
         self._tower_adapter = None  # pp rank 0: the CPU copy save_adapter writes
         self._tower_live = None  # keep_replica: the kept towers' own parameters, on every rank
         self._tower_trainables = []
@@ -3534,6 +3543,53 @@ class PipelineParallel:
         local = getattr(grad, "_local_tensor", None)
         return grad, (grad.to_local() if local is None else local), stage_ranks // shards
 
+    def _tied_weight(self):
+        """The trained embedding this rank shares with the other end of the pipeline, or None."""
+        parts = self.parts
+        if not parts.tied or self.num_stages < 2 or self.is_first == self.is_last:
+            return None
+        weight = (parts.embed if self.is_first else parts.lm_head).weight
+        return weight if weight.requires_grad else None
+
+    def tied_copy(self):
+        """The last stage's copy of a trained tied embedding, or None: the first stage owns the weight."""
+        return None if self.is_first else self._tied_weight()
+
+    def send_tied_grad(self):
+        """The last stage's gradient of a tied embedding goes to the first stage, which adds it to its own, as one
+        process does. The first stage alone steps the weight (an optimizer's random rounding would part two copies),
+        and the norm for clipping counts it once. Called again before the same step, it does nothing."""
+        import torch.distributed as dist
+
+        weight = self._tied_weight()
+        if weight is None or self._tied_grad_sent:
+            return
+        self._tied_grad_sent = True
+        if self.is_first:
+            other = torch.empty_like(weight)
+            dist.recv(other, self._global_ranks[-1], self.group)
+            weight.grad = other if weight.grad is None else weight.grad.add_(other)
+        else:
+            grad = torch.zeros_like(weight) if weight.grad is None else weight.grad
+            dist.send(grad.contiguous(), self._global_ranks[0], self.group)
+            weight.grad = None
+
+    def send_tied_weight(self):
+        """After the step: the first stage's embedding replaces the last stage's copy."""
+        import torch.distributed as dist
+
+        self._tied_grad_sent = False
+        weight = self._tied_weight()
+        if weight is None:
+            return
+        with torch.no_grad():
+            if self.is_first:
+                dist.send(weight.detach().contiguous(), self._global_ranks[-1], self.group)
+            else:
+                new = torch.empty_like(weight)
+                dist.recv(new, self._global_ranks[0], self.group)
+                weight.copy_(new)
+
     def clip_grad_norm_(
         self,
         max_norm,
@@ -3609,6 +3665,8 @@ class PipelineParallel:
                 for name in ("unscale_", "update", "_check_inf_per_device", "_unsloth_pp_agree"):
                     scaler.__dict__.pop(name, None)
                 pp = pipeline()
+                if pp is not None:
+                    pp._tied_grad_sent = False  # a skipped step ran no post hook
                 if pp is not None and pp._step_scaler is scaler:
                     pp._step_scaler = None
 
@@ -3796,6 +3854,7 @@ class PipelineParallel:
                     whole.setdefault(name, tensor.cpu())
         if whole and self._tied_keys:
             embed, head = self._tied_keys
+            self._tied_differ = head in whole and not torch.equal(whole[head], whole[embed])
             whole[head] = whole[embed]  # shared again, so it is written once
         return whole if self.stage_index == 0 else None
 
@@ -3807,6 +3866,11 @@ class PipelineParallel:
 
         def write():
             if whole is not None:
+                if self._tied_differ:
+                    raise RuntimeError(
+                        "Unsloth: the first and the last pipeline stage hold different values of the tied input / "
+                        "output embedding, so the model was not saved. Please report this to Unsloth."
+                    )
                 type(self.parts.inner).save_pretrained(
                     self.parts.inner, save_directory, state_dict = whole, **kwargs
                 )
@@ -4037,7 +4101,7 @@ def apply_pipeline_parallel(
             f"Unsloth: the 1F1B schedule needs n_microbatches >= stages ({n_microbatches} < {pp})."
         )
     parts = _find_parts(model)
-    moe = _refuse_unsupported(model, parts, text_only = config.text_only)
+    moe = _refuse_unsupported(model, parts, text_only = config.text_only, sync_tied = config.sync_tied)
     aux_off_route = False
     # The aux loss is carried on a pp-only mesh only.
     composed = dist.is_initialized() and pp != dist.get_world_size() and not config.replicas
