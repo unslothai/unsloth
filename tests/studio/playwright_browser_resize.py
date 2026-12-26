@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A page typed into beside the chat keeps its text when the window gets narrower and wide again."""
-
 import json
 import os
 from pathlib import Path
@@ -66,7 +64,6 @@ def check_sizes(browser, session, label, sizes):
             covers = width < 768
             expect(cover).to_have_count(1 if covers else 0)
             expect(field).to_have_value(TYPED)
-            # Reading the value also works in a page that is covered or see-through.
             field.click(trial = True)
             if covers:
                 expect(cover).to_have_css("opacity", "1")

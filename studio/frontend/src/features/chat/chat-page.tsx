@@ -565,7 +565,6 @@ function useBrowserModal(dialogRef: RefObject<HTMLDivElement | null>, open: bool
     }, 0);
     return () => {
       window.clearTimeout(id);
-      // Beside the chat again after a resize, a page being typed into keeps the focus.
       const { activeElement } = document;
       if (activeElement !== placed && dialog?.contains(activeElement)) return;
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
@@ -6105,7 +6104,6 @@ export function ChatPage({
         ) : null}
         <SideChatHost active={active} projectId={view.projectId} />
         </LibraryAttachmentTargetContext.Provider>
-        {/* On a narrow screen the chat's own panel covers it. */}
         {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
           <BrowserOverlay allowFullView={!projectOverview} />
         ) : null}
