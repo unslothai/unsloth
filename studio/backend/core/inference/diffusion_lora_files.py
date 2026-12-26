@@ -1289,11 +1289,20 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
 
 
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
+    from . import diffusion_lora_dora as dora
     from .diffusion_lora_addmm import install as _install_lora_addmm
     from .diffusion_lora_addmm import prepare as _prepare_lora_sum
 
     _install_lora_addmm()
     _prepare_lora_sum()
+    dora.install()
+    _load_adapter(pipe, path, name, family)
+    roots = _lora_components(pipe)
+    if dora.prepare(roots, name):
+        _refresh_group_offload(roots)
+
+
+def _load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     _remember_requires_grad(pipe)
     if family not in NORMALIZED_FAMILIES:
         check_alphas(path, name)  # the normalised families fold alpha themselves
