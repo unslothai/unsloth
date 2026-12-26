@@ -16,7 +16,6 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Reads a size list again, behind the shown one, until its slow details have arrived. */
 export async function rereadPendingExtras<
   T extends { extras_pending?: boolean },
 >(
@@ -34,7 +33,6 @@ export async function rereadPendingExtras<
     try {
       answer = await read();
     } catch {
-      // The list on screen stays; the next round asks again.
       continue;
     }
     if (signal.aborted) return;

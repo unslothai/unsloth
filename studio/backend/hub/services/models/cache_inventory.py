@@ -233,7 +233,6 @@ def all_hf_cache_scans():
 
 
 def cached_model_repo_infos(repo_id: str, repo_cache_dir: Optional[Path] = None) -> list:
-    """The scan entries of one model repo, read from its own folders only."""
     dirs = iter_repo_cache_dirs("model", repo_id) if repo_cache_dir is None else [repo_cache_dir]
     infos = (hf_cache_scan.scan_repo_dir(repo_dir) for repo_dir in dirs)
     return [info for info in infos if info is not None]

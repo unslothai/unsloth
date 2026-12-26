@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The size list never waits for slow details or for other cached repos (#26697)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -98,7 +96,6 @@ def test_slow_details_arrive_behind_the_list(hub, monkeypatch):
     assert [v.size_bytes for v in first.variants] == [2 * LAZY_READ_AUTO_MIN_BYTES] * 2
     assert not second.extras_pending
     assert [v.lookup_table_bytes for v in second.variants] == [7 * GIB] * 2
-    # Asking again for the details costs no Hub listing.
     assert hub.calls == [REPO]
 
 

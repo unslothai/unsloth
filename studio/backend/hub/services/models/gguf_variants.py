@@ -714,7 +714,7 @@ def _local_main_gguf_blobs_by_quant(
     try:
         from hub.services.models import cache_inventory
 
-        # Only this repo's folders: a scan of every cached repo held the list back for its whole duration (#26697).
+        # This repo's folders only: a scan of every cached repo held the list back (#26697).
         repos = cache_inventory.cached_model_repo_infos(repo_id, repo_cache_dir)
     except Exception as e:
         logger.warning("Failed to scan local GGUF blobs for %s: %s", repo_id, e)
@@ -730,7 +730,6 @@ def _local_main_gguf_blobs_by_quant(
             if not hashes:
                 continue
             if _is_imatrix_filename(normalized):
-                # Nothing fetches an imatrix, so a stale copy must not vouch for a variant's blobs.
                 continue
             if _is_mmproj_filename(normalized) or _is_mtp_drafter_path(normalized):
                 companion_blobs.setdefault(normalized, set()).update(
@@ -738,7 +737,7 @@ def _local_main_gguf_blobs_by_quant(
                 )
                 continue
             quant = gguf_variant_key(normalized).lower()
-            # The endian predicate reads a quant TOKEN; a qualified key would misread the path.
+            # Needs the bare quant token: a qualified key misreads the endian check.
             if is_big_endian_gguf_path(normalized, extract_quant_label(normalized)):
                 continue
             bucket = result.setdefault(quant, {}).setdefault(normalized, set())
@@ -1199,7 +1198,6 @@ async def _audio_cpp_variants_answer(
         _is_valid_repo_id(text)
         and (
             text.lower().startswith("audio-cpp/")
-            # Off the event loop: the first call reads every installed audio.cpp model spec.
             or await listing_thread(True, audio_cpp_models.spec_vouched_family, text)
         )
     ):
@@ -1609,7 +1607,6 @@ _LOOKUP_POOL = ThreadPoolExecutor(
 )
 
 
-# Its own small pool: slow details of many opened models must not hold the threads the size lists need.
 _DETAILS_POOL = ThreadPoolExecutor(
     max_workers = _LOOKUP_CONCURRENCY, thread_name_prefix = "gguf-details"
 )
@@ -1704,7 +1701,6 @@ _lookup_host_probe_lock = threading.Lock()
 
 
 def _host_streams_lookup_tables() -> bool:
-    # One probe at a time: it can start llama-server and read the GPUs, slow on a cold Windows disk.
     with _lookup_host_probe_lock:
         return _probe_host_streams_lookup_tables()
 
@@ -2100,7 +2096,6 @@ async def _with_engram_support(answer: "VariantsAnswer") -> "VariantsAnswer":
 
 
 async def _extras_or_list(key: tuple, answer: "VariantsAnswer", extras) -> "VariantsAnswer":
-    """The list with its extras, or ``extras_pending`` when they are slow; they finish behind it."""
     loop = asyncio.get_running_loop()
     inflight = _extras_inflight.setdefault(loop, {})
     base, task = inflight.get(key, (None, None))
@@ -2118,7 +2113,7 @@ async def _extras_or_list(key: tuple, answer: "VariantsAnswer", extras) -> "Vari
             if finished.cancelled() or finished.exception() is not None:
                 _drop(finished)
             else:
-                # Kept for the next ask: details that always need longer than the wait would never arrive.
+                # Kept for the next ask: details slower than the wait would never arrive.
                 loop.call_later(_EXTRAS_KEEP_S, _drop, finished)
 
         task.add_done_callback(_finished)

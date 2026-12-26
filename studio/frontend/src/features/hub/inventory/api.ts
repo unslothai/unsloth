@@ -243,7 +243,6 @@ export interface GgufVariantsResponse {
   engram_tables?: EngramTableDetail[];
   /** Whether this server's llama.cpp takes --ple; null when there are no tables or no probe. */
   engram_supported?: boolean | null;
-  /** The sizes are final; lookup table and Engram details follow, so ask again. */
   extras_pending?: boolean;
 }
 

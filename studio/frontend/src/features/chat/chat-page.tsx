@@ -3027,7 +3027,6 @@ async function engramSwitchNeedsDownload(selection: SelectedModelInput): Promise
     const signal = AbortSignal.timeout(ENGRAM_READINESS_TIMEOUT_MS);
     const read = () => listGgufVariants(selection.id, hfApiToken(getHfToken()), { signal });
     let listing = await read();
-    // Which table a quant carries is one of the late details.
     await rereadPendingExtras(
       listing,
       read,
