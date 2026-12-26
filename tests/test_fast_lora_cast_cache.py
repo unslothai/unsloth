@@ -146,6 +146,8 @@ def test_cast_cache_follows_data_writes(mode, inference_weights):
 
 @pytest.mark.parametrize("loader", [FastLlamaModel, FastBaseModel])
 def test_peft_hotswap_adapter_reaches_the_decode_casts(tmp_path, loader):
+    import weakref
+
     peft = pytest.importorskip("peft")
     from peft.utils.hotswap import hotswap_adapter
 
@@ -166,7 +168,11 @@ def test_peft_hotswap_adapter_reaches_the_decode_casts(tmp_path, loader):
         B.copy_(torch.randn_like(B))
     with torch.inference_mode():
         casts = U._fast_lora_weights(A, B, torch.bfloat16)
+    # Older PEFT only copies in place when weak references prevent swap_tensors.
+    refs = weakref.ref(A), weakref.ref(B)
+    pointers = A.data_ptr(), B.data_ptr()
     hotswap_adapter(model, str(tmp_path), adapter_name = "default")
+    assert tuple(ref().data_ptr() for ref in refs) == pointers
     assert torch.equal(A, saved[0]) and torch.equal(B, saved[1])
     loader.for_inference(model)
     with torch.inference_mode():
