@@ -6571,7 +6571,7 @@ export const vi = {
       presencePenalty: "Phạt hiện diện",
       modelDefaultHint: "Khi tắt, dùng cài đặt riêng của cuộc trò chuyện.",
       webFetch: "Đọc trang web",
-      webFetchHint: "Cho phép cuộc trò chuyện mới mở và đọc liên kết.",
+      webFetchHint: "Cho phép cuộc trò chuyện mới mở và đọc liên kết. Bật Tìm kiếm nếu mô hình cần.",
       deepResearch: "Nghiên cứu chuyên sâu",
       deepResearchHint: "Bật Nghiên cứu chuyên sâu trong cuộc trò chuyện mới.",
       settings: "Cài đặt",

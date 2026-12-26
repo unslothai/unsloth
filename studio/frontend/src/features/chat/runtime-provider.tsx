@@ -3454,7 +3454,6 @@ function ThreadAutoSwitch({
       if (claims.length > MAX_PENDING_SAVED_THREAD_SWITCHES) {
         claims.splice(0, claims.length - MAX_PENDING_SAVED_THREAD_SWITCHES);
       }
-      requestTemporaryPromptQueueStop();
       const switchResult = aui.threads().switchToThread(threadId) as unknown;
       // A failed switch leaves the chat open. Back still opens the nonce's own; the next new chat ends that one.
       if (newThreadSwitchStateRef.current.nonceThread?.threadId !== mainThreadId) {
@@ -3638,7 +3637,7 @@ function ThreadNewChatSwitch({
     if (shouldClearAttachments && !clearAfterSwitch) {
       clearAttachments();
     }
-    requestTemporaryPromptQueueStop();
+    if (!returningToOwnChat) requestTemporaryPromptQueueStop();
     // A project landing remounts with the old nonce, so the reopen must be cancellable.
     let reopenClaim: PendingSavedThreadSwitch | null = null;
     if (returningToOwnChat && recorded) {
@@ -3675,6 +3674,10 @@ function ThreadNewChatSwitch({
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {
             switchStateNow.landedAttempt = attempt;
+            // An unsent chat keeps its thread under a new address, so no change of thread records it below.
+            const { mainThreadId: landed } = aui.threads().getState();
+            const isLate = switchStateNow.pendingSavedThreadIds.some(({ id }) => id === landed);
+            if (landed && !isLate) switchStateNow.nonceThread = { nonce, threadId: landed };
             const store = useChatRuntimeStore.getState();
             if (returningToOwnChat && store.activeThreadId === null) {
               store.setActiveThreadId(recorded);

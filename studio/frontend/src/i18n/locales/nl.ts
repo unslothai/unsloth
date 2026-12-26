@@ -6624,7 +6624,7 @@ export const nl = {
       presencePenalty: "Aanwezigheidsstraf",
       modelDefaultHint: "Uit gebruikt de eigen instelling van de chat.",
       webFetch: "Webpagina's lezen",
-      webFetchHint: "Laat nieuwe chats links openen en lezen.",
+      webFetchHint: "Laat nieuwe chats links openen en lezen. Zet Zoeken aan als het model dat nodig heeft.",
       deepResearch: "Diepgaand onderzoek",
       deepResearchHint: "Zet Diepgaand onderzoek aan in nieuwe chats.",
       settings: "Instellingen",

@@ -6578,7 +6578,7 @@ export const id = {
       presencePenalty: "Penalti kehadiran",
       modelDefaultHint: "Jika nonaktif, pengaturan chat itu sendiri yang dipakai.",
       webFetch: "Baca halaman web",
-      webFetchHint: "Izinkan chat baru membuka dan membaca tautan.",
+      webFetchHint: "Izinkan chat baru membuka dan membaca tautan. Mengaktifkan Cari jika model memerlukannya.",
       deepResearch: "Riset mendalam",
       deepResearchHint: "Mengaktifkan Riset mendalam di chat baru.",
       settings: "Pengaturan",

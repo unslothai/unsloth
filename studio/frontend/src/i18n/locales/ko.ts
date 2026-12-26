@@ -6202,7 +6202,7 @@ export const ko = {
       presencePenalty: "존재 페널티",
       modelDefaultHint: "끄면 채팅 자체 설정을 사용합니다.",
       webFetch: "웹 페이지 읽기",
-      webFetchHint: "새 채팅에서 링크를 열고 읽을 수 있게 합니다.",
+      webFetchHint: "새 채팅에서 링크를 열고 읽을 수 있게 합니다. 모델에 필요하면 '검색'을 켭니다.",
       deepResearch: "심층 리서치",
       deepResearchHint: "새 채팅에서 심층 리서치를 켭니다.",
       settings: "설정",

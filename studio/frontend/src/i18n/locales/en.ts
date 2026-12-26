@@ -6267,7 +6267,7 @@ export const en = {
       presencePenalty: "Presence penalty",
       modelDefaultHint: "Off keeps the model's setting.",
       webFetch: "Read web pages",
-      webFetchHint: "Let new chats open and read links.",
+      webFetchHint: "Let new chats open and read links. Turns on Search if the model needs it.",
       deepResearch: "Deep research",
       deepResearchHint: "Turn on Deep research in new chats.",
       settings: "Settings",

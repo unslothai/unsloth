@@ -6279,7 +6279,7 @@ export const zhTW = {
       presencePenalty: "存在懲罰",
       modelDefaultHint: "關閉時使用聊天本身的設定。",
       webFetch: "讀取網頁",
-      webFetchHint: "允許新聊天開啟並讀取連結。",
+      webFetchHint: "允許新聊天開啟並讀取連結。如果模型需要，會開啟「搜尋」。",
       deepResearch: "深度研究",
       deepResearchHint: "在新聊天中開啟深度研究。",
       settings: "設定",

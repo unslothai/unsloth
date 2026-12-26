@@ -6306,7 +6306,7 @@ export const he = {
       presencePenalty: "קנס נוכחות",
       modelDefaultHint: "כשכבוי, נעשה שימוש בהגדרה של הצ'אט עצמו.",
       webFetch: "קריאת דפי אינטרנט",
-      webFetchHint: "מאפשר לצ'אטים חדשים לפתוח ולקרוא קישורים.",
+      webFetchHint: "מאפשר לצ'אטים חדשים לפתוח ולקרוא קישורים. מפעיל את “חיפוש” אם המודל זקוק לזה.",
       deepResearch: "מחקר מעמיק",
       deepResearchHint: "מפעיל מחקר מעמיק בצ'אטים חדשים.",
       settings: "הגדרות",
