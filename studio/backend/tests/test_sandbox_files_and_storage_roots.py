@@ -667,6 +667,21 @@ def test_a_file_just_written_is_offered_where_the_first_walk_had_no_room(tmp_pat
     assert _offered(tools, workdir, before) == written
 
 
+def test_capped_walk_keeps_bounded_metadata_and_detects_copied_files(tmp_path, monkeypatch):
+    tools = _shared_setup_1(monkeypatch, tmp_path)
+    monkeypatch.setattr(tools, "_MAX_SNAPSHOT_FILES", 5)
+    old = [f"{folder}/a/b/c/{n}.csv" for folder in ("one", "two") for n in range(50)]
+    _write(tmp_path, *old, at = 1000)
+    before = tools._snapshot_workdir_files(str(tmp_path))
+    assert not before.scanned
+    for name in old:
+        (tmp_path / name).unlink()
+    time.sleep(0.02)  # Cross a filesystem clock tick before copying.
+    copied = ["one/a/b/c/copy.csv", "two/a/b/c/copy.csv"]
+    _write(tmp_path, *copied, at = 1000)
+    assert _offered(tools, tmp_path, before) == copied
+
+
 def test_nearer_files_and_deeper_ones_have_room_of_their_own(tmp_path, monkeypatch):
     tools = _shared_setup_1(monkeypatch, tmp_path)
     workdir = Path(tools.get_sandbox_workdir("__LOCALID_room1"))
@@ -757,6 +772,7 @@ def test_a_project_in_its_own_virtual_environment_is_listed(tmp_path, monkeypatc
     _write(workdir, f"{project}pyvenv.cfg", *own, *packages)
     listed = inference._sandbox_listing_names(str(workdir))
     assert sorted(listed) == sorted([f"{project}pyvenv.cfg", *own])
+    assert own[1] in _offered(tools, workdir, {})
 
 
 def test_the_listing_leaves_caches_out_with_windows_paths_too(tmp_path, monkeypatch):
