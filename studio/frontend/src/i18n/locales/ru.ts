@@ -7688,6 +7688,7 @@ export const ru = {
     skippedUpdates: "Обновления {components} пока пропущены",
     vulkanFaster: "Быстрее более чем на 10%",
     noRestart: "Перезапуск не требуется",
+    takenBack: "В {component} {version} есть ошибка, и эта версия отозвана. Обновление вернёт {target}.",
     downloadSize: "Загрузка: {size}",
     backendChange: "Бэкенд: {change}",
     updating: "Обновление {component}...",

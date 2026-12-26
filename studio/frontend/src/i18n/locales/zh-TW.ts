@@ -7705,6 +7705,7 @@ export const zhTW = {
     skippedUpdates: "已暫時略過 {components} 更新",
     vulkanFaster: "快 10% 以上",
     noRestart: "無須重新啟動",
+    takenBack: "{component} {version} 有缺陷，已被撤回。更新將恢復為 {target}。",
     downloadSize: "下載大小 {size}",
     backendChange: "{change} 後端",
     updating: "正在更新 {component}…",
