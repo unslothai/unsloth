@@ -29,7 +29,6 @@ function shiftToasts(list: HTMLElement): void {
   }
 }
 
-// Phones shorten a toast's description (index.css); a tap, or Enter on the focused toast, toggles it.
 function toggleFullTextOnTap(scope: HTMLElement): () => void {
   const toggle = (toast: HTMLElement) => {
     toast.dataset.fullText = String(toast.dataset.fullText !== "true");

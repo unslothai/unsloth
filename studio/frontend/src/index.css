@@ -5356,8 +5356,7 @@ html [data-sonner-toast][data-styled='true'] [data-content] {
 	padding-bottom: calc(22px * var(--ui-space-scale, 1)) !important;
 }
 
-/* Sonner's mobile layout, where toasts span the screen. data-full-text and --toast-shift are set in
-   sonner.tsx. Only plain text is cut: other descriptions hold progress bars or a disclosure. */
+/* Clamp only plain-text descriptions; others hold progress bars or a disclosure. */
 @media (max-width: 600px) {
 	[data-sonner-toast][data-styled='true'][data-type] {
 		height: auto !important;
