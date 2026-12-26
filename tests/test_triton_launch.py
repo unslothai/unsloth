@@ -135,10 +135,6 @@ def test_relaunch_repeats_the_entry_and_yields_to_hooks(monkeypatch):
         pytest.skip("no fast launch entry on this build")
     y = torch.randn(64, device = "cuda")
     out = torch.empty(64, device = "cuda")
-    if triton_launch._HIP:
-        # ROCm: relaunch() cannot see the storage sizes, so callers go through launch().
-        assert not triton_launch.relaunch(entry, grid, x.device.index, (y, y, out, 64, 2))
-        return
     assert triton_launch.relaunch(entry, grid, x.device.index, (y, y, out, 64, 2))
     torch.testing.assert_close(out, y * 2)
     # A profiler hook must see every launch, so relaunch defers to Triton's path.
