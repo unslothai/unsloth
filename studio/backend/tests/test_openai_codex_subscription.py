@@ -192,6 +192,24 @@ def test_responses_conversion_replays_only_opaque_reasoning_and_normalizes_tools
     assert combinators["properties"]["choice"]["anyOf"][1]["items"]["properties"] == {}
 
 
+def test_normalize_function_schema_drops_format_annotations_but_keeps_format_parameters():
+    schema = normalize_function_schema(
+        {
+            "type": "object",
+            "properties": {
+                "format": {"type": "string", "enum": ["png", "jpg"]},
+                "name": {"type": "string", "format": "lower"},
+                "tags": {"anyOf": [{"type": "array", "items": {"type": "string", "format": "x"}}]},
+            },
+            "required": ["format"],
+        }
+    )
+    assert schema["properties"]["format"] == {"type": "string", "enum": ["png", "jpg"]}
+    assert schema["properties"]["name"] == {"type": "string"}
+    assert schema["properties"]["tags"]["anyOf"][0]["items"] == {"type": "string"}
+    assert schema["required"] == ["format"]
+
+
 def test_responses_conversion_stably_shortens_oversized_tool_call_ids():
     oversized = "call_" + "x" * 70
     _, items = _responses_input(

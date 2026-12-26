@@ -13,6 +13,10 @@ def _normalize_schema_node(schema: Any) -> Any:
         return schema
 
     normalized = dict(schema)
+    # String `format` is only an annotation; ChatGPT rejects unknown ones (e.g. "lower").
+    # Applied to schema nodes only, so a parameter that is itself named "format" is kept.
+    if isinstance(normalized.get("format"), str):
+        del normalized["format"]
     for key in (
         "additionalProperties",
         "additionalItems",
