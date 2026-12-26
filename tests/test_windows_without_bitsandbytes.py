@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Windows without the bitsandbytes package: each way a script asks for it runs on Unsloth's
-stand-in or ends in one line saying `pip install bitsandbytes`. Each case is its own process, in
-an environment without the package.
+"""Windows without bitsandbytes: each way a script asks for it runs on Unsloth's stand-in or ends
+in one line saying `pip install bitsandbytes`.
 """
 
 import importlib.machinery

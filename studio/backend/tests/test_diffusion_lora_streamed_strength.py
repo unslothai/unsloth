@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A new LoRA strength on a quantized image model that streams its blocks through the card (8 to 16 GB)."""
+"""A new LoRA strength on a quantized image model that streams its blocks through the card."""
 
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ def _load(
     graph,
     start = (1.0, 1.0),
 ):
-    """What load_pipeline does with a streamed INT8 load after its LoRAs are attached: pin, then compile the blocks."""
+    """load_pipeline's steps for a streamed INT8 load after LoRAs attach: pin, then compile blocks."""
     from torch._dynamo.testing import CompileCounter
 
     monkeypatch.setattr(
@@ -218,7 +218,7 @@ def test_off_and_on_again_without_a_graph(monkeypatch):
 
 
 def test_scales_held_before_the_model_starts_to_stream_stay_adjustable():
-    # A large picture can move a model that was whole on the card to block streaming.
+    # A large picture can move a whole-on-card model to block streaming.
     pipe = _Pipe(_flux(streamed = False))
     pipe._unsloth_loras_baked = True
     assert diff._pin_baked_lora_scales(pipe, "cpu")

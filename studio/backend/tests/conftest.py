@@ -108,7 +108,7 @@ os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 # Load-time check would disable Triton on fake CUDA cards.
 os.environ.setdefault("UNSLOTH_TRITON_GUARD", "0")
-# Avoid real pip installs for attention backends; setdefault so an override wins.
+# Avoid real pip installs for attention backends.
 os.environ.setdefault("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "0")
 os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
@@ -135,7 +135,7 @@ _skills_home_counter = itertools.count()
 
 @pytest.fixture
 def one_plan_per_load(monkeypatch):
-    """For tests that count what one plan asks or logs: values set by hand are not compared with Auto's."""
+    """Hand-set values are not compared with Auto's."""
     monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
 
 
@@ -1116,7 +1116,7 @@ def real_apple_metal_budget(monkeypatch):
     )
 
 
-# Below ephemeral ports (Linux 32768+, macOS/Windows 49152+); one block per xdist worker.
+# Below ephemeral ports (Linux 32768+, macOS/Windows 49152+).
 _ENGINE_PORT_BASE = 21000
 _ENGINE_PORT_SPAN = 10000
 _ENGINE_PORTS_PER_WORKER = 250
@@ -1810,7 +1810,7 @@ def _clear_github_rate_limit_lockout():
 
 @pytest.fixture
 def traced_offload_hooks(monkeypatch):
-    """diffusers' own group-offload hook methods for one test (install_group_offload_hooks_eager is process-wide)."""
+    """diffusers' own hooks for one test: the eager install is process-wide."""
     go = pytest.importorskip("diffusers.hooks.group_offloading")
     from core.inference.diffusion_memory import install_group_offload_hooks_eager
 
