@@ -60478,6 +60478,12 @@ _GENERATE_OOM_NEEDLES = (
 _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
     (_GENERATE_OOM_NEEDLES, _GENERATE_OOM_DETAIL),
     (
+        # MiniMax-H3-Image with part of the model in system memory: input images or a larger size move more of it there.
+        ("system memory cannot take them",),
+        "This request needs more system memory than is free. Try a smaller size or fewer input images, or free "
+        "system memory and load the model again.",
+    ),
+    (
         ("decoded image contains nan",),
         "The model or VAE overflowed at this resolution and precision. Try a smaller resolution or another "
         "quant of this model.",
