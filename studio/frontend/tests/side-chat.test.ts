@@ -91,6 +91,9 @@ test("a side chat gets the newest eight pictures, and the picture behind a long 
   const [first, , then] = sideChatTurns(history, true).map(({ content }) => content);
   assert.deepEqual(first, [{ type: "text", text: "(Attached file 0.jpg)\n\n(Attached file 1.jpg)\n\nFirst" }, shown("2.jpg"), shown("3.jpg")]);
   assert.deepEqual(then, [{ type: "text", text: "Then" }, ...names.slice(4).map(shown)]);
+  const album = Array.from({ length: 900 }, (_, index) => say(index % 2 ? "assistant" : "user", "ok", index % 2 ? {} : { attachments: [photo(`${index} ${"n".repeat(100)}.jpg`)] }));
+  const named = sideChatTurns(sideChatHistory(album), false).map(({ content }) => content).join("");
+  assert.ok(named.length > 40_000 && named.length < 49_000, String(named.length));
   const long = sideChatHistory([say("user", "", { attachments: [photo("page.jpg")] }), say("assistant", "a".repeat(500)), say("user", "b".repeat(500))], 1000);
   assert.deepEqual(sideChatTurns(long, true)[0], { role: "user", content: [shown("page.jpg")] });
 });

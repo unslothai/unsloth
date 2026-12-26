@@ -73,6 +73,9 @@ function picturesIn(source: unknown): Picture[] {
   });
 }
 
+const pictureNames = (pictures: readonly Picture[]) =>
+  pictures.map(({ name }) => `(Attached file ${name})`);
+
 function picturesOf({ role, content, attachments = [] }: MessageLike): Picture[] {
   return role === "user" ? [{ content }, ...attachments].flatMap(picturesIn) : [];
 }
@@ -113,11 +116,13 @@ export function sideChatHistory(
     const message = messages[index];
     if (!speaks(message)) continue;
     const whole = cutMiddle(messageText(message), most);
-    if (!whole && picturesOf(message).length === 0) continue;
-    const fits = whole.length <= left;
+    // Any picture may end up as its name.
+    const names = pictureNames(picturesOf(message)).join("\n\n").length;
+    if (!whole && !names) continue;
+    const fits = whole.length + names <= left;
     if (!fits && left < MIN_PIECE_CHARS) break;
-    const text = cutMiddle(whole, left);
-    left -= text.length;
+    const text = cutMiddle(whole, Math.max(left - names, 0));
+    left -= text.length + names;
     const turn = sideMessage(message, text);
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
@@ -151,7 +156,7 @@ export function sideChatTurns(history: readonly SideChatMessage[], seesPictures:
       const named = pictures.slice(0, Math.max(0, pictures.length - room));
       const shown = pictures.slice(named.length);
       room -= shown.length;
-      const text = [...named.map(({ name }) => `(Attached file ${name})`), content]
+      const text = [...pictureNames(named), content]
         .filter(Boolean)
         .join("\n\n");
       if (shown.length === 0) return { role, content: text };
