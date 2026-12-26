@@ -80,7 +80,7 @@ export const pastPrompts = (
 const placeOf = (item: LibraryItem) =>
   item.media?.orderAt ?? item.createdAt / 1000;
 
-/** Generated media: pins first, then newest, or wherever it was dragged. A split song is one tile, not one per stem. */
+/** Generated media, newest first or wherever it was dragged. A split song is one tile, not one per stem. */
 export function wallItems(
   items: readonly LibraryItem[],
   {
@@ -111,11 +111,7 @@ export function wallItems(
         return false;
       return matchesSearch(terms, wallPrompt(item), item.name);
     })
-    .sort(
-      (a, b) =>
-        (b.media?.pinnedAt ?? 0) - (a.media?.pinnedAt ?? 0) ||
-        placeOf(b) - placeOf(a),
-    )
+    .sort((a, b) => placeOf(b) - placeOf(a))
     .filter((item) => {
       const group = item.audio?.groupId;
       if (!group) return true;

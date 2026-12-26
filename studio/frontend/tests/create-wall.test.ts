@@ -127,17 +127,13 @@ test("the wall shows generated media, newest first, with a split song as one til
 const media = (extra: object) =>
   ({ media: { prompt: "", ...extra } }) as Partial<LibraryItem>;
 
-test("pins lead by pin time, the rest follow their dragged or saved place", () => {
+test("results follow their dragged or saved place, and nothing is pinned ahead", () => {
   const library = [
     item("image:new", media({ orderAt: 30 })),
     item("video:dragged", media({ orderAt: 40 })),
     item("audio:old", media({ orderAt: 10 })),
-    item("image:first", media({ orderAt: 1, pinnedAt: 5 })),
-    item("image:latest-pin", media({ orderAt: 2, pinnedAt: 9 })),
   ];
   assert.deepEqual(ids(wallItems(library)), [
-    "image:latest-pin",
-    "image:first",
     "video:dragged",
     "image:new",
     "audio:old",
@@ -252,10 +248,28 @@ test("settings are one list, with Advanced closed at its end", () => {
 test("a tile offers its favorite, one action and its menu, and says what its count counts", () => {
   const wall = readSrc("features/create/media-wall.tsx");
   assert.doesNotMatch(wall, /Make a video|Use this prompt/);
-  // One row at the top right: the menu, the action, then the star.
-  assert.match(wall, /absolute top-2 right-2 flex[\s\S]*<WallTileMenu[\s\S]*icon=\{action\.icon\}[\s\S]*icon=\{StarPointedIcon\}/);
-  assert.doesNotMatch(wall, /bottom-2\.5/);
+  // The star and the menu at the top right, the count and the action at the bottom right.
+  assert.match(
+    wall,
+    /absolute top-2 right-2 flex[\s\S]*icon=\{StarPointedIcon\}[\s\S]*<WallTileMenu[\s\S]*absolute right-2 bottom-2 flex[\s\S]*\{versions\} versions[\s\S]*icon=\{action\.icon\}/,
+  );
   assert.match(wall, /\{versions\} versions/);
+});
+
+test("a click leaves no buttons on a tile, the keyboard still shows them", () => {
+  const wall = readSrc("features/create/media-wall.tsx");
+  assert.doesNotMatch(wall, /focus-within/);
+  assert.match(wall, /const ON_HOVER =\s*"opacity-0 transition-opacity group-data-\[keyboard\]\/tile:opacity-100 group-hover\/tile:opacity-100";/);
+  assert.match(wall, /onPointerDown=\{\(\) => \{\s*clicked\.current = true;\s*setKeyboard\(false\);/);
+  assert.match(wall, /onFocus=\{\(\) => setKeyboard\(!clicked\.current\)\}/);
+});
+
+test("pictures run past the prompt bar, which has an edge and no shadow", () => {
+  const layout = readSrc("features/create/create-layout.tsx");
+  const dock = layout.slice(layout.indexOf("export function CreateDock("), layout.indexOf("export function RatioGlyph("));
+  assert.doesNotMatch(dock, /gradient|shadow/);
+  const css = readSrc("features/create/create.css");
+  assert.match(css, /\.create-dock \{[\s\S]*?--from: calc\(var\(--wall-rail, var\(--tool-rail, 0px\)\) \+ var\(--create-edge\)\);[\s\S]*?--composer-shadow: 0 0 0 1px/);
 });
 
 test("up in an empty prompt walks back through what was made, each prompt once", () => {

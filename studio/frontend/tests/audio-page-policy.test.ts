@@ -391,7 +391,7 @@ test("gallery refresh preserves fallback selection and pagination identity", () 
   );
 });
 
-test("a refresh that overlaps a pin or move is dropped and rerun after it", () => {
+test("a refresh that overlaps a move is dropped and rerun after it", () => {
   assert.match(
     audioPageSource,
     /const writeEpoch = orderWrites\.current\.epoch;[\s\S]*listAudioGallery\(\s*0,[\s\S]*orderWrites\.current\.inFlight > 0 \|\| orderWrites\.current\.epoch !== writeEpoch[\s\S]*orderWrites\.current\.deferred = true;\s*return page\.audio;/,
@@ -400,11 +400,7 @@ test("a refresh that overlaps a pin or move is dropped and rerun after it", () =
     audioPageSource,
     /writes\.inFlight === 0 && writes\.deferred\) \{\s*writes\.deferred = false;\s*void refreshGallery\(/,
   );
-  assert.match(
-    audioPageSource,
-    /setAudioClipFlags\(id, \{ pinned \}\)\);\s*\/\/[^\n]*\n\s*if \(!pinned && galleryCache\.hasMore\) orderWrites\.current\.deferred = true;/,
-  );
-  for (const call of ["setAudioClipFlags(id, { pinned })", "moveAudioClip(id, afterId)"]) {
+  for (const call of ["moveAudioClip(id, afterId)"]) {
     const at = audioPageSource.indexOf(call);
     const before = audioPageSource.lastIndexOf("beginOrderWrite();", at);
     const after = audioPageSource.indexOf("endOrderWrite();", at);

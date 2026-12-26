@@ -501,23 +501,22 @@ def list_images(
     valid: Optional[Callable[[dict[str, Any]], bool]] = None,
     archived: bool = False,
 ) -> list[dict[str, Any]]:
-    """Pinned first, then mtime; archived selects a shelf, never widens; valid filter runs before paging."""
+    """Newest first, or where it was dragged; archived selects a shelf, never widens; valid filter runs before paging."""
     try:
         directory = gallery_dir()
         listed = _listed_pngs(directory)
     except OSError:
         return []
     flags = gallery_flags.read(directory)
-    # Shelf split and pin sort use file stems before any recipe read, keeping the early break intact.
+    # Shelf split and sort use file stems before any recipe read, keeping the early break intact.
     pngs = [
         (stem, entry, _entry_stat(entry))
         for stem, entry in listed
         if gallery_flags.on_shelf(flags, stem, archived)
     ]
     pngs.sort(
-        key = lambda png: (
-            gallery_flags.pin_rank(flags, png[0]),
-            gallery_flags.order_rank(flags, png[0], 0.0 if png[2] is None else png[2].st_mtime),
+        key = lambda png: gallery_flags.order_rank(
+            flags, png[0], 0.0 if png[2] is None else png[2].st_mtime
         ),
         reverse = True,
     )
@@ -554,7 +553,6 @@ def list_images(
 def set_flags(
     image_id: str,
     *,
-    pinned: Optional[bool] = None,
     archived: Optional[bool] = None,
 ) -> Optional[dict[str, Any]]:
     """Returns None unless the id is Unsloth-owned, so a hand-dropped PNG cannot be flagged."""
@@ -563,7 +561,7 @@ def set_flags(
         path = owned_image_path(image_id)
         if path is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), image_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), image_id, archived = archived)
         meta = _read_meta(path)
     if meta is None:  # raced a delete between the guard and the read
         return None
@@ -589,13 +587,7 @@ def move(image_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
             if not gallery_flags.is_archived(flags, stem):
                 info = _entry_stat(entry)
                 keyed.append((stem, 0.0 if info is None else info.st_mtime))
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), image_id, keyed, after_id = after_id)
         meta = _read_meta(path)
     if meta is None:  # raced a delete between the guard and the read
@@ -712,7 +704,7 @@ def delete(image_id: str) -> bool:
         logger.warning("image_gallery.delete_failed: %s", exc)
         # Propagate I/O failures instead of reporting a missing image.
         raise
-    # drop the flags with the file, so the id cannot hand out a stale pin and the store cannot grow forever
+    # drop the flags with the file, so the id cannot hand out stale flags and the store cannot grow forever
     gallery_flags.forget(gallery_dir(), [image_id])
     _release_sources(gallery_dir(), [meta])
     return removed

@@ -865,18 +865,15 @@ def list_videos(
     valid: Optional[Callable[[dict[str, Any]], bool]] = None,
     archived: bool = False,
 ) -> list[dict[str, Any]]:
-    """Pinned then newest-first; archived selects one shelf, does not widen it; valid filters run before slicing so has_more counts accepted clips"""
+    """Newest first, or where it was dragged; archived selects one shelf, does not widen it; valid filters run before slicing so has_more counts accepted clips"""
     try:
         directory = gallery_dir()
-        # Shelf split and pin sort use stems only, before any stat or sidecar read.
+        # Shelf split and sort use stems only, before any stat or sidecar read.
         flags, clips = _listed_mp4s(directory, archived)
     except OSError:
         return []
     clips.sort(
-        key = lambda c: (
-            gallery_flags.pin_rank(flags, c[0]),
-            gallery_flags.order_rank(flags, c[0], c[1]),
-        ),
+        key = lambda c: gallery_flags.order_rank(flags, c[0], c[1]),
         reverse = True,
     )
     # Page over READABLE records, else orphans skew the window and has_more.
@@ -905,14 +902,13 @@ def list_videos(
 def set_flags(
     video_id: str,
     *,
-    pinned: Optional[bool] = None,
     archived: Optional[bool] = None,
 ) -> Optional[dict[str, Any]]:
     """Ownership check and write under one lock so a concurrent clear cannot delete the pair and leave this reporting success for a gone clip."""
     with gallery_flags.exclusive(gallery_dir()):
         if owned_video_path(video_id) is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), video_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), video_id, archived = archived)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:  # raced a delete between the guard and the read
         return None
@@ -937,13 +933,7 @@ def move(video_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
         except OSError:
             paths = []
         keyed = [(p.stem, _mtime(p)) for p in paths]
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), video_id, keyed, after_id = after_id)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:  # raced a delete between the guard and the read
@@ -969,7 +959,7 @@ def delete(video_id: str) -> bool:
         _sidecar_path(video_id).unlink()
     except OSError:
         pass
-    # Drop the flags with the pair, so the id cannot hand a stale pin to anything.
+    # Drop the flags with the pair, so the id cannot hand stale flags to anything.
     gallery_flags.forget(gallery_dir(), [video_id])
     return True
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Mirrors the backend's order (pinned, then newest or manual key) so a click lands instantly. */
+/** Mirrors the backend's order (newest, or the manual key) so a drag lands instantly. */
 
 export const GALLERY_CHANGED_EVENT = "unsloth:gallery-changed";
 
@@ -46,7 +46,6 @@ export function subscribeArchiveChanged(kind: GalleryKind, onChanged: () => void
 /** The two fields these helpers care about; both gallery record types structurally satisfy it. */
 export interface FlaggableItem {
   id: string;
-  pinned?: boolean;
   archived?: boolean;
   /** Epoch seconds (drag key, else file mtime). */
   order_at?: number | null;
@@ -68,25 +67,11 @@ function newestFirst<T extends FlaggableItem>(a: T, b: T): number {
   return orderKey(b) - orderKey(a);
 }
 
-/** Pins keep arrival order, since the client never sees pin time; justPinnedId leads. */
-export function sortGalleryItems<T extends FlaggableItem>(items: T[], justPinnedId?: string): T[] {
-  const pinned = items.filter((i) => i.pinned);
-  const rest = items.filter((i) => !i.pinned);
-  rest.sort(newestFirst);
-  if (justPinnedId) {
-    const at = pinned.findIndex((i) => i.id === justPinnedId);
-    if (at > 0) pinned.unshift(...pinned.splice(at, 1));
-  }
-  return [...pinned, ...rest];
+export function sortGalleryItems<T extends FlaggableItem>(items: T[]): T[] {
+  return [...items].sort(newestFirst);
 }
 
-/** Archiving is `removeGalleryItem`, not this. */
-export function applyPin<T extends FlaggableItem>(items: T[], id: string, pinned: boolean): T[] {
-  const next = items.map((i) => (i.id === id ? { ...i, pinned } : i));
-  return sortGalleryItems(next, pinned ? id : undefined);
-}
-
-/** Between pins it pins, between unpinned it unpins, boundary keeps it; no-op returns items. */
+/** A no-op returns the same items. */
 export function moveGalleryItem<T extends FlaggableItem>(
   items: T[],
   id: string,
@@ -96,61 +81,8 @@ export function moveGalleryItem<T extends FlaggableItem>(
   if (from < 0 || afterId === id) return items;
   const rest = items.filter((i) => i.id !== id);
   const at = afterId === null ? 0 : rest.findIndex((i) => i.id === afterId) + 1;
-  if (afterId !== null && at === 0) return items;
-  const moved = items[from];
-  const above = rest[at - 1];
-  const below = rest[at];
-  const pinned =
-    above && below
-      ? Boolean(above.pinned) === Boolean(below.pinned)
-        ? Boolean(above.pinned)
-        : Boolean(moved.pinned)
-      : Boolean((above ?? below ?? moved).pinned);
-  if (at === from && pinned === Boolean(moved.pinned)) return items;
-  return [...rest.slice(0, at), { ...moved, pinned }, ...rest.slice(at)];
-}
-
-/** In a filtered view hidden neighbours would decide the pin, so keep the shown state. */
-export function scopedMoveAfterId<T extends FlaggableItem>(
-  items: T[],
-  inView: (item: T) => boolean,
-  id: string,
-  afterId: string | null,
-): string | null {
-  const view = items.filter(inView);
-  const intended = moveGalleryItem(view, id, afterId);
-  if (intended === view) return afterId;
-  const at = intended.findIndex((i) => i.id === id);
-  const wantPinned = Boolean(intended[at]?.pinned);
-  const above = intended[at - 1];
-  const below = intended[at + 1];
-  const rest = items.filter((i) => i.id !== id);
-  const first = above ? rest.findIndex((i) => i.id === above.id) : -1;
-  const last = below ? rest.findIndex((i) => i.id === below.id) : rest.length;
-  for (let gap = first; gap < last; gap++) {
-    const candidate = gap < 0 ? null : rest[gap].id;
-    const moved = moveGalleryItem(items, id, candidate).find((i) => i.id === id);
-    if (Boolean(moved?.pinned) === wantPinned) return candidate;
-  }
-  return afterId;
-}
-
-export function pinnedOrder<T extends FlaggableItem>(items: T[]): string[] {
-  return items.filter((i) => i.pinned).map((i) => i.id);
-}
-
-/** applyPin(..., true) would promote it; ids not in order score -1, so the newest pin leads. */
-export function restorePinOrder<T extends FlaggableItem>(
-  items: T[],
-  id: string,
-  order: readonly string[],
-): T[] {
-  const next = items.map((i) => (i.id === id ? { ...i, pinned: true } : i));
-  const pinned = next.filter((i) => i.pinned);
-  const rest = next.filter((i) => !i.pinned);
-  rest.sort(newestFirst);
-  pinned.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-  return [...pinned, ...rest];
+  if ((afterId !== null && at === 0) || at === from) return items;
+  return [...rest.slice(0, at), items[from], ...rest.slice(at)];
 }
 
 /** Drops any a concurrent load already brought in. */
@@ -159,14 +91,9 @@ export function mergeGenerated<T extends FlaggableItem>(items: T[], fresh: T[]):
   return sortGalleryItems([...fresh.filter((i) => !known.has(i.id)), ...items]);
 }
 
-/** Bounds a recovery probe so a huge pin count cannot scan the gallery. */
-export const NEW_RECORD_PROBE_MAX_PAGES = 5;
-
-/** Lost-response POST reached the server; the record is the first UNPINNED row, not row 0. */
+/** What was listed before a POST whose response may be lost. */
 export interface NewRecordProbeBaseline {
   knownIds: ReadonlySet<string>;
-  /** An all-pinned window with pages behind cannot judge: every unpinned row is unfamiliar. */
-  canJudgeUnpinned: boolean;
   newestCreatedAt?: number;
 }
 
@@ -182,11 +109,7 @@ export function newRecordProbeBaseline<T extends FlaggableItem>(
       if (newestCreatedAt === undefined || timestamp > newestCreatedAt) newestCreatedAt = timestamp;
     }
   }
-  return {
-    knownIds,
-    canJudgeUnpinned: loaded.some((item) => !item.pinned) || !hasMore,
-    newestCreatedAt,
-  };
+  return { knownIds, newestCreatedAt };
 }
 
 // Paging during a pending POST can reveal older records with the same seed as
@@ -204,24 +127,13 @@ export function recoveredGalleryItems<T extends FlaggableItem>(
   });
 }
 
+/** The newest record is one that was not there before. */
 export async function hasUnknownRecord<T extends FlaggableItem>(
   baseline: NewRecordProbeBaseline,
-  fetchPage: (offset: number) => Promise<{ items: T[]; hasMore: boolean }>,
-  pageSize: number,
-  maxPages: number = NEW_RECORD_PROBE_MAX_PAGES,
+  fetchNewest: () => Promise<T[]>,
 ): Promise<boolean> {
-  // Refuse to claim proof; the caller reports the submission error loudly.
-  if (!baseline.canJudgeUnpinned) return false;
-  for (let page = 0; page < maxPages; page += 1) {
-    const { items, hasMore } = await fetchPage(page * pageSize);
-    for (const record of items) {
-      // A saved record is never pinned, so an unfamiliar pin is not evidence.
-      if (record.pinned) continue;
-      return !baseline.knownIds.has(record.id);
-    }
-    if (!hasMore || items.length === 0) return false;
-  }
-  return false;
+  const [newest] = await fetchNewest();
+  return newest !== undefined && !baseline.knownIds.has(newest.id);
 }
 
 /** Dropped once a key goes idle so the map stays small. */
@@ -249,7 +161,7 @@ export function removeGalleryItem<T extends FlaggableItem>(items: T[], id: strin
 /** Attempts a page fetch may make before giving up, so a burst of actions cannot spin it. */
 export const PAGE_MAX_ATTEMPTS = 4;
 
-/** For a GET that REPLACES the strip: a response snapshotted before a pin or archive would revert
+/** For a GET that REPLACES the strip: a response snapshotted before a drag or archive would revert
  * it. Retries rather than fails; null after `maxAttempts` keeps the optimistic state. */
 export async function fetchWhileStable<T>(
   token: () => number,

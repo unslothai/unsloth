@@ -175,11 +175,13 @@ def _under_caps(directory: Path, cap: int, byte_cap: int) -> bool:
 
 
 def _prune_to_cap() -> int:
-    """Best-effort; only Unsloth-owned pairs are pruned, archived and pinned clips are exempt, and an unreadable flag store skips the prune"""
+    """Best-effort; only Unsloth-owned pairs are pruned, archived and favorite clips are exempt, and an unreadable store of either skips the prune"""
     cap = _max_clips()
     byte_cap = _max_bytes()
     if cap <= 0 and byte_cap <= 0:
         return 0
+    from storage import library_db
+
     directory = gallery_dir()
     removed = 0
     try:
@@ -187,12 +189,16 @@ def _prune_to_cap() -> int:
         with gallery_flags.exclusive(directory, require_file_lock = True):
             if _under_caps(directory, cap, byte_cap):
                 return 0
-            # By age, not display order: a clip dragged down is not older. Pinned clips are exempt.
-            entries = [
-                e
-                for e in _list_audio_entries(directory = directory, include_held = True)
-                if not e[0].get("pinned")
-            ]
+            gallery_flags.pins_to_favorites(directory, "audio")
+            favorites = library_db.favorite_ids()
+            listed = _list_audio_entries(directory = directory, include_held = True)
+            # By age, not display order: a clip dragged down is not older. Favorites are exempt.
+            entries = [e for e in listed if f"audio:{e[0]['id']}" not in favorites]
+            starred_groups = {
+                r["group_id"]
+                for r, _ in listed
+                if r.get("group_id") and f"audio:{r['id']}" in favorites
+            }
             entries.sort(key = lambda e: _mtime(directory / f"{e[0]['id']}.wav"), reverse = True)
 
             # Newest first, so the cut point drops the oldest; the newest is always kept, never a silent failure
@@ -205,7 +211,9 @@ def _prune_to_cap() -> int:
                         keep = index
                         break
             # A run's clips (a separation's stems) go together: a kept clip keeps its siblings.
-            kept_groups = {r["group_id"] for r, _ in entries[:keep] if r.get("group_id")}
+            kept_groups = starred_groups | {
+                r["group_id"] for r, _ in entries[:keep] if r.get("group_id")
+            }
             if keep >= len(entries):
                 return 0
 
@@ -216,7 +224,6 @@ def _prune_to_cap() -> int:
                 for record, _cursor in entries[keep:]
                 if record.get("group_id") not in kept_groups
                 and not gallery_flags.is_archived(flags, record["id"])
-                and gallery_flags.pin_rank(flags, record["id"]) == float("-inf")
             ]
             in_use = _sources_in_use(directory, set(victims))
             pruned: list[str] = []
@@ -476,21 +483,12 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
-# (pin rank, order key, id), newest first; an unpinned clip's pin rank is -inf.
-GalleryCursor = tuple[float, float, str]
-
-
-def pin_rank(audio_id: str) -> float:
-    """The clip's current pin rank (-inf if unpinned), for a cursor sent without one."""
-    return gallery_flags.pin_rank(gallery_flags.read(gallery_dir()), audio_id)
+# (order key, id), newest first.
+GalleryCursor = tuple[float, str]
 
 
 def _sort_key(flags: dict[str, dict[str, Any]], path: Path) -> GalleryCursor:
-    return (
-        gallery_flags.pin_rank(flags, path.stem),
-        gallery_flags.order_rank(flags, path.stem, _mtime(path)),
-        path.stem,
-    )
+    return (gallery_flags.order_rank(flags, path.stem, _mtime(path)), path.stem)
 
 
 def _list_audio_entries(
@@ -507,19 +505,8 @@ def _list_audio_entries(
         directory = gallery_dir()
     clips = _clip_mtimes(directory)
     flags = gallery_flags.read(directory)
-    unpinned = float("-inf")
     keyed = [
-        # No flags entry: unpinned, undragged, active.
-        ((unpinned, mtime, stem), mtime)
-        if stem not in flags
-        else (
-            (
-                gallery_flags.pin_rank(flags, stem),
-                gallery_flags.order_rank(flags, stem, mtime),
-                stem,
-            ),
-            mtime,
-        )
+        ((gallery_flags.order_rank(flags, stem, mtime), stem), mtime)
         for stem, mtime in clips
         if gallery_flags.is_archived(flags, stem) == archived
         and (include_held or not gallery_flags.is_held(flags, stem))
@@ -528,7 +515,7 @@ def _list_audio_entries(
     want = None if limit is None else offset + limit
     entries = []
     for cursor, mtime in keyed:
-        stem = cursor[2]
+        stem = cursor[1]
         if before is not None and cursor >= before:
             continue
         meta = _listed_meta(_sidecar_path(stem, directory))
@@ -575,15 +562,14 @@ def list_audio_page(
 def set_flags(
     audio_id: str,
     *,
-    pinned: Optional[bool] = None,
     archived: Optional[bool] = None,
 ) -> Optional[dict[str, Any]]:
-    """Pin or archive one owned clip; None when the id is not an Unsloth-owned clip."""
+    """Archive or restore one owned clip; None when the id is not an Unsloth-owned clip."""
     directory = gallery_dir()
     with gallery_flags.exclusive(directory):
         if owned_audio_path(audio_id, directory) is None:
             return None
-        gallery_flags.set_flags_locked(directory, audio_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(directory, audio_id, archived = archived)
         meta = _read_meta(_sidecar_path(audio_id, directory))
     if meta is None:
         return None

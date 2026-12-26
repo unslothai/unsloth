@@ -414,7 +414,7 @@ export function SizeBoxes({
   onFlip: () => void;
 }) {
   return (
-    <div className="flex min-w-0 items-center gap-0.5 pointer-coarse:[&>div]:h-10 pointer-coarse:[&>div>svg]:hidden">
+    <div className="flex min-w-0 items-center gap-0.5 pointer-coarse:[&>div]:h-10">
       {width}
       <button
         type="button"

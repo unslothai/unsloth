@@ -34,7 +34,7 @@
 /* The prompt bar, the pictures and the top bar's buttons all end this far in. */
 [data-media-rail-root] {
   --create-edge: calc(1.5rem * var(--ui-space-scale, 1));
-  --create-air: calc(7px * var(--ui-space-scale, 1));
+  --create-air: calc(15px * var(--ui-space-scale, 1));
   --create-pad: calc(
     var(--studio-chat-header-padding-top, 11px) +
     var(--create-air)
@@ -55,22 +55,29 @@
   }
 }
 
-/* Clear of the tool menu, and in the middle of what is above it where there is room to be. */
+/* From edge to edge of what is above it, and in the middle of that where there is room to be. */
 .create-dock {
-  --from: calc(var(--tool-rail, 0px) + var(--create-edge));
+  --from: calc(var(--wall-rail, var(--tool-rail, 0px)) + var(--create-edge));
   --to: calc(var(--tool-strip, 0px) + var(--create-edge));
   --wide: min(820px * var(--ui-space-scale, 1), 100% - var(--from) - var(--to));
+  /* Flat over the pictures: an edge, no shadow. */
+  --composer-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 9%, transparent);
   width: var(--wide);
-  left: max(
-    var(--from),
-    (
-      var(--wall-rail, var(--tool-rail, 0px)) +
-      var(--create-edge) +
-      100% -
-      var(--to) -
-      var(--wide)
-    ) /
-    2
+  left: calc((var(--from) + 100% - var(--to) - var(--wide)) / 2);
+}
+
+/* The floating tool menu is in the middle, and moves up only as far as a short window needs to clear the prompt bar. */
+.create-rail-clear {
+  bottom: clamp(
+    0px,
+    var(--create-top) +
+    390px *
+    var(--ui-space-scale, 1) +
+    2 *
+    var(--create-dock-height, 0px) -
+    100%,
+    var(--create-dock-height, 0px)
   );
 }
 

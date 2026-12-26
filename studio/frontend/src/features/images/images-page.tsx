@@ -30,8 +30,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import {
-  ArrowLeftRightIcon,
-  ArrowUpDownIcon,
   ImageIcon,
   ScanImageIcon,
   Edit03Icon,
@@ -224,7 +222,6 @@ import {
   mergeGenerated,
   newRecordProbeBaseline,
   recoveredGalleryItems,
-  serializeById,
   subscribeArchiveChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
@@ -944,14 +941,7 @@ async function settleLostGeneration(
     if (!idle) continue;
     if (sawActive) return;
     try {
-      const sawNew = await hasUnknownRecord(
-        baseline,
-        async (offset) => {
-          const p = await getGallery(offset, PAGE_SIZE);
-          return { items: p.images, hasMore: p.has_more };
-        },
-        PAGE_SIZE,
-      );
+      const sawNew = await hasUnknownRecord(baseline, async () => (await getGallery(0, 1)).images);
       if (sawNew) return;
     } catch {
       fails += 1;
@@ -2805,7 +2795,7 @@ export function ImagesPage({
 
   const loadGallery = useCallback(async () => {
     try {
-      // Fenced: tiles are actionable during the load, and a pre-pin snapshot would undo an action.
+      // Fenced: tiles are actionable during the load, and an older snapshot would undo an action.
       const page = await fetchWhileStable(
         () => stripEpoch.current,
         () => getGallery(0, PAGE_SIZE),
@@ -2829,7 +2819,7 @@ export function ImagesPage({
 
   const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
 
-  /** Unpinning can drop an image past the window and promote an unloaded one into it. */
+  /** Archiving can promote an unloaded image into the window. */
   const resyncWindow = useCallback(
     async (count: number, stillFresh?: () => boolean) => {
       const ticket = (resyncSeq.current += 1);
@@ -2867,10 +2857,8 @@ export function ImagesPage({
     // Bumped FIRST so in-flight reads are discarded.
     stripEpoch.current += 1;
     void (async () => {
-      // Retried: a pin or archive mid-fetch discards it, and nothing else refetches the new image.
+      // Retried: a drag or archive mid-fetch discards it, and nothing else refetches the new image.
       for (let attempt = 0; attempt < PAGE_MAX_ATTEMPTS && refreshSeq.current === ticket; attempt += 1) {
-        // After pending pin PATCHes, or this read could undo a pin on screen.
-        if (attempt > 0) await serializeById("image-pin", async () => {});
         const epoch = stripEpoch.current;
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
         if (await resyncWindow(galleryCache.images.length, fresh)) {
@@ -5628,7 +5616,6 @@ export function ImagesPage({
         <SizeBoxes
           width={
             <DimensionSelect
-              icon={ArrowLeftRightIcon}
               label="Width"
               value={width}
               active={active}
@@ -5639,7 +5626,6 @@ export function ImagesPage({
           }
           height={
             <DimensionSelect
-              icon={ArrowUpDownIcon}
               label="Height"
               value={height}
               active={active}
@@ -6103,7 +6089,7 @@ export function ImagesPage({
         }
         runsLeft -= 1;
         if (!isMounted.current) break;
-        // Sorted, not prepended: new images are unpinned and go after the pinned group.
+        // Sorted, not prepended: one may have been dragged ahead.
         stripEpoch.current += 1;
         // Deduplicated: a resync may already have fetched the record.
         const visibleImages = pending.remaining(res.images);
@@ -7264,6 +7250,7 @@ export function ImagesPage({
       )}
       <CreateHeader
         kind="images"
+        tools={pageMode === "train" ? { ...tools, value: "train" } : tools}
         subject={
           pageMode === "train" && (
             <TrainBaseSelector
@@ -7484,20 +7471,7 @@ export function ImagesPage({
                       {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
                           live in the Recipe popover. */}
                       {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                      <div style={pictureFoot(selected)} className={cn(STAGE_BAR, busy === "generating" && "hidden")}>
-                        <Button
-                          size="icon-sm"
-                          variant="ghost"
-                          aria-label={t("library.viewer.openImage")}
-                          title={t("library.viewer.openImage")}
-                          onClick={(event) => {
-                            // Safari does not focus a clicked button, and the viewer returns focus to what had it.
-                            event.currentTarget.focus();
-                            setViewing(`image:${selected.id}`);
-                          }}
-                        >
-                          <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
-                        </Button>
+                      <div style={pictureFoot(selected)} className={cn(STAGE_BAR, "empty:hidden", busy === "generating" && "hidden")}>
                         {comparable && (
                           <Button
                             size="sm"

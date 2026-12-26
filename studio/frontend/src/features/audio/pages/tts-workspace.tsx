@@ -4,7 +4,6 @@
 import { type ReactNode, useState } from "react";
 import {
   GalleryItemMenu,
-  GalleryPinBadge,
 } from "@/components/gallery-item-menu";
 import { StripDropLine } from "@/components/gallery-strip-reorder";
 import { Button } from "@/components/ui/button";
@@ -30,6 +29,7 @@ import {
 import { formatRelativeShort } from "@/features/hub/lib/format";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -68,7 +68,7 @@ import {
   CLIP_ROW_DURATION,
   CLIP_ROW_ICON,
   CLIP_ROW_MENU,
-  CLIP_ROW_PIN,
+  ClipStar,
   CLIP_ROW_SELECT,
   CLIP_ROW_TILE,
   ClipsCard,
@@ -620,7 +620,6 @@ export function TtsOutput({
   loadMore,
   selectedId,
   selectClip,
-  handleTogglePin,
   active,
   handleArchiveClip,
   handleDownloadClipById,
@@ -653,7 +652,6 @@ export function TtsOutput({
   | "loadMore"
   | "selectedId"
   | "selectClip"
-  | "handleTogglePin"
   | "handleArchiveClip"
   | "handleDownloadClipById"
   | "handleCopyPrompt"
@@ -733,14 +731,18 @@ export function TtsOutput({
     active,
     listRows.flatMap(({ clip, header }) => (header ? [] : [clip.id])),
   );
+  const starred = useLibraryFavoritesStore((s) => s.ids);
+  const isFavorite = (clip: AudioGalleryClip) => starred.has(`audio:${clip.id}`);
   const clipMenu = (clip: AudioGalleryClip, variant: "row" | "toolbar") => (
     <GalleryItemMenu
       variant={variant}
       noun="clip"
       active={active}
-      pinned={Boolean(clip.pinned)}
+      favorite={isFavorite(clip)}
       archived={false}
-      onTogglePin={() => void handleTogglePin(clip.id, !clip.pinned)}
+      onToggleFavorite={() =>
+        void useLibraryFavoritesStore.getState().setFavorite(`audio:${clip.id}`, !isFavorite(clip))
+      }
       onToggleArchive={() => void handleArchiveClip(clip.id)}
       onDelete={() => void handleDeleteClip(clip.id)}
       onDownload={() => void handleDownloadClipById(clip)}
@@ -945,17 +947,11 @@ export function TtsOutput({
                         badge={clipBadge?.(clip, "history")}
                       />
                     </span>
+                    {isFavorite(clip) && <ClipStar />}
                     <span className={CLIP_ROW_DURATION}>
                       {formatClipDuration(clip.duration_s)}
                     </span>
                   </button>
-                  {clip.pinned && (
-                    <GalleryPinBadge
-                      noun="clip"
-                      className={CLIP_ROW_PIN}
-                      onUnpin={() => void handleTogglePin(clip.id, false)}
-                    />
-                  )}
                   <span className={CLIP_ROW_MENU}>
                     {clipMenu(clip, "row")}
                   </span>

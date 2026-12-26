@@ -7,8 +7,6 @@ import {
   CursorTextIcon,
   Download01Icon,
   MoreHorizontalIcon,
-  PinIcon,
-  PinOffIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -21,9 +19,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
-import { PinSolidIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 
@@ -31,12 +28,10 @@ import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 export type GalleryItemMenuVariant = "toolbar" | "overlay" | "row";
 
 export function GalleryItemMenu({
-  pinned,
   archived,
   favorite,
   onToggleFavorite,
   onRename,
-  onTogglePin,
   onToggleArchive,
   onDelete,
   onDownload,
@@ -49,12 +44,10 @@ export function GalleryItemMenu({
   onOpenChange,
   className,
 }: {
-  pinned: boolean;
   archived: boolean;
   favorite?: boolean;
   onToggleFavorite?: () => void;
   onRename?: () => void;
-  onTogglePin: () => void;
   onToggleArchive: () => void;
   onDelete: () => void;
   onDownload?: () => void;
@@ -139,10 +132,6 @@ export function GalleryItemMenu({
             {t("common.rename")}
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem onClick={onTogglePin}>
-          <HugeiconsIcon icon={pinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
-          {pinned ? "Unpin" : "Pin"}
-        </DropdownMenuItem>
         {onToggleFavorite && (
           <DropdownMenuItem onClick={onToggleFavorite}>
             <HugeiconsIcon
@@ -195,42 +184,5 @@ export function GalleryItemMenu({
       {menu}
       {newProjectDialog}
     </span>
-  );
-}
-
-export function GalleryPinBadge({
-  noun,
-  onUnpin,
-  className,
-}: {
-  noun: string;
-  onUnpin: () => void;
-  className?: string;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild={true}>
-        <button
-          type="button"
-          title="Unpin"
-          aria-label={`Unpin this ${noun}`}
-          onClick={onUnpin}
-          className={cn(
-            "group/pin absolute flex items-center justify-center rounded-full bg-background/80 p-0.5 text-foreground shadow-sm backdrop-blur outline-none transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring",
-            className,
-          )}
-        >
-          <HugeiconsIcon
-            icon={PinSolidIcon}
-            className="size-3 group-hover/pin:hidden group-focus-visible/pin:hidden"
-          />
-          <HugeiconsIcon
-            icon={PinOffIcon}
-            className="hidden size-3 group-hover/pin:block group-focus-visible/pin:block"
-          />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>Unpin</TooltipContent>
-    </Tooltip>
   );
 }

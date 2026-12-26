@@ -5,11 +5,11 @@ import { RecommendedModelPicks } from "../components/recommended-model-picks";
 import { audioWorkflowTab } from "../workflows";
 import {
   GalleryItemMenu,
-  GalleryPinBadge,
 } from "@/components/gallery-item-menu";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { ModelOption } from "@/features/model-picker/components/model-selector/types";
+import { setFavorites, useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -68,7 +68,7 @@ import {
   CLIP_ROW_DURATION,
   CLIP_ROW_ICON,
   CLIP_ROW_MENU,
-  CLIP_ROW_PIN,
+  ClipStar,
   CLIP_ROW_SELECT,
   CLIP_ROW_TILE,
   ClipsDeleteAll,
@@ -365,7 +365,6 @@ export function SeparateOutput({
   handleDeleteClip,
   handleDeleteGroup,
   handleArchiveClip,
-  handleTogglePin,
   handleClearGallery,
   hasMore,
   loadMore,
@@ -384,7 +383,6 @@ export function SeparateOutput({
   | "handleDeleteClip"
   | "handleDeleteGroup"
   | "handleArchiveClip"
-  | "handleTogglePin"
   | "hasMore"
   | "loadMore"
 > &
@@ -429,9 +427,9 @@ export function SeparateOutput({
   }, [fresh, selected]);
   const announcement = lastResult ? separateAnnouncement(lastResult.stems) : "";
 
-  const pinGroup = (group: SeparationGroup, pinned: boolean) => {
-    for (const clip of group.stems) void handleTogglePin(clip.id, pinned);
-  };
+  const starred = useLibraryFavoritesStore((s) => s.ids);
+  const isFavorite = (group: SeparationGroup) =>
+    group.stems.some((clip) => starred.has(`audio:${clip.id}`));
   const archiveGroup = async (group: SeparationGroup) => {
     const [last, ...rest] = [...group.stems].reverse();
     try {
@@ -490,9 +488,14 @@ export function SeparateOutput({
         </DropdownMenuSub>
       }
       active={active}
-      pinned={group.pinned}
+      favorite={isFavorite(group)}
       archived={false}
-      onTogglePin={() => pinGroup(group, !group.pinned)}
+      onToggleFavorite={() =>
+        void setFavorites(
+          group.stems.map((clip) => `audio:${clip.id}`),
+          !isFavorite(group),
+        )
+      }
       onToggleArchive={() => void archiveGroup(group)}
       onDelete={() => void deleteGroup(group)}
       onDownload={() => void downloadGroup(group)}
@@ -649,17 +652,11 @@ export function SeparateOutput({
                         {separationGroupSummary(group)}
                       </span>
                     </span>
+                    {isFavorite(group) && <ClipStar />}
                     <span className={CLIP_ROW_DURATION}>
                       {formatClipDuration(group.durationS)}
                     </span>
                   </button>
-                  {group.pinned && (
-                    <GalleryPinBadge
-                      noun="clip"
-                      className={CLIP_ROW_PIN}
-                      onUnpin={() => pinGroup(group, false)}
-                    />
-                  )}
                   <span className={CLIP_ROW_MENU}>{groupMenu(group, "row")}</span>
                 </div>
               );

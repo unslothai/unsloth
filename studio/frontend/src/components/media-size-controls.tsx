@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { useRef, useState } from "react";
 
 import {
@@ -39,7 +39,6 @@ export function matchAspect(
 
 /** A width or height box: type a value, or pick one of `options` from the chevron menu. */
 export function DimensionSelect({
-  icon,
   label,
   value,
   active,
@@ -47,7 +46,6 @@ export function DimensionSelect({
   options,
   snap,
 }: {
-  icon: IconSvgElement;
   label: string;
   value: number;
   /** Off while its page is hidden, which would leave the menu over another one. */
@@ -98,11 +96,12 @@ export function DimensionSelect({
       ref={box}
       className="flex h-9 flex-1 items-center gap-2 rounded-full border border-border bg-background px-3.5 transition-colors focus-within:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-within:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]"
     >
-      <HugeiconsIcon
-        icon={icon}
-        strokeWidth={1.75}
-        className="size-4 shrink-0 text-muted-foreground"
-      />
+      <span
+        aria-hidden="true"
+        className="shrink-0 text-ui-13 text-muted-foreground"
+      >
+        {label[0]}
+      </span>
       <input
         aria-label={label}
         inputMode="numeric"

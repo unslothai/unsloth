@@ -61,6 +61,7 @@ import { cn } from "@/lib/utils";
 
 import { EVEN_LABELS } from "./composer";
 import { TILE_HEIGHT, useCreateView } from "./create-store";
+import type { ToolList } from "./create-tools";
 import { hasFavoriteImages } from "./wall-items";
 
 const ORIGINS = [
@@ -112,13 +113,13 @@ const SHELF: Record<MediaRailKind, GalleryKind> = {
 };
 
 const SWITCH_TAB =
-  "flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground";
+  "flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4.5 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[52rem]/header:px-3.5 @max-[44rem]/header:px-2.5";
 
-/** What to make. Each kind keeps its own page, prompt and settings; the open one leads back to its results. */
+/** What to make. Each kind keeps its own page, prompt and settings; the open one leads back to its first tool. */
 function MediaSwitch({
   kind,
-  onHome,
-}: { kind: MediaRailKind; onHome?: () => void }) {
+  onAgain,
+}: { kind: MediaRailKind; onAgain: () => void }) {
   const navigate = useNavigate();
   const items = useLibraryStore((s) => s.items);
   const starred = useLibraryFavoritesStore((s) => s.ids);
@@ -135,7 +136,7 @@ function MediaSwitch({
   const open = (value: MediaRailKind | "favorites") => {
     setFavorites(value === "favorites");
     const page = MEDIA.find((entry) => entry.value === value) ?? MEDIA[0];
-    if (page.value === kind) onHome?.();
+    if (page.value === kind) onAgain();
     else void navigate({ to: page.to });
   };
   return (
@@ -151,10 +152,7 @@ function MediaSwitch({
             title="Favorites"
             aria-current={current === "favorites" ? "page" : undefined}
             onClick={() => open("favorites")}
-            className={cn(
-              SWITCH_TAB,
-              "create-pop w-[calc(34px*var(--ui-space-scale,1))] justify-center",
-            )}
+            className={cn(SWITCH_TAB, "create-pop")}
           >
             <HugeiconsIcon
               icon={StarPointedIcon}
@@ -162,10 +160,7 @@ function MediaSwitch({
               className="size-icon"
             />
           </button>
-          <span
-            aria-hidden={true}
-            className="mx-1.5 h-4.5 w-px shrink-0 bg-border @max-[44rem]/header:mx-0.5"
-          />
+          <span aria-hidden={true} className="h-4.5 w-px shrink-0 bg-border" />
         </>
       )}
       {MEDIA.map(({ value, label }) => (
@@ -174,7 +169,7 @@ function MediaSwitch({
           type="button"
           aria-current={value === current ? "page" : undefined}
           onClick={() => open(value)}
-          className={cn(SWITCH_TAB, "px-4.5 @max-[44rem]/header:px-2.5")}
+          className={SWITCH_TAB}
         >
           {label}
         </button>
@@ -351,11 +346,12 @@ export function WallControls({
   wall?: boolean;
   settings?: boolean;
 }) {
+  const open = useCreateView((s) => s.panelOpen);
   return (
     <>
       {wall && <WallFilter />}
       {wall && <WallMenu kind={kind} />}
-      {settings && <SettingsButton />}
+      {settings && !open && <SettingsButton />}
     </>
   );
 }
@@ -410,7 +406,7 @@ function WallSearch({
         className={cn(
           // The sidebar's own button keeps its corner on a phone.
           isMobile ? "left-12" : "left-(--create-edge)",
-          "flex h-[calc(36px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-4 @min-[44rem]/header:shrink-0 @min-[44rem]/header:w-[clamp(13rem,24cqw,19rem)]",
+          "flex h-[calc(34px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-6 @max-[52rem]/header:ml-3 @min-[44rem]/header:min-w-32 @min-[44rem]/header:w-60",
           open
             ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
             : "@max-[44rem]/header:hidden",
@@ -452,15 +448,17 @@ function WallSearch({
   );
 }
 
-/** What to make, then the page's own controls. `onHome` is set while something else covers the results. */
+/** The tool in use, what to make, then the page's own controls. `onHome` is set while something else covers the results. */
 export function CreateHeader({
   kind,
+  tools,
   subject,
   onHome,
   back = false,
   children,
 }: {
   kind: MediaRailKind;
+  tools: Pick<ToolList, "tools" | "value" | "apart" | "onPick">;
   /** What a page of its own works with, such as the model being trained. */
   subject?: ReactNode;
   onHome?: () => void;
@@ -468,12 +466,16 @@ export function CreateHeader({
   children?: ReactNode;
 }) {
   const { isMobile, pinned } = useSidebar();
+  const title =
+    tools.tools.find((tool) => tool.id === tools.value)?.label ??
+    (tools.value === tools.apart?.id ? tools.apart?.label : undefined) ??
+    "Create";
   return (
     <div
       data-create-header={
         isMobile || (!pinned && isTauri) ? "shared" : undefined
       }
-      className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header"
+      className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,376px),var(--create-panel-cap,0px))]"
     >
       <div
         style={{
@@ -497,13 +499,20 @@ export function CreateHeader({
               onClick={onHome}
             />
           )}
-          <p className="mr-5 shrink-0 font-heading text-ui-21 font-medium @max-[44rem]/header:hidden">
-            Create
-          </p>
+          {/* As wide as "Create" at least, so most tools leave the tabs where they were. */}
+          <h1 className="mr-6 min-w-[3.1em] shrink-0 font-heading text-ui-25 font-medium leading-none tracking-tight @max-[52rem]/header:mr-2 @max-[36rem]/header:hidden">
+            {title}
+          </h1>
           <div
             className={cn("flex min-w-0", back && "@max-[44rem]/header:hidden")}
           >
-            <MediaSwitch kind={kind} onHome={onHome} />
+            <MediaSwitch
+              kind={kind}
+              onAgain={() => {
+                if (back) onHome?.();
+                tools.onPick(tools.tools[0].id);
+              }}
+            />
           </div>
           {!back && <WallSearch kind={kind} onUse={onHome} />}
         </div>
@@ -571,10 +580,6 @@ export function CreateDock({
   );
   return (
     <>
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[calc(var(--create-dock-height,180px)*0.8)] bg-gradient-to-t from-background from-20% to-transparent"
-      />
       <div
         ref={ref}
         className={cn(
@@ -666,8 +671,8 @@ export function RatioTiles({
 export const TOOL_STRIP_PANE =
   "@[44rem]:[--tool-strip:calc(80px*var(--ui-space-scale,1))]";
 
-/** What the panel's sections sit in. The first needs no line over it. */
-export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-[calc(18px*var(--ui-space-scale,1))] pr-[calc(max(var(--create-edge),18px)-var(--classic-scrollbar-width,0px))] pb-6 [&>:first-child]:border-t-0`;
+/** What the panel's sections sit in. The first one's line is out of sight above: it needs none, whichever comes first. */
+export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-[calc(18px*var(--ui-space-scale,1))] pr-[calc(max(var(--create-edge),18px)-var(--classic-scrollbar-width,0px))] -mt-px pb-6`;
 
 const MAIN_MIN = 440;
 
@@ -705,6 +710,13 @@ export function CreatePanel({
   }, [rail.scale]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
+  // The top bar ends where the panel begins.
+  useLayoutEffect(() => {
+    const page = ref.current?.closest<HTMLElement>(`[${MEDIA_RAIL_ROOT_ATTR}]`);
+    if (!page || !open) return;
+    page.style.setProperty("--create-panel-cap", `${max * rail.scale}px`);
+    return () => void page.style.removeProperty("--create-panel-cap");
+  }, [open, max, rail.scale]);
   const fades = useScrollFades();
   return (
     <>
@@ -726,6 +738,7 @@ export function CreatePanel({
         hidden={!open}
         style={{
           maxWidth: `${max * rail.scale}px`,
+          marginTop: "calc(-1*var(--create-top))",
         }}
         className={cn(
           "run-settings-neutral hint-on-hover relative z-50 w-[var(--media-rail-width,376px)] shrink-0 border-l border-panel-edge bg-panel-surface font-heading text-panel-surface-fg",
@@ -759,9 +772,19 @@ export function CreatePanel({
           dataSlot="media-rail-resize-handle"
           className="@max-[56rem]:hidden"
         />
-        <h2 className="flex h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-center px-[calc(18px*var(--ui-space-scale,1))] text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
-          <span className="truncate">{title}</span>
-        </h2>
+        <div
+          style={{
+            paddingTop: "var(--create-pad)",
+            paddingRight: `calc(${HEADER_RIGHT})`,
+          }}
+          className="flex h-(--create-top) shrink-0 items-start gap-2 pl-[calc(18px*var(--ui-space-scale,1))]"
+        >
+          <h2 className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 flex-1 items-center text-ui-16 font-semibold text-nav-fg dark:tracking-[0.015em]">
+            <span className="truncate">{title}</span>
+          </h2>
+          {/* Where the bar's own was, so the same spot opens and closes. */}
+          <SettingsButton />
+        </div>
         <div
           ref={fades.attach}
           onScroll={fades.onScroll}

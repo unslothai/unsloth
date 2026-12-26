@@ -699,7 +699,7 @@ def test_listed_images_are_sized_in_the_folder_in_use_after_listing(client, monk
     assert _items(client)[0][f"image:{image}"]["sizeBytes"] == 3
 
 
-def test_a_picture_says_when_it_was_pinned_and_what_it_was_made_from(client, monkeypatch):
+def test_a_picture_says_what_it_was_made_from(client, monkeypatch):
     from PIL import Image
 
     from core.inference import image_gallery
@@ -711,11 +711,27 @@ def test_a_picture_says_when_it_was_pinned_and_what_it_was_made_from(client, mon
     edit = image_gallery.save(
         Image.new("RGB", (4, 4)), {**meta, "created_at": 2, "sources": sources}
     )["id"]
-    image_gallery.set_flags(first, pinned = True)
     media = {key: item["media"] for key, item in _items(client)[0].items()}
-    assert media[f"image:{first}"]["pinnedAt"] > 0 and not media[f"image:{first}"]["edited"]
+    assert not media[f"image:{first}"]["edited"]
     assert (media[f"image:{edit}"]["edited"], media[f"image:{edit}"]["sourceId"]) == (True, first)
-    assert media[f"image:{edit}"]["pinnedAt"] is None
+
+
+@pytest.mark.parametrize("path", ["/api/library", "/api/library/favorites"])
+def test_what_was_pinned_is_a_favorite_from_the_first_listing(client, monkeypatch, path):
+    from core.inference import gallery_flags, image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    pinned, other = _gallery_image("A boat"), _gallery_image("A pier")
+    (image_gallery.gallery_dir() / ".flags.json").write_text(
+        json.dumps({"version": 1, "items": {pinned: {"pinned_at": 5.0}}}), encoding = "utf-8"
+    )
+    body = client.get(path).json()
+    favorites = body.get("ids") or [i["id"] for i in body["items"] if i["favorite"]]
+    assert favorites == [f"image:{pinned}"] and other
+    assert gallery_flags.read(image_gallery.gallery_dir()) == {}
+    # Taken out of favorites, it stays out.
+    client.patch("/api/library/items", json = {"id": f"image:{pinned}", "favorite": False})
+    assert client.get("/api/library/favorites").json()["ids"] == []
 
 
 def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
@@ -740,7 +756,6 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
         "durationS": 1,
         "prompt": "A calm sea",
         "draft": False,
-        "pinnedAt": None,
         "edited": False,
         "sourceId": None,
     }

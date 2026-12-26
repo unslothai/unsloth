@@ -162,14 +162,6 @@ export async function archiveFromWall(
   });
 }
 
-export const pinOnWall = (items: readonly LibraryItem[], pinned: boolean) =>
-  change(
-    idsOf(items),
-    { pinnedAt: pinned ? Date.now() / 1000 : null },
-    (id) => send(id, "PATCH", { body: { pinned } }),
-    pinned ? "Could not pin" : "Could not unpin",
-  );
-
 /** One by one: each place is relative to the one before. */
 export async function moveOnWall(
   moves: readonly [id: string, afterId: string | null][],

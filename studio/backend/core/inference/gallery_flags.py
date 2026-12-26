@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pin/archive/order flags in .flags.json beside media, not the recipe; corrupt store means no flags"""
+"""Archive/order flags in .flags.json beside media, not the recipe; corrupt store means no flags"""
 
 from __future__ import annotations
 
@@ -45,12 +45,10 @@ class FlagsUnavailable(RuntimeError):
 
 
 def _valid_entry(entry: Any) -> bool:
-    """Non-bool archived or bad pinned_at means damage; null reads as active, which clear deletes."""
+    """Non-bool archived or a bad order means damage; null reads as active, which clear deletes."""
     if not isinstance(entry, dict):
         return False
     if "archived" in entry and not isinstance(entry["archived"], bool):
-        return False
-    if "pinned_at" in entry and _pinned_at(entry) is None:
         return False
     if "order_at" in entry and _finite(entry.get("order_at")) is None:
         return False
@@ -64,8 +62,6 @@ def _sanitize_entry(entry: Any) -> Optional[dict[str, Any]]:
     clean = dict(entry)
     if "archived" in clean and not isinstance(clean["archived"], bool):
         clean["archived"] = True
-    if "pinned_at" in clean and _pinned_at(clean) is None:
-        clean.pop("pinned_at")
     if "order_at" in clean and _finite(clean.get("order_at")) is None:
         clean.pop("order_at")
     return clean or None
@@ -113,7 +109,7 @@ def _carry_taint(data: dict[str, Any], trusted: bool) -> dict[str, Any]:
 
 
 def _save(directory: Path, data: dict[str, Any]) -> None:
-    """Atomic tmp-then-replace write; raises on failure, since a silent miss reports an unstored pin."""
+    """Atomic tmp-then-replace write; raises on failure, since a silent miss reports an unstored change."""
     path = _store_path(directory)
     tmp = directory / f".{_STORE_NAME}.tmp-{os.getpid()}"
     try:
@@ -188,7 +184,7 @@ def _entry(items: dict[str, Any], item_id: str) -> dict[str, Any]:
 
 
 def read(directory: Path) -> dict[str, dict[str, Any]]:
-    """Untrusted: no flags (a lost pin beats an unlisted gallery); deletes need read_trusted."""
+    """Untrusted: no flags (a lost flag beats an unlisted gallery); deletes need read_trusted."""
     with _lock:
         items = _load(directory)[0].get("items", {})
     return {k: v for k, v in items.items() if isinstance(v, dict)}
@@ -227,25 +223,28 @@ def _finite(value: Any) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
-def _pinned_at(entry: dict[str, Any]) -> Optional[float]:
-    """The entry's pin time as a usable float, or None when it is absent or unusable."""
-    return _finite(entry.get("pinned_at"))
+def pins_to_favorites(directory: Path, kind: str) -> None:
+    """Pinning is gone: what an older version pinned becomes a Library favorite, once. The pin goes only after the
+    favorite is stored, so a failure here is tried again."""
+    if not any("pinned_at" in entry for entry in read(directory).values()):
+        return
+    from storage import library_db
+
+    with exclusive(directory):
+        data = _load_repaired(directory)
+        items = data["items"]
+        pinned = [i for i, entry in items.items() if "pinned_at" in entry]
+        library_db.add_favorites([f"{kind}:{i}" for i in pinned])
+        for item_id in pinned:
+            del items[item_id]["pinned_at"]
+            if not items[item_id]:
+                del items[item_id]
+        _save(directory, data)
 
 
 def flags_for(items: dict[str, dict[str, Any]], item_id: str) -> dict[str, Any]:
     """The public record fields for one id, from an already-read ``items`` map."""
-    entry = _entry(items, item_id)
-    return {
-        # Use the sort's conversion for pinned, so a value the sort cannot use never shows as pinned.
-        "pinned": _pinned_at(entry) is not None,
-        "archived": bool(entry.get("archived")),
-    }
-
-
-def pin_rank(items: dict[str, dict[str, Any]], item_id: str) -> float:
-    """Sort key for the pinned group: most recently pinned first. Unpinned sorts last."""
-    pinned_at = _pinned_at(_entry(items, item_id))
-    return pinned_at if pinned_at is not None else float("-inf")
+    return {"archived": is_archived(items, item_id)}
 
 
 def order_at(items: dict[str, dict[str, Any]], item_id: str) -> Optional[float]:
@@ -254,7 +253,7 @@ def order_at(items: dict[str, dict[str, Any]], item_id: str) -> Optional[float]:
 
 
 def order_rank(items: dict[str, dict[str, Any]], item_id: str, mtime: float) -> float:
-    """Unpinned sort key (newest first): ``order_at`` if dragged, else mtime."""
+    """Sort key (newest first): ``order_at`` if dragged, else mtime."""
     manual = order_at(items, item_id)
     return manual if manual is not None else mtime
 
@@ -305,12 +304,11 @@ def set_flags(
     directory: Path,
     item_id: str,
     *,
-    pinned: Optional[bool] = None,
     archived: Optional[bool] = None,
 ) -> dict[str, Any]:
-    """Unpinning drops the key rather than storing False, and an id left at defaults is removed entirely."""
+    """Restoring drops the key rather than storing False, and an id left at defaults is removed entirely."""
     with _lock, _file_lock(directory):
-        return set_flags_locked(directory, item_id, pinned = pinned, archived = archived)
+        return set_flags_locked(directory, item_id, archived = archived)
 
 
 def _load_repaired(directory: Path) -> dict[str, Any]:
@@ -329,32 +327,14 @@ def set_flags_locked(
     directory: Path,
     item_id: str,
     *,
-    pinned: Optional[bool] = None,
     archived: Optional[bool] = None,
 ) -> dict[str, Any]:
     """``set_flags`` for a caller already inside ``exclusive()``, so the ownership check and the
     write land as one step."""
-    import time
-
     # A write repairs the store: drop only unreadable entries so later clear() calls are not refused.
     data = _load_repaired(directory)
     items = data["items"]
     entry = dict(_entry(items, item_id))
-    if pinned is not None:
-        if pinned:
-            # Strictly ahead of every stored stamp: Windows time.time() advances in ~16 ms steps.
-            latest = max(
-                (_pinned_at(v) for v in items.values() if _pinned_at(v) is not None),
-                default = float("-inf"),
-            )
-            now = time.time()
-            nudged = math.nextafter(latest, math.inf) if latest != float("-inf") else now
-            # Do not nudge past max float (json writes inf, _pinned_at refuses it); tie and fall back to mtime.
-            entry["pinned_at"] = (
-                now if now > latest else (nudged if math.isfinite(nudged) else latest)
-            )
-        else:
-            entry.pop("pinned_at", None)
     if archived is not None:
         if archived:
             entry["archived"] = True
@@ -365,11 +345,11 @@ def set_flags_locked(
     else:
         items.pop(item_id, None)
     _save(directory, data)
-    return {"pinned": entry.get("pinned_at") is not None, "archived": bool(entry.get("archived"))}
+    return {"archived": bool(entry.get("archived"))}
 
 
 def forget(directory: Path, item_ids) -> None:
-    """Drops flags of deleted ids so no future id inherits a pin or the store grows unbounded."""
+    """Drops flags of deleted ids so no future id inherits one or the store grows unbounded."""
     with _lock, _file_lock(directory):
         forget_locked(directory, item_ids)
 
@@ -392,7 +372,7 @@ def forget_locked(directory: Path, item_ids) -> None:
 
 
 def _between(high: Optional[float], low: Optional[float], *, top: float) -> Optional[float]:
-    """Key between high and low (descending); group heads use top so newer media sorts first."""
+    """Key between high and low (descending); the head uses top so newer media sorts first."""
     if high is not None and low is not None:
         mid = (high + low) / 2
         # Out of float precision: tie with the upper neighbour.
@@ -421,35 +401,19 @@ def place_locked(
     above = ids[position - 1] if position > 0 else None
     below = ids[position] if position < len(ids) else None
 
-    def is_pinned(pair):
-        return _pinned_at(_entry(items, pair[0])) is not None
-
     entry = dict(_entry(items, item_id))
-    was_pinned = _pinned_at(entry) is not None
-    if above is not None and below is not None:
-        pinned = is_pinned(above) if is_pinned(above) == is_pinned(below) else was_pinned
-    elif above is not None or below is not None:
-        pinned = is_pinned(above or below)
+    key = _between(
+        order_rank(items, *above) if above else None,
+        order_rank(items, *below) if below else None,
+        top = time.time(),
+    )
+    if key is None:
+        entry.pop("order_at", None)
     else:
-        pinned = was_pinned
-
-    now = time.time()
-    if pinned:
-        high = _pinned_at(_entry(items, above[0])) if above and is_pinned(above) else None
-        low = _pinned_at(_entry(items, below[0])) if below and is_pinned(below) else None
-        entry["pinned_at"] = _between(high, low, top = now) if (high, low) != (None, None) else now
-    else:
-        entry.pop("pinned_at", None)
-        high = order_rank(items, above[0], above[1]) if above and not is_pinned(above) else None
-        low = order_rank(items, below[0], below[1]) if below and not is_pinned(below) else None
-        key = _between(high, low, top = now)
-        if key is None:
-            entry.pop("order_at", None)
-        else:
-            entry["order_at"] = key
+        entry["order_at"] = key
     if entry:
         items[item_id] = entry
     else:
         items.pop(item_id, None)
     _save(directory, data)
-    return {"pinned": entry.get("pinned_at") is not None, "archived": bool(entry.get("archived"))}
+    return {"archived": bool(entry.get("archived"))}

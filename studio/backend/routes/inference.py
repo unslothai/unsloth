@@ -60798,7 +60798,7 @@ async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGener
         def _save_grid() -> dict:
             grid = diffusion_xy.compose_grid(pictures, plan)
             meta = first.model_dump(
-                exclude = {"id", "url", "pinned", "archived", "order_at", "schema_version"}
+                exclude = {"id", "url", "archived", "order_at", "schema_version"}
             )
             meta.update(
                 width = grid.width,
@@ -61636,7 +61636,7 @@ async def move_gallery_image(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one image to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one image to just after ``after_id``."""
     from core.inference import image_gallery
 
     try:
@@ -61684,12 +61684,12 @@ async def update_gallery_image_flags(
     patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Pin/unpin or archive/restore one image. Omitted fields are left alone."""
+    """Archive or restore one image. Omitted fields are left alone."""
     from core.inference import image_gallery
 
     try:
         record = await asyncio.to_thread(
-            image_gallery.set_flags, image_id, pinned = patch.pinned, archived = patch.archived
+            image_gallery.set_flags, image_id, archived = patch.archived
         )
     except OSError as exc:
         # The client applied this optimistically, so a silent miss would undo on reload.
@@ -61722,7 +61722,7 @@ async def clear_gallery_images(current_subject: str = Depends(get_current_subjec
         logger.warning("image_gallery.clear_blocked: %s", exc)
         raise HTTPException(
             status_code = 503,
-            detail = "Could not read the gallery's pin/archive data, so clearing was stopped to "
+            detail = "Could not read the gallery's archive data, so clearing was stopped to "
             "avoid deleting archived images.",
         )
     return {"removed": removed}
@@ -61734,7 +61734,6 @@ async def list_gallery_audio(
     offset: int = 0,
     before_mtime: Optional[float] = None,
     before_id: Optional[str] = None,
-    before_pin: Optional[float] = None,
     archived: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
@@ -61748,10 +61747,7 @@ async def list_gallery_audio(
         raise HTTPException(status_code = 400, detail = "Incomplete audio gallery cursor.")
     before = None
     if before_mtime is not None and before_id is not None:
-        # A cursor without before_pin (older clients, or an unpinned clip) takes the clip's own rank.
-        if before_pin is None:
-            before_pin = await asyncio.to_thread(audio_gallery.pin_rank, before_id)
-        before = (before_pin, before_mtime, before_id)
+        before = (before_mtime, before_id)
 
     # validate inside the pager so offset, limit and has_more count over the accepted domain
     def _valid_gallery_audio(record: dict) -> bool:
@@ -61777,9 +61773,8 @@ async def list_gallery_audio(
     return AudioGalleryListResponse(
         audio = audio,
         has_more = has_more,
-        next_before_mtime = next_cursor[1] if next_cursor else None,
-        next_before_id = next_cursor[2] if next_cursor else None,
-        next_before_pin = next_cursor[0] if next_cursor and next_cursor[0] > float("-inf") else None,
+        next_before_mtime = next_cursor[0] if next_cursor else None,
+        next_before_id = next_cursor[1] if next_cursor else None,
     )
 
 
@@ -61879,7 +61874,7 @@ async def update_gallery_audio_flags(
 
     try:
         record = await asyncio.to_thread(
-            audio_gallery.set_flags, audio_id, pinned = patch.pinned, archived = patch.archived
+            audio_gallery.set_flags, audio_id, archived = patch.archived
         )
     except OSError as exc:
         logger.warning("audio_gallery.set_flags_failed: %s", exc)
@@ -61895,7 +61890,7 @@ async def move_gallery_audio(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one clip to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one clip to just after ``after_id``."""
     from core.inference import audio_gallery
 
     try:

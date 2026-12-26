@@ -478,7 +478,6 @@ export interface GalleryImage {
     cell_width?: number;
     cell_height?: number;
   } | null;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
 }
@@ -850,10 +849,10 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
-/** Pin/unpin or archive/restore one image; omitted flags are left alone. Returns the new record. */
+/** Archive or restore one image; omitted flags are left alone. Returns the new record. */
 export async function setGalleryImageFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryImage> {
   return parseJson(
     await authFetch(`/api/inference/images/gallery/${id}`, {

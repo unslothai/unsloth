@@ -297,9 +297,8 @@ export interface GalleryVideo {
   baked_loras?: string[];
   created_at: string;
   // Library state, not recipe; absent on older sidecars.
-  pinned?: boolean;
   archived?: boolean;
-  /** The server's unpinned sort key: the drag key, else the file mtime. */
+  /** The server's sort key: the drag key, else the file mtime. */
   order_at?: number | null;
 }
 
@@ -369,7 +368,7 @@ export interface ConnectedVideoModel {
 }
 
 export type VideoFileSettings = Partial<
-  Omit<GalleryVideo, "id" | "url" | "pinned" | "archived" | "order_at" | "provider" | "generator">
+  Omit<GalleryVideo, "id" | "url" | "archived" | "order_at" | "provider" | "generator">
 >;
 
 async function parseJson<T>(response: Response): Promise<T> {
@@ -531,7 +530,7 @@ export async function getVideoGallery(
 
 export async function setGalleryVideoFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryVideo> {
   return parseJson(
     await authFetch(`/api/inference/video/gallery/${id}`, {

@@ -24,7 +24,7 @@ export const TRAIN_TOOL = {
   dataTour: "create-train",
 } satisfies CreateTool;
 
-interface ToolList {
+export interface ToolList {
   label: string;
   dataTour?: string;
   tools: readonly CreateTool[];
@@ -134,10 +134,10 @@ export function ToolRail({
   return (
     <div
       className={cn(
-        "pointer-events-none absolute top-(--create-top) bottom-0 z-30 hidden items-center py-2 @[44rem]:tool-rail:flex",
+        "pointer-events-none absolute top-(--create-top) z-30 hidden items-center py-2 @[44rem]:tool-rail:flex",
         floating
-          ? "left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))]"
-          : "left-(--create-edge)",
+          ? "create-rail-clear left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))]"
+          : "bottom-0 left-(--create-edge)",
       )}
     >
       <div

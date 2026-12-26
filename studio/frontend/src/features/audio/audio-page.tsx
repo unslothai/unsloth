@@ -479,7 +479,6 @@ export function AudioPage({
     handleDeleteClip,
     handleDeleteGroup,
     handleArchiveClip,
-    handleTogglePin,
     historyReorder,
     handleClearGallery,
     handleDownloadClip,
@@ -2032,7 +2031,7 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      <CreateHeader kind="audio" onHome={stageShown ? showWall : undefined}
+      <CreateHeader kind="audio" tools={tools} onHome={stageShown ? showWall : undefined}
       >
         {/* Transcribe keeps all it offers in the prompt bar. */}
         <WallControls kind="audio" wall={!stageShown} settings={mode !== "transcribe"} />
@@ -2175,7 +2174,6 @@ export function AudioPage({
                     loadMore: loadMoreVisible,
                     selectedId,
                     selectClip,
-                    handleTogglePin,
                     active,
                     handleArchiveClip,
                     handleDownloadClipById,

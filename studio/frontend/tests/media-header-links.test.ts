@@ -43,7 +43,10 @@ test("one header for every mode: what to make, then its controls, the model bein
     assert.match(page, /<ComposerModel choosing=\{[a-zA-Z]+\}[\s\S]*?<ModelSelector/);
     assert.equal(page.match(/\{modelPicker\}/g)?.length, 1);
   }
-  assert.match(layout, /<MediaSwitch kind=\{kind\} onHome=\{onHome\} \/>/);
+  assert.match(layout, /<MediaSwitch\s+kind=\{kind\}\s+onAgain=\{\(\) => \{\s+if \(back\) onHome\?\.\(\);\s+tools\.onPick\(tools\.tools\[0\]\.id\);/);
+  // It is named after the tool in use.
+  assert.match(layout, /tools\.tools\.find\(\(tool\) => tool\.id === tools\.value\)\?\.label/);
+  assert.match(layout, /<h1[^>]*>\s*\{title\}\s*<\/h1>/);
   // The header, the pictures and the prompt bar end on one line.
   assert.match(layout, /const HEADER_RIGHT =\s*"var\(--create-edge\) \+ /);
   assert.match(readSrc("features/create/create.css"), /--create-edge: calc\(1\.5rem/);
@@ -53,13 +56,15 @@ test("one header for every mode: what to make, then its controls, the model bein
   );
 });
 
-test("search follows the switch, filter and settings end the bar, and an open panel moves none of them", () => {
+test("search follows the switch, filter and settings end the bar, and the panel is full height with settings in the same spot", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   const controls = layout.slice(layout.indexOf("export function WallControls("), layout.indexOf("export function CreateHeader("));
-  assert.match(controls, /<WallMenu kind=\{kind\} \/>[\s\S]*\{settings && <SettingsButton \/>\}/);
+  assert.match(controls, /<WallMenu kind=\{kind\} \/>[\s\S]*\{settings && !open && <SettingsButton \/>\}/);
   const panel = layout.slice(layout.indexOf("export function CreatePanel("));
-  assert.doesNotMatch(panel, /<SettingsButton \/>|marginTop/);
-  assert.match(layout, /<MediaSwitch[^>]*\/>\s*<\/div>\s*\{!back && <WallSearch kind=\{kind\} onUse=\{onHome\} \/>\}/);
+  assert.match(panel, /marginTop: "calc\(-1\*var\(--create-top\)\)"/);
+  assert.match(panel, /paddingTop: "var\(--create-pad\)",\s*paddingRight: `calc\(\$\{HEADER_RIGHT\}\)`,[\s\S]*?<SettingsButton \/>/);
+  assert.match(layout, /mr-\[min\(var\(--media-rail-width,376px\),var\(--create-panel-cap,0px\)\)\]/);
+  assert.match(layout, /<MediaSwitch[\s\S]*?\/>\s*<\/div>\s*\{!back && <WallSearch kind=\{kind\} onUse=\{onHome\} \/>\}/);
   // Flat, with Chat's own sections, no card around it.
   assert.match(panel, /border-l border-panel-edge bg-panel-surface/);
   assert.doesNotMatch(panel, /rounded-\[/);

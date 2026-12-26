@@ -21,9 +21,7 @@ import {
 } from "react";
 import {
   Alert02Icon,
-  ArrowLeftRightIcon,
   ArrowRight02Icon,
-  ArrowUpDownIcon,
   Clock01Icon,
   Cancel01Icon,
   FlimSlateIcon,
@@ -4577,7 +4575,6 @@ function VideoGenerator({
       <SizeBoxes
         width={
           <DimensionSelect
-            icon={ArrowLeftRightIcon}
             label="Width"
             value={shownSize[0]}
             active={active}
@@ -4588,7 +4585,6 @@ function VideoGenerator({
         }
         height={
           <DimensionSelect
-            icon={ArrowUpDownIcon}
             label="Height"
             value={shownSize[1]}
             active={active}
@@ -4676,6 +4672,7 @@ function VideoGenerator({
       )}
       <CreateHeader
         kind="video"
+        tools={pageMode === "create" ? tools : { ...tools, value: pageMode }}
         subject={
           pageMode === "train" ? (
             <TrainBaseSelector

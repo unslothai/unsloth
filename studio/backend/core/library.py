@@ -16,7 +16,6 @@ import hashlib
 import importlib
 import io
 import json
-import math
 import mimetypes
 import os
 import platform
@@ -555,36 +554,43 @@ def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path
 _MEDIA_PROMPT_CHARS = 500
 
 
-def _media_details(record: dict, flags: dict) -> dict:
+def _media_details(record: dict) -> dict:
     """What a wall of mixed media needs to place a tile before its thumbnail arrives."""
-    from core.inference import gallery_flags, image_sources
+    from core.inference import image_sources
 
     prompt = " ".join(str(record.get("prompt") or record.get("text") or "").split())
     source = image_sources.entry(record.get("sources"), "init")
-    pinned_at = gallery_flags.pin_rank(flags, record["id"])
     return {
         "width": record.get("width"),
         "height": record.get("height"),
         "durationS": record.get("duration_s"),
         "prompt": prompt[:_MEDIA_PROMPT_CHARS],
         "draft": bool(record.get("draft")),
-        "pinnedAt": pinned_at if math.isfinite(pinned_at) else None,
         "orderAt": record.get("order_at"),
         "edited": source is not None,
         "sourceId": (source or {}).get("id"),
     }
 
 
-def _gallery_items(kind: str) -> list[dict]:
+def pins_to_favorites() -> None:
     from core.inference import gallery_flags
 
+    for kind in ("image", "video", "audio"):
+        try:
+            gallery_flags.pins_to_favorites(_gallery(kind).module.gallery_dir(), kind)
+        except relocations.LocationUnavailable as exc:
+            _log_unavailable(exc)
+        except Exception:
+            logger.warning("library.pins_to_favorites_failed: %s", kind, exc_info = True)
+
+
+def _gallery_items(kind: str) -> list[dict]:
     gallery = _gallery(kind)
     items = []
     for archived in (False, True):
         records = gallery.records(archived = archived)
         # Looked up after the records, and only when some exist, so an unreadable folder lists nothing.
         root = gallery.module.gallery_dir() if records else None
-        flags = gallery_flags.read(root) if records else {}
         for record in records:
             # An Edit's hidden Original: deleting it here would break that Edit.
             if kind == "audio" and record.get("role") == "source":
@@ -621,7 +627,7 @@ def _gallery_items(kind: str) -> list[dict]:
                     file_url = record["url"],
                     archived = archived,
                     audio = _audio_details(record) if kind == "audio" else None,
-                    media = _media_details(record, flags),
+                    media = _media_details(record),
                 )
             )
             if sidecar is not None:
@@ -1466,6 +1472,7 @@ def list_items() -> list[dict]:
     """Every item with its overlay applied, newest activity first. A failing source is skipped so
     one broken store cannot empty the whole Library."""
     generation = _LISTING.generation
+    pins_to_favorites()
     overlay = library_db.list_entries()
     items: list[dict] = []
     for source in _SOURCES:

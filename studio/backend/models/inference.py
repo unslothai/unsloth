@@ -6573,18 +6573,16 @@ class GalleryImage(BaseModel):
     )
     created_at: float = Field(..., description = "Creation time (epoch seconds)")
     # Library state, not recipe: stored beside the PNG, so older files simply read as unset.
-    pinned: bool = Field(False, description = "Pinned to the front of the gallery")
     archived: bool = Field(False, description = "Moved to the archived shelf, hidden from the strip")
     order_at: Optional[float] = Field(
         None,
-        description = "Unpinned sort key (epoch-second scale): the manual key once dragged, else the file mtime",
+        description = "Sort key (epoch-second scale): the manual key once dragged, else the file mtime",
     )
 
 
 class GalleryFlagsPatch(BaseModel):
-    """Partial update of one gallery item's pin/archive flags; omitted fields are left alone."""
+    """Partial update of one gallery item; omitted fields are left alone."""
 
-    pinned: Optional[bool] = Field(None, description = "Pin (True) or unpin (False) the item")
     archived: Optional[bool] = Field(None, description = "Archive (True) or restore (False) the item")
 
 
@@ -7734,7 +7732,6 @@ class AudioGalleryItem(BaseModel):
     sample_rate: int
     duration_s: float
     created_at: str
-    pinned: bool = Field(False, description = "Pinned to the top of history")
     archived: bool = Field(False, description = "Moved to the archived shelf, hidden from history")
     workflow: Optional[str] = Field(
         None,
@@ -7742,7 +7739,7 @@ class AudioGalleryItem(BaseModel):
     )
     order_at: Optional[float] = Field(
         None,
-        description = "Unpinned sort key (epoch-second scale): the manual key once dragged, else the file mtime",
+        description = "Sort key (epoch-second scale): the manual key once dragged, else the file mtime",
     )
     group_id: Optional[str] = Field(None, description = "Clips made by one run share this id")
     role: Optional[str] = Field(None, description = "The clip's part in its run, e.g. output")
@@ -8238,19 +8235,17 @@ class AudioCatalogResponse(BaseModel):
 
 
 class AudioGalleryFlagsPatch(BaseModel):
-    pinned: Optional[bool] = Field(None, description = "Pin (True) or unpin (False) the clip")
     archived: Optional[bool] = Field(None, description = "Archive (True) or restore (False) the clip")
 
 
 class AudioGalleryListResponse(BaseModel):
-    """A window of the audio gallery for infinite scroll: pinned first, then newest first."""
+    """A window of the audio gallery for infinite scroll, newest first."""
 
     audio: List[AudioGalleryItem] = Field(default_factory = list)
     has_more: bool = False
-    # Cursor: the last clip's order key (mtime unless dragged), id, and pin rank (None if unpinned).
+    # Cursor: the last clip's order key (mtime unless dragged) and id.
     next_before_mtime: Optional[float] = None
     next_before_id: Optional[str] = None
-    next_before_pin: Optional[float] = None
 
 
 class VideoJobCreateRequest(BaseModel):
@@ -8968,11 +8963,10 @@ class GalleryVideo(BaseModel):
     )
     created_at: str = Field(..., description = "Creation time (ISO 8601 timestamp)")
     # Library state, not recipe: stored beside the clip, so older sidecars simply read as unset.
-    pinned: bool = Field(False, description = "Pinned to the front of the gallery")
     archived: bool = Field(False, description = "Moved to the archived shelf, hidden from the strip")
     order_at: Optional[float] = Field(
         None,
-        description = "Unpinned sort key (epoch-second scale): the manual key once dragged, else the file mtime",
+        description = "Sort key (epoch-second scale): the manual key once dragged, else the file mtime",
     )
 
 

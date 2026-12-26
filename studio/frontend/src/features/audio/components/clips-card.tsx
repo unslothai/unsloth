@@ -14,7 +14,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 
 /** The 40px column every row in a results card starts with, so icons and play buttons line up down the card. */
@@ -43,7 +43,17 @@ export const CLIP_ROW_DURATION =
 
 export const CLIP_ROW_MENU = "absolute inset-y-0 end-2.5 flex items-center";
 
-export const CLIP_ROW_PIN = "start-[calc(38px*var(--ui-space-scale,1))] top-1";
+/** Marks a favorite in a row. */
+export function ClipStar() {
+  return (
+    <HugeiconsIcon
+      icon={StarPointedIcon}
+      role="img"
+      aria-label="Favorite"
+      className="size-3.5 shrink-0 text-muted-foreground [&_path]:fill-current"
+    />
+  );
+}
 
 export const CLIPS_TITLE_INSET = "ps-[calc(52px*var(--ui-space-scale,1))]";
 

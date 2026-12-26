@@ -415,7 +415,6 @@ class ImageRow(ToolOutput):
     height: Optional[int] = None
     seed: Optional[int] = None
     created_at: Optional[float] = None
-    pinned: bool = False
 
 
 class AudioClip(ToolOutput):
@@ -472,7 +471,6 @@ class AudioRow(ToolOutput):
     duration_s: Optional[float] = None
     sample_rate: Optional[int] = None
     created_at: Optional[RouteText] = None
-    pinned: bool = False
 
 
 class VoiceRow(ToolOutput):
@@ -584,7 +582,6 @@ class VideoRow(ToolOutput):
     seed: Optional[int] = None
     has_audio: bool = False
     created_at: Optional[RouteText] = None
-    pinned: bool = False
 
 
 class MediaPage(ToolOutput):

@@ -24,7 +24,6 @@ import {
   useState,
 } from "react";
 
-import { GalleryPinBadge } from "@/components/gallery-item-menu";
 import { StripSelectionBar, TileTick } from "@/components/gallery-strip-parts";
 import { typedName } from "@/components/typed-name";
 import { Button } from "@/components/ui/button";
@@ -80,7 +79,6 @@ import {
   fileIdOf,
   moveOnWall,
   renameOnWall,
-  pinOnWall,
 } from "./wall-actions";
 import {
   type WallMedia,
@@ -110,7 +108,7 @@ const TILE_NOTE =
 const TILE_BUTTON =
   "grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-white shadow-none outline-none drop-shadow-[0_1px_2px_rgb(0_0_0/0.6)] backdrop-blur-none transition-transform hover:scale-115 hover:bg-transparent hover:text-white focus-visible:bg-transparent focus-visible:ring-2 focus-visible:ring-white aria-expanded:bg-transparent aria-expanded:text-white motion-reduce:transition-none motion-reduce:hover:scale-100 dark:hover:bg-transparent dark:focus-visible:bg-transparent";
 const ON_HOVER =
-  "opacity-0 transition-opacity focus-within:opacity-100 group-focus-within/tile:opacity-100 group-hover/tile:opacity-100";
+  "opacity-0 transition-opacity group-data-[keyboard]/tile:opacity-100 group-hover/tile:opacity-100";
 const HOVER_PLAY_MS = 180;
 const MAX_WAVE_BYTES = 12 * 1024 * 1024;
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
@@ -256,12 +254,14 @@ function TileButton({
   label,
   icon,
   pressed,
+  side = "bottom",
   onClick,
   className,
 }: {
   label: string;
   icon: IconSvgElement;
   pressed?: boolean;
+  side?: "top" | "bottom";
   onClick: () => void;
   className?: string;
 }) {
@@ -282,7 +282,7 @@ function TileButton({
           />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="bottom" className="tooltip-compact">
+      <TooltipContent side={side} className="tooltip-compact">
         {label}
       </TooltipContent>
     </Tooltip>
@@ -317,9 +317,11 @@ const WallTile = memo(function WallTile({
   const { url, failed } = useLibraryThumbnail(item, visual);
   const [hovered, setHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  // A click leaves focus on the tile, and so does the viewer it opened: neither may hold the buttons in view.
+  const [keyboard, setKeyboard] = useState(false);
+  const clicked = useRef(false);
   const name = wallName(item);
   const seconds = item.media?.durationS;
-  const pinned = Boolean(item.media?.pinnedAt);
   const action = tileAction(item);
   const open = (
     <button
@@ -331,7 +333,9 @@ const WallTile = memo(function WallTile({
       aria-pressed={picking ? ticked : undefined}
       onClick={(event) => onPress(item, event)}
       className={cn(
-        "absolute inset-0 rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        "absolute inset-0 rounded-[14px] outline-none",
+        keyboard &&
+          "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         ticked && "ring-3 ring-foreground",
         // Over the play button too, so a tap anywhere picks.
         picking && "z-20",
@@ -348,6 +352,18 @@ const WallTile = memo(function WallTile({
         event.pointerType === "mouse" && setHovered(true)
       }
       onPointerLeave={() => setHovered(false)}
+      data-keyboard={keyboard || undefined}
+      onPointerDown={() => {
+        clicked.current = true;
+        setKeyboard(false);
+      }}
+      onKeyUp={(event) => {
+        if (event.key === "Escape") return;
+        clicked.current = false;
+        setKeyboard(true);
+      }}
+      onFocus={() => setKeyboard(!clicked.current)}
+      onBlur={() => setKeyboard(false)}
       onContextMenu={(event) => {
         // Not from the portalled menu or its dialogs, which bubble here too.
         if (picking || !event.currentTarget.contains(event.target as Node))
@@ -389,7 +405,7 @@ const WallTile = memo(function WallTile({
         <>
           <TileTick ticked={ticked} />
           {versions > 1 && (
-            <span className={cn(TILE_NOTE, "absolute right-2.5 top-2.5")}>
+            <span className={cn(TILE_NOTE, "absolute right-2.5 bottom-2.5")}>
               {versions} versions
             </span>
           )}
@@ -399,7 +415,7 @@ const WallTile = memo(function WallTile({
           {visual && (
             <span
               className={cn(
-                "pointer-events-none absolute inset-0 rounded-[14px] bg-linear-to-b from-black/45 via-black/15 via-45% to-black/10 pointer-coarse:hidden",
+                "pointer-events-none absolute inset-0 rounded-[14px] bg-linear-to-b from-black/45 via-black/10 to-black/40 pointer-coarse:hidden",
                 menuOpen ? "opacity-100" : ON_HOVER,
               )}
             />
@@ -409,18 +425,6 @@ const WallTile = memo(function WallTile({
               <span className={TILE_NOTE}>{formatClock(seconds)}</span>
             ) : null}
             {item.media?.draft && <span className={TILE_NOTE}>Draft</span>}
-            {versions > 1 && (
-              <span className={cn(TILE_NOTE, ON_HOVER)}>
-                {versions} versions
-              </span>
-            )}
-            {pinned && visual && (
-              <GalleryPinBadge
-                noun={media ?? "file"}
-                onUnpin={() => void pinOnWall([item], false)}
-                className={cn(TILE_BUTTON, "pointer-events-auto static size-5")}
-              />
-            )}
           </span>
           <div
             className={cn(
@@ -428,6 +432,28 @@ const WallTile = memo(function WallTile({
               !visual && "top-2.5 right-2.5",
             )}
           >
+            {visual && (
+              <TileButton
+                label={favorite ? "Remove from favorites" : "Add to favorites"}
+                icon={StarPointedIcon}
+                pressed={favorite}
+                onClick={() =>
+                  void useLibraryFavoritesStore
+                    .getState()
+                    .setFavorite(item.id, !favorite)
+                }
+                className={
+                  favorite
+                    ? cn(
+                        // Alone it takes the corner, and makes way for the menu.
+                        "transition-[translate,scale]",
+                        !menuOpen &&
+                          "translate-x-9 group-data-[keyboard]/tile:translate-x-0 group-hover/tile:translate-x-0 pointer-coarse:translate-x-0",
+                      )
+                    : cn(ON_HOVER, "pointer-coarse:hidden")
+                }
+              />
+            )}
             <span
               className={cn(
                 ON_HOVER,
@@ -451,30 +477,24 @@ const WallTile = memo(function WallTile({
                 }
               />
             </span>
+          </div>
+          <div className="pointer-events-none absolute right-2 bottom-2 flex items-center gap-1.5">
+            {versions > 1 && (
+              <span className={cn(TILE_NOTE, ON_HOVER)}>
+                {versions} versions
+              </span>
+            )}
             {visual && action && (
               <TileButton
                 label={action.label}
                 icon={action.icon}
+                side="top"
                 onClick={() => action.run(item)}
                 className={cn(
                   ON_HOVER,
+                  "pointer-events-auto",
                   "pointer-coarse:hidden @max-[8rem]/tile:hidden",
                 )}
-              />
-            )}
-            {visual && (
-              <TileButton
-                label={favorite ? "Remove from favorites" : "Add to favorites"}
-                icon={StarPointedIcon}
-                pressed={favorite}
-                onClick={() =>
-                  void useLibraryFavoritesStore
-                    .getState()
-                    .setFavorite(item.id, !favorite)
-                }
-                className={
-                  favorite ? undefined : cn(ON_HOVER, "pointer-coarse:hidden")
-                }
               />
             )}
           </div>

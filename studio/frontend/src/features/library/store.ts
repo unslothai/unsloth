@@ -41,7 +41,7 @@ interface LibraryState {
   /** Shows a gallery change at once; the request that makes it runs behind. */
   patchMedia: (
     ids: readonly string[],
-    patch: { archived?: boolean; pinnedAt?: number | null; orderAt?: number },
+    patch: { archived?: boolean; orderAt?: number },
     request: () => Promise<void>,
   ) => Promise<void>;
   removeItem: (id: string, fingerprint: string | undefined) => Promise<void>;

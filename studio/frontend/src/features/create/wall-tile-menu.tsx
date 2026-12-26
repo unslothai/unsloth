@@ -24,7 +24,6 @@ import {
   addWallItemToProject,
   archiveFromWall,
   deleteFromWall,
-  pinOnWall,
 } from "./wall-actions";
 import { tileMembers, wallMedia } from "./wall-items";
 
@@ -48,7 +47,6 @@ export function WallTileMenu({
   const navigate = useNavigate();
   const media = wallMedia(item.id);
   const members = () => tileMembers(item, useLibraryStore.getState().items);
-  const pinned = Boolean(item.media?.pinnedAt);
   return (
     <GalleryItemMenu
       variant="overlay"
@@ -57,14 +55,12 @@ export function WallTileMenu({
       active={active}
       open={open}
       onOpenChange={onOpenChange}
-      pinned={pinned}
       archived={false}
       favorite={favorite}
       onToggleFavorite={() =>
         void useLibraryFavoritesStore.getState().setFavorite(item.id, !favorite)
       }
       onRename={() => useCreateView.getState().setRenaming(item.id)}
-      onTogglePin={() => void pinOnWall(members(), !pinned)}
       onToggleArchive={() =>
         void archiveFromWall(
           members(),

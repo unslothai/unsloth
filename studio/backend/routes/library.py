@@ -178,6 +178,7 @@ def get_favorites(
 ) -> dict:
     """Favorite item ids alone, for pages that mark favorites without listing every source. Only
     those the source still has: a gallery or chat can delete one without the Library."""
+    library.pins_to_favorites()
     ids: dict[str, None] = {}
     for item_id, entry in library_db.list_entries().items():
         if not entry["favorite"] or item_id in ids:
