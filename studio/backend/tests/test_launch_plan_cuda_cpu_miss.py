@@ -21,7 +21,6 @@ MISS = {"LLAMA_MOE_CPU_MISS": "1", "LLAMA_MOE_CPU_POOL_PROMOTE": "4"}
 
 
 def test_only_the_switch_turns_cpu_misses_on(tmp_path):
-    """PCIe 3 x16 cards and a llama.cpp library that has the feature."""
     auto, on = H.plan_variants(
         tmp_path,
         [(CELLS, {}), (CELLS, {"UNSLOTH_MOE_CPU_MISS": "1"})],

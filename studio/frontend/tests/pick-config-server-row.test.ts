@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A plain chat pick loads with the server's saved settings, as an API load does: the Desktop app and
-// a browser on one server have separate localStorage, so the local copy alone loaded one model two ways.
+// Chat picks load server settings: Desktop and browser have separate localStorage.
 
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
@@ -65,7 +64,6 @@ test("a client that never saved the model loads with the server's settings, and 
   assert.equal(result?.engramPrecision, "Q8_0");
   assert.equal(result?.customContextLength, 8192);
   assert.equal(result?.kvCacheDtype, "q8_0");
-  // The server resolves the key (variant, bare repo, owner fallback), so it is asked with all three.
   const query = new URL(urls[0], "http://x").searchParams;
   assert.deepEqual(
     [query.get("model_id"), query.get("alias_id"), query.get("gguf_variant")],
@@ -85,7 +83,6 @@ test("server settings are the whole config: a field they lack is the default, no
 
 test("a field cleared on the server is not revived by the Run settings panel's saved copy", async () => {
   store.clear();
-  // The panel hydrates a loaded model's row into local storage (model-config-page's merge and save).
   const first = { engram_precision: "Q8_0", custom_context_length: 8192, kv_cache_dtype: "q8_0" };
   savePerModelConfig(MODEL, VARIANT, fromApiOverride(first, resolveInitialConfig(MODEL, VARIANT).config));
   const { result } = await withServer({ custom_context_length: 8192 }, pick);
@@ -95,7 +92,7 @@ test("a field cleared on the server is not revived by the Run settings panel's s
 });
 
 test("with no server settings this browser's settings load, as before", async () => {
-  // The server keeps no record of a clear, so this also covers a row removed by another client.
+  // The server keeps no record of a clear, so this covers a row another client removed.
   store.clear();
   savePerModelConfig(MODEL, VARIANT, { ...DEFAULT_PER_MODEL_CONFIG, customContextLength: 4096 });
   assert.equal((await withServer(null, pick)).result?.customContextLength, 4096);
@@ -179,8 +176,7 @@ test("a plain chat pick waits for the server settings before the Engram check an
   const page = readSrc("features/chat/chat-page.tsx");
   const start = page.indexOf("const handleCheckpointChange = useCallback(");
   const body = page.slice(start, page.indexOf("const handleModelPickerChange", start));
-  // Run settings' own config and adopt-only opens skip the lookup.
-  // The load id goes first: the server tries it before the alias, so an older alias row cannot shadow it.
+  // The load id goes first, so an older alias row cannot shadow it.
   assert.match(
     body,
     /meta\?\.config \|\| meta\?\.adoptOnly\s*\? null\s*: resolvePickConfig\(\s*meta\?\.loadId \?\? value,\s*value,\s*meta\?\.ggufVariant,/,
@@ -193,7 +189,6 @@ test("a plain chat pick waits for the server settings before the Engram check an
   assert.ok(guard > 0, "a pick superseded during the lookup must not load");
   assert.ok(body.indexOf("userPickCountRef.current !== picksAtStart ||") > 0);
   assert.ok(guard < body.indexOf("await stageOrLoad(selection);"));
-  // Both the staged Engram table and the load read selection.config first.
   assert.match(page, /selection\.config \?\? resolveInitialConfig\(selection\.id, selection\.ggufVariant\)\.config/);
   assert.match(page, /selection\.config \?\? rememberedConfigFor\(selection\)/);
 });

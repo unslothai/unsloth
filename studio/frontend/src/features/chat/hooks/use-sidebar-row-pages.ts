@@ -29,7 +29,7 @@ const SIDEBAR_REFRESH_DEBOUNCE_MS = 300;
 const FALLBACK_CURSOR = "full:";
 
 function toSidebarItem(row: SidebarRowRecord): SidebarItem | null {
-  // a delete tombstones its threads before the server forgets them
+  // Deletes tombstone threads before the server forgets them.
   const threadIds = (row.threadIds?.length ? row.threadIds : [row.id]).filter(
     (id) => !isChatThreadDeleted(id),
   );
@@ -78,8 +78,7 @@ function readFullList() {
   return fullList.promise;
 }
 
-/** Each project's newest chat activity from the full listing, for servers whose projects come
- *  without `lastActivityAt`: the same listing their paged lists read, so folders order as before. */
+/** Newest chat activity per project from the full listing, for servers that omit lastActivityAt. */
 export async function readFullListProjectActivity(): Promise<Map<string, number>> {
   const activity = new Map<string, number>();
   for (const item of groupThreads(await readFullList())) {
@@ -147,14 +146,12 @@ export async function fetchSidebarRowPage(
   return fullListPage(query, limit, continuesFullList ? cursor : null);
 }
 
-/** Every row id in order, so a manual order written from a partly loaded list keeps unloaded rows. */
 export async function readAllSidebarRowIds(
   query: SidebarRowQuery,
 ): Promise<string[]> {
   return (await readAllSidebarRows(query)).map((row) => row.id);
 }
 
-/** Every row of a query, so a whole-list action never takes the loaded pages for the list. */
 export async function readAllSidebarRows(
   query: SidebarRowQuery,
 ): Promise<SidebarItem[]> {
@@ -167,7 +164,7 @@ export async function readAllSidebarRows(
       cursor,
     );
     rows.push(...page.rows);
-    // a page emptied by chats deleted here still moves the cursor on; only one that did not ends it
+    // A page emptied by local deletes still advances the cursor.
     if (!page.hasMore || !page.nextCursor) break;
     if (page.rows.length === 0 && page.nextCursor === cursor) break;
     cursor = page.nextCursor;
@@ -213,7 +210,6 @@ function unregisterPager(pager: SidebarPager) {
   }
 }
 
-/** Calls back once every sidebar list has answered and had a tick to draw; returns a cancel. */
 export function onSidebarRowsDrawn(callback: () => void): () => void {
   let answered = false;
   const timer = setInterval(() => {
@@ -229,7 +225,7 @@ export function onSidebarRowsDrawn(callback: () => void): () => void {
 export interface SidebarRowSlot {
   query: SidebarRowQuery;
   initialLimit?: number;
-  /** loaded for row lookups only: its rows are in `items` but never in `listedItems` */
+  /** Its rows are in `items` but never in `listedItems`. */
   lookupOnly?: boolean;
 }
 
@@ -260,7 +256,6 @@ const IDLE_LIST: SidebarRowPages = {
 
 type RowUnion = { parts: SidebarItem[][]; items: SidebarItem[] };
 
-/** Every row of `parts` once, in order; the previous array while no part changed. */
 function unionRows(previous: RowUnion, parts: SidebarItem[][]): RowUnion {
   if (
     previous.parts.length === parts.length &&
@@ -280,8 +275,6 @@ function unionRows(previous: RowUnion, parts: SidebarItem[][]): RowUnion {
   return { parts, items: items.length ? items : EMPTY_ROWS };
 }
 
-/** `items` is every loaded row once, in slot order, for lookups; `listedItems` leaves out
- *  lookup-only slots, so a list never draws a row its own pages have not reached. */
 export function useSidebarRowPages(
   slots: Record<string, SidebarRowSlot | null>,
   enabled: boolean,
@@ -338,7 +331,7 @@ export function useSidebarRowPages(
       registerPager(pager);
       void pager.start();
     }
-    // one sidebar render per 16 ms however many lists answer; a timer, as a page drawing no frames never runs rAF
+    // A timer, because a page drawing no frames never runs rAF.
     let timer: ReturnType<typeof setTimeout> | null = null;
     const schedule = () => {
       if (timer !== null) return;
@@ -385,10 +378,10 @@ export function useSidebarRowPages(
       lists[name] = {
         ...state,
         loadMore: () => (state.error ? pager.retry() : pager.loadMore()),
-        // rejects when a page failed, so a caller never takes the partial list for the whole
+        // Rejects on a failed page, so a partial list is never taken as whole.
         loadAll: async () => {
           await pager.loadAll();
-          // render now, not on the batched timer: a caller acting on the rows (Select All) renders next
+          // Render now: Select All acts on these rows.
           bump();
           const { error } = pager.getState();
           if (error) throw error;

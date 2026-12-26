@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A native cache write in flight must not keep a module's old weight storage alive once the residency code moves
-the weights (group offload release swaps ``param.data`` back to host), and must still write the exact weights."""
-
 from __future__ import annotations
 
 import os
@@ -95,7 +92,6 @@ def _live_tensors(model):
 
 
 def _paused_save(monkeypatch, model, base_dir, during):
-    """Run ``NC.save`` on a thread, paused inside the file write; ``during(tensors)`` runs while it is paused."""
     entered, resume = threading.Event(), threading.Event()
     seen: dict = {}
     original = C.write_streaming_safetensors
@@ -146,7 +142,7 @@ def test_writer_holds_no_old_storage_after_the_weights_move(monkeypatch, base_di
     old_storage: list = []
 
     def offload(tensors):
-        # what release_resident_groups does to a resident group: param.data swapped to another copy
+        # Mimics release_resident_groups swapping param.data to another copy.
         for t in _live_tensors(model):
             old_storage.append(t.data)
             old_ptrs.add(t.data_ptr())
@@ -168,7 +164,7 @@ def test_writer_holds_no_old_storage_after_the_weights_move(monkeypatch, base_di
 def test_a_move_between_state_capture_and_the_write_holds_no_old_storage(
     monkeypatch, base_dir, cache_root
 ):
-    """Offload can land right after ``state_dict()`` returns, before the writer swaps in live reads."""
+    """Offload can land after state_dict() returns, before live reads are swapped in."""
     _as_if_on_the_accelerator(monkeypatch)
     model = _native(base_dir)
     expected = {k: v.detach().clone() for k, v in model.state_dict().items()}
@@ -217,7 +213,6 @@ def test_a_weight_that_changes_shape_mid_write_leaves_no_entry(monkeypatch, base
 def test_a_host_weight_is_written_as_captured_even_if_it_is_onloaded_mid_write(
     monkeypatch, base_dir, cache_root
 ):
-    """A host-resident weight keeps its captured copy, never an in-flight onload swapped in mid-write."""
     model = _native(base_dir)
     expected = {k: v.detach().clone() for k, v in model.state_dict().items()}
 
@@ -242,7 +237,7 @@ def test_an_onload_right_after_the_sync_does_not_reach_the_written_bytes(
     by_ptr = {t.data_ptr(): t for t in _live_tensors(model) if t.is_floating_point()}
 
     def sync_then_onload(value):
-        # a stream onload swapping in a buffer whose copy is still in flight, just after the writer's sync
+        # A stream onload swaps in a still-copying buffer just after the writer's sync.
         owner = by_ptr.pop(value.data_ptr(), None)
         if owner is not None:
             owner.data = torch.full_like(owner.data, 7)

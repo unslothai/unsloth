@@ -1,49 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gradient accumulation, gradients and updates under every parallel mode against one big batch in plain torch.
-
-The loss Unsloth trains (unsloth.ai/blog/gradient) is the sum of the token losses over every micro-batch of the
-accumulation window and every data parallel replica, divided by the number of real target tokens in that
-window. Here the micro-batches and the ranks hold unequal token counts (masked labels and right padding), and
-each parallel run through SFTTrainer (accumulation 2, 2 optimizer steps) is compared with an oracle written in
-plain torch on the same rows: one sequence at a time, summed cross entropy over the window's real targets, the
-same clipping and AdamW. Logged losses, the first step's gradients and the adapters after both steps must match.
-A one-process trainer run is checked against the same oracle, so a bug shared by every layout (a micro-batch
-mean, a dropped count) fails too, not only one that makes the layouts disagree.
-
-bfloat16 full finetuning: Adam updates below half a bfloat16 spacing only land through stochastic rounding, so
-the fraction of weights an FSDP2 / TP run changed must match one process with the rounding on (and stand clear
-of one process with it off), on torch AdamW and on bitsandbytes 8-bit AdamW, with the rounding counted on the
-shards.
-
-Fast by construction: one 2-rank gloo world (and one 4-rank world for the composed layouts) per module runs every
-cell in turn, beside one process that runs the oracle and the one-process references; tiny 2-layer Llama.
-
-QLoRA-shaped cells train float32 adapters over a frozen bfloat16 base (bitsandbytes 4-bit needs CUDA).
-accelerate's FSDP2 is not a cell: a CPU launch runs accelerate as MULTI_CPU, which builds no FSDP plugin, so Unsloth
-hands UNSLOTH_FSDP2=1 to native FSDP2 there (fsdp2_launch.reclaim_native_fsdp2_for_cpu_trainer).
-
-``UNSLOTH_TEST_GA_FAULT=<name>`` (tests/_shared/ga_faults.py) injects a known bug in every process; each fails at
-least one test here (lora = test_lora_matches_the_oracle, composed = test_composed_lora_matches_the_oracle,
-one = test_one_process_matches_the_oracle, full = test_bf16_full_finetuning_changes_as_many_weights_as_one_process):
-
-    drop_num_items          one, lora (every cell), composed (both)
-    micro_mean              one, lora (every cell), composed (both)
-    count_padding           one, lora (every cell), composed (both)
-    per_rank_norm           lora[ddp, fsdp2_native, cp2, ep2, ddp / fsdp2_native frozen bf16 base], composed[fsdp2_tp2]
-    skip_count_allreduce    lora[ddp, fsdp2_native, tp2, cp2, ddp_packed, ep2, every frozen bf16 base],
-                            composed[fsdp2_tp2]
-    cp_double_count         lora[cp2]
-    tp_double_count         lora[tp2, pp2_*, tp2 frozen bf16 base], composed (both)
-    pp_world_count          lora[pp2_gpipe, pp2_1f1b], composed[tp2_pp2]
-    sr_skip_dtensor         full[fsdp2-*, tp2-*]
-    sr_skip_bnb_dtensor     full[fsdp2-bnb8bit, tp2-bnb8bit]
-    ep_double_expert_grads  lora[ep2] (transformers >= 5)
-
-per_rank_norm leaves tp / pp alone (one data parallel replica: its count is the window's).
-"""
-
 import multiprocessing
 import os
 
@@ -69,15 +26,14 @@ sys.path.insert(0, HERE)
 import test_parallel_cp_compose_gloo as cc  # noqa: E402
 from test_tp_native_oracle import LLAMA  # noqa: E402
 
-# One worker runs the module: its tests share the worlds spawned once below, and the first test of each world
-# carries that spawn (about a minute on a loaded runner) inside its own timeout.
+# One xdist worker: tests share the worlds, and each world's first test pays for its spawn.
 pytestmark = [pytest.mark.xdist_group("parallel_ga_parity_gloo"), pytest.mark.timeout(900)]
 
 SEQ = cc.SEQ
 GA = 2
 STEPS = 2
-ROWS_PER_STEP = 8  # every layout trains on the same 8 rows per optimizer step
-PADDING = "right"  # rows of 16, 11, 7, 13, 9, 16, 12, 5 tokens: unequal counts per micro-batch and per rank
+ROWS_PER_STEP = 8
+PADDING = "right"  # Rows have unequal token counts per micro-batch and per rank.
 FULL_LR = (
     2e-5  # below half a bfloat16 spacing for most weights: round to nearest loses those updates
 )
@@ -86,7 +42,6 @@ _TRANSFORMERS_MAJOR = int(importlib.metadata.version("transformers").split(".")[
 
 
 def _pipelining_available():
-    """Unsloth's pipeline parallel needs torch.distributed.pipelining with step(return_outputs) (torch >= 2.10)."""
     try:
         import inspect
 
@@ -102,8 +57,7 @@ needs_pipelining = pytest.mark.skipif(
     reason = "pipeline parallel needs torch >= 2.10 (pipelining step(return_outputs))",
 )
 
-# name -> (environment, _case_train kwargs). bs is the per-rank micro-batch: data parallel ranks split the 8 rows,
-# tp / pp / cp peers share them.
+# bs is per rank: data parallel ranks split the 8 rows, tp / pp / cp peers share them.
 _LORA = dict(padding = PADDING, ga = GA, steps = STEPS)
 WORLD2 = {
     "ddp": ({}, dict(bs = 2, **_LORA)),
@@ -115,14 +69,12 @@ WORLD2 = {
     ),
     "pp2_1f1b": ({"UNSLOTH_PP_SIZE": "2", "UNSLOTH_PP_SCHEDULE": "1f1b"}, dict(bs = 4, **_LORA)),
     "cp2": ({}, dict(bs = 4, cp = 2, **_LORA)),
-    # packed rows (several documents per row, positions restarting): only real targets count
     "ddp_packed": ({}, dict(bs = 1, ga = GA, steps = STEPS, packed = "padfree")),
 }
-# QLoRA-shaped: a frozen bfloat16 base under float32 adapters (bitsandbytes 4-bit needs CUDA)
 for _name in ("ddp", "fsdp2_native", "tp2"):
     _env, _kw = WORLD2[_name]
     WORLD2[f"{_name}-frozen_bf16_base"] = (_env, dict(_kw, dtype = "bfloat16"))
-if _TRANSFORMERS_MAJOR >= 5:  # expert parallel shards fused expert stacks (transformers >= 5)
+if _TRANSFORMERS_MAJOR >= 5:
     WORLD2["ep2"] = ({"UNSLOTH_EP_SIZE": "2"}, dict(bs = 2, arch = "qwen3_moe", **_LORA))
 
 _FULL = dict(mode = "full", dtype = "bfloat16", lr = FULL_LR, weights_changed = True, ga = GA, steps = STEPS)
@@ -151,11 +103,10 @@ def _params(cells):
 
 _LORA_NAMES = [k for k in WORLD2 if not k.startswith("full-")]
 _COMPOSED_NAMES = list(WORLD4)
-if not _PIPELINING:  # the worlds leave out what the tests skip
+if not _PIPELINING:
     WORLD2 = {k: v for k, v in WORLD2.items() if not _uses_pp(k)}
     WORLD4 = {k: v for k, v in WORLD4.items() if not _uses_pp(k)}
 
-# One process: the trainer references and the oracle.
 REFERENCE = {
     "lora": ({}, dict(bs = 4, **_LORA)),
     "packed": ({}, dict(bs = 1, ga = 2 * GA, steps = STEPS, packed = "padfree")),
@@ -201,7 +152,6 @@ _KEEP = (
 
 
 def _checkpoints(tmp):
-    """Tiny 2-layer Llama (hidden 16, 4 heads, vocab 1024), and the tiny Qwen3-MoE of the cp suite."""
     from transformers import AutoTokenizer
 
     path = cc._save_checkpoint(
@@ -217,7 +167,6 @@ def _checkpoints(tmp):
 
 
 def _reset_between_cells(env):
-    """Each cell reads its layout from the environment as a fresh launch would."""
     for key in (*cc._ENV_KEYS, "UNSLOTH_BF16_STOCHASTIC_ROUNDING"):
         os.environ.pop(key, None)
     os.environ.update(env)
@@ -232,14 +181,11 @@ def _reset_between_cells(env):
 
 
 def _row_data(n_rows):
-    """The first n_rows dataset rows _case_train builds (seed 1)."""
     g = torch.Generator().manual_seed(1)
     return torch.randint(0, 1000, (n_rows, SEQ), generator = g)
 
 
 def _sequences(rows, packed):
-    """The step's rows as the token sequences one process would see, one at a time: a padded row cut to its
-    length, a packed row split into its documents. Each is (input_ids, labels)."""
     ids = _row_data(max(rows) + 1)
     out = []
     for r in rows:
@@ -265,8 +211,6 @@ def _oracle(
     packed = None,
     dtype = torch.float32,
 ):
-    """Plain torch: per step, sum of every real target's cross entropy over the window / their count, clip at 1,
-    AdamW as _case_train configures it. Returns losses, grad norms, the first step's grads and the final adapters."""
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM
 
@@ -355,7 +299,7 @@ def _worker(rank, world, port, tmp, ckpts, which):
         else:
             cc._import_checkout_unsloth = lambda: None  # imported once per process, not per cell
             if world > 1:
-                # A cell that leaves a peer waiting fails in a minute, not at accelerate's 30.
+                # A rank left waiting fails in a minute, not at accelerate's 30.
                 dist.init_process_group(
                     "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 90)
                 )
@@ -380,7 +324,6 @@ def _worker(rank, world, port, tmp, ckpts, which):
 
 
 def _spawn_all(worlds):
-    """One process per rank of every world in `worlds` (the reference is a world of one), all at once."""
     ctx = multiprocessing.get_context("spawn")
     results = {}
     with tempfile.TemporaryDirectory(prefix = "ga_parity_") as tmp:
@@ -393,7 +336,6 @@ def _spawn_all(worlds):
                 jobs.append((which, world, rank, process))
         for *_, p in jobs:
             p.start()
-        # Inside the module's timeout: a hung rank fails the module, not the job.
         deadline = time.time() + 600
         for *_, p in jobs:
             p.join(max(1, deadline - time.time()))
@@ -417,7 +359,6 @@ def _spawn_all(worlds):
 
 @pytest.fixture(scope = "module")
 def worlds2():
-    """The one-process reference and the 2-rank world, spawned side by side once per module."""
     return _spawn_all([("reference", 1), ("parallel", 2)])
 
 
@@ -481,9 +422,7 @@ def _matches_oracle(
 
 
 def _matches_bf16_oracle(got, oracle, what):
-    """A bfloat16 base: one sequence at a time and batched / sharded matmuls round differently, so each first-step
-    gradient is checked against its tensor's largest entry. They agree to about 7% of it here; a wrong
-    normaliser moves them by 45% or more."""
+    """bf16 matmuls round differently batched or sharded, so grads are compared against each tensor's max."""
     assert got["losses"] == pytest.approx(oracle["losses"], rel = 1e-3), (
         what,
         got["losses"],
@@ -497,7 +436,6 @@ def _matches_bf16_oracle(got, oracle, what):
 
 
 def _engaged(name, cell, rank):
-    """The layout under test is the one that ran (no silent fallback to DDP / one process)."""
     if name.startswith("tp2") or name == "fsdp2_tp2":
         assert cell["is_tp"], (name, cell.get("layout"))
     if name.startswith("pp2") or name == "tp2_pp2":
@@ -520,7 +458,6 @@ def _engaged(name, cell, rank):
 
 
 def test_one_process_matches_the_oracle(ref):
-    """The reference itself: one process accumulating 2 micro-batches of unequal length = one big batch."""
     _matches_oracle(_cell(ref, "lora", "one process"), ref["oracle"], "one process")
     _matches_oracle(_cell(ref, "packed", "one process packed"), ref["oracle_packed"], "packed")
     _matches_bf16_oracle(
@@ -570,15 +507,12 @@ def _fraction(cell):
 
 @pytest.mark.parametrize("name", list(FULL_CELLS))
 def test_bf16_full_finetuning_changes_as_many_weights_as_one_process(name, ref, ranks2):
-    """FSDP2 / TP shards step like one process under stochastic rounding: the fraction of bfloat16 weights two
-    small-lr steps changed is one process's with the rounding on, not round to nearest's."""
     optim = "adamw_8bit" if name.endswith("bnb8bit") else "adamw_torch"
     single = _cell(ref, f"full-{optim}", "one process")
     nearest = _cell(ref, f"full-{optim}-nearest", "one process, rounding off")
     want, floor = _fraction(single), _fraction(nearest)
     assert single["sr_covered"] and single["param_dtypes"] == ["torch.bfloat16"], single
     assert not nearest["sr_covered"], nearest
-    # The rounding is what moves these weights: round to nearest changes half as many (22% vs 11% here).
     assert want > 1.5 * floor, (want, floor)
     sharded = not name.startswith("ddp")
     for rank, res in enumerate(ranks2):
@@ -599,5 +533,5 @@ def test_bf16_full_finetuning_changes_as_many_weights_as_one_process(name, ref, 
                 + counters.get("_unsloth_sr_bnb_fused_steps", 0)
                 > 0
             ), (name, rank, counters)
-        # Different shards draw different noise than one process: the same expected fraction, not bitwise.
+        # Shards draw different noise than one process: expect the same fraction, not bitwise.
         assert abs(got - want) < 0.25 * (want - floor), (name, rank, got, want, floor)

@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# #7803: the Python request handed to uv, and the guard that recreates a venv on a skipped
-# interpreter. Real helpers are extracted from install.sh and run against a stubbed uv.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -44,7 +42,6 @@ assert_eq "an explicit patch from --python is the user's choice" \
     "3.13.8" "$(_python_request 3.13.8)"
 assert_eq "a --python path is not a version and is passed through" \
     "/usr/bin/python3.13" "$(_python_request /usr/bin/python3.13)"
-# Exclusions come from PYTHON_SKIP, the only edit a future bad release needs.
 _saved_skip="$PYTHON_SKIP"
 PYTHON_SKIP="3.13.8 3.13.20 3.12.4"
 assert_eq "every skipped patch in the series is excluded" \
@@ -55,7 +52,7 @@ PYTHON_SKIP="$_saved_skip"
 
 echo "=== values that are not a plain X.Y ==="
 
-# dash aborts on "Illegal number", so anything reaching the arithmetic must be rejected first.
+# dash aborts on "Illegal number", so non-X.Y values must be rejected before arithmetic.
 assert_eq "a relative path whose first segment looks like a version" \
     "3.13/bin/python" "$(_python_request 3.13/bin/python)"
 assert_eq "a Windows-style path" \
@@ -85,8 +82,6 @@ fi
 
 echo "=== the uv version probe on an image with no awk ==="
 
-# An unreadable version counts as "uv present"; without the guard the pipeline exits 127
-# and set -e kills the install.
 _PROBE=$(mktemp)
 sed -n '/^        _uv_prev_ver=\$(uv --version/,/_uv_prev_ver=""$/p' "$INSTALL_SH" > "$_PROBE"
 [ -s "$_PROBE" ] || { echo "  FAIL: could not extract the uv version probe"; exit 1; }
@@ -124,7 +119,6 @@ _GUARD=$(mktemp)
 sed -n '/^# The request above only decides/,/^fi$/p' "$INSTALL_SH" > "$_GUARD"
 [ -s "$_GUARD" ] || { echo "  FAIL: could not extract the venv guard"; exit 1; }
 
-# Fake venv whose python reports $1; echoes the uv request, or nothing if the guard did not fire.
 run_guard() {
     _reported="$1"
     _user_python="${2:-}"
@@ -148,7 +142,6 @@ EOF
         # shellcheck disable=SC1090
         . "$_HELPERS"
         _run_uv_venv() {
-            # Drop the label, target dir and --python.
             shift
             shift
             shift
@@ -174,8 +167,7 @@ assert_eq "--python is honoured even on a skipped version" \
 
 echo "=== a failed recreate must not cost the user their environment ==="
 
-# The legacy-layout migration runs the guard with no rollback armed, so it must not remove
-# the venv outright. A separate `sh`, not a subshell: `( ... ) || true` disables set -e inside.
+# A separate `sh`, not a subshell: `( ... ) || true` disables set -e inside.
 _DRIVER=$(mktemp)
 cat > "$_DRIVER" <<'DRIVER'
 STUDIO_HOME="$1"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// First, so every module reads the OS languages (see system-languages.ts).
+// First, so all modules read OS languages.
 import "./i18n/system-languages";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -78,7 +78,6 @@ const rootElement = document.getElementById("root");
 if (!rootElement) {
   throw new Error("Root element not found");
 }
-// Everything rendered into the root that a shortcut check looks for registers itself.
 trustSurfaceRegistry(rootElement);
 const root = createRoot(rootElement);
 
@@ -111,8 +110,7 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
   );
 }
 
-// WebKitGTK's CPU painter re-blurs CSS shadows on every repaint; index.css flattens the large ones.
-// Only on the shell's explicit yes: an older shell without the answer keeps the shadows.
+// Explicit yes only: older shells don't answer and keep shadows.
 if (isTauri && document.documentElement.classList.contains("render-linux")) {
   loadGpuRendering().then(
     (status) => {
@@ -139,7 +137,7 @@ if (uaLower.includes("windows")) {
   }
 }
 
-// Must run before the first render: arming the containment rule late relayouts the first thread.
+// Arming containment after first render relayouts the first thread.
 applyMathBlockContainment();
 watchMathBlockContainmentOverride();
 applyCodeBlockContainment();
@@ -151,7 +149,7 @@ watchMessageRowContainmentOverride();
 
 watchOverlayScrollbarGutter(window);
 watchInputModality(window);
-// Before any panel group mounts: their document pointer listeners then never change WebKit's page-wide set.
+// Before panel groups mount, to keep WebKit's page-wide listener set fixed.
 pinPointerListenerRegions(document);
 watchClosingDialogFocus(document);
 watchModalPointerLock(document);
@@ -160,7 +158,7 @@ watchSpellCheck(window);
 watchTimeFormat(window);
 watchFormulaCopy(document);
 
-// The macOS app types a control character for a key the page leaves unhandled (#14764).
+// The macOS app types a control character for unhandled keys (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {
   watchMacStrayKeyText(window);
 }
@@ -204,7 +202,6 @@ if (typeof localeInitialization !== "string" || isTauri || chatPageAtStart) {
 
 fetchDeviceType().catch(() => undefined);
 
-// Desktop signs in after its backend starts, so its gate owns reconciliation.
 if (
   !isTauri &&
   hasSettledAuthSession() &&

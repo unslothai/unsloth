@@ -24,7 +24,6 @@ try:
 except ImportError:
     from _sparse_file import extend_sparse
 
-# A sibling test may put this directory on sys.path and import this file top-level.
 try:
     from ._torchao_installed import needs_torchao
 except ImportError:
@@ -40,7 +39,7 @@ from core.inference.diffusion import (
     _resolve_diffusion_compute_dtype,
 )
 
-# diffusion.py imports these lazily, so pull them in under the real torch before the fake-torch fixtures land.
+# diffusion.py imports these lazily, so import them under real torch before faking it.
 import core.inference.diffusion_eager_patches  # noqa: E402,F401
 import core.inference.diffusion_arch_patches  # noqa: E402,F401
 from core.inference.stop_pacing import StopRequested  # noqa: E402
@@ -71,10 +70,9 @@ def _unmeasured_torchao(monkeypatch):
     from core.inference import diffusion_memory
 
     monkeypatch.setattr(diffusion_memory, "_installed_torchao_version", lambda: None)
-    # Studio's diffusers pin, so tests that opt into a measured torchao do not depend on the runner.
+    # Studio's diffusers pin (0.40), so the runner's installed diffusers version does not matter.
     monkeypatch.setattr(diffusion_memory, "_installed_diffusers_version", lambda: (0, 40))
-    # Whether this host can torch.compile (Triton and MSVC on Windows) must not decide the plans either: answer as
-    # Linux does, TORCHDYNAMO_DISABLE still honoured. Tests of the declined path patch compile_eligible themselves.
+    # Answer the compile check as Linux does; host Triton or MSVC must not decide plans.
     from core.inference import diffusion_speed
 
     monkeypatch.setattr(
@@ -123,7 +121,7 @@ def test_detect_family_from_repo_id():
     assert kontext.cfg_kwarg == "guidance_scale"
     assert detect_family("unsloth/FLUX.1-dev-GGUF").name == "flux.1"
     assert detect_family("unsloth/Qwen-Image-2512-GGUF").name == "qwen-image"
-    # Krea 2 (diffusers >= 0.39): single-stream DiT; no-GPU hosts run its GGUFs on sd.cpp with Qwen3-VL-4B.
+    # Krea 2 needs diffusers >= 0.39; no-GPU hosts run its GGUFs on sd.cpp.
     krea2 = detect_family("krea/Krea-2-Turbo")
     assert krea2.name == "krea-2"
     assert krea2.pipeline_class == "Krea2Pipeline"
@@ -174,7 +172,7 @@ def test_supported_family_names():
 
 
 def test_pipeline_available_names_filter_the_selector_without_importing(monkeypatch):
-    # Status polls call this; importing pipeline classes there raced the loader's own import.
+    # Status polls call this; importing pipeline classes there raced the loader's import.
     import importlib.util
 
     import core.inference.diffusion_families as families
@@ -209,7 +207,6 @@ def test_resolve_base_repo():
 
 
 def _no_cache(monkeypatch):
-    """Report every upstream as uncached, so local files cannot mask the mirror decision."""
     monkeypatch.setattr(
         "core.inference.diffusion_families._upstream_is_cached", lambda repo_id, files = None: False
     )
@@ -217,7 +214,6 @@ def _no_cache(monkeypatch):
 
 
 def _all_cached(monkeypatch):
-    """The opposite: every upstream already satisfies the load, so nothing is swapped."""
     monkeypatch.setattr(
         "core.inference.diffusion_families._upstream_is_cached", lambda repo_id, files = None: True
     )
@@ -225,7 +221,6 @@ def _all_cached(monkeypatch):
 
 
 def test_gated_mirror_table_round_trips():
-    """Both directions, exact case: canonical_base must hand back a real repo id."""
     assert len(_MIRROR_PAIRS) == 34
     for upstream, mirror in _MIRROR_PAIRS:
         assert mirror_repo(upstream) == mirror
@@ -238,13 +233,7 @@ def test_gated_mirror_table_round_trips():
 
 
 def test_only_the_genuinely_gated_half_reads_as_gated():
-    """Redirecting a fetch and needing credentials are different questions.
-
-    Most of the table is mirrored to keep the fetch inside ``unsloth/*``, not to route around a
-    gate, and callers that override a user's cache must key on the gate rather than on "a mirror
-    exists". Klein base-4B is the one that makes this concrete: a default trainable base, which
-    is mirrored, and which the Hub serves anonymously.
-    """
+    """Callers overriding a user's cache must key on the gate, not on a mirror existing."""
     assert len(_GATED_MIRROR_PAIRS) == 14
     assert len(_UNGATED_MIRROR_PAIRS) == 20
     for upstream, _mirror in _GATED_MIRROR_PAIRS:
@@ -282,10 +271,9 @@ def test_every_third_party_bf16_pipeline_the_catalog_offers_is_mirrored():
         for repo in offered
         if not repo.lower().startswith("unsloth/")
         and "hunyuan" not in repo.lower()
-        # MiniMax-H3-Image's in-tree loader fetches only the files it reads from the official base (its shards and
-        # Studio's hosted int8 encoder), never a whole-repo snapshot, so it has no mirror.
+        # MiniMax-H3-Image's loader fetches only the files it reads, so it has no mirror.
         and repo.lower() != "minimaxai/minimax-h3-image"
-        # Ideogram 4.6 dev has no unsloth mirror yet; the gated official base loads with the user's token.
+        # Ideogram 4.6 dev has no unsloth mirror yet; its gated base loads with the user's token.
         and repo.lower() != "ideogram-ai/ideogram-4.6-dev"
         and repo.lower() not in mirrored
     )
@@ -293,7 +281,6 @@ def test_every_third_party_bf16_pipeline_the_catalog_offers_is_mirrored():
 
 
 def test_the_qwen_2512_mirror_covers_the_card_tag_route(monkeypatch):
-    """The card's base_model tag routes 2512 companions to the vendor repo; the mirror must cover it."""
     _no_cache(monkeypatch)
     assert mirror_repo("Qwen/Qwen-Image-2512") == "unsloth/Qwen-Image-2512"
     assert prefer_ungated_mirror("Qwen/Qwen-Image-2512") == "unsloth/Qwen-Image-2512"
@@ -310,7 +297,6 @@ def test_prefer_ungated_mirror_swaps_gated_bases(monkeypatch):
 
 
 def test_prefer_ungated_mirror_declines(monkeypatch):
-    """Each decline path lands on the upstream id, i.e. exactly today's behaviour."""
     gated = "black-forest-labs/FLUX.1-dev"
 
     _no_cache(monkeypatch)
@@ -322,7 +308,6 @@ def test_prefer_ungated_mirror_declines(monkeypatch):
 
 
 def test_the_opt_out_maps_a_direct_mirror_pick_back_to_its_upstream(monkeypatch):
-    """The picker lists mirror ids, so the opt-out must also undo a mirror picked directly."""
     mirror, upstream = "unsloth/FLUX.1-dev", "black-forest-labs/FLUX.1-dev"
     _no_cache(monkeypatch)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
@@ -402,9 +387,7 @@ def _fake_hub_cache(
     revision = "abc123",
     ref = None,
 ):
-    """Lay out ``files`` as a cached snapshot revision of ``repo_id`` and point the live cache
-    setting at it, so the mirror decision reads a tree the test controls. ``ref`` writes
-    refs/main, as huggingface_hub does for a branch download."""
+    """ref writes refs/main, as huggingface_hub does for a branch download."""
     root = tmp_path / f"models--{repo_id.replace('/', '--')}"
     rev = root / "snapshots" / revision
     for name in files:
@@ -420,9 +403,7 @@ def _fake_hub_cache(
 
 
 def test_a_superseded_cached_revision_does_not_disable_the_mirror(monkeypatch, tmp_path):
-    """Only the revision refs/main names can satisfy a gated fetch: on a 401 the HEAD call fails
-    and hf_hub_download resolves refs/<revision> to ONE commit, returning its pointer or
-    re-raising. A complete but superseded revision must therefore not read as cached."""
+    """Only the revision refs/main names can satisfy a gated fetch, so a superseded one is not cached."""
     from core.inference.diffusion_families import _upstream_is_cached
 
     gated = "black-forest-labs/FLUX.1-dev"
@@ -438,7 +419,6 @@ def test_a_superseded_cached_revision_does_not_disable_the_mirror(monkeypatch, t
 
 
 def test_a_stray_upstream_file_does_not_disable_the_mirror(monkeypatch, tmp_path):
-    """A stray upstream file is not a cache hit: only a fully satisfiable load may disable the mirror."""
     from core.inference.diffusion_families import _upstream_is_cached
 
     gated = "black-forest-labs/FLUX.1-dev"
@@ -462,17 +442,7 @@ def test_a_stray_upstream_file_does_not_disable_the_mirror(monkeypatch, tmp_path
 
 
 def test_a_repack_split_across_the_two_cache_roots_still_counts(monkeypatch, tmp_path):
-    """A pair split by a cache-folder change is held by neither root alone, but IS reusable.
-
-    The callers that pass ``other_root`` fetch with ``reuse_other_cache_root``, which resolves
-    each file through whichever root holds it. Asking each root for the whole set therefore calls
-    a split pair absent and re-pulls several GB the two roots already have between them (offline,
-    it fails outright). Reachable with an interrupted download either side of the change: the file
-    fetched before it stays in the old root, the one fetched after lands in the new one.
-
-    Uses a synthetic mirror -> repack row: the mechanism is generic, and no image asset is a
-    repack any more.
-    """
+    """A pair split across two cache roots still counts: reuse_other_cache_root resolves per file."""
     from huggingface_hub import constants
 
     from core.inference import diffusion_families
@@ -510,7 +480,6 @@ def test_a_repack_split_across_the_two_cache_roots_still_counts(monkeypatch, tmp
 
 
 def test_the_two_root_union_does_not_relax_the_revision_rule(monkeypatch, tmp_path):
-    """Union across roots, never across revisions in one root: a superseded snapshot cannot help."""
     from huggingface_hub import constants
 
     from core.inference.diffusion_families import _upstream_is_cached
@@ -536,7 +505,6 @@ def test_the_two_root_union_does_not_relax_the_revision_rule(monkeypatch, tmp_pa
 
 
 def test_the_union_never_borrows_across_revisions_inside_one_root(monkeypatch, tmp_path):
-    """Snapshots of one root never combine: a fetch lands in one revision, so only roots can be unioned."""
     from huggingface_hub import constants
 
     from core.inference.diffusion_families import _upstream_is_cached
@@ -563,9 +531,7 @@ def test_the_union_never_borrows_across_revisions_inside_one_root(monkeypatch, t
 
 
 def test_te_prequant_equivalence_group_accepts_a_mirrored_base():
-    """The T5-XXL artifact is shared across the FLUX.1 releases through an equivalence group of
-    UPSTREAM ids. A mirrored base is a different string, so without normalising it the pre-cast
-    encoder is refused and the load falls back to the dense multi-GB download."""
+    """The equivalence group holds upstream ids, so a mirrored base must be normalised first."""
     from core.inference.diffusion_te_prequant import te_base_equivalent
 
     ckpt = "black-forest-labs/FLUX.1-schnell"
@@ -677,7 +643,7 @@ class _FakePipe:
             "cfg_trunc_ratio": cfg_trunc_ratio,
             **kwargs,
         }
-        # Mirror diffusers batching: a prompt list gives one image each, fanned out by num_images_per_prompt.
+        # Mirrors diffusers: each prompt yields num_images_per_prompt images.
         n = kwargs.get("num_images_per_prompt", 1)
         if isinstance(prompt, list):
             n *= len(prompt)
@@ -709,9 +675,7 @@ class _FakeTransformer:
 
 
 class _FakeImg2ImgPipe:
-    """An img2img pipeline call: records the image-conditioned kwargs. Its signature
-    declares image/strength but NOT width/height, mirroring real img2img pipelines
-    (which derive the output size from the input image)."""
+    """Signature omits width/height, as real img2img pipelines derive size from the input."""
 
     last_kwargs: dict = {}
 
@@ -751,16 +715,12 @@ class _FakeImg2ImgPipeline:
         _FakeImg2ImgPipeline.built_from = base_pipe
         _FakeImg2ImgPipeline.from_pipe_kwargs = kwargs
         _FakeImg2ImgPipeline.recast_dtype = None
-        # from_pipe's terminal cast, which is what makes the call site's class choice observable.
+        # The terminal cast makes the call site's class choice observable.
         cls().to(dtype = kwargs.get("dtype") or kwargs.get("torch_dtype") or "float32")
         return _FakeImg2ImgPipe()
 
 
 class _FakeInpaintPipe:
-    """An inpaint pipeline call: records image + mask_image + strength. Real inpaint
-    pipelines take both an init image and a grayscale mask and derive output size from
-    the input, so width/height are not in its signature."""
-
     last_kwargs: dict = {}
 
     def __call__(
@@ -814,8 +774,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     torch.backends = types.SimpleNamespace(mps = None)
     torch.inference_mode = lambda: contextlib.nullcontext()
     torch.no_grad = lambda: contextlib.nullcontext()
-    # Loading an adapter snapshots the requires_grad flags of the pipe's nn.Module components (#18081); the fake
-    # components are not modules, so there is nothing to snapshot.
+    # Adapter loads snapshot nn.Module requires_grad flags (#18081); fakes are not modules.
     torch.nn = types.SimpleNamespace(Module = type("Module", (), {}))
 
     diffusers = types.ModuleType("diffusers")
@@ -846,7 +805,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.diffusion.clear_gpu_cache", lambda: None)
-    # The fake torch is a CUDA build: host or earlier-test ROCm detection must not leak in.
+    # The fake torch is a CUDA build; host ROCm detection must not leak into it.
     from utils.hardware import hardware as hardware_mod
 
     monkeypatch.setattr(hardware_mod, "IS_ROCM", False)
@@ -877,7 +836,6 @@ def _write_pipeline(
 
 
 def _load_into(backend, tmp_path, **overrides):
-    """``load_pipeline`` on ``tmp_path`` over the z-image defaults; writes no checkpoint file."""
     return backend.load_pipeline(str(tmp_path), **{**_LOAD_DEFAULTS, **overrides})
 
 
@@ -890,7 +848,7 @@ def _loaded_backend(tmp_path, **overrides):
 
 
 def test_generate_refuses_when_the_model_was_replaced_since_the_snapshot(fake_runtime, tmp_path):
-    """The guard in isolation: a snapshot naming another model is refused, typed (#9448)."""
+    """A replaced model must be refused with a typed error (#9448)."""
     backend = _loaded_backend(tmp_path)
     st = backend.status()
     loaded = load_identity(st["repo_id"], st["base_repo"], st["family"])
@@ -909,7 +867,6 @@ def test_generate_refuses_when_the_model_was_replaced_since_the_snapshot(fake_ru
 
 
 def test_generate_refuses_a_replacement_that_committed_while_it_waited(fake_runtime, tmp_path):
-    """A generate queued behind a replacement load must refuse the new model, not run on it."""
     old_dir, new_dir = tmp_path / "old", tmp_path / "new"
     for d in (old_dir, new_dir):
         d.mkdir()
@@ -968,7 +925,6 @@ def test_generate_refuses_a_replacement_that_committed_while_it_waited(fake_runt
 
 
 def test_the_same_path_reloaded_under_a_different_base_is_a_replacement(fake_runtime, tmp_path):
-    """Load identity covers base_repo and family too; one local path can load as different models."""
     backend = _loaded_backend(tmp_path, base_repo = "black-forest-labs/FLUX.1-dev")
     st = backend.status()
     snapshot = load_identity(st["repo_id"], st["base_repo"], st["family"])
@@ -1184,7 +1140,7 @@ def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_pat
 def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # #14114: the 3rd-image compile turns LoRA off. Status must say a reload restores it, or the picker just vanishes.
+    # Issue #14114: compile turns LoRA off, so status must say a reload restores it.
     from core.inference import diffusion as dmod
     from models.inference import DiffusionStatusResponse
 
@@ -1209,12 +1165,11 @@ def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
     assert (status["supports_lora"], status["lora_after_reload"]) == (False, True)
     assert DiffusionStatusResponse(**status).lora_after_reload is True
 
-    # The reload defers again, so LoRA is back.
     backend.unload()
     status = _load_into(backend, tmp_path, **load)
     assert (status["supports_lora"], status["lora_after_reload"]) == (True, False)
 
-    # An explicit compiled tier compiles at load: a reload would not help, so no hint, only the reason.
+    # Explicit compiled tiers compile at load, so a reload hint would not help.
     backend.unload()
     status = _load_into(backend, tmp_path, speed_mode = "default", **load)
     assert "compiled" in status["speed_optims"]
@@ -1518,9 +1473,7 @@ def _tiny_png_b64() -> str:
 
 
 def test_generate_img2img_uses_from_pipe(fake_runtime, tmp_path):
-    """An init_image routes generate() through the family's img2img pipeline, built via
-    Pipeline.from_pipe around the loaded pipe (no reload), with image + strength passed
-    and width/height dropped (the img2img pipe derives size from the input image)."""
+    """Drops width/height: the img2img pipe derives the size from the input image."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
     assert backend.status()["workflows"] == ["txt2img", "img2img", "upscale", "inpaint", "outpaint"]
@@ -1536,7 +1489,7 @@ def test_generate_img2img_uses_from_pipe(fake_runtime, tmp_path):
     )
     assert len(out["images"]) == 1
     assert _FakeImg2ImgPipeline.built_from is loaded_pipe
-    # from_pipe gets no dtype, via a class that drops its terminal cast, so modules keep theirs.
+    # No dtype is passed to from_pipe, so loaded modules keep their dtype.
     assert "torch_dtype" not in _FakeImg2ImgPipeline.from_pipe_kwargs
     assert "dtype" not in _FakeImg2ImgPipeline.from_pipe_kwargs
     assert _FakeImg2ImgPipeline.recast_dtype is None
@@ -1573,8 +1526,6 @@ class _Component:
 
 
 class _Resident:
-    """The loaded text-to-image pipeline the workflow pipes are built from."""
-
     def __init__(self, *, quantized_transformer):
         self.components = {
             "text_encoder": _Component("bfloat16"),
@@ -1587,8 +1538,7 @@ class _Resident:
 
 
 class _RecastingPipeline:
-    """``from_pipe`` as every diffusers Unsloth can install implements it: reuse the resident
-    components, then cast them in name order to float32 unless the caller named a dtype."""
+    """Stands in for from_pipe, which recasts components to float32 unless a dtype is named."""
 
     seen: dict = {}
     recasts = True
@@ -1616,8 +1566,6 @@ class _RecastingPipeline:
 
 
 class _PreservingPipeline(_RecastingPipeline):
-    """``from_pipe`` once upstream keeps the loaded dtype instead of defaulting to float32."""
-
     recasts = False
 
 
@@ -1634,7 +1582,6 @@ def _torch_with_dtype(monkeypatch):
 
 
 def test_no_recast_class_drops_every_shape_of_dtype_cast(monkeypatch):
-    """Every form of dtype ``.to()`` accepts is ignored; every form of device is forwarded."""
     from core.inference.diffusion import _no_recast_pipeline_class
 
     torch = _torch_with_dtype(monkeypatch)
@@ -1661,8 +1608,7 @@ def test_no_recast_class_drops_every_shape_of_dtype_cast(monkeypatch):
 
 
 def test_no_recast_class_is_cached_and_keeps_identity():
-    """One subclass per pipeline class, and it still passes as the family's own class --
-    which the rest of the backend and the diffusers internals go on assuming."""
+    """Still passes as the family's own class, which the backend and diffusers rely on."""
     from core.inference.diffusion import _no_recast_pipeline_class
 
     cls = _no_recast_pipeline_class(_RecastingPipeline)
@@ -1676,7 +1622,6 @@ def test_no_recast_class_is_cached_and_keeps_identity():
 def test_from_pipe_no_recast_leaves_every_component_at_its_loaded_dtype(
     pipeline_cls, quantized_transformer
 ):
-    """A from_pipe that recasts or has stopped must still leave every component at its loaded dtype."""
     from core.inference.diffusion import DiffusionBackend
 
     resident = _Resident(quantized_transformer = quantized_transformer)
@@ -1690,7 +1635,6 @@ def test_from_pipe_no_recast_leaves_every_component_at_its_loaded_dtype(
 
 
 def test_from_pipe_no_recast_names_no_dtype_and_forwards_extras():
-    """The helper names no dtype, and passes a ControlNet along."""
     from core.inference.diffusion import DiffusionBackend
 
     resident = _Resident(quantized_transformer = True)
@@ -1706,10 +1650,7 @@ def test_from_pipe_no_recast_names_no_dtype_and_forwards_extras():
 
 
 def test_from_pipe_no_recast_does_not_swallow_errors():
-    """A real assembly failure must surface: catching the quantized-cast error would hide
-    that from_pipe had already cast every component ahead of the one that refused."""
     from core.inference.diffusion import DiffusionBackend
-
     class _Broken:
         @classmethod
         def from_pipe(cls, base_pipe, **kwargs):
@@ -1720,8 +1661,6 @@ def test_from_pipe_no_recast_does_not_swallow_errors():
 
 
 def test_generate_img2img_unsupported_family_raises(fake_runtime, tmp_path, monkeypatch):
-    """A family with no image-conditioning at all (no img2img/inpaint/edit/reference) rejects
-    an init_image with a clear error rather than failing deep in the pipeline."""
     from core.inference.diffusion_families import DiffusionFamily
 
     plain = DiffusionFamily(
@@ -1743,8 +1682,6 @@ def test_generate_img2img_unsupported_family_raises(fake_runtime, tmp_path, monk
 
 
 def test_generate_rejects_conditioning_without_init_image(fake_runtime, tmp_path):
-    """mask / upscale / reference all need an input image; without one they must raise a
-    clear ValueError rather than silently degrading to txt2img."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path)
@@ -1757,7 +1694,6 @@ def test_generate_rejects_conditioning_without_init_image(fake_runtime, tmp_path
 
 
 def test_generate_rejects_reference_on_unsupported_family(fake_runtime, tmp_path):
-    """A non-reference family rejects reference_images instead of silently dropping them."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
     with pytest.raises(ValueError, match = "Reference images are not supported"):
@@ -1770,9 +1706,6 @@ def test_generate_rejects_reference_on_unsupported_family(fake_runtime, tmp_path
 
 
 def test_generate_upscale_enlarges_and_low_strength(fake_runtime, tmp_path):
-    """An init_image + upscale factor routes generate() through the family's img2img
-    pipeline (hires fix): the source is enlarged to size*factor (rounded to /16) before the
-    denoise, the strength defaults low, and the factor is capped so a huge value can't OOM."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
     assert "upscale" in backend.status()["workflows"]
@@ -1825,8 +1758,6 @@ def _png_b64(side: int) -> str:
 
 
 def test_decode_image_rejects_oversized(fake_runtime, tmp_path):
-    """An input image larger than the per-side cap is rejected with a clear error (protects
-    img2img / inpaint / reference from decompression-bomb / OOM inputs), not a 500."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
     with pytest.raises(ValueError, match = "too large"):
@@ -1834,8 +1765,6 @@ def test_decode_image_rejects_oversized(fake_runtime, tmp_path):
 
 
 def test_upscale_output_is_capped(fake_runtime, tmp_path):
-    """Upscale bounds the absolute output side to 2048 even when input*factor exceeds it, so a
-    large upload at 4x can't OOM the VAE/transformer."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
     backend.generate(prompt = "x", steps = 4, seed = 1, init_image = _png_b64(1024), upscale = 4.0)
@@ -1858,8 +1787,6 @@ def _mask_b64(side: int) -> str:
 
 
 def test_img2img_snaps_non_multiple_of_16(fake_runtime, tmp_path):
-    """An odd-sized img2img upload (not divisible by 16) is auto-resized to the nearest
-    multiple of 16 so the pipeline's divisibility check passes instead of erroring."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
     backend.generate(prompt = "x", steps = 4, seed = 1, init_image = _png_b64(186), strength = 0.5)
@@ -1867,8 +1794,6 @@ def test_img2img_snaps_non_multiple_of_16(fake_runtime, tmp_path):
 
 
 def test_inpaint_snaps_image_and_mask_together(fake_runtime, tmp_path):
-    """Inpaint snaps the odd-sized input to /16 AND resizes the mask to match, so the image
-    and mask stay aligned (a mismatch would crash the inpaint pipeline)."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
     backend.generate(
@@ -1890,7 +1815,7 @@ def _p3_png_b64(side: int) -> str:
 
     from PIL import Image, ImageCms
 
-    # sRGB curves with Display P3 primaries: P3 (85, 170, 120) is sRGB (40, 172, 115).
+    # sRGB tone curves, but the xyz values below are Display P3 primaries.
     p3 = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
     xyz = {
         b"rXYZ": (33759, 15807, -69),
@@ -1928,9 +1853,6 @@ def test_init_image_icc_profile_matches_preview(fake_runtime, tmp_path, monkeypa
 
 
 def test_generate_reference_uses_loaded_pipe_at_slider_size(fake_runtime, tmp_path):
-    """A reference family (FLUX.2-klein) advertises txt2img + reference, and a generate with
-    an init_image passes it as the loaded pipe's `image` arg (no from_pipe, no strength) while
-    the output size stays the REQUESTED slider size (the pipe resizes the reference itself)."""
     import diffusers
 
     diffusers.Flux2KleinPipeline = _FakePipeline
@@ -2003,9 +1925,6 @@ def _tiny_mask_b64() -> str:
 
 
 def test_generate_inpaint_uses_from_pipe(fake_runtime, tmp_path):
-    """An init_image + mask_image routes generate() through the family's inpaint pipeline,
-    built via Pipeline.from_pipe around the loaded pipe (no reload), with the decoded image
-    + mask + strength passed through and width/height dropped (size derives from the input)."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
     loaded_pipe = backend._state.pipe
@@ -2029,7 +1948,6 @@ def test_generate_inpaint_uses_from_pipe(fake_runtime, tmp_path):
 
 
 def test_image_conditioned_passes_image_size_not_slider(fake_runtime, tmp_path):
-    """Image-conditioned calls pass the input image's size, not the slider, or latents mismatch."""
     import base64
     import io
 
@@ -2074,9 +1992,6 @@ def test_image_conditioned_passes_image_size_not_slider(fake_runtime, tmp_path):
 
 
 def test_compile_shape_dims_follow_workflow():
-    """_compile_shape_dims mirrors generate()'s width/height derivation: slider size for
-    txt2img / reference / controlnet, the input image's size for the image-conditioned
-    workflows (whose forward runs at init_pil.size, whatever the sliders say)."""
     from PIL import Image
 
     from core.inference.diffusion import _compile_shape_dims
@@ -2090,8 +2005,6 @@ def test_compile_shape_dims_follow_workflow():
 
 
 def test_register_shape_uses_actual_forward_dims(fake_runtime, tmp_path, monkeypatch):
-    """Register the forward's actual dims, not slider values, so the compile-cache manifest stays
-    correct."""
     from core.inference import diffusion as diff
 
     registered: list = []
@@ -2118,9 +2031,6 @@ def test_register_shape_uses_actual_forward_dims(fake_runtime, tmp_path, monkeyp
 
 
 def test_edit_family_uses_own_pipeline_and_requires_image(fake_runtime, tmp_path):
-    """An instruction-editing family (Qwen-Image-Edit) exposes only the 'edit' workflow,
-    runs the image through its OWN loaded pipeline (no from_pipe), and rejects a call with
-    no input image."""
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = DiffusionBackend()
     _load_into(
@@ -2268,9 +2178,6 @@ def test_qwen_edit_variant_gguf_puts_a_lora_on_the_stored_file(fake_runtime, tmp
 
 
 def test_load_pipeline_kind_uses_from_pretrained(fake_runtime):
-    """A full-pipeline (no single-file) load on an unsloth/* repo builds the pipe with
-    pipeline_cls.from_pretrained(repo_id) -- NO single-file transformer build, NO GGUF
-    quant config -- so an embedded bnb-4bit config is reloaded by diffusers itself."""
     backend = DiffusionBackend()
     status = backend.load_pipeline(
         "unsloth/Z-Image-Turbo-unsloth-bnb-4bit", family_override = "z-image"
@@ -2283,8 +2190,6 @@ def test_load_pipeline_kind_uses_from_pretrained(fake_runtime):
 
 
 def test_load_single_file_safetensors_no_gguf_config(fake_runtime, tmp_path):
-    """A single-file *.safetensors transformer is built with from_single_file WITHOUT the
-    GGUF dequant config (it carries its own dtype), then assembled from the base repo."""
     (tmp_path / "model.safetensors").write_bytes(b"weights")
     backend = DiffusionBackend()
     status = _load_into(
@@ -2299,9 +2204,6 @@ def test_load_single_file_safetensors_no_gguf_config(fake_runtime, tmp_path):
 
 
 def test_load_sdxl_pipeline_from_pretrained(fake_runtime):
-    """SDXL as a full pipeline (no single-file name) loads via pipeline_cls.from_pretrained
-    on the allowlisted official base repo -- no U-Net single-file build, no GGUF config.
-    A U-Net family must NOT try to build a transformer from a single file."""
     backend = DiffusionBackend()
     status = backend.load_pipeline("stabilityai/stable-diffusion-xl-base-1.0")
     assert status["loaded"] is True
@@ -2314,9 +2216,6 @@ def test_load_sdxl_pipeline_from_pretrained(fake_runtime):
 
 
 def test_load_sdxl_single_file_uses_pipeline_from_single_file(fake_runtime, tmp_path):
-    """A single-file SDXL *.safetensors is the WHOLE pipeline: it must load via
-    pipeline_cls.from_single_file(path, config=base), NOT transformer_cls.from_single_file
-    (UNet2DConditionModel has no companion-transformer assembly here)."""
     (tmp_path / "sdxl.safetensors").write_bytes(b"weights")
     backend = DiffusionBackend()
     status = _load_into(
@@ -2331,8 +2230,6 @@ def test_load_sdxl_single_file_uses_pipeline_from_single_file(fake_runtime, tmp_
 
 
 def test_load_sdxl_allowlisted_turbo_repo_is_trusted(fake_runtime):
-    """The official sdxl-turbo repo is on the non-GGUF allowlist, so a full-pipeline load
-    is permitted even though it is not under unsloth/*."""
     backend = DiffusionBackend()
     status = backend.load_pipeline("stabilityai/sdxl-turbo")
     assert status["loaded"] is True
@@ -2360,8 +2257,6 @@ def test_validate_refuses_a_pipeline_pick_of_a_hosted_prequant_repo(fake_runtime
 
 
 def test_load_sdxl_rejects_untrusted_repo(fake_runtime):
-    """A random non-allowlisted, non-unsloth repo is still rejected for a full pipeline
-    load even when it detects as SDXL -- the allowlist is exact-match only."""
     backend = DiffusionBackend()
     with pytest.raises(ValueError, match = "unsloth"):
         backend.load_pipeline("randomorg/my-sdxl-merge", family_override = "sdxl")
@@ -2507,9 +2402,7 @@ def test_resolve_base_repo_drops_untrusted_card_tag(monkeypatch):
 
 
 def test_resolve_base_repo_maps_a_mirrored_card_tag_back_to_the_vendor_id(monkeypatch):
-    """A card tag can now name a mirror and clear the trust bar. This value is
-    status()["base_repo"] and a trained adapter's default base_model, so it must be the vendor
-    id; only the fetch sites see the mirror."""
+    """Return the vendor id: status() and an adapter's base_model use it, not the mirror."""
     import core.inference.diffusion as dmod
 
     fam = detect_family("unsloth/FLUX.1-dev-GGUF")
@@ -2534,9 +2427,7 @@ def test_detect_family_routes_layered_to_its_own_pipeline():
 
 
 def test_failed_load_rolls_back_eager_patches(fake_runtime, tmp_path, monkeypatch):
-    """A load failure AFTER the eager patches install but BEFORE the _LoadState commit must
-    roll the process-wide patches back, so the next bit-identical `off` load is not
-    contaminated (the asymmetric-cleanup bug the reviewers flagged)."""
+    """A failed load must roll back eager patches, or the next 'off' load is contaminated."""
     from core.inference import diffusion as diff_mod
     from core.inference import diffusion_eager_patches as ep
 
@@ -2635,8 +2526,6 @@ def test_load_unknown_family_raises():
         backend.load_pipeline("some/unrecognised-repo", gguf_filename = "x.gguf")
 
 
-# load_progress state machine (no threads / network / real cache)
-
 from core.inference.diffusion import _LoadingState  # noqa: E402
 
 
@@ -2669,7 +2558,6 @@ def test_load_progress_downloading_then_finalizing(monkeypatch):
 
 
 def test_load_progress_counts_only_the_selected_prequant_file_in_its_artifact_repo(monkeypatch):
-    # unsloth/Qwen-Image-FP8 holds one checkpoint per scheme; count only the selected file.
     backend = DiffusionBackend()
     backend._loading = _LoadingState(
         repo_id = "Qwen/Qwen-Image",
@@ -2723,7 +2611,7 @@ def test_load_progress_reports_a_prequant_file_that_was_already_cached(monkeypat
 
 
 def test_load_progress_counts_a_mirrored_pipeline_repo_once(monkeypatch):
-    # base_repo == repo_id: count once, or the upstream's stale partials peg the bar at 100%.
+    # Count once: the upstream's stale partials would otherwise peg the bar at 100%.
     backend = DiffusionBackend()
     backend._loading = _LoadingState(
         repo_id = "black-forest-labs/FLUX.1-dev",
@@ -2757,7 +2645,7 @@ def test_base_file_downloaded_excludes_undownloaded():
     assert _base_file_downloaded("model_index.json")
     assert _base_file_downloaded("text_encoder/model-00001-of-00003.safetensors")
     assert _base_file_downloaded("vae/diffusion_pytorch_model.safetensors")
-    # Excluded: the GGUF supplies the transformer, and docs/assets are never fetched, so counting them would peg the bar short of 100%.
+    # The GGUF supplies the transformer and docs are never fetched, so counting them stalls the bar.
     assert not _base_file_downloaded(
         "transformer/diffusion_pytorch_model-00001-of-00003.safetensors"
     )
@@ -2815,7 +2703,7 @@ def test_ideogram_rejects_single_file_and_gguf_kinds(fake_runtime, tmp_path):
 
 
 def test_generate_ideogram_defaults_keep_recommended_schedule(fake_runtime, tmp_path):
-    # Ideogram 4 defaults to guidance_schedule (valid only at 48 steps) and rejects guidance_scale with it, so drop the constant at the defaults.
+    # guidance_schedule is valid only at 48 steps and rejects guidance_scale, so keep it None.
     backend = DiffusionBackend()
     _load_ideogram(backend, tmp_path)
     backend.generate(prompt = "a sloth", steps = 48, guidance = 7.0)
@@ -2839,7 +2727,7 @@ def _load_lumina(backend, tmp_path):
 
 
 def test_generate_lumina2_passes_cfg_trunc_ratio(fake_runtime, tmp_path):
-    # The card recipe truncates the CFG double-forward to the first quarter; the pipeline default (1.0) applies it everywhere.
+    # Card truncates CFG to the first quarter of steps (0.25); the default 1.0 does not.
     backend = DiffusionBackend()
     _load_lumina(backend, tmp_path)
     backend.generate(prompt = "a sloth", steps = 50, guidance = 4.0)
@@ -2870,8 +2758,7 @@ class _FakeFlowScheduler:
 
 
 class _FakeGridPipe(_FakePipe):
-    """A QwenImage21Pipeline on the pinned diffusers: takes ``sigmas``, but its config never holds ``sample_sigmas``
-    (an extra key there breaks DiffusionPipeline.components, so group offload fails and the load dies)."""
+    """Config must not hold sample_sigmas: an extra key breaks components, so group offload fails."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -2902,7 +2789,6 @@ def _load_grid_pipeline(backend, tmp_path, monkeypatch, **manifest):
     import diffusers
 
     monkeypatch.setattr(diffusers, "Lumina2Pipeline", _FakeGridPipeline, raising = False)
-    # Stand in for a family whose ComfyUI template sets a static shift.
     monkeypatch.setattr("core.inference.diffusion.comfy_flow_shift_for", lambda *a, **k: 3.0)
     _write_pipeline(tmp_path, "Lumina2Pipeline", **manifest)
     backend.load_pipeline(str(tmp_path), family_override = "lumina-2")
@@ -2910,15 +2796,14 @@ def _load_grid_pipeline(backend, tmp_path, monkeypatch, **manifest):
 
 
 def test_checkpoint_sample_sigmas_drive_the_schedule(fake_runtime, tmp_path, monkeypatch):
-    # The pinned diffusers drops Turbo's model_index.json grid; the backend carries it and passes it to every render.
+    # Pinned diffusers drops Turbo's sigma grid, so the backend carries it to every render.
     backend = DiffusionBackend()
     pipe = _load_grid_pipeline(backend, tmp_path, monkeypatch, sample_sigmas = _TURBO_GRID)
     assert "sample_sigmas" not in pipe.config
-    assert pipe.scheduler.config["shift"] == 1.0  # not rebuilt at the static shift
+    assert pipe.scheduler.config["shift"] == 1.0
 
     backend.generate(prompt = "a sloth", steps = 8, guidance = 1.0)
     assert pipe.last_kwargs["sigmas"] == _TURBO_GRID
-    # Another step count follows the same curve: same endpoints, still decreasing.
     backend.generate(prompt = "a sloth", steps = 4, guidance = 1.0)
     four = pipe.last_kwargs["sigmas"]
     assert len(four) == 4 and four[0] == _TURBO_GRID[0] and four[-1] == _TURBO_GRID[-1]
@@ -2928,7 +2813,6 @@ def test_checkpoint_sample_sigmas_drive_the_schedule(fake_runtime, tmp_path, mon
 def test_checkpoint_without_sample_sigmas_keeps_the_static_shift(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # Qwen/Qwen-Image-2.1 and every other checkpoint: no grid, so the ComfyUI shift and the linear ramp stay as on main.
     backend = DiffusionBackend()
     pipe = _load_grid_pipeline(backend, tmp_path, monkeypatch)
     assert pipe.scheduler.config["shift"] == 3.0
@@ -2943,8 +2827,7 @@ def test_begin_load_rejects_concurrent(monkeypatch):
     monkeypatch.setattr(
         DiffusionBackend, "_estimate_download_bytes", staticmethod(lambda *a, **k: (0, []))
     )
-    # Drain the worker by identity, not by diffing threading.enumerate(): an enumerated thread
-    # may not be joinable yet (ident is set before _started).
+    # Join by identity, not threading.enumerate(): an enumerated thread may not be joinable yet.
     holding = threading.Event()
     entered = threading.Event()
     worker = []
@@ -2959,7 +2842,6 @@ def test_begin_load_rejects_concurrent(monkeypatch):
     assert entered.wait(timeout = 30), "the load worker never reached load_pipeline"
     with pytest.raises(RuntimeError):
         backend.begin_load("unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
-    # begin_load's thread is fire-and-forget; left running it loads under a later test's patches.
     holding.set()
     worker[0].join(timeout = 5)
 
@@ -2999,7 +2881,6 @@ def test_superseded_load_does_not_cancel_live_generation(fake_runtime):
 
 
 def test_pick_dtype_bf16_only_on_ampere(fake_runtime, monkeypatch):
-    # BF16 only on Ampere+ (cc >= 8); pre-Ampere cards must fall back to FP16.
     torch = sys.modules["torch"]
     backend = DiffusionBackend()
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True, raising = False)
@@ -3131,7 +3012,6 @@ def test_unload_cancels_pipeline_construction(
     from core.inference import diffusion_eager_patches as ep
 
     (tmp_path / "model.gguf").write_bytes(b"weights")
-    # ep.is_installed() is process-global and other tests leave the patches installed.
     ep.uninstall_patches()
     backend = DiffusionBackend()
     entered, release = threading.Event(), threading.Event()
@@ -3153,7 +3033,6 @@ def test_unload_cancels_pipeline_construction(
     def reclaim():
         gc.collect()
         reclaimed.append((len(live), backend._transition_owns_slot, backend._lock.locked()))
-        # Name the loader locals still holding a component, so a leak points at its line, not a count.
         pinned = {id(value) for value in live}
         frame = sys._getframe(1)
         while frame is not None:
@@ -3243,7 +3122,6 @@ def test_unload_cancels_pipeline_construction(
         if phase.startswith("dense"):
             mp.setattr(diff_mod, "dense_transformer_supported", lambda target: True)
             mp.setattr(diff_mod, "select_transformer_quant_scheme", lambda *a, **k: "int8")
-            # Z-Image declares a rotated INT8 artifact; treat it as cached so the dense attempt is reached.
             mp.setattr(diff_mod, "_uncached_prequant_repo", lambda *a, **k: None)
             mp.setattr(
                 backend,
@@ -3728,7 +3606,6 @@ def test_replacement_load_waits_for_every_unload(fake_runtime, tmp_path, monkeyp
             family_override = "z-image",
         )
 
-    # The replacement waits for every pending eject rather than being refused with a 409.
     replacement = {}
 
     def replacement_load():
@@ -3788,8 +3665,7 @@ def test_prefetch_aborts_when_cancelled(tmp_path):
 
 
 def test_each_load_owns_its_cancel_event(fake_runtime, monkeypatch, tmp_path):
-    # unload() drops _loading, so a replacement starts while the old worker still prefetches;
-    # a shared Event would let the replacement's clear() un-cancel it.
+    # Each load needs its own cancel Event; a replacement's clear() would un-cancel a shared one.
     backend = DiffusionBackend()
     started = threading.Event()
     seen: list[threading.Event] = []
@@ -3851,8 +3727,6 @@ def test_prefetch_downloads_gguf_and_base(monkeypatch, tmp_path):
 
 
 def test_prefetch_pulls_companions_from_the_ungated_mirror(monkeypatch, tmp_path):
-    """The companions are why a gated base blocked a GGUF pick, so this is the call that has to
-    move. The file names are identical either way, so the list passes through untouched."""
     backend = DiffusionBackend()
     calls: list = []
     monkeypatch.setattr(
@@ -3886,8 +3760,7 @@ def test_prefetch_pulls_companions_from_the_ungated_mirror(monkeypatch, tmp_path
 def test_single_file_load_reads_config_and_companions_from_the_mirror(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """``config=`` is a REPO FETCH that runs BEFORE the mirrored pipeline load, so a gated id left
-    there 401s an anonymous user first and the swap below is never reached."""
+    """config= is fetched before the mirrored load: a gated id there 401s anonymous users first."""
     diffusers = sys.modules["diffusers"]
     diffusers.FluxPipeline = _FakePipeline
     diffusers.FluxTransformer2DModel = _FakeTransformer
@@ -3944,8 +3817,6 @@ def test_krea_offline_assembly_keeps_the_resolved_snapshot(
 
 
 def test_pipeline_kind_assembles_krea_and_ideogram_from_the_mirror(fake_runtime, monkeypatch):
-    """Both per-component loaders fetch EVERY component from the id handed to them, so a gated
-    pipeline pick must arrive already swapped."""
     from core.inference import diffusion as dmod
 
     diffusers = sys.modules["diffusers"]
@@ -3982,8 +3853,7 @@ def test_pipeline_kind_assembles_krea_and_ideogram_from_the_mirror(fake_runtime,
 
 
 def test_dense_quant_pulls_the_transformer_from_the_mirror(monkeypatch):
-    """The dense fallback downloads the base repo's transformer/ shards. With a nonzero baked LoRA
-    the GGUF fallback is refused, so a 401 here fails the load outright."""
+    """With a baked LoRA there is no GGUF fallback, so a 401 here fails the load outright."""
     _no_cache(monkeypatch)
     from core.inference import diffusion as dmod
 
@@ -4022,8 +3892,7 @@ def test_dense_quant_pulls_the_transformer_from_the_mirror(monkeypatch):
 
 
 def test_load_progress_and_delete_guard_follow_the_mirrored_companion(monkeypatch):
-    """Bytes land under the mirror, so scanning the upstream reports a companion download of zero
-    and leaves the repo being written to deletable."""
+    """Bytes land in the mirror: scanning upstream reads zero and allows deleting it mid-write."""
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -4048,7 +3917,7 @@ def test_load_progress_and_delete_guard_follow_the_mirrored_companion(monkeypatc
 
 
 def test_plan_memory_sizes_the_mirrored_companion_cache(monkeypatch, tmp_path):
-    """A companion total of zero reads as "unknown", which picks resident placement and OOMs."""
+    """A zero companion total reads as unknown, which picks resident placement and OOMs."""
     monkeypatch.setattr(
         DiffusionBackend,
         "_companion_cache_bytes",
@@ -4081,7 +3950,7 @@ def test_plan_memory_sizes_the_mirrored_companion_cache(monkeypatch, tmp_path):
 
 
 def test_zimage_is_fp16_incompatible():
-    # Only families whose activations overflow fp16 carry the guard: Z-Image, and Qwen-Image (NaN latents, black).
+    # Only families whose activations overflow fp16 carry the flag (Qwen-Image: NaN latents).
     assert detect_family("unsloth/Z-Image-Turbo-GGUF").fp16_incompatible is True
     assert detect_family("unsloth/Z-Image-GGUF").fp16_incompatible is True
     assert detect_family("unsloth/Qwen-Image-2512-GGUF").fp16_incompatible is True
@@ -4287,7 +4156,6 @@ def test_validate_load_request(tmp_path):
         backend.validate_load_request(
             "unsloth/Z-Image-Turbo-bnb-4bit", gguf_filename = "q.gguf", model_kind = "pipeline"
         )
-    # A single .safetensors file is trusted per file, from any repo; any other weight format there is still refused.
     assert (
         backend.validate_load_request("some-org/Z-Image", gguf_filename = "model.safetensors").name
         == "z-image"
@@ -4334,7 +4202,7 @@ def test_validate_load_request(tmp_path):
 
 
 def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
-    # A superseding load must signal the in-flight generation and wait for _generate_lock before allocating, so two pipelines never sit in VRAM.
+    # Wait for _generate_lock before allocating, so two pipelines never sit in VRAM.
     import threading
 
     backend = DiffusionBackend()
@@ -4405,18 +4273,15 @@ def test_load_reports_memory_plan_fields_on_cpu(fake_runtime, tmp_path):
 
 @pytest.fixture
 def allow_precision_fallback(monkeypatch):
-    """Opt in to precision fallback, since the strict default refuses before planning tests can assert."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK", "1")
 
 
 def _force_cuda_target(backend, monkeypatch):
-    """Drive the loader down the CUDA (offload-capable) path under the stub."""
     torch = sys.modules["torch"]
     monkeypatch.setattr(backend, "_pick_device_and_dtype", lambda: ("cuda", torch.bfloat16))
 
 
 def _mps_target(torch):
-    """An Apple/MPS device target: no model offload, no compile, no pinned transfer."""
     from core.inference.diffusion_device import DiffusionDeviceTarget
     return DiffusionDeviceTarget(
         device = "mps",
@@ -4430,7 +4295,6 @@ def _mps_target(torch):
 
 
 def _fake_zimage_hub(monkeypatch):
-    """The Z-Image GGUF / base / FP8 trio the prequant tests resolve against."""
     _fake_hf_api(
         monkeypatch,
         {
@@ -4445,7 +4309,6 @@ def _fake_zimage_hub(monkeypatch):
 
 
 def _cuda_backend(tmp_path, monkeypatch):
-    """A CUDA-target backend with an ``m.gguf`` stub checkpoint written into ``tmp_path``."""
     (tmp_path / "m.gguf").write_bytes(b"x")
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
@@ -4453,7 +4316,6 @@ def _cuda_backend(tmp_path, monkeypatch):
 
 
 def _load_m(backend, tmp_path, **kwargs):
-    """``load_pipeline`` on the ``m.gguf`` z-image stub, with per-test overrides."""
     return backend.load_pipeline(
         str(tmp_path), gguf_filename = "m.gguf", family_override = "z-image", **kwargs
     )
@@ -4486,7 +4348,7 @@ def test_load_refines_component_placement_after_text_encoder_quantization(
 
     def _quantize(*args, **kwargs):
         seen["quantized"] = True
-        # The loader reads `.mode` off the report; a None mode means the encoders were left dense.
+        # The loader reads .mode; None means the encoders were left dense.
         return TEQuantOutcome(None)
 
     def _refine(pipe, plan):
@@ -4537,9 +4399,6 @@ def test_load_fast_mode_stays_resident_on_cuda(fake_runtime, tmp_path, monkeypat
 
 
 def _stub_dense_quant(monkeypatch, *, scheme = "fp8"):
-    """Force the dense+quant branch hermetically: a supported dense source, a
-    from_pretrained on the fake transformer, and a quantizer that engages `scheme`.
-    Returns a dict recording the dense-loader / quantizer calls."""
     from core.inference import diffusion as dmod
 
     calls: dict = {"from_pretrained": 0, "quantize": 0, "quant_mode": None}
@@ -4741,7 +4600,7 @@ def test_transformer_quant_dense_path_engaged(fake_runtime, tmp_path, monkeypatc
     (tmp_path / "m.gguf").write_bytes(b"x")
     status = _load_m(backend, tmp_path, transformer_quant = "fp8")
     assert status["transformer_quant"] == "fp8"
-    # No speed_mode was given, but a quantized transformer is ~30x slower eager, so it is promoted to `default`.
+    # A quantized transformer runs far slower eager, so an unset speed_mode becomes default.
     assert status["speed_mode"] == "default"
     assert calls["from_pretrained"] == 1 and calls["quantize"] == 1
     assert calls["quant_mode"] == "fp8"
@@ -4815,8 +4674,7 @@ def test_transformer_quant_prequant_load_fails_falls_back_to_dense(
 def test_prequant_failure_never_pulls_unprefetched_dense_shards(
     fake_runtime, tmp_path, monkeypatch, allow_precision_fallback
 ):
-    # The prefetch skips transformer/ shards when a prequant is expected, so a dense fallback would
-    # pull them under the load lock after eviction; refuse it for the GGUF build.
+    # Prefetch skipped transformer/ shards; a dense fallback would fetch them under the lock.
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -4833,7 +4691,6 @@ def test_prequant_failure_never_pulls_unprefetched_dense_shards(
 
 
 def test_run_load_flags_the_transformer_prefetched_from_the_staged_file_list(monkeypatch):
-    # load_pipeline reads what the prefetch actually staged; a failed size estimate stages none.
     seen: list[bool] = []
     monkeypatch.setattr(
         "core.inference.diffusion._resolve_base_repo", lambda *a, **k: "Tongyi-MAI/Z-Image-Turbo"
@@ -4870,7 +4727,7 @@ def test_run_load_flags_the_transformer_prefetched_from_the_staged_file_list(mon
 
 
 def test_run_load_counts_a_complete_local_base_as_staged(monkeypatch, tmp_path):
-    # A local base dir has no Hub listing yet holds its shards: an empty list is not a refusal.
+    # A local base has no Hub listing yet holds its shards: an empty list is not a refusal.
     local = tmp_path / "Z-Image-Turbo"
     (local / "transformer").mkdir(parents = True)
     (local / "transformer" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")
@@ -4997,7 +4854,6 @@ def _forced_offline_load(monkeypatch, *, caller_offline):
 
 
 def test_a_partly_cached_load_forced_offline_retries_online(monkeypatch):
-    # Manifest cached, a shard missing (interrupted download), Hub down moments ago: the online load still runs.
     backend, prefetched, loaded = _forced_offline_load(monkeypatch, caller_offline = False)
     assert prefetched == [True, False] and loaded == [True, False]
     assert backend.load_progress()["phase"] != "error"
@@ -5010,7 +4866,7 @@ def test_a_caller_offline_load_is_not_retried_online(monkeypatch):
 
 
 def test_run_load_reports_the_pre_cast_encoder_download_as_downloading(monkeypatch):
-    # GGUF + base cached; a cached fp8 sibling in the encoder repo must not stand in for the int8 file.
+    # A cached fp8 sibling in the encoder repo must not count as the int8 file.
     cache = {"unsloth/Qwen-Image-2.1-GGUF": 700, "Qwen/Qwen-Image-2.1": 300, _TE_REPO: 950}
     file_bytes: dict = {}
     _stub_te_run_load(
@@ -5026,7 +4882,7 @@ def test_run_load_reports_the_pre_cast_encoder_download_as_downloading(monkeypat
     def on_load(backend):
         seen.append(backend.load_progress())
         repo_ids.extend(backend.loading_repo_ids())
-        cache[_TE_REPO] = 950 + 400  # 400 bytes in flight as an .incomplete blob
+        cache[_TE_REPO] = 950 + 400
         seen.append(backend.load_progress())
         file_bytes[(_TE_REPO, _TE_FILE)] = 900
         cache[_TE_REPO] = 950 + 900
@@ -5044,11 +4900,10 @@ def test_run_load_reports_the_pre_cast_encoder_download_as_downloading(monkeypat
         ("downloading", 1400, 1900),
         ("finalizing", 1900, 1900),
     ]
-    assert _TE_REPO in repo_ids  # the delete-cached guard covers the encoder repo too
+    assert _TE_REPO in repo_ids
 
 
 def test_run_load_credits_a_shared_prequant_repo_once(monkeypatch):
-    # One repo hosts denoiser and encoder; a pre-fetch encoder baseline would count the denoiser twice.
     dit_file = "Qwen-Image-2.1-INT8.safetensors"
     cache = {"unsloth/Qwen-Image-2.1": 300}
     file_bytes: dict = {}
@@ -5081,7 +4936,6 @@ def test_run_load_credits_a_shared_prequant_repo_once(monkeypatch):
 
 
 def test_run_load_leaves_a_mirrored_pre_cast_encoder_out_of_the_download(monkeypatch):
-    # A mirrored encoder never reaches the HF cache, so counting it would stall the bar short of 100%.
     from core.inference import diffusion_te_prequant
 
     monkeypatch.setattr(
@@ -5121,7 +4975,6 @@ class _PollOnClaimState(_LoadingState):
 
 @pytest.mark.parametrize("claim", ["encoder", "denoiser"])
 def test_run_load_never_shows_a_claimed_repo_without_its_file(monkeypatch, claim):
-    # A repo claimed with no file entry is counted whole (cached siblings included).
     dit_repo = "unsloth/Qwen-Image-2.1-DiT"
     cache = {"unsloth/Qwen-Image-2.1": 300}
     cache[_TE_REPO if claim == "encoder" else dit_repo] = 1700
@@ -5168,7 +5021,6 @@ def test_load_progress_reads_a_claimed_repo_before_its_file(monkeypatch):
 
 
 def test_the_widening_decision_is_taken_on_the_repo_listing(monkeypatch):
-    # Only the base repo's listing says which repo the fetch resolves to and if shards are cached.
     import types
 
     from core.inference import diffusion as dmod
@@ -5222,7 +5074,6 @@ def test_the_widening_decision_is_taken_on_the_repo_listing(monkeypatch):
 def test_a_cached_prequant_survives_the_resolvers_free_disk_gate(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # resolve_dense_quant_candidate's None is download-sized; a cached prequant downloads nothing.
     from core.inference import diffusion as dmod
 
     _stub_hosted_prequant(monkeypatch, cached = True)
@@ -5236,8 +5087,6 @@ def test_a_cached_prequant_survives_the_resolvers_free_disk_gate(
 
 
 def _stub_declining_dense_quant(backend, monkeypatch):
-    """Reach the dense fast path, then have the quantiser decline (the NVIDIA scenario: FP8 asked
-    for, transformer FP8 disabled at runtime, the Q4_K_M GGUF loaded instead)."""
     from core.inference import diffusion as dmod
 
     _force_cuda_target(backend, monkeypatch)
@@ -5350,7 +5199,7 @@ def test_begin_load_refuses_an_explicit_precision_this_host_cannot_run(
 def test_a_refusal_caused_by_a_broken_torchao_says_so_instead_of_blaming_the_gpu(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # A torch/torchao import skew must not read as a GPU limit: pip fixes one, not the other.
+    # A torch/torchao import skew is not a GPU limit: pip fixes one package, not the other.
     from core.inference import diffusion as dmod
     import core.inference.diffusion_transformer_quant as tq
 
@@ -5405,7 +5254,6 @@ def test_explicit_text_encoder_quant_refuses_when_nothing_engaged(
 
 
 def test_explicit_text_encoder_quant_refuses_a_partial_cast(fake_runtime, tmp_path, monkeypatch):
-    # Partial engagement (one encoder cast, its sibling not) must also refuse.
     from core.inference import diffusion as dmod
     from core.inference.diffusion_precision import TEQuantOutcome
 
@@ -5434,7 +5282,6 @@ def test_explicit_text_encoder_quant_refuses_a_partial_cast(fake_runtime, tmp_pa
 
 
 def test_text_encoder_int8_downgrade_is_reported_not_refused(fake_runtime, tmp_path, monkeypatch):
-    # int8 without a measured keep-bf16 schedule becomes fp8: warn via the record, do not stop.
     from core.inference import diffusion as dmod
     from core.inference.diffusion_precision import TEQuantOutcome
 
@@ -5465,7 +5312,6 @@ def test_begin_load_never_refuses_auto(fake_runtime, tmp_path, monkeypatch):
     (tmp_path / "m.gguf").write_bytes(b"x")
     backend = DiffusionBackend()
 
-    # Hold the worker so `loaded` cannot be True yet; otherwise the assertion races the thread.
     release = threading.Event()
     entered = threading.Event()
     worker: dict = {}
@@ -5486,7 +5332,7 @@ def test_begin_load_never_refuses_auto(fake_runtime, tmp_path, monkeypatch):
     )
     assert started["loaded"] is False
     assert entered.wait(30), "begin_load never started the load thread"
-    # Checked from the caller: an assert failing on a non-main thread does not fail the test.
+    # Assert here: an assert failing on the worker thread would not fail the test.
     assert worker["thread"].is_alive(), "begin_load waited for the load instead of returning"
     release.set()
     worker["thread"].join(30)
@@ -5580,8 +5426,6 @@ def test_dense_quant_skipped_when_dense_transformer_does_not_fit(
 
 @pytest.fixture
 def quantise_on_card(fake_runtime, tmp_path, monkeypatch):
-    """Base Z-Image with its 16-bit weights on disk, sizes as logged on an RTX 3090: transformer 11758 MiB, INT8 6451,
-    companions 5108. ``load`` returns (status, the plan the INT8 build got or None)."""
     from core.inference import diffusion as dmod
     from core.inference import diffusion_memory as dmem
 
@@ -5646,7 +5490,6 @@ def quantise_on_card(fake_runtime, tmp_path, monkeypatch):
 
 
 def test_int8_build_is_sized_as_int8_once_the_16_bit_weights_are_converted(quantise_on_card):
-    # 24 GB: 16-bit plus companions fit while converting (18914 MiB), but not together with the memory of an image
     plan, may_build_dense = quantise_on_card(23.5, 24)
     assert plan.offload_policy == "none" and may_build_dense is True
     assert plan.estimates["model_dense_mib"] == 6_451 + 5_108
@@ -5662,18 +5505,16 @@ def test_int8_build_is_skipped_when_the_16_bit_weights_do_not_fit_beside_the_com
 def test_a_card_with_room_for_16_bit_builds_as_before(quantise_on_card):
     plan, may_build_dense = quantise_on_card(47, 48)
     assert plan.offload_policy == "none" and may_build_dense is True
-    # still the plan of the picked file (it is priced 5% above its size)
+    # Still the picked file's plan, priced at 105% of its size.
     assert plan.estimates["model_dense_mib"] == int(3_700 * 1.05) + 5_108
 
 
 def test_a_gguf_that_offloads_gets_the_same_two_sizes(quantise_on_card):
-    # an 11 GB GGUF leaves the encoder streamed on 24 GB; so does the INT8 build when it is sized at 16-bit
     plan, _ = quantise_on_card(23.5, 24, gguf_mib = 11_000)
     assert plan.offload_policy == "none"
 
 
 def test_an_int8_build_that_would_stream_its_encoder_is_not_made(quantise_on_card):
-    # 16-bit fits while converting (18914 of 18944 MiB), but the images would need the text encoder off the card
     assert quantise_on_card(20.5, 24) is None
 
 
@@ -5739,7 +5580,7 @@ def test_dense_quant_prequant_proceeds_but_forbids_dense_fallback(
         transformer_resident_override_mib = None,
         **k,
     ):
-        # Scoped to this backend: _plan_memory is patched on the CLASS and stray loads run on daemons.
+        # Scope to this backend: _plan_memory is patched on the class; stray loads run on daemons.
         if transformer_resident_override_mib is not None and self is backend:
             dense_refit_ran.append(True)
             return types.SimpleNamespace(offload_policy = "model")
@@ -5874,7 +5715,7 @@ def test_dense_quant_unreachable_prequant_does_not_skip_the_dense_decline(
 def test_dense_quant_replan_retries_once_on_transient_free_undercount(
     fake_runtime, tmp_path, monkeypatch, allow_precision_fallback
 ):
-    # A transient foreign allocation can make an empty card look full, so the loader retries once.
+    # A transient foreign allocation can make an empty card look full, so retry once.
     import dataclasses
 
     from core.inference import diffusion as dmod
@@ -5969,7 +5810,6 @@ def test_dense_quant_replan_no_retry_when_capacity_truly_short(
         replan_calls.append(True)
         return types.SimpleNamespace(
             offload_policy = "model",
-            # above the capacity margin, 0.85 * (183,359 - 4,096 capped reserve) = 152,373
             estimates = {"resident_required_mib": 160_000, "safe_device_budget_mib": 40_000},
             device_memory = types.SimpleNamespace(
                 total_mib = 183_359, memory_kind = "discrete_vram", free_mib = 60_000
@@ -5984,8 +5824,6 @@ def test_dense_quant_replan_no_retry_when_capacity_truly_short(
 
 
 def _decline_dense_quant(backend, monkeypatch, tmp_path):
-    """Configure the harness so the dense-quant fast path is declined for capacity
-    (mirrors test_dense_quant_replan_no_retry_when_capacity_truly_short)."""
     import dataclasses
 
     from core.inference import diffusion as dmod
@@ -6149,10 +5987,10 @@ def _quant_lora_state(pipe, quant = "int8"):
 
 
 def test_apply_loras_quant_unbaked_requires_reload(monkeypatch):
-    # Topology is frozen after quantize_ + compile, so a new adapter needs a reload (clean 400).
+    # Topology is frozen after quantize and compile, so a new adapter needs a reload.
     backend = DiffusionBackend()
     pipe = _BakePipe()
-    # The typed refusal the routes key on (X-Unsloth-Refusal: lora-reload), and its remedy.
+    # Routes key on this error's X-Unsloth-Refusal: lora-reload header, so keep the type.
     from core.inference.diffusion_lora import LoraReloadRequiredError
 
     with pytest.raises(LoraReloadRequiredError, match = "Reload the model with the LoRA selection"):
@@ -6192,7 +6030,6 @@ def test_apply_loras_quant_baked_matrix(monkeypatch):
     backend._apply_loras(_quant_lora_state(pipe), [], ev)
     assert len(pipe.calls) == 1
     pipe = baked_pipe()
-    # The typed refusal the routes key on (X-Unsloth-Refusal: lora-reload), and its remedy.
     from core.inference.diffusion_lora import LoraReloadRequiredError
 
     with pytest.raises(LoraReloadRequiredError, match = "Reload the model with the LoRA selection"):
@@ -6209,7 +6046,6 @@ class _GraphHandle:
 
 
 def test_a_failed_lora_switch_drops_the_captured_graphs(monkeypatch):
-    """A failed switch records an empty applied set, so the later "none requested" reset never fires."""
     backend = DiffusionBackend()
     monkeypatch.setattr(
         DiffusionBackend,
@@ -6253,7 +6089,7 @@ def test_a_failed_lora_switch_drops_the_captured_graphs(monkeypatch):
 
 
 def test_baked_lora_names_survive_being_disabled_at_generate_time(monkeypatch):
-    # A baked load's applied set is always empty (zero weights dropped), so record baked separately.
+    # A baked load's applied set is empty (zero weights dropped), so baked names are kept apart.
     from core.inference.diffusion import _active_lora_pairs, _baked_lora_names
 
     backend = DiffusionBackend()
@@ -6279,7 +6115,7 @@ def test_baked_lora_names_survive_being_disabled_at_generate_time(monkeypatch):
 
 
 def test_assemble_pipe_routes_krea2_per_component(monkeypatch):
-    # krea ships transformers-5.x configs and no top-level tokenizer files, so the quant fast path must assemble per-component.
+    # Krea ships transformers-5.x configs and no top-level tokenizer, so assemble per component.
     from core.inference import diffusion as dmod
 
     calls: dict = {}
@@ -6296,7 +6132,6 @@ def test_assemble_pipe_routes_krea2_per_component(monkeypatch):
         transformer = None,
         text_encoder = None,
         vae = None,
-        # Spelled out, not **kwargs: pins the exact production signature incl. local_files_only.
         local_files_only = False,
         check_cancelled = None,
     ):
@@ -6308,7 +6143,6 @@ def test_assemble_pipe_routes_krea2_per_component(monkeypatch):
         return Pipe()
 
     monkeypatch.setattr(dmod, "load_krea2_pipeline", fake_loader)
-    # Pin the mirror decision, else the assertion below reads the developer's real HF cache.
     _no_cache(monkeypatch)
 
     class ExplodingPipeline:
@@ -6362,7 +6196,6 @@ def test_dense_quant_unusable_prequant_path_runs_dense_refit(
         transformer_resident_override_mib = None,
         **k,
     ):
-        # Scoped to this backend: _plan_memory is patched on the CLASS and stray loads run on daemons.
         if transformer_resident_override_mib is not None and self is backend:
             dense_refit_ran.append(True)
         return orig_plan(self, *a, **k)
@@ -6535,7 +6368,6 @@ _HOSTED_PREQUANT = types.SimpleNamespace(
 
 
 def _stub_hosted_prequant(monkeypatch, *, cached: bool):
-    """Resolve the family's hosted fp8 checkpoint, present or absent from the cache."""
     from core.inference import diffusion as dmod
 
     monkeypatch.setattr(dmod, "dense_transformer_supported", lambda target: True)
@@ -6547,13 +6379,12 @@ def _stub_hosted_prequant(monkeypatch, *, cached: bool):
 
 
 def _stub_dense_transformer_cached(monkeypatch, *, cached: bool):
-    """Uncached dense shards must not trigger an auto quant: that buys a second denoiser for a GGUF."""
+    """Uncached dense shards must not trigger auto quant; that buys a second denoiser."""
     from core.inference import diffusion as dmod
     monkeypatch.setattr(dmod, "_dense_transformer_cached", lambda *a, **k: cached)
 
 
 def _stub_dense_candidate(monkeypatch, *, prequant: bool):
-    """Pin resolve_dense_quant_candidate, since the plan and the load both re-plan against that resolver."""
     from core.inference import diffusion as dmod
     monkeypatch.setattr(
         dmod,
@@ -6568,7 +6399,6 @@ def _stub_dense_candidate(monkeypatch, *, prequant: bool):
 
 
 def _spy_dense_quant(monkeypatch):
-    """Record dense/prequant builds per backend instance: an earlier test's loading thread may still run."""
     calls: list = []
 
     def _record(self, *a, **k):
@@ -6580,7 +6410,6 @@ def _spy_dense_quant(monkeypatch):
 
 
 def _dense_calls(calls, backend):
-    """The recorded fast-path builds belonging to ``backend`` alone."""
     return [prequant_path for (owner, prequant_path) in calls if owner is backend]
 
 
@@ -6611,7 +6440,6 @@ def test_auto_quant_takes_a_hosted_prequant_that_is_already_cached(
 
 @pytest.mark.parametrize("loras", [[("adapter", 0.0)], [("a", 0.0), ("b", 0.0)]])
 def test_all_zero_weight_loras_do_not_look_like_a_bake(loras, fake_runtime, tmp_path, monkeypatch):
-    # Weight 0 is disabled, so a truthy lora list alone must not count as a bake.
     _stub_hosted_prequant(monkeypatch, cached = False)
     calls = _spy_dense_quant(monkeypatch)
     backend = _cuda_backend(tmp_path, monkeypatch)
@@ -6629,7 +6457,6 @@ def test_a_weighted_lora_bakes_only_into_weights_on_disk(
     calls = _spy_dense_quant(monkeypatch)
     backend = _cuda_backend(tmp_path, monkeypatch)
 
-    # the spy's bake fails, so both end on the stored file
     status = _load_m(backend, tmp_path, loras = [("adapter", 0.8)], _transformer_prefetched = on_disk)
     assert len(_dense_calls(calls, backend)) == int(on_disk)
     assert status["loaded"] is True and status["transformer_quant"] is None
@@ -6719,7 +6546,7 @@ def test_the_plan_does_not_force_a_dense_bake_for_disabled_adapters(fake_runtime
 
 
 def test_the_plan_reads_pydantic_lora_specs_as_the_load_reads_tuples(fake_runtime, monkeypatch):
-    # LoraSpec unpacks as (field, value) pairs, unlike the (id, weight) tuples /images/load sends.
+    # LoraSpec unpacks as (field, value), unlike the (id, weight) tuples the load gets.
     from core.inference import diffusion as dmod
     from models.inference import LoraSpec
 
@@ -6795,7 +6622,6 @@ def test_dense_quant_prefetch_declines_with_the_load(fake_runtime, monkeypatch):
 
 
 def test_auto_quant_declines_an_uncached_dense_base(fake_runtime, monkeypatch):
-    # An auto quant never downloads a second transformer for a GGUF pick.
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -6833,7 +6659,6 @@ def test_an_explicit_transformer_quant_still_buys_the_dense_base(fake_runtime, m
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "fp8"}) is True
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "int8"}) is True
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "int8", **lora}) is True
-    # on Auto the GGUF file takes the LoRA, so nothing is bought for it
     assert backend._dense_quant_prefetch_needed(fam, lora) is False
 
 
@@ -6866,7 +6691,6 @@ def test_the_load_declines_when_the_prefetch_skipped_the_dense_shards(
 
 
 def test_an_unstaged_transformer_still_takes_a_CACHED_prequant(fake_runtime, tmp_path, monkeypatch):
-    # A cached prequant stages no transformer/ shards because it replaces them, not as a decline.
     _stub_hosted_prequant(monkeypatch, cached = True)
     _stub_dense_candidate(monkeypatch, prequant = True)
     calls = _spy_dense_quant(monkeypatch)
@@ -6880,7 +6704,7 @@ def test_an_unstaged_transformer_still_takes_a_CACHED_prequant(fake_runtime, tmp
 def test_an_unstaged_prequant_load_still_forbids_the_dense_fallback(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # With no transformer/ staged, a failed prequant load must raise, not materialise dense bf16.
+    # None with no size entry means no basis: read it as dense, as the plan does.
     _stub_hosted_prequant(monkeypatch, cached = True)
     _stub_dense_candidate(monkeypatch, prequant = True)
     seen: list = []
@@ -6912,7 +6736,6 @@ def test_an_uncached_prequant_still_declines_before_the_candidate_is_asked(
 
 
 def test_a_resolver_with_no_answer_reads_as_the_dense_base(fake_runtime, tmp_path, monkeypatch):
-    # None with no size entry means no basis, not a prequant: read it as dense to match the plan.
     from core.inference import diffusion as dmod
 
     _stub_hosted_prequant(monkeypatch, cached = True)
@@ -7005,7 +6828,6 @@ def test_dense_transformer_cached_asks_the_repo_the_fetch_will_use(
 def test_dense_transformer_cached_follows_the_mirror_the_widened_fetch_picks(
     fake_runtime, monkeypatch
 ):
-    # The upstream wins only when its cache holds the WHOLE widened fetch.
     from core.inference import diffusion as dmod
 
     companions = ("vae/config.json", "text_encoder/model.safetensors")
@@ -7082,7 +6904,6 @@ def test_dense_transformer_cached_survives_an_unreadable_cache(fake_runtime, mon
 
 
 def test_status_names_the_gguf_quant_that_actually_ran(fake_runtime, tmp_path):
-    # dtype is the compute dtype (bf16 on every CUDA load); gguf_variant names the opened file.
     backend = DiffusionBackend()
     (tmp_path / "z-image-turbo-Q8_0.gguf").write_bytes(b"x")
     _load_into(backend, tmp_path, gguf_filename = "z-image-turbo-Q8_0.gguf", base_repo = None)
@@ -7095,7 +6916,7 @@ def test_status_names_the_gguf_quant_that_actually_ran(fake_runtime, tmp_path):
 def test_status_reports_the_dense_build_when_it_replaced_the_gguf(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # When the dense fast path took over, the .gguf is never opened, so prefer transformer_quant.
+    # The dense fast path never opens the .gguf, so status reports transformer_quant.
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
     _stub_dense_quant(monkeypatch, scheme = "fp8")
@@ -7152,8 +6973,7 @@ def test_status_names_the_nvfp4_kernel_backend_that_actually_ran():
 
 
 def test_status_reports_the_load_time_baked_loras(fake_runtime, tmp_path):
-    # Vary compares a gallery record's baked_loras with the load's, so status must carry the same ids, and an
-    # unbaked or unloaded state must say none rather than omit the key.
+    # Vary compares baked_loras against status, so the key must be present even when empty.
     from models.inference import DiffusionStatusResponse
 
     assert DiffusionBackend().status()["baked_loras"] == []
@@ -7192,7 +7012,7 @@ def test_status_carries_no_gguf_variant_when_nothing_is_loaded():
 
 
 def test_diffusion_status_response_carries_resolved():
-    # The backend records per-control auto-policy provenance on state.resolved, so the response model must declare the field or Pydantic drops it.
+    # The response model must declare resolved, or Pydantic drops it.
     from models.inference import DiffusionStatusResponse
 
     rec = {"transformer_quant": {"value": "fp8", "source": "auto", "reason": "blackwell"}}
@@ -7275,7 +7095,6 @@ def test_companion_cache_bytes_local_dir_excludes_transformer(tmp_path):
 
 
 def test_plan_memory_dense_replan_does_not_double_count_prefetched_transformer(monkeypatch):
-    # Prefetched transformer/ shards share the blob cache _companion_cache_bytes sums: no double count.
     from core.inference import diffusion as dmod
     from core.inference.diffusion_memory import OFFLOAD_NONE, DeviceMemory
 
@@ -7304,12 +7123,10 @@ def test_plan_memory_dense_replan_does_not_double_count_prefetched_transformer(m
         transformer_resident_override_mib = 12000,
         companion_override_mib = 8000,
     )
-    # 12000 + 8000 + 4000 + 2048 overhead = 26048 MiB, fits the ~36 GiB budget. A double-count would have exceeded it and offloaded.
     assert plan.offload_policy == OFFLOAD_NONE
 
 
 def test_plan_memory_pipeline_replan_prices_the_quantised_transformer(monkeypatch):
-    """Pipeline replans price the quantized transformer."""
     from core.inference import diffusion as dmod
     from core.inference.diffusion_memory import OFFLOAD_NONE, DeviceMemory
 
@@ -7362,8 +7179,6 @@ def _split_cache_roots(
 
 
 def _hub_blob(root, repo_id, name, mib):
-    """A completed download's blob under ``root``. Named after the file's etag, so the same file
-    carries the same name in every root it was ever downloaded into. Sparse: costs no disk."""
     blob = root / f"models--{repo_id.replace('/', '--')}" / "blobs" / name
     blob.parent.mkdir(parents = True, exist_ok = True)
     with open(blob, "wb") as fh:
@@ -7372,8 +7187,6 @@ def _hub_blob(root, repo_id, name, mib):
 
 
 def _hub_snapshot_file(root, repo_id, rev, rel, blob_name):
-    """The pointer a finished download leaves at ``snapshots/<rev>/<rel>``: a symlink at the blob
-    named after the file's etag, exactly as hf_hub_download creates it once the blob is complete."""
     repo = root / f"models--{repo_id.replace('/', '--')}"
     pointer = repo / "snapshots" / rev / rel
     pointer.parent.mkdir(parents = True, exist_ok = True)
@@ -7382,8 +7195,7 @@ def _hub_snapshot_file(root, repo_id, rev, rel, blob_name):
 
 
 def _hub_ref(root, repo_id, rev):
-    """``refs/main`` -> the commit this root currently serves. hf_hub_download writes it as soon as
-    it resolves the revision, i.e. BEFORE the first byte of that revision lands."""
+    """hf_hub_download writes refs/main before the revision's first byte lands."""
     ref = root / f"models--{repo_id.replace('/', '--')}" / "refs" / "main"
     ref.parent.mkdir(parents = True, exist_ok = True)
     ref.write_text(rev)
@@ -7391,7 +7203,6 @@ def _hub_ref(root, repo_id, rev):
 
 
 def _sparse_snapshot_file(root, repo_id, rev, rel, mib):
-    """One file of ``rev`` present in ``root``'s snapshot. Sparse, so the size costs no disk."""
     path = root / f"models--{repo_id.replace('/', '--')}" / "snapshots" / rev / rel
     path.parent.mkdir(parents = True, exist_ok = True)
     with open(path, "wb") as fh:
@@ -7400,8 +7211,6 @@ def _sparse_snapshot_file(root, repo_id, rev, rel, mib):
 
 
 def _safetensors_with_params(path, numel):
-    """A safetensors shard whose JSON header declares ``numel`` elements. Only the header is read
-    (_safetensors_param_count never touches tensor data), so no payload is written."""
     import json
 
     header = json.dumps({"w": {"dtype": "F32", "shape": [numel], "data_offsets": [0, 4]}}).encode()
@@ -7418,8 +7227,6 @@ def _other_root_base_snapshot(
     *,
     register_root = False,
 ):
-    """A base repo cached ONLY under the other cache root, with Unsloth's live root empty: what
-    a mid-session cache-folder change leaves behind, handed back as ``_base_local_dir``. Sparse."""
     _live, other = _split_cache_roots(tmp_path, monkeypatch, register_root = register_root)
     snapshot = other / "models--bfl--base" / "snapshots" / ("a" * 40)
     for rel, mib in (
@@ -7435,8 +7242,7 @@ def _other_root_base_snapshot(
 
 
 def _small_card(monkeypatch):
-    """A 5 GiB-free card + a fixed runtime headroom, so the plan's arithmetic is exact:
-    budget = 5000 - max(2048, 5120*0.10) = 2952 MiB, resident margin 0.85 * 2952 = 2509 MiB."""
+    """Fixed card size and headroom fix the resident margin at 2509 MiB."""
     from core.inference import diffusion as dmod
     from core.inference.diffusion_memory import DeviceMemory
 
@@ -7474,12 +7280,12 @@ def test_plan_memory_budgets_companions_from_the_other_root_snapshot(monkeypatch
     assert DiffusionBackend._companion_cache_bytes("bfl/base") == 0
     blind = _plan()
     assert blind.estimates["companion_dense_mib"] is None
-    # 300 + 0 + 100 + 2048 = 2448 <= 2509: resident, and the 200 MiB of companions arrive unbudgeted.
+    # Without the companion bytes the 200 MiB arrives unbudgeted, so the plan stays resident.
     assert blind.offload_policy == OFFLOAD_NONE
 
     plan = _plan(base_local_dir = str(snapshot))
     assert plan.estimates["companion_dense_mib"] == 200
-    # 300 + 200 + 100 + 2048 = 2648 > 2509, and the 2348 MiB group floor fits: stream the transformer.
+    # With companions counted, 2648 MiB exceeds the margin, but the 2348 MiB group floor fits.
     assert plan.offload_policy == OFFLOAD_GROUP
 
 
@@ -7502,7 +7308,6 @@ def test_plan_memory_sizes_a_pipeline_load_from_the_other_root_snapshot(monkeypa
 
     plan = _plan(base_local_dir = str(snapshot))
     assert plan.estimates["model_dense_mib"] == 4296
-    # Group, not whole-module: the planner now gets the companion split, so the group floor fits.
     assert plan.estimates["companion_dense_mib"] == 200
     assert plan.offload_policy == OFFLOAD_GROUP
 
@@ -7528,8 +7333,7 @@ def test_plan_memory_keeps_companions_a_partial_staged_snapshot_omits(monkeypatc
         transformer_resident_override_mib = 300,
         base_local_dir = str(manifest_only),
     )
-    # The registered root still holds 150 + 50 MiB of companions, so 300 + 200 + 100 + 2048 = 2648
-    # clears the 2509 MiB resident margin and the 2348 MiB group floor fits.
+    # The registered root still supplies the 200 MiB of companions the snapshot omits.
     assert plan.estimates["companion_dense_mib"] == 200
     assert plan.offload_policy == OFFLOAD_GROUP
 
@@ -7629,7 +7433,6 @@ def test_companion_bytes_union_a_base_the_prefetch_split_across_roots(tmp_path, 
         transformer_resident_override_mib = 100,
     )
     assert plan.estimates["companion_dense_mib"] == 350
-    # 100 + 350 + 100 + 2048 = 2598 > the 2509 MiB resident margin.
     assert plan.offload_policy != OFFLOAD_NONE
     assert plan.offload_policy == OFFLOAD_GROUP
 
@@ -7663,7 +7466,7 @@ def test_plan_memory_sizes_a_pipeline_split_across_both_cache_roots(monkeypatch,
         )
 
     plan = _plan()
-    # 300 + 4000, each counted once (per-root sum would be 4600, live root alone 300).
+    # Each file counted once, not summed per root.
     assert plan.estimates["model_dense_mib"] == 4300
     assert plan.offload_policy == OFFLOAD_MODEL
 
@@ -7749,8 +7552,7 @@ def test_dense_fit_check_runs_for_a_base_the_live_cache_root_does_not_hold(
 def test_the_dense_builder_reads_transformer_from_the_hub_id_not_the_staged_snapshot(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # Sizing reads the staged snapshot but the load does not: diffusers treats a local dir as
-    # terminal, so a partial snapshot would hard-fail instead of re-downloading.
+    # Sizing may read the staged snapshot, but the load must not: a partial local dir hard-fails.
     import contextlib
 
     from core.inference import diffusion as dmod
@@ -7847,7 +7649,7 @@ def test_prefetch_returns_snapshot_dir_for_manifest(monkeypatch):
 
 
 def test_pipeline_load_uses_predownloaded_dir(fake_runtime, tmp_path):
-    # With a prefetched snapshot, from_pretrained must get the local dir: its own hub sweep would re-download the root singles (24 GB per FLUX.1).
+    # from_pretrained needs the local dir, or its hub sweep re-downloads the root singles.
     backend = DiffusionBackend()
     backend.load_pipeline(
         "unsloth/Qwen-Image-2512-bnb-4bit",
@@ -7863,7 +7665,6 @@ def test_unload_mid_render_releases_the_pipeline(fake_runtime, monkeypatch):
     import weakref
 
     backend = DiffusionBackend()
-    # Skip the real hardware probe (nvidia-smi can take >10 s on a busy host) so step 0 arrives promptly.
     monkeypatch.setattr(
         backend, "_pick_device_and_dtype", lambda: ("cpu", sys.modules["torch"].float32)
     )
@@ -7941,7 +7742,6 @@ def test_replacing_load_mid_render_releases_the_pipeline(
     from core.inference import diffusion as diffusion_mod
 
     backend = DiffusionBackend()
-    # Skip the real hardware probe (nvidia-smi can take >10 s on a busy host) so step 0 arrives promptly.
     monkeypatch.setattr(
         backend, "_pick_device_and_dtype", lambda: ("cpu", sys.modules["torch"].float32)
     )
@@ -8144,8 +7944,6 @@ def test_generate_batched_seed_matches_solo_replay(fake_runtime, tmp_path):
 
 
 class _StepNoiseScheduler:
-    """Records the generator each ``step`` receives."""
-
     def __init__(self):
         self.step_generators = []
 
@@ -8201,8 +7999,6 @@ def test_generate_prompt_list_rejected_off_txt2img(fake_runtime, tmp_path):
 
 
 class _CountingPipe(_FakePipe):
-    """Records each forward's image count; optionally OOMs above ``max_images``."""
-
     def __init__(self, max_images = None):
         super().__init__()
         self.batch_attempts = []
@@ -8275,8 +8071,6 @@ def test_generate_oom_backoff_drops_the_batch_shaped_graphs(fake_runtime, tmp_pa
 
 
 class _BoomPipe(_CountingPipe):
-    """Fails every forward with a NON-OOM error (must not trigger backoff)."""
-
     def __call__(
         self,
         *,
@@ -8288,7 +8082,6 @@ class _BoomPipe(_CountingPipe):
 
 
 def test_generate_single_image_oom_drops_the_graphs_before_raising(fake_runtime, tmp_path):
-    """A one-image OOM raises instead of splitting, so the graphs must be dropped on the way out."""
     backend = _load_zimage_backend(tmp_path)
     pipe = _CountingPipe(max_images = 0)
     object.__setattr__(backend._state, "pipe", pipe)
@@ -8315,8 +8108,6 @@ def test_generate_single_image_oom_drops_the_graphs_before_raising(fake_runtime,
 
 
 class _OomOncePipe(_CountingPipe):
-    """The first forward runs out of memory, every later one succeeds."""
-
     def __call__(
         self,
         *,
@@ -8405,8 +8196,7 @@ def test_a_batch_that_runs_out_of_memory_offloads_before_the_smaller_one(fake_ru
 
 
 def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, tmp_path):
-    """Graphs held: the reset gave their pools back, so the one image retries once, with the graphs bypassed (a
-    recapture would take the freed pools back); the next render captures again."""
+    """Graphs are bypassed on this retry: recapturing would reclaim the freed pools."""
     backend = _load_zimage_backend(tmp_path)
     pipe = _OomOncePipe()
     object.__setattr__(backend._state, "pipe", pipe)
@@ -8435,7 +8225,6 @@ def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, 
 
 
 def test_generate_cancelled_single_image_oom_is_not_retried(fake_runtime, tmp_path):
-    """Stop was pressed: an OOM on the way out raises, no fresh eager retry from step 0."""
     backend = _load_zimage_backend(tmp_path)
 
     class _CancelThenOomPipe(_OomOncePipe):
@@ -8467,7 +8256,6 @@ def test_generate_cancelled_single_image_oom_is_not_retried(fake_runtime, tmp_pa
 
 
 def test_generate_non_oom_error_leaves_the_graphs_alone(fake_runtime, tmp_path):
-    """Only an OOM justifies throwing away working graphs; a shape mismatch does not."""
     backend = _load_zimage_backend(tmp_path)
     pipe = _BoomPipe()
     object.__setattr__(backend._state, "pipe", pipe)
@@ -8563,7 +8351,6 @@ def test_generate_broadcasts_negative_prompt_across_a_mixed_prompt_batch(fake_ru
     call = backend._state.pipe.last_kwargs
     assert call["prompt"] == ["a", "b", "c"]
     assert call["negative_prompt"] == ["blurry", "blurry", "blurry"]
-    # empty negatives remain omitted instead of expanding to [""] * n.
     backend.generate(prompt = "fallback", prompts = ["a", "b"])
     assert backend._state.pipe.last_kwargs["negative_prompt"] is None
 
@@ -8636,7 +8423,6 @@ class _RecordingPipe(_FakePipe):
 
 
 def test_sdxl_prompt_list_renders_each_clip_chunk_count_apart(fake_runtime, tmp_path, monkeypatch):
-    # Each CLIP chunk count renders in its own pipe call.
     import core.inference.diffusion_sd_controls as sd_controls
 
     backend = _loaded_backend(
@@ -8674,13 +8460,11 @@ def test_text_length_runs_leaves_other_pipelines_alone():
     pipe = _FakeQwen21Pipe()
     assert text_length_runs(pipe, jobs) == [[jobs[0]], [jobs[1]]]
     assert text_length_runs(pipe, [("same", 1), ("same", 2)]) == [[("same", 1), ("same", 2)]]
-    # No readable length: every prompt renders alone rather than risk a mixed layout.
     pipe.tokenizer = None
     assert text_length_runs(pipe, [("x y", 1), ("z w", 2)]) == [[("x y", 1)], [("z w", 2)]]
 
 
 def test_generate_keeps_a_scalar_negative_prompt_off_the_list_paths(fake_runtime, tmp_path):
-    # scalar prompts require scalar negatives on uniform-prompt and single-image paths.
     backend = _load_zimage_backend(tmp_path)
     backend.generate(prompt = "a sloth", seeds = [1, 2, 3], negative_prompt = "blurry", guidance = 0.5)
     assert backend._state.pipe.last_kwargs["prompt"] == "a sloth"
@@ -8773,8 +8557,7 @@ _FLUX_BASE_SIBLINGS_BY_NAME = {s.rfilename: s.size for s in _FLUX_BASE_SIBLINGS}
 
 
 def _api_class(api):
-    """A class standing in for ``huggingface_hub.HfApi``, not a lambda: transformers evaluates ``HfApi | None`` at
-    import, which a function cannot take, so a test that first imports transformers under the patch would fail."""
+    """A class, not a lambda: transformers evaluates HfApi | None at import."""
 
     return type("HfApi", (api,), {"__init__": lambda self, *a, **k: None})
 
@@ -8784,8 +8567,6 @@ def _fake_hf_api(
     repos,
     shas = None,
 ):
-    """Point HfApi.model_info at a canned sibling list per repo id."""
-
     class _Api:
         def model_info(
             self,
@@ -8793,8 +8574,7 @@ def _fake_hf_api(
             files_metadata = False,
             token = None,
         ):
-            # The listing now asks a base's unsloth mirror, which carries the same files: answer it from the
-            # upstream's canned listing unless a test describes the mirror itself.
+            # Mirror repos answer from their upstream's listing unless a test names the mirror.
             key = repo_id if repo_id in repos else canonical_base(repo_id)
             return _FakeInfo(repos[key], (shas or {}).get(key))
 
@@ -8814,7 +8594,6 @@ def _no_dense_prefetch(monkeypatch):
 
 
 def _fake_flux_hub(monkeypatch):
-    """The FLUX.1-dev GGUF + base-repo pair the download-plan tests resolve against."""
     _fake_hf_api(
         monkeypatch,
         {
@@ -8885,7 +8664,6 @@ def test_download_plan_omits_a_cached_gguf_but_keeps_missing_companions(monkeypa
 
 
 def test_download_plan_stages_but_does_not_count_a_file_an_older_snapshot_holds(monkeypatch):
-    """README-only commit on a no-symlink cache: the GGUF is still staged but counts no bytes."""
     _fake_flux_hub(monkeypatch)
     _no_cache(monkeypatch)
     asked = []
@@ -9083,7 +8861,6 @@ def _write_hub_cache(
     symlink = True,
     set_main = True,
 ):
-    """The tree hf_hub_download leaves behind: blobs/ + snapshots/<sha>/ + refs/main."""
     import os
 
     repo_dir = (root / f"models--{repo_id.replace('/', '--')}").resolve()
@@ -9163,8 +8940,7 @@ def test_a_damaged_file_is_restaged_even_under_the_pinned_revision(tmp_path, mon
 
 
 def test_download_plan_probes_the_cache_at_the_revision_it_sized(monkeypatch):
-    # An unpinned probe answers from the LOCAL main ref, so a republished companion reads as
-    # present and the loader fetches it inline, outside the download manager.
+    # An unpinned probe reads the local main ref, so a republished file looks cached.
     seen = []
     _fake_hf_api(
         monkeypatch,
@@ -9403,9 +9179,7 @@ def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
 def test_download_plan_for_minimax_h3_image_stages_the_encoder_its_loader_opens(
     monkeypatch, tmp_path, te_request, no_mirror
 ):
-    """The plan never stages the bundled 66.7 GB text_encoder/ or the *_diffusers/ copy. The encoder files come
-    from the byte-identical unsloth/MiniMax-H3 mirror (#20257), or from MiniMaxAI/MiniMax-H3 under
-    UNSLOTH_DIFFUSION_NO_MIRROR."""
+    """Encoder comes from the byte-identical unsloth mirror (#20257) unless UNSLOTH_DIFFUSION_NO_MIRROR is set."""
     if no_mirror:
         monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     else:
@@ -9428,7 +9202,6 @@ def test_download_plan_for_minimax_h3_image_stages_the_encoder_its_loader_opens(
             "text_encoder/config.json",
             "text_encoder/model-00001-of-00002.safetensors",
         ]
-    # One repo stages the encoder: never both the mirror and the upstream.
     assert not {"MiniMaxAI/MiniMax-H3", "unsloth/MiniMax-H3"} - {te_repo} & set(by_repo)
 
 
@@ -9449,7 +9222,6 @@ def test_download_plan_for_minimax_h3_image_stages_the_encoder_its_loader_opens(
 def test_download_plan_for_minimax_h3_image_flags_an_encoder_it_could_not_list(
     monkeypatch, tmp_path, te_request, encoder_repos
 ):
-    """An unfound encoder must set plan_failed, not read as "nothing missing"."""
     plan = _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request)
     assert plan["plan_failed"] is True
     staged = [f for e in plan["entries"] for f in e["files"]]
@@ -9599,7 +9371,6 @@ _QWEN_EDIT_BASE_SIBLINGS = [
 def test_qwen_edit_q6_auto_stays_gguf_but_explicit_quant_requests_dense_transformer(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """Cover the reported live Q6 shape and its explicit-quant causal control."""
     from core.inference import diffusion as dmod
     from core.inference import diffusion_memory as dmem
 
@@ -9795,8 +9566,7 @@ def test_download_plan_omits_the_prequant_under_a_definite_offload_policy(monkey
 
 @needs_torchao
 def test_download_plan_omits_the_prequant_for_an_auto_pick_at_speed_off(monkeypatch):
-    # load_pipeline forces an AUTO quant to "off" under Speed="off", which normalizes to None and
-    # skips the fast path, so nothing is fetched and the footprint must not claim it.
+    # Under Speed=off an AUTO quant becomes None and skips the fast path, so nothing is fetched.
     _fake_zimage_hub(monkeypatch)
     _stub_hosted_prequant(monkeypatch, cached = True)
 
@@ -9938,7 +9708,6 @@ def test_download_plan_stages_nothing_for_a_base_wholly_in_the_other_root(monkey
 
 
 def test_download_plan_declines_an_unrecognised_gguf_instead_of_raising(monkeypatch):
-    # A repo matching no family plans no work rather than 500ing the route.
     _fake_hf_api(monkeypatch, {})
 
     plan = DiffusionBackend().download_plan(
@@ -9991,7 +9760,7 @@ def test_unload_fences_queued_generations_while_it_waits(fake_runtime, tmp_path)
 
 @pytest.fixture
 def pass_after_load(fake_runtime, tmp_path, monkeypatch):
-    """A loaded model whose pass after the load sits inside a block that cannot be stopped until ``go``."""
+    """The after-load pass sits in a block that cannot be stopped until go is set."""
     from core.inference import diffusion as dmod
     from core.inference import diffusion_batch_idle_race as idle
     from core.inference import diffusion_bg_compile as bg
@@ -10054,7 +9823,6 @@ def test_unload_during_the_pass_after_a_load_waits_and_a_second_click_does_nothi
     for thread in clicks:
         thread.join(10)
     assert answers == [False, False]
-    # Freed once, after the stopped pass had ended.
     assert p.freed == [[True]]
     click()
     assert answers == [False] * 3 and len(p.freed) == 1
@@ -10146,8 +9914,6 @@ def test_unload_returns_freed_host_pages_after_the_gpu_cache(fake_runtime, tmp_p
 
 
 class _RecordingGate(threading.Event):
-    """Teardown gate that reports every time a generation parks on it."""
-
     def __init__(self, parked: threading.Event):
         super().__init__()
         self._parked = parked
@@ -10158,8 +9924,6 @@ class _RecordingGate(threading.Event):
 
 
 class _AdmissionHookLock:
-    """Lock wrapper that pauses generation after atomic admission releases state."""
-
     def __init__(self, backend, on_admitted):
         self._lock = threading.Lock()
         self._backend = backend
@@ -10338,8 +10102,6 @@ def test_cancel_stops_every_generation_queued_behind_teardown(fake_runtime, tmp_
 
 
 class _SlotYieldLock:
-    """Generation-lock wrapper that reports the release yielding the slot to a teardown."""
-
     def __init__(self, lock, yielded):
         self._lock = lock
         self._yielded = yielded
@@ -10526,8 +10288,6 @@ def test_cancel_spares_a_serialized_request_through_the_active_epilogue(
 
 
 class _FirstAcquireHookLock:
-    """Generation-lock wrapper that runs a hook before the first acquisition attempt."""
-
     def __init__(self, lock, on_first_acquire):
         self._lock = lock
         self._on_first_acquire = on_first_acquire
@@ -10585,8 +10345,6 @@ def test_stop_reaches_a_queued_generation_before_its_first_lock_attempt(fake_run
 
 
 class _SlotHandoffLock:
-    """Generation-lock wrapper that pauses a waiter after it receives the slot."""
-
     def __init__(self, lock, handed_off, admit_waiter):
         self._lock = lock
         self._handed_off = handed_off
@@ -10680,8 +10438,6 @@ def test_cancel_spares_a_serialized_request_during_slot_handoff(
 
 
 class _SlotContentionLock:
-    """Generation-lock wrapper that reports a failed (contended) acquisition."""
-
     def __init__(self, lock, contended):
         self._lock = lock
         self._contended = contended
@@ -10836,7 +10592,7 @@ def test_generation_reports_not_loaded_after_waiting_for_unload(fake_runtime, tm
 
 
 def test_a_superseding_load_fences_queued_generations_too(fake_runtime, tmp_path):
-    # begin_load frees the old pipeline behind the same barrier, so it needs the same fence: a queued generation would otherwise run on the pipe being dropped.
+    # begin_load frees the old pipe behind the same barrier, so queued generations need the fence.
     backend = _loaded_backend(tmp_path)
 
     seen: list[int] = []
@@ -11236,7 +10992,6 @@ def _seed_cache_file(
     size = None,
     dangling = False,
 ):
-    """Write ``filename`` into a real HF cache layout at ``sha``, refs/main pointing there."""
     import os as _os
 
     repo = root / f"models--{repo_id.replace('/', '--')}"
@@ -11320,9 +11075,7 @@ def test_flux3_plan_checks_main_before_skipping_pinned_weights(monkeypatch, tmp_
 
 
 def test_files_already_cached_needs_a_revision_to_drop_anything(monkeypatch, tmp_path):
-    """No commit, no verdict: try_to_load_from_cache would otherwise resolve the cache's OWN
-    refs/main, stale on a republished repo, and the loader would pull the new blob outside the
-    panel."""
+    """No revision means no verdict: try_to_load_from_cache would read a stale local refs/main."""
     live, _other = _two_cache_roots(monkeypatch, tmp_path)
     sha = "a" * 40
     _seed_cache_file(live, "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", sha)
@@ -11335,8 +11088,6 @@ def test_files_already_cached_needs_a_revision_to_drop_anything(monkeypatch, tmp
 
 
 def test_files_already_cached_ignores_a_superseded_revision(monkeypatch, tmp_path):
-    """The blob is on disk under the old commit and refs/main still names it, but the plan asked
-    about the commit the Hub just reported, so the file stays staged."""
     live, _other = _two_cache_roots(monkeypatch, tmp_path)
     _seed_cache_file(live, "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", "a" * 40)
 
@@ -11349,8 +11100,6 @@ def test_files_already_cached_ignores_a_superseded_revision(monkeypatch, tmp_pat
 
 
 def test_files_already_cached_skips_unusable_hits(monkeypatch, tmp_path):
-    """A dangling symlink is a path but not usable bytes, and an absent file is simply missing, so
-    neither can complete the live root's set."""
     live, _other = _two_cache_roots(monkeypatch, tmp_path)
     sha = "c" * 40
     repo = "black-forest-labs/FLUX.1-dev"
@@ -11367,8 +11116,7 @@ def test_files_already_cached_skips_unusable_hits(monkeypatch, tmp_path):
 
 
 def test_files_already_cached_takes_the_whole_set_from_the_fallback_root(monkeypatch, tmp_path):
-    """The other root still counts, as a WHOLE: every diffusion fetch passes reuse_other_cache_root,
-    so _prefetch_files resolves every file there and hands from_pretrained that snapshot."""
+    """The other root counts as a whole: _prefetch_files resolves every file from it."""
     _live, other = _two_cache_roots(monkeypatch, tmp_path)
     sha = "c" * 40
     repo = "black-forest-labs/FLUX.1-dev"
@@ -11394,8 +11142,7 @@ def test_files_already_cached_refuses_a_set_split_over_two_roots(monkeypatch, tm
 
 
 def test_download_plan_stages_a_repo_split_across_two_cache_roots(monkeypatch, tmp_path):
-    """End to end: a base repo half in the live root and half in the import-time one keeps its row.
-    Dropping it tells the panel there is nothing to fetch and the load pulls the rest itself."""
+    """Dropping a repo split across both roots would hide the files still to fetch."""
     live, other = _two_cache_roots(monkeypatch, tmp_path)
     base_sha = "9" * 40
     base = "black-forest-labs/FLUX.1-dev"
@@ -11429,8 +11176,7 @@ def test_download_plan_stages_a_repo_split_across_two_cache_roots(monkeypatch, t
 
 
 def test_download_plan_drops_a_repo_the_fallback_root_holds_whole(monkeypatch, tmp_path):
-    """The other half of the rule, so the split guard cannot become "always stage": a repo left
-    complete in the import-time root after a cache-folder change still leaves the plan."""
+    """Guards the split rule against always staging: a complete fallback repo must leave the plan."""
     _live, other = _two_cache_roots(monkeypatch, tmp_path)
     base_sha, gguf_sha = "9" * 40, "8" * 40
     base = "black-forest-labs/FLUX.1-dev"
@@ -11442,8 +11188,7 @@ def test_download_plan_drops_a_repo_the_fallback_root_holds_whole(monkeypatch, t
         },
     )
     monkeypatch.setattr("core.inference.diffusion._resolve_base_repo", lambda *a, **k: base)
-    # The speech-pick revision HEAD is not part of this rule; unstubbed it fails to connect, and that failure would
-    # (correctly) stand for the whole endpoint and skip the stubbed listings below.
+    # Unstubbed, the failed connection would skip the stubbed listings below.
     monkeypatch.setattr("core.inference.diffusion_compat._hub_revision", lambda *a, **k: None)
     _no_dense_prefetch(monkeypatch)
     _all_cached(monkeypatch)
@@ -11468,8 +11213,7 @@ def test_download_plan_drops_a_repo_the_fallback_root_holds_whole(monkeypatch, t
 
 
 def test_files_already_cached_survives_an_unreadable_root(monkeypatch, tmp_path):
-    """A cache we cannot read is not a verdict: the first root raising must not lose the second
-    root's hit, nor abort the files after it."""
+    """An unreadable root is no verdict: its error must not hide the next root's hit."""
     live, other = _two_cache_roots(monkeypatch, tmp_path)
     sha = "d" * 40
     _seed_cache_file(other, "unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf", sha)
@@ -11495,9 +11239,7 @@ def test_files_already_cached_survives_an_unreadable_root(monkeypatch, tmp_path)
 
 
 def test_download_plan_stages_a_half_cached_repo_whole(monkeypatch):
-    """Dropped only when ALL of it is cached: a shrinking file list would 409 a second pick sharing
-    this base, since every diffusion entry rides the one "@diffusion" scope slot and
-    download_registry refuses a claim whose scoped_files differ from the live job's."""
+    """Drop only when fully cached: a shrinking list would 409 picks sharing the @diffusion scope slot."""
     _fake_flux_hub(monkeypatch)
     _no_cache(monkeypatch)
     monkeypatch.setattr(
@@ -11527,9 +11269,6 @@ def test_download_plan_stages_a_half_cached_repo_whole(monkeypatch):
 
 
 def test_download_plan_files_do_not_shrink_as_a_repo_warms(monkeypatch):
-    """The scope-slot invariant, stated directly: for one pick, a repo's staged file list is the
-    same whether none or some of it is on disk. Only all-cached removes the entry."""
-
     def _plan(cached_for_base):
         mp = pytest.MonkeyPatch()
         try:
@@ -11578,16 +11317,12 @@ def test_download_plan_files_do_not_shrink_as_a_repo_warms(monkeypatch):
 
 
 class _ShaInfo(_FakeInfo):
-    """A model_info that carries a commit, as the real one does."""
-
     def __init__(self, siblings, sha):
         super().__init__(siblings)
         self.sha = sha
 
 
 def _fake_hf_api_with_shas(monkeypatch, repos):
-    """_fake_hf_api, but each repo also reports the commit its listing describes."""
-
     class _Api:
         def model_info(
             self,
@@ -11602,9 +11337,7 @@ def _fake_hf_api_with_shas(monkeypatch, repos):
 
 
 def test_download_plan_pins_each_probe_to_the_commit_it_just_read(monkeypatch):
-    """Each probe gets the sha its own model_info reported, the MIRROR at ITS commit: a mirror is a
-    separate repo with its own history, so the vendor's sha would never hit and a cached mirror
-    would re-stage in full."""
+    """Each probe pins its own repo's sha: a mirror has separate history, so the vendor's never hits."""
     gguf_sha, vendor_sha, mirror_sha = "f" * 40, "d" * 40, "e" * 40
     _fake_hf_api_with_shas(
         monkeypatch,
@@ -11642,8 +11375,7 @@ def test_download_plan_pins_each_probe_to_the_commit_it_just_read(monkeypatch):
 
 
 def test_download_plan_skips_nothing_when_the_hub_reports_no_commit(monkeypatch):
-    """An old huggingface_hub, or a listing without a sha, must not fall back to the cache's own
-    refs/main: no commit is no verdict, so the pick stages exactly as it did before #8154."""
+    """Without a listed sha, never fall back to the cache's refs/main: no commit is no verdict."""
     _fake_flux_hub(monkeypatch)
     _no_cache(monkeypatch)
     revisions: list = []
@@ -11754,7 +11486,6 @@ def _plan_with_weights(mib):
 
 
 def test_the_resident_size_table_never_shrinks_a_local_checkpoint(fake_runtime, monkeypatch):
-    """Size local checkpoints from disk: the family entry would shrink a local 9B to the 4B size."""
     import torch
 
     from core.inference.diffusion_families import detect_family
@@ -11797,7 +11528,6 @@ def test_the_resident_size_table_trusts_only_a_configured_cache_snapshot(
 
 
 def test_speed_off_is_not_reported_as_a_staging_failure(fake_runtime, tmp_path, monkeypatch):
-    """Speed=off stages no transformer/ on purpose, so its absence is not a staging decline to report."""
     _stub_hosted_prequant(monkeypatch, cached = True)
     calls = _spy_dense_quant(monkeypatch)
     backend = _cuda_backend(tmp_path, monkeypatch)
@@ -11810,7 +11540,6 @@ def test_speed_off_is_not_reported_as_a_staging_failure(fake_runtime, tmp_path, 
 
 
 def test_a_cached_lower_rung_survives_the_unstaged_decline(fake_runtime, tmp_path, monkeypatch):
-    """A cached lower-rung prequant must survive the decline; do not skip straight to the GGUF."""
     from core.inference import diffusion as dmod
 
     def _reason(retry):
@@ -11832,8 +11561,7 @@ def test_a_cached_lower_rung_survives_the_unstaged_decline(fake_runtime, tmp_pat
 
 
 def test_the_cache_probe_reads_the_root_the_dense_load_will_use():
-    """The cache probe must read the root the dense load uses; a hit in the other root re-downloads
-    later."""
+    """Probe the root the dense load reads; a hit in the other root re-downloads later."""
     import inspect
 
     from core.inference.diffusion_families import cache_holds_files
@@ -11843,7 +11571,7 @@ def test_the_cache_probe_reads_the_root_the_dense_load_will_use():
 
 
 def test_variant_hint_carries_both_the_repo_id_and_the_base():
-    # The base carries the distilled marker (Tongyi-MAI/Z-Image-Turbo), so keep both ids.
+    # Keep both ids: the base carries the distilled marker the estimate reads.
     from core.inference.diffusion import _image_variant_hint
     from core.inference.diffusion_memory import estimate_image_runtime_mib
 
@@ -11867,7 +11595,6 @@ def test_variant_hint_is_deduplicated_and_order_stable():
 
 
 def _base_snapshot_with_sizes(tmp_path, monkeypatch, sizes):
-    """A base repo cached only under the other cache root, with the given ``{relative path: MiB}``."""
     _live, other = _split_cache_roots(tmp_path, monkeypatch)
     snapshot = other / "models--bfl--base" / "snapshots" / ("a" * 40)
     for rel, mib in sizes.items():
@@ -11897,8 +11624,7 @@ def test_text_encoder_cache_bytes_is_a_subset_of_the_companion_total(tmp_path, m
 
 
 def test_plan_memory_hands_the_planner_the_text_encoder_split(monkeypatch, tmp_path):
-    # 150 MiB of encoders inside a 200 MiB companion total, so the streamed-encoder floor is the
-    # VAE (50) + headroom (100) + overhead (2048).
+    # Streamed floor is VAE 50 + headroom 100 + overhead 2048 MiB.
     from core.inference.diffusion_memory import OFFLOAD_GROUP
 
     snapshot = _other_root_base_snapshot(tmp_path, monkeypatch)
@@ -11926,7 +11652,7 @@ def test_plan_memory_hands_the_planner_the_text_encoder_split(monkeypatch, tmp_p
 def test_plan_memory_streams_the_text_encoders_instead_of_offloading_everything(
     monkeypatch, tmp_path
 ):
-    # A text encoder that alone busts the group floor; the VAE-only floor of 2198 fits 2952 MiB.
+    # An encoder alone busts the group floor; only the VAE-only floor fits 2952 MiB.
     snapshot = _base_snapshot_with_sizes(
         tmp_path,
         monkeypatch,
@@ -11953,7 +11679,6 @@ def test_plan_memory_streams_the_text_encoders_instead_of_offloading_everything(
         )
 
     plan = _plan()
-    # group floor 2850 + 100 + 2048 = 4998, over the 2952 budget: this is the whole-module case.
     assert plan.estimates["group_floor_mib"] == 4998
     assert plan.estimates["group_floor_streamed_te_mib"] == 2198
     assert plan.offload_policy == OFFLOAD_GROUP and plan.stream_text_encoders is True
@@ -11982,8 +11707,7 @@ def test_plan_memory_keeps_the_split_on_the_dense_candidate_path(monkeypatch, tm
 
 
 def test_dense_quant_estimate_carries_the_text_encoder_share():
-    # The override above is only as good as the table it comes from: companions minus text encoders
-    # has to be the VAE and nothing else, or the streamed floor is wrong on every dense candidate.
+    # Companions minus text encoders must be only the VAE, or the streamed floor is wrong.
     from core.inference.diffusion_auto_policy import estimate_dense_quant
 
     estimate = estimate_dense_quant(types.SimpleNamespace(name = "z-image"), "int8")
@@ -11993,10 +11717,9 @@ def test_dense_quant_estimate_carries_the_text_encoder_share():
     assert estimate.companions_mib - estimate.text_encoders_mib == 191
 
 
-# Load-time plans budget 1024x1024; on Windows WDDM an overrun spills to system RAM silently,
-# so generate() re-checks with the real dimensions.
+# Load plans budget 1024x1024; on Windows WDDM overruns spill silently, so generate re-checks.
 
-# The reported card: free 15,870 of 16,305 MiB, so the safe budget is 13,822 MiB.
+# Free 15,870 of 16,305 MiB; the safe budget is 13,822 MiB.
 _ROCM_16G = (15_870, 16_305)
 
 
@@ -12007,8 +11730,7 @@ def _loaded_backend_on_a_16g_card(
     base_repo = "base/repo",
     **load,
 ):
-    """A loaded GGUF pipeline, then a 16 GB discrete-CUDA memory snapshot. Patched AFTER the load
-    so the load itself still plans against the fixture's CPU target and is unaffected."""
+    """Patch after the load, so the load itself still plans against the CPU target."""
     from core.inference import diffusion as dmod
     from core.inference.diffusion_memory import DeviceMemory
 
@@ -12039,7 +11761,7 @@ def test_generate_refuses_a_resolution_whose_activations_cannot_fit(
 def test_generate_guard_measures_the_input_image_not_the_sliders(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # inpaint / upscale / edit take OUTPUT size from the upload, not the width/height kwargs.
+    # inpaint/upscale/edit take output size from the upload, not width/height.
     backend = _loaded_backend_on_a_16g_card(tmp_path, monkeypatch)
 
     with pytest.raises(ValueError) as excinfo:
@@ -12079,7 +11801,7 @@ def test_generate_guard_uses_the_hint_the_load_planned_with(fake_runtime, tmp_pa
     )
     assert "Tongyi-MAI/Z-Image-Turbo" in backend._state.variant_hint
 
-    # 1280^2: 12,800 + 2048 = 14,848 > 13,822 undiscounted; distilled 10,880 + 2048 = 12,928 fits.
+    # The distilled discount is what lets 1280x1280 fit this card.
     assert len(backend.generate(prompt = "a sloth", width = 1280, height = 1280, steps = 4)["images"]) == 1
     with pytest.raises(ValueError, match = "1088x1920"):
         backend.generate(prompt = "a sloth", width = 1088, height = 1920, steps = 4)
@@ -12106,8 +11828,6 @@ def test_generate_guard_env_override(fake_runtime, tmp_path, monkeypatch):
 
 
 class _TilingVae:
-    """A VAE that can tile, like every diffusers AutoencoderKL*: records its saver calls."""
-
     tile_sample_min_height = 256
     tile_sample_min_width = 256
 
@@ -12134,7 +11854,6 @@ class _TilingVae:
 
 
 def _upscale_with_tiling_vae(backend, monkeypatch, **kw):
-    """Run a 1024 -> 2048 Upscale whose img2img pipe shares a tiling VAE; returns (vae, tiled_during_call)."""
     from core.inference import diffusion as dmod
 
     vae = _TilingVae()
@@ -12243,8 +11962,6 @@ def test_generate_windows_batch_prices_tiles_at_the_batch_without_slicing(
 
 
 class _BrokenTilingVae(_TilingVae):
-    """A VAE that claims to tile but whose enable_tiling() raises."""
-
     def enable_tiling(self):
         self.calls.append("enable_tiling")
         raise RuntimeError("tiling unsupported")
@@ -12323,8 +12040,7 @@ def test_generate_allow_oversized_runs_a_refused_request(fake_runtime, tmp_path,
 def test_generate_guard_leaves_a_large_batch_to_the_oom_backoff(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # The chunk loop halves failed batches to singletons, so the guard budgets one image. Off Windows only: WDDM
-    # never raises an OOM, so there _activation_guard_batch budgets the whole chunk instead.
+    # Off Windows the guard budgets one image: OOM'd chunks halve to singletons; WDDM never OOMs.
     from core.inference import diffusion as dmod
 
     monkeypatch.setattr(dmod.sys, "platform", "linux")
@@ -12334,7 +12050,6 @@ def test_generate_guard_leaves_a_large_batch_to_the_oom_backoff(
 
 
 def _windows_16g(tmp_path, monkeypatch, **load):
-    """A 16 GB card on Windows, where the guard budgets a whole call; (backend, images per pipeline call)."""
     from core.inference import diffusion as dmod
 
     backend = _loaded_backend_on_a_16g_card(tmp_path, monkeypatch, **load)
@@ -12396,7 +12111,7 @@ def test_windows_reference_batch_is_priced_again_for_one_image(fake_runtime, tmp
     diffusers.Flux2KleinInpaintPipeline = _FakeInpaintPipeline
     diffusers.Flux2Transformer2DModel = _FakeTransformer
     backend, calls = _windows_16g(tmp_path, monkeypatch, family_override = "flux.2-klein")
-    # The cached reference keys and values: four images of them alone overfill the card.
+    # Cached reference keys and values: four images alone overfill the card.
     monkeypatch.setattr(
         dmod, "reference_kv_cache_mib", lambda pipe, images, batch_size = 1: 4_000 * batch_size
     )
@@ -12455,8 +12170,8 @@ def test_windows_split_batch_reports_progress_and_stops_between_images(
     [
         (0, 22_000, True, []),
         (1_000, 22_000, True, [1_000]),
-        (3_900, 22_000, False, []),  # about as much as is out already
-        (0, 16_000, False, []),  # the image would no longer fit beside them
+        (3_900, 22_000, False, []),
+        (0, 16_000, False, []),
     ],
 )
 def test_one_image_gets_back_what_only_the_batch_needed_streamed(
@@ -12513,14 +12228,14 @@ def test_windows_split_batch_places_the_model_for_one_image(fake_runtime, tmp_pa
     )
     backend.generate(prompt = "a sloth", width = 1024, height = 1024, steps = 4, batch_size = 8)
     assert moves == [("out", 3_500), ("back", 3_500), *["image"] * 8]
-    # Idle graph memory is given up for the batch, or else for one image of it.
+    # Idle graph memory goes to the batch, or to one image of it.
     assert graphs == [8, 1]
 
 
 def test_dense_quant_candidate_replan_prices_the_streamed_encoder_tier(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # This path uses the family table's overrides, so the text-encoder share must be threaded too.
+    # This path uses the family table's overrides, so the encoder share must be threaded too.
     import dataclasses
 
     from core.inference import diffusion as dmod
@@ -12573,7 +12288,6 @@ def test_dense_quant_candidate_replan_prices_the_streamed_encoder_tier(
 
 
 def test_the_activation_guard_budgets_the_real_batch_on_windows(monkeypatch):
-    """Windows budgets the largest real chunk: WDDM spills to system RAM instead of raising OOM."""
     from core.inference import diffusion as dmod
 
     chunks = [[object()] * 8, [object()] * 3]
@@ -12586,12 +12300,7 @@ def test_the_activation_guard_budgets_the_real_batch_on_windows(monkeypatch):
     assert dmod._activation_guard_batch([]) == 1
 
 
-# All five UI surfaces funnel through generate(), so cancel is covered for each workflow.
-
-
 def _stepping_call(record):
-    """Fake pipe that steps via callback_on_step_end and breaks on _interrupt, like diffusers."""
-
     def _call(
         self,
         *,
@@ -12619,7 +12328,6 @@ def _stepping_call(record):
     [
         ("create", {}),
         ("transform", {"init_image": _tiny_png_b64(), "strength": 0.5}),
-        # Extend (outpaint) sends the padded canvas down the same inpaint path.
         ("inpaint", {"init_image": _tiny_png_b64(), "mask_image": _mask_b64(64)}),
         ("extend", {"init_image": _tiny_png_b64(), "mask_image": _mask_b64(64)}),
         ("upscale", {"init_image": _tiny_png_b64(), "upscale": 2.0}),
@@ -12676,7 +12384,6 @@ def test_cancel_generate_stops_every_workflow(
 
 
 def test_cancel_generate_lands_at_the_next_step_boundary(fake_runtime, tmp_path, monkeypatch):
-    # Best-effort at the NEXT step boundary: a cancel during step 1 must not let step 3 run.
     (tmp_path / "model.gguf").write_bytes(b"x")
     backend = _loaded_backend(tmp_path)
 
@@ -12760,7 +12467,6 @@ def test_cancel_generate_stops_a_denoise_the_device_has_not_caught_up_with(
 def test_cancel_generate_during_the_post_denoise_save_still_cancels(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # Stop during the compile-cache handoff must unwind as cancelled, not return images.
     from core.inference import diffusion_compile_cache as compile_cache
 
     (tmp_path / "model.gguf").write_bytes(b"x")
@@ -12805,7 +12511,7 @@ def test_cancel_generate_is_a_no_op_without_a_load(fake_runtime):
 def test_unified_memory_declines_a_prequant_that_outweighs_the_gguf(
     fake_runtime, monkeypatch, tmp_path
 ):
-    """On unified memory a prequant can outweigh its GGUF, and the OFFLOAD_NONE gate misses that."""
+    """On unified memory a prequant can outweigh its GGUF; the OFFLOAD_NONE gate misses it."""
     from core.inference import diffusion as dmod
     from core.inference.diffusion_auto_policy import DenseQuantEstimate
 
@@ -12862,8 +12568,7 @@ def test_unified_memory_keeps_a_prequant_that_fits(fake_runtime, monkeypatch, tm
 
     def _record(self, *a, **kw):
         calls.append("built")
-        # Raising here keeps the stub out of pipeline assembly; the loader's own handler falls
-        # back to the GGUF, and reaching this line at all is the assertion.
+        # Raising keeps assembly out; the loader falls back to the GGUF, so reaching here is the check.
         raise RuntimeError("stub")
 
     monkeypatch.setattr(dmod.DiffusionBackend, "_load_dense_quant_pipeline", _record)
@@ -12875,9 +12580,7 @@ def test_unified_memory_keeps_a_prequant_that_fits(fake_runtime, monkeypatch, tm
 def test_the_resident_size_table_prices_a_pre_cast_encoder_at_its_real_size(
     fake_runtime, monkeypatch
 ):
-    """The table's encoder term is the dense one, and a pick that takes its encoder PRE-CAST from a
-    hosted fp8 checkpoint loads roughly 0.65x of it. Budgeting the dense figure against a hard
-    refusal turns tens of GB the pipeline never materialises into a rejected load."""
+    """A hosted pre-cast encoder loads smaller than dense; budgeting dense would wrongly refuse."""
     import torch
 
     from core.inference import diffusion as dmod
@@ -12908,7 +12611,6 @@ def test_the_resident_size_table_prices_a_pre_cast_encoder_at_its_real_size(
 
 
 def test_the_resident_size_table_never_shrinks_an_unrecognised_remote_variant(fake_runtime):
-    """Unmatched remote variants fall to the family entry, the smaller size for two-size families."""
     import torch
 
     from core.inference.diffusion_families import detect_family
@@ -12932,7 +12634,6 @@ def test_the_resident_size_table_never_shrinks_an_unrecognised_remote_variant(fa
 
 
 def test_a_whole_pipeline_single_file_is_not_charged_for_cached_companions(fake_runtime):
-    """Single-file checkpoints with their own encoders must not be charged for cached base companions."""
     import torch
 
     from core.inference.diffusion_families import detect_family
@@ -12960,7 +12661,6 @@ def test_a_whole_pipeline_single_file_is_not_charged_for_cached_companions(fake_
 
 
 def test_the_prequant_fit_check_prices_a_pre_cast_text_encoder(fake_runtime, monkeypatch):
-    """The prequant fit check must scale a pre-cast text encoder, not use the dense companion size."""
     from core.inference.diffusion import DiffusionBackend
     from core.inference.diffusion_families import detect_family
 
@@ -13000,10 +12700,7 @@ def test_the_prequant_fit_check_prices_a_pre_cast_text_encoder(fake_runtime, mon
 def test_an_offload_memory_request_is_not_reported_as_unstaged_shards(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """balanced, low_vram and the legacy cpu_offload flag name their policy outright, so the plan
-    omits transformer/ because the dense build is skipped, not because bytes were missing.
-    Reporting a second-denoiser refusal told the caller the wrong thing about their own setting.
-    """
+    """Dense build skipped on purpose, so transformer/ is omitted and no refusal is reported."""
     marker = "an auto quant never downloads a second transformer"
     for request in (
         {"memory_mode": "balanced"},
@@ -13022,7 +12719,6 @@ def test_an_offload_memory_request_is_not_reported_as_unstaged_shards(
 def test_an_unsupported_host_is_not_told_its_shards_are_unstaged(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """On CPU, MPS and other unsupported hosts, auto requests must not be told their shards are unstaged."""
     from core.inference import diffusion as dmod
 
     _stub_hosted_prequant(monkeypatch, cached = True)
@@ -13166,8 +12862,6 @@ def test_the_download_plan_resolves_the_same_nvfp4_rung_the_load_does(monkeypatc
 
 
 class _FakeDenoiser:
-    """A denoiser whose parameters expose a dtype to the quantisation gate."""
-
     def __init__(self, dtype = "torch.bfloat16") -> None:
         self._params = [types.SimpleNamespace(dtype = dtype)]
 
@@ -13176,7 +12870,6 @@ class _FakeDenoiser:
 
 
 def _init_with_denoiser(dtype):
-    """A ``_FakePipe.__init__`` whose transformer reports ``dtype``, for the gate's dtype walk."""
     real_init = _FakePipe.__init__
 
     def _init(self):
@@ -13193,7 +12886,6 @@ def _stub_pipeline_dense_quant(
     engages = "fp8",
     denoisers = ("transformer",),
 ):
-    """Stub a capable CUDA host and record transformer quantisation calls."""
     from core.inference import diffusion as dmod
 
     calls: list = []
@@ -13304,7 +12996,7 @@ def test_a_pipeline_pick_quantises_under_whole_module_offload(fake_runtime, tmp_
 def test_an_offloaded_quantised_transformer_renders_outside_inference_mode(
     fake_runtime, tmp_path, monkeypatch, offload_policy, expected
 ):
-    """torchao tensors cannot change device under inference_mode, so offloaded quant renders use no_grad."""
+    """torchao tensors cannot change device under inference_mode, so offloaded renders use no_grad."""
     import torch
 
     from core.inference import diffusion_memory
@@ -13409,7 +13101,6 @@ def test_a_pipeline_pick_stays_dense_under_streamed_offload(
 def test_a_pipeline_pick_stays_dense_when_the_quantised_transformer_exceeds_the_budget(
     fake_runtime, tmp_path, monkeypatch, budget_mib, runtime_headroom_mib, companion_mib
 ):
-    """Quantised transformer (plus runtime headroom) and every text encoder must fit unstreamed."""
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -13538,7 +13229,7 @@ def test_a_declined_quant_gives_back_the_bf16_placement(fake_runtime, tmp_path, 
 def test_a_pipeline_pick_stays_dense_when_the_speed_mode_will_not_compile(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """Eager torchao is far slower than the bf16 it replaces, so an uncompilable load keeps bf16."""
+    """Eager torchao runs slower than bf16, so an uncompilable load keeps bf16."""
     backend = DiffusionBackend()
     calls = _stub_pipeline_dense_quant(backend, monkeypatch)
     status = backend.load_pipeline(
@@ -13554,7 +13245,7 @@ def test_a_pipeline_pick_stays_dense_when_the_speed_mode_will_not_compile(
 
 
 def test_speed_off_keeps_the_bit_exact_bf16_pipeline(fake_runtime, tmp_path, monkeypatch):
-    """Speed=Off asks for bit-exact output, so an auto quant is rewritten to off before it runs."""
+    """Speed=Off wants bit-exact output, so an auto quant is rewritten to off before it runs."""
     backend = DiffusionBackend()
     calls = _stub_pipeline_dense_quant(backend, monkeypatch)
     status = backend.load_pipeline(
@@ -13572,7 +13263,6 @@ def test_speed_off_keeps_the_bit_exact_bf16_pipeline(fake_runtime, tmp_path, mon
 def test_a_pipeline_pick_stays_dense_when_this_process_cannot_compile(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """A Windows install without Triton, or TORCHDYNAMO_DISABLE, must not quantise either."""
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -13606,7 +13296,7 @@ def test_an_uncompilable_pipeline_refuses_an_explicit_scheme(fake_runtime, tmp_p
 
 @pytest.mark.parametrize("speed_mode", [None, "default", "max"])
 def test_a_compiling_speed_mode_still_quantises(fake_runtime, tmp_path, monkeypatch, speed_mode):
-    """The compile guard must not block the default speed path; 'off' is excluded upstream, not here."""
+    """The compile guard must not block the default speed path; off is excluded upstream, not here."""
     backend = DiffusionBackend()
     calls = _stub_pipeline_dense_quant(backend, monkeypatch)
     status = backend.load_pipeline(
@@ -13769,7 +13459,7 @@ def test_a_clean_decline_keeps_the_dense_transformer(fake_runtime, tmp_path, mon
 
 
 def test_a_raw_fp8_pipeline_is_not_quantised_a_second_time(fake_runtime, tmp_path, monkeypatch):
-    """A local fp8 checkpoint is widened to bf16 on load, so re-quantising it would compound the loss."""
+    """A local fp8 checkpoint loads widened to bf16; requantising would compound the loss."""
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -13795,7 +13485,6 @@ def test_a_raw_fp8_pipeline_is_not_quantised_a_second_time(fake_runtime, tmp_pat
 
 
 def test_a_bf16_pipeline_is_unaffected_by_the_header_probe(fake_runtime, tmp_path, monkeypatch):
-    """The probe must not cost the ordinary official-pipeline case."""
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -13812,7 +13501,7 @@ def test_a_bf16_pipeline_is_unaffected_by_the_header_probe(fake_runtime, tmp_pat
 def test_a_local_fp8_directory_is_scanned_through_the_load_base(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """A local diffusers dir stages nothing, so the probe must read the base the load reads."""
+    """A local diffusers dir stages nothing, so the probe must read the base the load uses."""
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -13835,9 +13524,7 @@ def test_a_local_fp8_directory_is_scanned_through_the_load_base(
 
 
 def test_a_prequant_repo_missing_its_artifact_marks_the_plan_incomplete(monkeypatch):
-    """The repo answers and holds NEITHER the primary nor the fallback name. That is not "no
-    prequant is used": this pick is configured to use one and the dense shards are already excluded
-    for it, so the plan would name no transformer source at all while calling itself complete."""
+    """Holding neither artifact name is incomplete, not no-prequant: dense shards are already excluded."""
     from types import SimpleNamespace
 
     import core.inference.diffusion as diffusion_mod
@@ -13909,7 +13596,6 @@ def _nvfp4_install_probe(
     refusal = None,
     cached = False,
 ):
-    """Record FlashInfer installs and Hub listings; ``refusal`` is raised instead of ``listing``."""
     import core.inference.diffusion as diffusion_mod
     import core.inference.diffusion_prequant as prequant_mod
     from core.inference import diffusion_nvfp4_install as inst
@@ -14183,7 +13869,7 @@ def test_plan_memory_prices_cached_dense_shards_over_a_cached_precast(monkeypatc
 
 @pytest.mark.parametrize("exact", [True, False])
 def test_mps_prices_the_int8_encoder_over_cached_dense_shards(monkeypatch, tmp_path, exact):
-    # #11792: a 48 GB Mac with 27 GB free that loaded Qwen-Image-2.1 before still holds the dense encoder.
+    # issue #11792: on unified memory the int8 encoder is priced over cached dense shards.
     from core.inference import diffusion as dmod
     from core.inference.diffusion_memory import DeviceMemory, unified_memory_shortfall_message
 
@@ -14219,7 +13905,6 @@ def test_mps_prices_the_int8_encoder_over_cached_dense_shards(monkeypatch, tmp_p
         base_local_dir = str(snapshot),
         text_encoder_quant = "int8",
     )
-    # The int8 file is fetched inside the load, after this check, so an uncached one is priced the same way.
     assert plan.estimates["text_encoder_dense_mib"] == 8916
     assert unified_memory_shortfall_message(plan) is None
 
@@ -14368,7 +14053,6 @@ def test_plan_memory_leaves_a_callers_companion_override_alone(monkeypatch, tmp_
 
 
 def _q21_precast_cache(tmp_path, monkeypatch, *, mib):
-    """unsloth/Qwen-Image-2.1-FP8 cached under the live root, holding only the pre-cast encoder."""
     live, _other = _split_cache_roots(tmp_path, monkeypatch)
     repo = live / "models--unsloth--Qwen-Image-2.1-FP8"
     rev = "b" * 40
@@ -14413,7 +14097,7 @@ def test_precast_text_encoder_mib_reads_the_cached_checkpoint(monkeypatch, tmp_p
 
 
 def test_precast_text_encoder_mib_prices_an_uncached_int8_encoder_on_mps(monkeypatch):
-    # The int8 file is fetched inside the load, after the unified-memory check, so it is uncached there (#11792).
+    # Uncached there: the int8 file is fetched after the unified-memory check (issue #11792).
     import torch
 
     from core.inference import diffusion_prequant as pq
@@ -14452,7 +14136,7 @@ def test_precast_text_encoder_mib_prices_hidreams_standalone_fourth_encoder(monk
     snap.mkdir(parents = True)
     with open(snap / te_candidate_filenames(source)[0], "wb") as fh:
         extend_sparse(fh, 7700 * 1024 * 1024)
-    # text_encoder_3 is FLUX.1's T5-XXL, served from FLUX.1's hosted text_encoder_2 file; cache it too.
+    # text_encoder_3 is FLUX.1's T5-XXL, hosted as text_encoder_2; cache that file too.
     t5 = te_prequant_sources(
         fam, te_quant_mode = "fp8", target = target, components = ("text_encoder_3",)
     )["text_encoder_3"]
@@ -14474,7 +14158,6 @@ def test_precast_text_encoder_mib_prices_hidreams_standalone_fourth_encoder(monk
     mib, components, exact = DiffusionBackend._precast_text_encoder_mib(
         fam, "HiDream-ai/HiDream-I1-Full", target, "fp8"
     )
-    # Neither file is cached now: both are priced from the tables, the Llama from its own bf16 size.
     assert (components, exact) == (("text_encoder_3", "text_encoder_4"), False)
     assert mib > int(HIDREAM_LLAMA_BF16_BYTES * TE_PREQUANT_BUDGET_SCALE) // (1024 * 1024)
 
@@ -14499,7 +14182,6 @@ def test_precast_text_encoder_mib_prices_an_uncached_checkpoint_from_the_family_
 
 
 def _stub_amd_weight_only_host(backend, monkeypatch):
-    """ROCm / torchao-stub host; records the quantise calls."""
     from core.inference import diffusion as dmod
     from core.inference import diffusion_transformer_quant as tq
 
@@ -14570,7 +14252,6 @@ def test_auto_on_amd_stays_bf16(fake_runtime, tmp_path, monkeypatch):
 
 
 def _stub_rdna_w8a8_host(backend, monkeypatch):
-    """AMD host stub on an RDNA device; records the quantise kwargs."""
     from core.inference import diffusion as dmod
     from core.inference import diffusion_native_quant as nq
     from core.inference import diffusion_transformer_quant as tq
@@ -15003,6 +14684,29 @@ def test_a_resident_nvidia_int8_that_cannot_compile_still_declines(
     backend.unload()
 
 
+@pytest.mark.parametrize("pinned", ["int8", None])
+def test_a_fixed_int8_converts_the_16_bit_files_without_a_compile(
+    fake_runtime, tmp_path, monkeypatch, pinned
+):
+    """Auto does not: it takes INT8 without a compile only from an INT8 file (``_pipeline_planned_denoiser_scheme``)."""
+    from core.inference import diffusion as dmod
+
+    backend = DiffusionBackend()
+    calls, _ = _stub_nvidia_offload_host(backend, monkeypatch)
+    monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: False)
+    monkeypatch.setattr(dmod, "_uncompiled_int8_runs", lambda target: True)
+    status = backend.load_pipeline(
+        "Qwen/Qwen-Image-2512",
+        model_kind = "pipeline",
+        transformer_quant = pinned,
+        memory_mode = "fast",
+        _base_local_dir = str(tmp_path),
+    )
+    assert len(calls) == int(pinned == "int8")
+    assert status["transformer_quant"] == pinned
+    backend.unload()
+
+
 def test_an_offloaded_nvidia_int8_ignores_the_compile_requirement(
     fake_runtime, tmp_path, monkeypatch
 ):
@@ -15212,7 +14916,6 @@ def test_status_reports_cuda_graph_off_once_every_armed_step_ran_eager():
 
 
 def _resident_transformer(plan):
-    """``plan`` as the tier that keeps the denoiser resident and streams only the text encoders."""
     return dataclasses.replace(
         plan, offload_policy = "group", stream_text_encoders = True, stream_transformer = False
     )
@@ -15232,7 +14935,6 @@ def _record_placement(monkeypatch):
 
 
 def test_a_pipeline_quantises_where_only_the_encoders_stream(fake_runtime, tmp_path, monkeypatch):
-    """torchao weights fit once the encoders stream, so the transformer is converted and placed once."""
     backend = DiffusionBackend()
     calls = _stub_pipeline_dense_quant(backend, monkeypatch)
     real_plan = DiffusionBackend._plan_memory
@@ -15261,7 +14963,6 @@ def test_a_pipeline_quantises_where_only_the_encoders_stream(fake_runtime, tmp_p
 def test_a_pipeline_quant_replan_prices_the_encoder_the_load_opens(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """The in-place replan prices encoders like the other candidate replans, not the family table."""
     backend = DiffusionBackend()
     _stub_pipeline_dense_quant(backend, monkeypatch)
     priced = {"companion_override_mib": 1234, "text_encoder_override_mib": 567}
@@ -15318,7 +15019,6 @@ def test_a_pipeline_whose_quantised_plan_still_streams_the_transformer_stays_den
 
 
 def _gguf_candidate_backend(monkeypatch, tmp_path, *, initial_policy, candidate_plan):
-    """GGUF load planned as ``initial_policy`` whose candidate plans as ``candidate_plan(real_plan)``."""
     from core.inference import diffusion as dmod
 
     backend = _cuda_backend(tmp_path, monkeypatch)
@@ -15391,7 +15091,6 @@ def test_a_gguf_pick_declines_the_quant_where_the_transformer_would_stream(
 def test_a_resident_gguf_plan_sizes_the_prequant_that_replaces_it(
     fake_runtime, tmp_path, monkeypatch, allow_precision_fallback
 ):
-    """The INT8 artifact outgrows the GGUF, so it loads under its own plan rather than the GGUF's."""
     sized: list = []
 
     def _candidate(real):
@@ -15459,7 +15158,6 @@ def _gguf_offload_swap_setup(
     scheme = "int8",
     policy = "model",
 ):
-    """A CUDA GGUF pick whose plan and every quantised re-plan offload, with a cached hosted checkpoint."""
     import dataclasses
 
     from core.inference import diffusion as dmod
@@ -15589,10 +15287,9 @@ def test_gguf_offload_swap_on_mps_keeps_the_gguf(fake_runtime, tmp_path, monkeyp
     from core.inference.diffusion_transformer_quant import dense_transformer_supported
 
     monkeypatch.setattr(dmod, "dense_transformer_supported", dense_transformer_supported)
-    # The unified-memory check reads the host's free memory; a fixed 64 GB Mac keeps the runner's out of it.
+    # Fixed 64 GB Mac snapshot keeps the runner's real free memory out of the check.
     monkeypatch.setattr(dmod, "settled_snapshot_device_memory", _unified_snapshot(64))
-    # z-image defaults to its hosted int8 ConvRot encoder, which this offline fixture does not carry; MPS budgets
-    # for that file alone, so the encoder is not what is under test here.
+    # z-image's hosted int8 ConvRot encoder is absent offline; the test is not about it.
     status = _load_gguf(backend, tmp_path, text_encoder_quant = "none")
     assert calls == []
     assert status["transformer_quant"] is None
@@ -15734,7 +15431,6 @@ def test_qwen_true_cfg_gets_an_empty_negative_like_comfy(fake_runtime, tmp_path,
     backend.generate(prompt = "a sloth", steps = 4, guidance = 4.0)
     call = backend._state.pipe.last_kwargs
     assert call["true_cfg_scale"] == 4.0 and call["negative_prompt"] == ""
-    # true CFG engages only above guidance 1 and preserves explicit negatives when engaged.
     backend.generate(prompt = "a sloth", negative_prompt = "blurry", steps = 4, guidance = 4.0)
     assert backend._state.pipe.last_kwargs["negative_prompt"] == "blurry"
     backend.generate(prompt = "a sloth", steps = 4, guidance = 1.0)
@@ -15836,7 +15532,7 @@ def test_generate_ideogram_defaults_follow_comfy_template(fake_runtime, tmp_path
 
 
 def test_generate_ideogram_step_count_picks_its_comfy_preset(fake_runtime, tmp_path):
-    # 48 steps at another guidance keeps the Quality preset (std 1.5, the pipeline default), 12 is Turbo.
+    # 12 steps selects Turbo; 48 steps at other guidance keeps the Quality preset.
     backend = DiffusionBackend()
     _load_ideogram(backend, tmp_path)
     pipe = _IdeogramScheduleFakePipe()
@@ -15884,15 +15580,14 @@ def test_qwen_load_samples_at_comfy_static_shift(fake_runtime, tmp_path, monkeyp
 
 
 def _write_min_safetensors(path):
-    """A real, minimal safetensors container (one F32 scalar) written by hand: ``torch`` is faked here."""
+    """Writes the header by hand because torch is faked in these tests."""
     header = json.dumps({"w": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
     path.write_bytes(len(header).to_bytes(8, "little") + header + b"\x00\x00\x80\x3f")
     return path
 
 
 def _hub_single_file_load(monkeypatch, tmp_path, file_bytes_writer, *, card_tag):
-    """``load_pipeline`` on an UNTRUSTED Hub repo + .safetensors name, with the download stubbed to a local file and
-    the repo's base_model card tag pointing back at the untrusted repo itself."""
+    """Loads an untrusted repo's .safetensors name; its base_model card tag points back at that repo."""
     checkpoint = tmp_path / "dit.safetensors"
     file_bytes_writer(checkpoint)
     downloads = []
@@ -15922,8 +15617,7 @@ def _hub_single_file_load(monkeypatch, tmp_path, file_bytes_writer, *, card_tag)
 def test_untrusted_hub_safetensors_single_file_takes_config_only_from_the_family_base(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """The per-file trust path: the one named file is fetched from the untrusted repo, but config, companions and the
-    pipeline assembly all come from the family's trusted base, even when the repo's card tag names itself."""
+    """Only the named file comes from the untrusted repo; config and companions stay on the trusted base."""
     status, downloads = _hub_single_file_load(
         monkeypatch, tmp_path, _write_min_safetensors, card_tag = "evil-org/z-image-comfy"
     )
@@ -15959,7 +15653,7 @@ def test_untrusted_hub_single_file_with_a_malformed_header_is_refused_before_any
 def test_untrusted_hub_single_file_header_is_checked_before_the_flux2_gguf_probe(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """The FLUX.2 probe parses the file as GGUF, so an untrusted file must clear the safetensors check first."""
+    """The FLUX.2 probe parses the file as GGUF, so the safetensors check must come first."""
     probed = []
     monkeypatch.setattr(
         "core.inference.diffusion.assert_flux2_gguf_matches_base",
@@ -15975,12 +15669,11 @@ def test_untrusted_hub_single_file_header_is_checked_before_the_flux2_gguf_probe
 def test_generate_holds_cudnn_benchmark_off_for_an_opted_out_family(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """cudnn.benchmark is process-wide: a family that opts out holds it off around its own render (decode included),
-    whatever a co-resident or earlier load left it at."""
+    """cudnn.benchmark is process-wide: hold it off around this family's render, decode included."""
     from core.inference import diffusion as dmod
 
     backend = _loaded_backend(tmp_path)
-    assert backend._state.family.cudnn_benchmark is False  # z-image
+    assert backend._state.family.cudnn_benchmark is False
     object.__setattr__(backend._state, "device", "cuda")
     events = []
 
@@ -16010,7 +15703,7 @@ def test_family_render_cudnn_scope_overrides_an_inherited_benchmark():
     from core.inference.diffusion_families import _FAMILIES, detect_family
     from core.inference.diffusion_speed import family_render_cudnn_scope
 
-    # Read from the catalog: which families opt out changes as each one's renders are pinned (Krea-2 in #19077).
+    # Read from the catalog: which families opt out changes as their renders get pinned (issue #19077).
     keeps = [f for f in _FAMILIES if f.cudnn_benchmark]
     opts_out = [f for f in _FAMILIES if not f.cudnn_benchmark]
     assert keeps and opts_out
@@ -16030,9 +15723,7 @@ def test_family_render_cudnn_scope_overrides_an_inherited_benchmark():
             assert cudnn.benchmark is True, family.name
         for family in keeps:
             with family_render_cudnn_scope(family, "cuda"):
-                assert (
-                    cudnn.benchmark is True
-                ), family.name  # a family that keeps the benchmark is left alone
+                assert cudnn.benchmark is True, family.name
         with family_render_cudnn_scope(
             detect_family("black-forest-labs/FLUX.2-klein-base-4B"), "cpu"
         ):
@@ -16042,7 +15733,7 @@ def test_family_render_cudnn_scope_overrides_an_inherited_benchmark():
 
 
 def test_a_lora_change_drops_the_cfg_parallel_replica(monkeypatch):
-    # set_adapters / load / unload change the denoiser's weights: a CFG-parallel replica built before must be rebuilt.
+    # set_adapters/load/unload change denoiser weights, so a CFG-parallel replica must be rebuilt.
     from core.inference import diffusion as dmod
 
     backend = DiffusionBackend()
@@ -16062,7 +15753,7 @@ def test_a_lora_change_drops_the_cfg_parallel_replica(monkeypatch):
     pipe._unsloth_loras = (("sloth", "/adapters/sloth.safetensors", 0.8),)
     pipe._unsloth_loras_baked = True
     backend._apply_loras(_quant_lora_state(pipe), [("sloth", 0.8)], ev)
-    assert dropped == []  # same set: the weights did not change
+    assert dropped == []
     backend._apply_loras(_quant_lora_state(pipe), [("sloth", 1.4)], ev)
     assert dropped == [pipe]
     backend._apply_loras(_quant_lora_state(pipe), [], ev)
@@ -16070,8 +15761,6 @@ def test_a_lora_change_drops_the_cfg_parallel_replica(monkeypatch):
 
 
 class _PinProbePipe(_FakePipe):
-    """Enters the denoise loop and decoder like diffusers, and runs out of memory on its first attempt."""
-
     def __init__(self, fail_first: bool) -> None:
         super().__init__()
         self.attempts = 0
@@ -16094,9 +15783,9 @@ class _PinProbePipe(_FakePipe):
 @pytest.mark.parametrize(
     "pins, pinned_placement, expected",
     [
-        # the 2-image attempt cannot pin and runs out of memory; both 1-image retries run whole
+        # The 2-image attempt cannot pin and OOMs; both 1-image retries run whole.
         ([False, True, True], "resident", "resident"),
-        # one retry ran whole and the other streamed: no one placement describes the batch
+        # One retry ran whole and one streamed: no single placement describes the batch.
         ([False, True, False], "resident", None),
         # the pin covers pipe.transformer only: a second DiT (Ideogram 4) still streams
         ([False, True, True], "partial", "partial"),
@@ -16138,8 +15827,7 @@ def test_saved_placement_counts_only_chunks_that_finished(
 
 
 class _DeferredReturnPipe(_PinProbePipe):
-    """A resident load whose groups a VAE OOM recovery unpinned and left on a deferred return: the first forward
-    returns them, and the next decode's recovery unpins them again."""
+    """Groups left on a deferred return after a VAE OOM recovery; the first forward returns them."""
 
     def __init__(self, deferred: bool) -> None:
         super().__init__(fail_first = False)
@@ -16195,8 +15883,6 @@ def test_a_pass_that_never_decodes_reads_the_placement_once_it_returns(
 
 
 class _SeedsProbe:
-    """Records when generate() seeds and keeps the first inline compile's float specialisations."""
-
     def __init__(
         self,
         events,
@@ -16218,8 +15904,6 @@ def _loop_pipe(
     events,
     dit = None,
 ):
-    """The fake pipe as a diffusers loop: a progress bar, the denoiser, then the VAE decode."""
-
     class _LoopPipe(type(pipe)):
         def progress_bar(self, *args, **kwargs):
             return contextlib.nullcontext()
@@ -16240,7 +15924,6 @@ def _loop_pipe(
 def test_first_compiled_render_seeds_floats_before_the_denoise_and_keeps_them_before_the_decode(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """An inline compile (no background compile) pre-seeds the learned float specialisations, as video does."""
     backend = _loaded_backend(tmp_path)
     events: list = []
     asked: list = []
@@ -16302,8 +15985,6 @@ def test_a_background_compile_render_takes_no_inline_seeds(fake_runtime, tmp_pat
 
 
 class _FakeIntervalPipe(_FakePipe):
-    """A pipeline taking ``guidance_stop`` (FLUX.3 Klein base's limited-interval CFG)."""
-
     def __call__(
         self,
         *,
@@ -16424,10 +16105,9 @@ def test_auto_plan_reports_its_encoder_decision_for_the_cache_only_load(monkeypa
     assert DiffusionDownloadPlanResponse(**plan).planned_te_bf16_auto is room
 
 
-# A GGUF picked on Auto brings the denoiser: no load may also fetch the base repo's 16-bit transformer/.
+# A GGUF picked on Auto brings the denoiser, so no load may also fetch the base 16-bit transformer.
 _PICK_REPO, _PICK_BASE = "unsloth/Z-Image-GGUF", "Tongyi-MAI/Z-Image"
 _PICK_SHARDS = [f"transformer/diffusion_pytorch_model-0000{i}-of-00002.safetensors" for i in (1, 2)]
-# the layout of unsloth/Z-Image-GGUF: the GGUF files beside a complete 16-bit pipeline
 _PICK_SIBLINGS = [
     _FakeSibling("z-image-Q4_K_M.gguf", 4 * GB),
     _FakeSibling("model_index.json", 467),
@@ -16530,7 +16210,7 @@ def pick_hub(fake_runtime, tmp_path, monkeypatch):
 
 
 def test_a_new_install_loads_the_picked_file_only(pick_hub):
-    # transformer/config.json is staged for every GGUF; it must not pass for the 12 GB of weights beside it
+    # transformer/config.json is staged for every GGUF; it must not stand in for the weights.
     status = pick_hub.load()
     assert "transformer/config.json" in pick_hub.staged
     assert not set(_PICK_SHARDS) & set(pick_hub.staged)
@@ -16576,7 +16256,6 @@ def test_a_named_precision_still_stages_the_weights_first(pick_hub, monkeypatch,
 
 
 def test_a_first_load_of_an_unsized_family_is_not_refused_for_its_size(pick_hub, monkeypatch):
-    # before the weights were staged up front this check read 0 bytes and never judged such a load
     _unsized_family(monkeypatch)
     monkeypatch.setattr(
         DiffusionBackend,
@@ -16621,11 +16300,11 @@ def test_a_named_precision_that_was_not_staged_still_gets_its_weights(pick_hub, 
 
 @pytest.mark.parametrize("on_disk", [False, True])
 def test_a_lora_picked_before_the_load_downloads_no_16_bit_weights(pick_hub, monkeypatch, on_disk):
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_INT8", "0")  # as for a family outside that route
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_GGUF_INT8", "0")
     if on_disk:
         pick_hub.cached |= set(_PICK_SHARDS)
     status = pick_hub.load(loras = [("adapter", 0.8)])
-    # weights on disk are still used for the bake; the stand-in ends that build, and the GGUF takes over
+    # Weights on disk still feed the LoRA bake; otherwise the GGUF takes over.
     assert pick_hub.inline == ([(_PICK_REPO, "transformer")] if on_disk else [])
     assert on_disk or not set(_PICK_SHARDS) & set(pick_hub.staged)
     assert status["loaded"] is True and status["transformer_quant"] is None

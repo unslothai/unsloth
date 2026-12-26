@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Regression coverage for installer version reporting."""
 
 from __future__ import annotations

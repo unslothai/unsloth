@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Real browser runs of the shipped React hook and upload/SSE transport."""
-
 import json
 import os
 from pathlib import Path
@@ -37,7 +35,7 @@ def wait_state(predicate):
 
 
 def _watch_requests(page):
-    """What the page asked for and did not get: one lost module leaves an empty page and no error."""
+    """Records unanswered requests: one lost module leaves an empty page and no error."""
     failed, waiting = [], []
 
     # Plain functions: Playwright cannot register a builtin method such as list.append.
@@ -64,7 +62,6 @@ def _watch_requests(page):
 
 
 def _snapshot(page, requests):
-    """Capture page and fixture state on failure; a timed-out wait does not show which side stalled."""
     snapshot = {"requests": requests()}
     try:
         snapshot["page"] = page.evaluate(
@@ -103,7 +100,7 @@ def run_case(browser, mode, action):
 
 
 def complete(page):
-    # Three engines share a 2-core runner, so this waits on scheduling, not the app.
+    # Three engines share a 2-core runner, so the long timeout covers scheduling.
     page.wait_for_function(
         "window.sim.documents.length>0 && window.sim.documents.every(d=>d.status==='completed') && !window.sim.uploading && !window.sim.hasIndexing",
         timeout = 30000,
@@ -332,9 +329,7 @@ def main():
         json.dumps(records, indent = 2), encoding = "utf-8"
     )
     failed = [r for r in records if r["status"] == "failed"]
-    # rag_upload_ci.py echoes only the tail of this log, which a long passing run pushes an
-    # early failure out of, so the failures are repeated last where the tail keeps them. The
-    # snapshot stays in the results file: it is large enough to push the summary out too.
+    # rag_upload_ci.py echoes only the log tail, so repeat failures last, without snapshots.
     for record in failed:
         brief = {k: v for k, v in record.items() if k != "snapshot"}
         print("FAILED " + json.dumps(brief), flush = True)

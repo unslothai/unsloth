@@ -16611,6 +16611,8 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
+# Archs that passed on Strix Halo under Windows; Qwen4 and Qwen3.6 have no valid run there yet.
+_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -16636,6 +16638,17 @@ def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
 
 
+def _hip_prompt_gfx11_f16_kv(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if sys.platform != "win32":
+        return _hip_prompt_kernels_f16_kv(cmd, env)
+    return (
+        arch in _HIP_PROMPT_GFX11_WINDOWS
+        and _moe_switch(_HIP_PROMPT_KERNELS_SWITCH) != "off"
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+    )
+
+
 # Measured on gfx1151 (UD-Q4_K_XL, 4 slots); GLM-4.7-Flash gained nothing, so it is not listed.
 _HIP_PROMPT_GFX11_MOE = {
     "qwen35moe": (
@@ -16653,7 +16666,7 @@ _HIP_PROMPT_GFX11_MOE = {
 
 def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     width, experts = _HIP_PROMPT_GFX11_MOE[arch][0]
-    return _hip_prompt_kernels_f16_kv(cmd, env) and _argv_gguf_ints_match(
+    return _hip_prompt_gfx11_f16_kv(arch, cmd, env) and _argv_gguf_ints_match(
         cmd, env, {f"{arch}.embedding_length": width, f"{arch}.expert_count": experts}
     )
 
@@ -17515,7 +17528,7 @@ _PIN_OPT_INS = (
         _GGML_GPU_LIB_GLOBS["hip"],
         _QWEN4_ARCHS,
         backends = _HIP_PROMPT_GFX11_BACKENDS,
-        when = _hip_prompt_kernels_f16_kv,
+        when = functools.partial(_hip_prompt_gfx11_f16_kv, "qwen4exp"),
         gpu_only = True,
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
@@ -17576,7 +17589,7 @@ _PIN_OPT_INS = (
                 _HIP_PROMPT_GFX11_ENV,
                 *((_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else ()),
             ),
-            when = _hip_prompt_kernels_f16_kv,
+            when = functools.partial(_hip_prompt_gfx11_f16_kv, "qwen4exp"),
             gpu_only = True,
             hip_archs = _HIP_PROMPT_GFX11_ARCHS,
         )
@@ -17856,7 +17869,20 @@ _PIN_OPT_INS = (
         None,
         single_gpu = False,
         when = _several_slots,
+        host = _x86_64_linux_or_windows,
+        value = "25",
+    ),
+    # Strix Halo: the question behind a 48K prompt starts after 3 s, not 82 s. Other Radeon cards: not measured.
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset({"rocm", "unified", "vulkan"}),
+        single_gpu = False,
+        when = _several_slots,
         host = _x86_64_linux,
+        hip_archs = frozenset({"gfx1151"}),
         value = "25",
     ),
     _PinOptIn(

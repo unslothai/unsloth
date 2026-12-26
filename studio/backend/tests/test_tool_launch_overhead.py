@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Per-call work a sandboxed tool launch used to repeat; each test fails on the code before the fix."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -17,7 +15,7 @@ from core.inference import tools
 
 @pytest.fixture
 def shim(monkeypatch, tmp_path):
-    """A private copy of the shim, so parallel workers never share one cache file."""
+    """A private shim copy, so parallel workers never share one cache file."""
     site_dir = tmp_path / "sandbox_site"
     site_dir.mkdir()
     with open(os.path.join(tools._SANDBOX_SITE_DIR, "sitecustomize.py"), "rb") as stream:
@@ -138,6 +136,5 @@ def test_one_launch_runs_inside_one_scan_memo_scope(monkeypatch):
     )
     os_sandbox.prepare_tool_launch(object())
     os_sandbox.prepare_tool_launch(object())
-    # Active while the policy is built, and closed between launches so nothing carries over.
     assert seen == [True, True]
     assert not scan_memo_active()

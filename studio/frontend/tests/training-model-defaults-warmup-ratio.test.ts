@@ -56,7 +56,7 @@ test("an explicit warmup_steps still wins over a ratio", () => {
 });
 
 test("a ratio too small to reach one step still gets one", () => {
-  // Rounding would write 0, and warmup_steps is submitted as-is, so a nonzero ratio must give >= 1.
+  // warmup_steps is submitted as-is, so a nonzero ratio must give >= 1.
   for (const [training, expected] of [
     [{ warmup_ratio: 0.03, max_steps: 10 }, 1],
     [{ warmup_ratio: 0.01, max_steps: 30 }, 1],

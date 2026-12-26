@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drives both POSIX and Windows paths by injecting os.name; Linux CI never runs the Windows one."""
+"""os.name is injected because Linux CI never runs the Windows path."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _playwright_robust as robust  # noqa: E402
 
-# Unix-only, so a Windows interpreter cannot name it even to drive the POSIX branch.
+# SIGKILL is Unix-only; Windows must still drive the POSIX branch.
 SIGKILL = getattr(signal, "SIGKILL", 9)
 
 HARNESSES = (
@@ -27,8 +27,6 @@ HARNESSES = (
 
 
 class _FakeProc:
-    """A child that never dies, so both escalation steps are reachable."""
-
     def __init__(self) -> None:
         self.pid = 4242
         self.stdout = None
@@ -49,14 +47,12 @@ def no_signals(monkeypatch):
 
 @pytest.fixture
 def posix_branch(monkeypatch, no_signals):
-    """Drive the POSIX teardown from any host: os.killpg and signal.SIGKILL are Unix-only."""
     monkeypatch.setattr(robust.os, "name", "posix")
     monkeypatch.setattr(robust.signal, "SIGKILL", SIGKILL, raising = False)
 
 
 @pytest.fixture
 def installed_frontend(monkeypatch, tmp_path):
-    """Creates node_modules/.bin/vite rather than stubbing the toolchain check, so the check really runs."""
     binaries = tmp_path / "node_modules" / ".bin"
     binaries.mkdir(parents = True)
     (binaries / "vite").write_text("#!/bin/sh\n", encoding = "utf-8")
@@ -95,7 +91,7 @@ def test_start_vite_picks_the_platform_process_group(
 
 
 def _require_playwright_page():
-    """Checks the Page symbol itself, because a namespace directory makes the module import but not Page."""
+    """A namespace directory can make the module import without Page."""
     sync_api = pytest.importorskip("playwright.sync_api")
     if not hasattr(sync_api, "Page"):
         pytest.skip(
@@ -126,7 +122,6 @@ def test_windows_teardown_kills_the_tree_and_escalates(monkeypatch, no_signals) 
 
 
 def test_teardown_never_raises_over_the_failure_that_called_it(monkeypatch, posix_branch) -> None:
-    """stop_process runs in a finally; a child outliving SIGKILL must not mask the real error."""
     monkeypatch.setattr(robust.os, "killpg", lambda pid, sig: None, raising = False)
     robust.stop_process(_FakeProc())
 
@@ -142,7 +137,6 @@ def test_teardown_tolerates_a_process_that_already_vanished(monkeypatch, posix_b
 def test_an_occupied_port_is_refused_rather_than_measured(
     monkeypatch, no_signals, installed_frontend
 ) -> None:
-    """Refuses an occupied port up front, since the poll would otherwise read whatever holds it."""
     monkeypatch.setattr(robust, "_port_is_taken", lambda port, host: True)
     with pytest.raises(RuntimeError, match = "already serving"):
         robust.start_vite(5199)
@@ -151,14 +145,7 @@ def test_an_occupied_port_is_refused_rather_than_measured(
 def test_start_vite_refuses_a_tree_with_no_frontend_toolchain(
     monkeypatch, no_signals, tmp_path
 ) -> None:
-    """The failure #9654 exists to name, and the reason the refusal has to be up front.
-
-    A job that installs Unsloth from a warm frontend-dist cache never builds the frontend, so
-    setup.sh skips its npm install and node_modules is never created. Reaching npm in that
-    state costs a spawn and returns `vite exited with code 127`, which is indistinguishable
-    from vite crashing. So the assertion is not only that it raises: it is that nothing was
-    spawned, because a refusal that lands after Popen has already lost the cause.
-    """
+    """Must raise before spawning npm, or exit 127 looks like a vite crash."""
     (tmp_path / "node_modules").mkdir()
     monkeypatch.setattr(robust, "FRONTEND", tmp_path)
     monkeypatch.setattr(robust, "_port_is_taken", lambda port, host: False)
@@ -171,7 +158,6 @@ def test_start_vite_refuses_a_tree_with_no_frontend_toolchain(
 
 @pytest.mark.parametrize("binary", ["vite", "vite.cmd", "vite.exe", "vite.bunx"])
 def test_the_toolchain_check_accepts_every_platform_binary(monkeypatch, tmp_path, binary) -> None:
-    """npm (.cmd/.exe) and bun (.bunx) shims: a POSIX-only name test rejects valid trees."""
     binaries = tmp_path / "node_modules" / ".bin"
     binaries.mkdir(parents = True)
     (binaries / binary).write_text("", encoding = "utf-8")
@@ -180,15 +166,12 @@ def test_the_toolchain_check_accepts_every_platform_binary(monkeypatch, tmp_path
 
 
 def test_the_toolchain_check_names_a_missing_frontend_separately(monkeypatch, tmp_path) -> None:
-    """Running outside the repo and running without an install must not share one message."""
     monkeypatch.setattr(robust, "FRONTEND", tmp_path / "not-a-checkout")
     with pytest.raises(RuntimeError, match = "no frontend at"):
         robust._require_frontend_toolchain()
 
 
 def test_readiness_gives_up_as_soon_as_our_server_dies(monkeypatch, no_signals) -> None:
-    """Otherwise a dead server costs the full timeout, three times over, per CI run."""
-
     class Dead:
         returncode = 1
         vite_tail = ["Port 5199 is already in use"]
@@ -222,8 +205,6 @@ def test_every_harness_picks_a_different_default_port() -> None:
 
 @pytest.mark.parametrize("harness", HARNESSES)
 def test_an_empty_smoke_base_url_means_unset(harness, monkeypatch) -> None:
-    """Exported-but-empty is common in shell wrappers. `in os.environ` would call it external
-    and then drive "" as the base URL."""
     _require_playwright_page()
     import importlib
 
@@ -238,7 +219,6 @@ def test_an_empty_smoke_base_url_means_unset(harness, monkeypatch) -> None:
 
 @pytest.mark.parametrize("harness", ("playwright_chat_autoscroll", "playwright_research_freeze"))
 def test_an_external_smoke_base_url_is_still_honoured(harness, monkeypatch) -> None:
-    """Documented SMOKE_BASE_URL run; starting a server anyway fails the busy-port check."""
     _require_playwright_page()
     import importlib
 
@@ -266,7 +246,7 @@ def _calls(tree, names):
 
 
 def test_every_driver_that_starts_vite_waits_for_it_to_serve() -> None:
-    """start_vite returns on npm spawn, not vite listen; drivers must wait for vite to serve."""
+    """start_vite returns on npm spawn, not on vite listening."""
     import ast
 
     here = Path(__file__).resolve().parent

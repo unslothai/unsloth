@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A speech-to-text call that names no engine runs the one whose copy of the model is on the disk.
-
-The Audio page downloads Whisper for whisper.cpp by default, and the API then said "not downloaded
-yet" because it only looked for the Transformers copy."""
+"""The Audio page downloads Whisper for whisper.cpp by default."""
 
 from __future__ import annotations
 

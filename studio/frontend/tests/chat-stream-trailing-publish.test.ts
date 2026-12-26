@@ -8,7 +8,7 @@ import * as pacing from "../src/features/chat/utils/stream-pacing.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const { MAX_HELD_CHARS, createStreamPublishGate } = pacing;
-// Looked up rather than imported by name, so a missing export fails the test instead of the file.
+// Looked up, so a missing export fails the test, not the whole file.
 const withTrailingPublish = (pacing as Record<string, unknown>)
   .withTrailingPublish as typeof pacing.withTrailingPublish | undefined;
 const TRAILING_PUBLISH = (pacing as Record<string, unknown>).TRAILING_PUBLISH as
@@ -127,7 +127,6 @@ function channel<T>() {
   };
 }
 
-/** The adapter's loop in miniature: text publishes through the gate, held text on TRAILING_PUBLISH. */
 function consume(source: AsyncIterable<string>, clock: Clock) {
   assert.ok(withTrailingPublish, "stream-pacing has no trailing publish");
   const gate = createStreamPublishGate();
@@ -148,7 +147,7 @@ function consume(source: AsyncIterable<string>, clock: Clock) {
       text += item as string;
       if (gate(text.length)) published.push({ text, frame: frameNo });
     }
-    published.push({ text, frame: frameNo }); // the adapter's final yield
+    published.push({ text, frame: frameNo });
   })();
   return {
     published,
@@ -189,7 +188,6 @@ test("at most one paced publish per frame, and text and order are unchanged", as
   await withFakeClock(async (clock) => {
     const source = channel<string>();
     const run = consume(source.iterable, clock);
-    // Deterministic bursty arrival pattern: 0-4 chunks between frames, some frames idle.
     const pattern = [3, 0, 1, 4, 0, 0, 2, 1, 3, 0, 4, 1, 0, 2, 2, 0, 1, 3];
     const sent: string[] = [];
     let n = 0;
@@ -202,7 +200,6 @@ test("at most one paced publish per frame, and text and order are unchanged", as
       }
       clock.frame();
       await settle();
-      // Every burst is fully visible by the frame after it: nothing waits for a later chunk.
       assert.equal(
         run.published.at(-1)?.text ?? "",
         sent.join(""),
@@ -219,7 +216,6 @@ test("at most one paced publish per frame, and text and order are unchanged", as
     for (const [frame, count] of perFrame) {
       assert.ok(count <= 1, `frame ${frame} published ${count} times`);
     }
-    // Each publish is a prefix of the next, ending with everything sent, in order.
     const full = sent.join("");
     let previous = "";
     for (const p of run.published) {
@@ -295,7 +291,6 @@ test("an early exit cancels the pending frame and does not wait on an in-flight 
     assert.equal((await trailing).value, TRAILING_PUBLISH);
     gate(2); // the trailing publish closes the gate and arms a new frame
     assert.equal(clock.framesQueued(), 1);
-    // The consumer leaves (Stop / thread switch) while a read is in flight.
     await iterator.return(undefined);
     assert.equal(
       clock.framesQueued(),
@@ -361,7 +356,7 @@ test("every live publish in the loop is paced or clears the held text", () => {
   );
   for (const match of yields) {
     const before = loop.slice(Math.max(0, match.index - 240), match.index);
-    // An unpaced publish that leaves `held` set is repeated, unchanged, on the next frame.
+    // An unpaced publish that leaves `held` set is repeated on the next frame.
     assert.ok(
       before.includes("canPublish.published();") ||
         /if \(canPublish\(streamedChars\)\) \{\s*$/.test(before),

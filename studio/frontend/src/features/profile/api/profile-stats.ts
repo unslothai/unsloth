@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-/** Dense: every day in range is present. */
 export type ProfileStatsDay = {
   date: string;
   tokens: number;
@@ -91,9 +90,7 @@ export type ProfileStats = {
   };
 };
 
-// Bucket days and hours in this browser's timezone, not the server's when Unsloth is reached over
-// the network; the IANA name gives each historical date its own DST offset; the current offset only
-// covers hosts that cannot resolve the name.
+// Bucket in the browser's timezone, not the server's; the current offset only covers an unresolvable IANA name.
 function timezoneQuery(): URLSearchParams {
   return new URLSearchParams({
     tz_offset_minutes: String(new Date().getTimezoneOffset()),
