@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import signal
 import time
 
@@ -275,6 +276,59 @@ def test_other_spellings_of_diffusers_layer_names_load_every_layer(
     assert sorted(got) == sorted(want)
     for name in want:
         torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
+
+
+@pytest.mark.parametrize("missing", ["up", "down"])
+@pytest.mark.parametrize("spelling", ["lora_A", "lora.down", "mixed"])
+@pytest.mark.parametrize("family", sorted(_FOREIGN))
+def test_a_layer_with_one_of_its_two_matrices_is_left_out(tmp_path, family, spelling, missing):
+    factory, modules = _diffusers_file(family)
+    probe = factory().transformer
+    state = {}
+    whole, half = sorted(modules)
+    for i, stem in enumerate((whole, half)):
+        in_f, out_f = modules[stem]
+        out_f = out_f or int(probe.get_submodule(stem[len("transformer.") :]).weight.shape[0])
+        a, b = _pair(in_f, out_f, 10 + i)
+        dotted = spelling == "lora.down" or (spelling == "mixed" and i == 1)
+        down, up = ("lora.down", "lora.up") if dotted else ("lora_A", "lora_B")
+        if stem == whole or missing == "up":
+            state[f"{stem}.{down}.weight"] = a
+        if stem == whole or missing == "down":
+            state[f"{stem}.{up}.weight"] = b
+    pipe = factory()
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    assert list(_adapters(pipe)) == [whole[len("transformer.") :]]
+    assert not [n for n, p in pipe.transformer.named_parameters() if p.is_meta]
+
+
+def test_a_file_without_a_whole_layer_is_refused(tmp_path):
+    factory, modules = _diffusers_file("qwen-image")
+    state = {f"{stem}.lora_A.weight": _pair(16, 1, i)[0] for i, stem in enumerate(modules)}
+    pipe = factory()
+    with pytest.raises(lf.LoraFileError, match = "lacks one of its two matrices"):
+        lf.load_adapter(pipe, _save(tmp_path, state), "x", "qwen-image")
+    assert _adapters(pipe) == {}
+
+
+def test_leaving_a_layer_out_keeps_the_strength_in_the_metadata(tmp_path):
+    factory, modules = _diffusers_file("qwen-image")
+    whole, half = sorted(modules)
+    a, b = _pair(*modules[whole], 10)
+    state = {f"{whole}.lora_A.weight": a, f"{whole}.lora_B.weight": b}
+    state[f"{half}.lora_A.weight"] = _pair(16, 1, 11)[0]
+    config = {
+        "transformer.r": RANK,
+        "transformer.lora_alpha": RANK // 2,
+        "transformer.target_modules": [k[len("transformer.") :] for k in (whole, half)],
+    }
+    path = str(tmp_path / "lora.safetensors")
+    save_file(state, path, metadata = {"lora_adapter_metadata": json.dumps(config)})
+    pipe = factory()
+    lf.load_adapter(pipe, path, "x", "qwen-image")
+    ((name, (_a, _b, scale)),) = _adapters(pipe).items()
+    assert name == whole[len("transformer.") :]
+    assert scale == pytest.approx((RANK // 2) / RANK)
 
 
 _KOHYA_Q = {

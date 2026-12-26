@@ -268,17 +268,60 @@ def _unusable_kind(path: str, exc: BaseException) -> Optional[str]:
     return None
 
 
+_DOWN_HALF = re.compile(r"\.(lora_A|lora_down|lora\.down)(\.[^.]+)?\.weight$")
+_UP_HALF = re.compile(r"\.(lora_B|lora_up|lora\.up)(\.[^.]+)?\.weight$")
+
+
+def _half_layers(keys: list) -> set:
+    """The layers that have only one of LoRA's two matrices."""
+    down = {k[: m.start()] for k in keys if (m := _DOWN_HALF.search(k))}
+    up = {k[: m.start()] for k in keys if (m := _UP_HALF.search(k))}
+    return down ^ up
+
+
+def _without_half_layers(source: Any, name: str) -> Optional[dict]:
+    """None when every layer is whole.
+
+    PEFT leaves a missing matrix on the meta device, and a product with it is whatever the memory held.
+    """
+    half = _half_layers(_source_keys(source))
+    if not half:
+        return None
+    parts = tuple(f"{stem}.{part}" for stem in half for part in ("lora", "alpha", "dora"))
+    state = source if isinstance(source, dict) else read_lora_file(str(source))
+    kept = {k: v for k, v in state.items() if not k.startswith(parts)}
+    if not any(_DOWN_HALF.search(k) for k in kept):
+        raise LoraFileError(
+            f"{name} is incomplete: every layer in it lacks one of its two matrices"
+        )
+    logger.warning(
+        "diffusion.lora: %s has only one of the two matrices for %d layer(s), which are left out",
+        name,
+        len(half),
+    )
+    return kept
+
+
 def _load_lora_weights(pipe: Any, source: Any, name: str) -> None:
     _warn_dora_scale(source, name)
-    header = compatible_lora_header(source) if isinstance(source, (str, os.PathLike)) else None
+    is_path = isinstance(source, (str, os.PathLike))
+    header = compatible_lora_header(source) if is_path else None
+    whole = _without_half_layers(source, name)
+    if whole is not None and not is_path:
+        source, whole = whole, None
     with _native_layers_as_linears(getattr(pipe, "transformer", None)):
-        if header is None:
+        if header is None and whole is None:
             pipe.load_lora_weights(source, adapter_name = name)
             return
         import tempfile
         with tempfile.TemporaryDirectory(prefix = "unsloth_lora_") as tmp:
             copy = os.path.join(tmp, os.path.basename(str(source)))
-            _write_with_header(str(source), copy, header)
+            if whole is None:
+                _write_with_header(str(source), copy, header)
+            else:
+                from safetensors.torch import save_file
+                kept = header or _read_header(source) or {}
+                save_file(whole, copy, metadata = kept.get("__metadata__"))
             pipe.load_lora_weights(copy, adapter_name = name)
 
 
