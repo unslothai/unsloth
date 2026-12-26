@@ -2175,7 +2175,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 (PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[cell["vram_gb"]])[0],
             )
         ]
-        NV.get_cuda_free_mib = lambda *x, **k: [free]
+        _cuda_free = PROFILES[cell["profile"]].get("cuda_free_mib", free)
+        NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free]
+        if "cuda_free_mib" in PROFILES[cell["profile"]]:
+            NV.get_mig_gpu_indices_or_none = lambda *x, **k: set()
         if PROFILES[cell["profile"]].get("second_gpu"):
             _h2 = PROFILES[cell["profile"]]["second_gpu"].split("|")
             _r1 = NV._query_cuda_device_info()
@@ -2806,7 +2809,9 @@ def summary(row, models_dir = None):
             )
         )
     env = {
-        k: v
+        k: re.sub(
+            r"^.*[\\/]home\d*[\\/](?=studio[\\/])", "@HOME@/", str(v)
+        )  # the folder of this run
         for k, v in (row.get("env_added") or {}).items()
         if k.startswith(_ENV_KEEP_PREFIX) and k not in ("LD_LIBRARY_PATH",)
     }

@@ -248,6 +248,7 @@ const EXTERNAL_MAX_OUTPUT_TOKENS_BY_MODEL: Array<{
     cap: 65536,
   },
   { providerType: "deepseek", prefixes: ["deepseek"], cap: 384000 },
+  // max_completion_tokens up to 1M (https://platform.kimi.ai/docs/guide/kimi-k3-quickstart).
   { providerType: "kimi", prefixes: ["kimi-k3"], cap: 1048576 },
 ];
 
@@ -1588,6 +1589,7 @@ export function reasoningFieldsAfterCatalogRefresh(
   };
 }
 
+/** kimi-k3 wants every assistant message back whole (https://platform.kimi.ai/docs/guide/use-kimi-k2-thinking-model). */
 export function providerModelReplaysReasoning(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
