@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** WebKitGTK MediaRecorder gives zero-byte recordings (#9543), so send WAV. */
+/** WebKitGTK MediaRecorder records 0 bytes (#9543): send WAV. */
 
 export interface RecordedDataEvent {
   readonly data: Blob;
@@ -25,7 +25,7 @@ export interface SegmentRecorder {
 }
 
 const OPUS_MIME_TYPES = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
-// Apple WebKit encodes despite listing only audio/mp4; the platform tells it from WebKitGTK.
+// Apple WebKit encodes but lists only audio/mp4; platform excludes WebKitGTK.
 const APPLE_WEBKIT = /iPad|iPhone|iPod|Macintosh|Mac OS X/;
 
 export function mediaRecorderCanEncodeAudio(
@@ -130,7 +130,7 @@ export class PcmRecorder implements SegmentRecorder {
     this.processor.addEventListener("audioprocess", (event) => {
       if (this.recordingState !== "recording") return;
       const input = event.inputBuffer.getChannelData(0);
-      // Reused buffer: copy it.
+      // Copy reused buffer.
       this.chunks.push(new Float32Array(input));
       this.frames += input.length;
     });
@@ -203,7 +203,7 @@ export class PcmRecorder implements SegmentRecorder {
     if (this.recordingState !== "inactive") return;
     this.recordingState = "recording";
     this.context.resume().catch(() => {
-      // Already running, or resumed on its own once the mic was granted.
+      // Running or self-resumed on mic grant.
     });
   }
 
@@ -256,7 +256,7 @@ export class PcmRecorder implements SegmentRecorder {
     this.processor.disconnect();
     this.sink.disconnect();
     this.context.close().catch(() => {
-      // A closing or already-closed context is harmless.
+      // A closing or closed context is fine.
     });
   }
 }
@@ -266,7 +266,7 @@ type RecorderListener = ((event: RecordedDataEvent) => void) &
 
 let mediaRecorderRefusedStart = false;
 
-/** WebKitGTK may advertise Opus, then refuse start() without uritranscodebin (#11939). */
+/** Without uritranscodebin, WebKitGTK may offer Opus but refuse start() (#11939). */
 class StartFallbackRecorder implements SegmentRecorder {
   private recorder: SegmentRecorder;
   private readonly stream: MediaStream;
@@ -305,7 +305,7 @@ class StartFallbackRecorder implements SegmentRecorder {
     try {
       this.recorder.start(timesliceMs);
     } catch (error) {
-      // An ended stream also gets NotSupportedError; rethrow then.
+      // Ended streams also get NotSupportedError: rethrow.
       if (
         (error as { name?: unknown } | null)?.name !== "NotSupportedError" ||
         !this.stream.active

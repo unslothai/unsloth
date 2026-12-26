@@ -115,7 +115,7 @@ jobs:
   core-repo-tests:
     name: Repo tests (CPU, ${{ matrix.shard }})
     needs: core-plan
-    # Also when the plan was skipped (not a pull request) or failed.
+    # Also if the plan was skipped (not a pull request) or failed.
     if: ${{ !cancelled() && needs.core-plan.outputs.all != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -303,7 +303,7 @@ jobs:
               --deselect tests/test_cpu_backend_init.py
               --deselect tests/test_managed_tools_master_root.py
               --deselect tests/test_windows_no_sentencepiece.py
-          # Gloo files d/i/m/s/u run here, rest in distributed-cpu-ci.yml; slow go first so light fill other workers.
+          # Gloo files d/i/m/s/u run here, rest in distributed-cpu-ci.yml; slow first so light fill other workers.
           - shard: rest-2
             selection: >-
               tests/test_u*.py
@@ -375,12 +375,12 @@ jobs:
 
       - name: Install deps (shared shape with backend pytest job)
         env:
-          # unsafe-best-match picks across both indexes as pip's --extra-index-url does.
+          # unsafe-best-match picks across both indexes like pip's --extra-index-url.
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-          # No uv.toml or user config may add an index or change how it resolves.
+          # No uv.toml or user config may add an index or change resolution.
           UV_NO_CONFIG: '1'
         run: |
           python -m pip install --upgrade pip
@@ -408,7 +408,7 @@ jobs:
           done
           uv pip install --system -e . --no-deps
 
-      # ruff-unsloth is read from .pre-commit-config.yaml so test_run_ruff_format_jobs.py does not skip.
+      # Read ruff-unsloth from .pre-commit-config.yaml so test_run_ruff_format_jobs.py does not skip.
       - name: Install the pinned ruff-unsloth (formatter fixed-point guard)
         run: |
           python -c 'import sys; sys.path.insert(0, "scripts"); import run_ruff_format as r; print("\n".join(r.pinned_requirements(r.CONFIG.read_text(encoding = "utf-8"))))' > "$RUNNER_TEMP/ruff-unsloth.txt"
@@ -443,7 +443,7 @@ jobs:
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
-      # Some tests depend on their neighbours, which differ here from the full shards.
+      # Some tests depend on neighbours, which differ here from full shards.
       - name: Repo tests (CPU, each file in a process of its own)
         if: matrix.files
         env:
@@ -486,7 +486,7 @@ jobs:
         include: ${{ fromJSON(needs.core-plan.outputs.jobs || '[]') }}
     steps: *shard_steps
 
-  # One process per file: in a shared one, a once-per-process function is seen for the first file only.
+  # One process per file: a shared one shows a once-per-process function only for the first file.
   record-core-repo-tests:
     name: Repo tests (CPU, ${{ matrix.shard }})
     needs: core-plan

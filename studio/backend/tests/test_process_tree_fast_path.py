@@ -66,7 +66,7 @@ def tree():
 
 @linux_only
 def test_the_walk_finds_what_psutil_finds(tree):
-    # A leftover child can exit between the two reads; retry.
+    # A leftover child can exit between both reads; retry.
     for _ in range(3):
         expected = sorted(child.pid for child in tree.children(recursive = True))
         walked = sorted(process_tree.linux_descendant_pids(os.getpid()))

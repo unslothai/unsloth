@@ -12,7 +12,7 @@ _QWEN_TURBO = "qwen/qwen-image-2.1-turbo"
 _LTX25 = "lightricks/ltx-2.5-diffusers"
 _H3_VIDEO = "minimaxai/minimax-h3"
 
-# repo id (lower case) -> (card GiB, free system RAM GiB). All with an int8 DiT.
+# lowercase repo id -> (card GiB, free RAM GiB), all with int8 DiT.
 _NVIDIA = {
     _H3_IMAGE: ((11.5, 28.0), (15.5, 24.0)),
     _QWEN_TURBO: ((11.5, 10.0),),
@@ -22,15 +22,15 @@ _RADEON = {
     "gfx1200": {_H3_IMAGE: ((15.5, 27.0),), _QWEN_TURBO: ((15.5, 27.0),)},
     "gfx1201": {_H3_IMAGE: ((31.0, 29.0),), _LTX25: ((31.0, 110.0),)},
 }
-# GiB of shared memory the driver gives the GPU.
+# Shared memory GiB the driver gives the GPU.
 _RADEON_SHARED = {"gfx1151": {_H3_VIDEO: 72.0, _H3_IMAGE: 72.0, _LTX25: 72.0}}
-# Most shared GiB off Linux: above it Auto loads bf16, which was not run.
+# Max shared GiB off Linux: above it Auto loads untested bf16.
 _INT8_POOL_MAX = {_LTX25: 78.5}
 _INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
 
 
 def _radeon_rows() -> dict:
-    """Empty with mixed cards: a load may land on one not run."""
+    """Empty with mixed cards: a load may use one not run."""
     from utils.hardware import hardware
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets
 
@@ -75,7 +75,7 @@ def shared_memory_fit_tiers(
 
 
 def measured_fit_tiers(nvidia: bool = False) -> dict[str, list[dict]]:
-    """Linux only, not WSL2: Windows counts a mapped file as used memory."""
+    """Linux only, not WSL2: Windows counts mapped files as used memory."""
     if not sys.platform.startswith("linux"):
         return {}
     from utils.paths.path_utils import _is_wsl
@@ -91,7 +91,7 @@ def measured_fit_tiers(nvidia: bool = False) -> dict[str, list[dict]]:
                 "gpu_gb": card,
                 "system_ram_gb": ram,
                 "requires_quantised_streaming": nvidia and repo == _LTX25,
-                # Radeon's int8 scheme list is always empty.
+                # Radeon's int8 scheme list stays empty.
                 "requires_dense_quant": nvidia,
             }
             for card, ram in rows

@@ -369,7 +369,7 @@ def _kind_names(kinds: Any) -> list:
 
 
 def _set_compile_cache_tag(tag: Optional[str]) -> None:
-    """The Dynamo graph is identical with or without the patch, so untagged caches would be reused across it."""
+    """The patch leaves the Dynamo graph identical, so untagged caches would be reused across it."""
     try:
         import torch.compiler.config as _cc
     except Exception:  # noqa: BLE001 - torch without compiler config: no persistent compile cache to split

@@ -103,13 +103,13 @@ function zonesUnder(x: number, y: number): ZoneHit[] {
         rect: element.getBoundingClientRect(),
       });
     } catch {
-      // A zone that cannot be read is one the pointer passes through.
+      // The pointer passes through an unreadable zone.
     }
   }
   return hits;
 }
 
-/** Recents is always last, so empty sidebar below it acts as its end strip. */
+/** Recents is always last: empty sidebar below it is its end strip. */
 function zonePastRecents(x: number, y: number, list: Element | null): ZoneHit | null {
   if (typeof document === "undefined") return null;
   const tail = document.querySelector(
@@ -305,7 +305,7 @@ function settleRow(item: SidebarDragItem, from: number) {
       const to = (row.querySelector(ROW_FACE_SELECTOR) ?? row).getBoundingClientRect().top;
       const delta = from - to;
       if (Math.abs(delta) < 2) return;
-      // Move only the outermost spots, or a nested spot would move twice.
+      // Move only outermost spots, or nested ones move twice.
       const all = [row, ...moving.filter((element) => element !== row)];
       const slide = all.filter(
         (element) => !all.some((other) => other !== element && other.contains(element)),
@@ -523,7 +523,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           window.removeEventListener("pointerup", onUp);
           window.removeEventListener("pointercancel", onCancel);
           window.removeEventListener("keydown", onKey, true);
-          // Captured on the body, which no re-render can unmount mid-gesture.
+          // Captured on body: no re-render can unmount it mid-gesture.
           if (document.body.hasPointerCapture?.(pointerId)) {
             document.body.releasePointerCapture(pointerId);
           }
@@ -583,7 +583,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
             try {
               document.body.setPointerCapture(pointerId);
             } catch {
-              // No capture: window listeners still carry the drag inside the window.
+              // No capture: window listeners still carry in-window drags.
             }
             setSidebarDragSource(item);
             setDrag(item);

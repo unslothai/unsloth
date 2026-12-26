@@ -125,7 +125,7 @@ function appleUnifiedLoadBudgetGb(
     const usedGb = finiteNonNegative(device.vram_used_gb);
     freeGb = freeGb !== null && usedGb !== null ? freeGb + usedGb : null;
   }
-  // Floored to 0.25 GiB so pickers do not re-render on drift.
+  // Floored to 0.25 GiB so pickers don't re-render on drift.
   return (
     Math.floor(
       Math.min(workingSetGb, freeGb ?? workingSetGb) *
@@ -277,7 +277,7 @@ function toGpuInfo(
       : sharedPool
         ? sharedPoolLoadBudgetGb(data, memoryTotals, runnable, afterUnload)
         : null;
-  // Use raw rows: folding first would collapse multi-socket pools.
+  // Raw rows: folding first would collapse multi-socket pools.
   const sharedHostPoolGb = gpuSharedHostMemoryGb(runnable);
   return {
     ...base,
@@ -467,7 +467,7 @@ function useGpuInfoSource(
   );
   useEffect(() => {
     if (!enabled) return;
-    // No early return on cachedSystem: a consumer mounting as the cache fills would stay default.
+    // No early return on cachedSystem: consumers mounting as it fills would stay default.
     let cancelled = false;
     const sync = (data: SystemInfoResponse) => {
       if (cancelled) return;

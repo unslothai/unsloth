@@ -93,7 +93,7 @@ def is_repetition_dominated(text: str) -> bool:
     if _line_repetition_dominated(text, length):
         return True
     needed = max(_MIN_REPEAT_COUNT, math.ceil(length * _DOMINANCE_RATIO / _REPEAT_WINDOW))
-    # Keyed by hash: storing slices takes far too much memory.
+    # Keyed by hash: slices take far too much memory.
     counts: dict[int, int] = {}
     # Overlapping windows of one short run would trip the threshold falsely.
     covered_to: dict[int, int] = {}

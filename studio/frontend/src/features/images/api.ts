@@ -44,7 +44,7 @@ export interface DiffusionStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
-  // False: another account's model; the response carries nothing else.
+  // False: another account's model; nothing else is sent.
   yours?: boolean;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -56,7 +56,7 @@ export interface DiffusionStatus {
   device: string | null;
   dtype: string | null;
   model_kind?: string | null;
-  // Text-to-image start size for this load when unusual (512x512 on CPU).
+  // This load's text-to-image start size if unusual (512x512 on CPU).
   default_size?: { width: number; height: number } | null;
   gguf_filename?: string | null;
   component_files?: Record<string, string> | null;
@@ -228,7 +228,7 @@ export interface DiffusionGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
-  // The seed was drawn here, so the server may batch this request with others.
+  // Seed was drawn here, so server may batch this request with others.
   seed_is_random?: boolean;
   batch_size?: number;
   init_image?: string;
@@ -567,7 +567,7 @@ export function endSequenceWithPage(id: string): (complete: boolean) => void {
   };
 }
 
-/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds the next job for the next run. */
+/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds next job for next run. */
 export async function generateDiffusionImage(
   body: DiffusionGenerateRequest,
   sequence?: { id: string; more: boolean },
@@ -803,7 +803,7 @@ export interface DiffusionTrainingStartRequest {
   save_total_limit?: number;
   sample_every?: number;
   sample_prompts?: string[];
-  // Resumes from output_dir or a checkpoint-<N> dir; train_steps is then the total.
+  // Resumes from output_dir or a checkpoint-<N> dir; train_steps becomes total.
   resume_from_checkpoint?: string | null;
   resumed_from_job_id?: string | null;
   hf_token?: string | null;

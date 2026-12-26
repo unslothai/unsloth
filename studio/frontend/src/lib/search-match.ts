@@ -51,7 +51,7 @@ export function matchesSearch(
   );
 }
 
-/** Cached by identity: never mutate an item's text. */
+/** Identity-cached: never mutate item text. */
 export function createHaystackCache<T extends object>(
   fields: (item: T) => Field[],
   build: (...fields: Field[]) => string = searchHaystack,

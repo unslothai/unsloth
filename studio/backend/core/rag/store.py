@@ -75,7 +75,7 @@ _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 
 
 def _class(chars) -> str:
-    # Ranges are used because sre scans a literal list per non-word character.
+    # Use ranges: sre scans a literal list per non-word character.
     runs = []
     for c in sorted(map(ord, chars)):
         if runs and runs[-1][1] == c - 1:
@@ -993,7 +993,7 @@ def _lexical_scope_filter(conn: sqlite3.Connection, scopes: list[str], placehold
     if lo is None:
         return None, None
     if len(scopes) > 1:
-        # With several scopes, reading content beats an index seek per scope per match.
+        # For several scopes, reading content beats an index seek per scope per match.
         return f"chunks_fts.rowid BETWEEN ? AND ? AND chunks_fts.scope IN ({placeholders})", [
             lo,
             hi,
@@ -1188,7 +1188,7 @@ _COMPATIBLE_CHUNKS = (
 
 
 def _search_compatible_dense(conn, scope, query, embedding_model, untagged):
-    # Prefilter on rowid because vec0 matches a TEXT IN list per row x per value.
+    # Prefilter on rowid: vec0 matches a TEXT IN list per row x per value.
     rows = conn.execute(
         "SELECT chunk_id, distance FROM chunks_vec "
         "WHERE scope=? AND embedding MATCH ? AND k=? AND rowid IN ("

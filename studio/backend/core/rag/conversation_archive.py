@@ -1217,7 +1217,7 @@ def _archive_groups(
                 _restamp(conn, scope, digest, seats, copies = copies)
                 if _write_lock:
                     conn.commit()
-                # Widen after the commit above, since _widen_span commits on its own.
+                # Widen after the commit above, as _widen_span commits on its own.
                 _widen_span(conn, scope, digest, span)
                 continue
             ordinal = None
@@ -1956,7 +1956,7 @@ def _seat_text(message: dict) -> str:
 
 
 def _fallback_ordinal(conn, scope: str, positions: Optional[list[list[str]]]) -> int:
-    """Max of both, since archive and transcript numbering differ; gaps are harmless."""
+    """Max of both, as archive and transcript numbering differ; gaps are harmless."""
     return max(store.next_archive_ordinal(conn, scope), len(positions or []))
 
 
@@ -2003,7 +2003,7 @@ def _occurrences(
         if live in stored:
             return True
 
-        # Splitting removes one space; the remaining characters must fit without overlap.
+        # Splitting removes one space; remaining characters must fit without overlap.
         if len(stored) < len(live) - 1:
             return False
 
@@ -3205,7 +3205,7 @@ def _recall(
     try:
         conn = rag_db.get_connection()
         model = config.effective_embedding_model()
-        # Prefer the request's branch; stored rows (the whole DAG) are a fallback that beats no filtering.
+        # Prefer the request's branch; stored rows (whole DAG) are a fallback that beats no filtering.
         transcript, index, live_documents = _recall_transcript(branch_messages, thread_id)
         fetch = limit * _BRANCH_FILTER_OVERFETCH
         rows: dict = {}

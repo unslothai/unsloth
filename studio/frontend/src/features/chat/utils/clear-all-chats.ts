@@ -22,7 +22,7 @@ export async function clearAllChats(
   activeId?: string,
   onSelect?: (view: { mode: "single"; newThreadNonce: string }) => void,
 ) {
-  // Advance before any await so a late initializer can't recreate a chat.
+  // Advance before any await so late initializers can't recreate a chat.
   chatHistoryClearBoundary.advance();
   const { runningByThreadId, cancelByThreadId, serverCancelByThreadId } =
     useChatRuntimeStore.getState();

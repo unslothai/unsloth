@@ -5,7 +5,7 @@ export const AUDIO_ACCEPT =
   "audio/wav,audio/mpeg,audio/webm,audio/ogg,audio/opus,audio/flac,audio/mp4,audio/aac,audio/aiff,audio/x-aiff,audio/x-caf,audio/x-ms-wma,audio/amr,audio/3gpp,audio/x-matroska";
 export const AUDIO_ACCEPT_EXTENSIONS =
   ".wav,.mp3,.m4a,.m4b,.ogg,.oga,.opus,.flac,.aac,.aiff,.aif,.aifc,.caf,.wma,.amr,.mp2,.weba,.mka";
-/** No .3gp: it claims 3GP video. */
+/** No .3gp: claims 3GP video. */
 export const AUDIO_ATTACHMENT_ACCEPT = `${AUDIO_ACCEPT},audio/x-m4a,${AUDIO_ACCEPT_EXTENSIONS}`;
 export const AUDIO_PICKER_ACCEPT = `${AUDIO_ATTACHMENT_ACCEPT},.3gp`;
 
@@ -20,7 +20,7 @@ export function isAudioAttachmentFile(file: {
   return AUDIO_ACCEPT_EXTENSIONS.split(",").some((ext) => name.endsWith(ext));
 }
 
-// Matches STT_AUDIO_RAW_MAX_BYTES.
+// Match STT_AUDIO_RAW_MAX_BYTES.
 const MAX_AUDIO_SIZE_MB = 25;
 export const MAX_AUDIO_SIZE = MAX_AUDIO_SIZE_MB * 1024 * 1024;
 export const MAX_AUDIO_SIZE_LABEL = `${MAX_AUDIO_SIZE_MB}MB`;
@@ -31,7 +31,7 @@ export function getAudioSizeError(size: number): string | null {
     : null;
 }
 
-// Keep in sync with _MAX_AUDIO_SECONDS in studio/backend/routes/inference.py.
+// Match _MAX_AUDIO_SECONDS in studio/backend/routes/inference.py.
 const MAX_AUDIO_MINUTES = 30;
 const MIN_LONG_AUDIO_BYTES = MAX_AUDIO_MINUTES * 60 * 512;
 const AUDIO_PROBE_TIMEOUT_MS = 2000;
@@ -59,7 +59,7 @@ export async function getAudioLengthError(file: File): Promise<string | null> {
   }
 }
 
-// Mirrors _MAX_AUDIO_CLIPS_PER_REQUEST; size cap is shared.
+// Match _MAX_AUDIO_CLIPS_PER_REQUEST; size cap is shared.
 export const MAX_AUDIO_FILES = 8;
 
 export function maxAudioFilesFor(

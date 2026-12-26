@@ -5,5 +5,5 @@ import sys
 
 
 def hidden_cuda() -> str:
-    """ "-1" on Windows, whose driver reads empty as unset; same as unsloth/_windows_empty_cuda_mask.py."""
+    """ "-1" on Windows: driver reads empty as unset; like unsloth/_windows_empty_cuda_mask.py."""
     return "-1" if sys.platform == "win32" else ""

@@ -195,7 +195,7 @@ def _accessible_render_vendors(vendors) -> set:
             ) as f:
                 pci_vendor = f.read().strip().lower()
         except OSError:
-            # An openable node of unknown vendor could be the device sd.cpp picks first.
+            # An openable node of unknown vendor could be sd.cpp's first pick.
             if accessible:
                 return set()
             continue
@@ -279,7 +279,7 @@ def _vulkan_gpu_for_cpu_torch() -> bool:
         return False
     rendering = [d for d in gpus if _renders(d)]
     if len(rendering) < len(gpus):
-        # Unpinned sd.cpp takes a discrete GPU before an iGPU, but a mask's ordinals may name the iGPU.
+        # Unpinned sd.cpp takes a discrete GPU before an iGPU, but mask ordinals may name the iGPU.
         if vk_mask is not None or not rendering:
             return False
         if any(d.get("vendor") != "intel" for d in gpus if not _renders(d)):
@@ -828,7 +828,7 @@ def _settle_engine_pick_locked() -> None:
         return
     pick, engine, before = _pending_engine_pick
     current = getattr(engine, "_state", None)
-    # A dead snapshot means the old state was torn down, so any published state is new.
+    # A dead snapshot means the old state is gone, so any published state is new.
     if isinstance(before, weakref.ReferenceType):
         before = before()
     if current is not None and current is not before:
@@ -1279,7 +1279,7 @@ def _resident_build_upgrades_on_load(
         return False
     if _pin_moved(resident, accelerator):
         return True
-    # The family's mirror build replaces a resident build of the plain request (the upstream ROCm one).
+    # The family's mirror build replaces a resident build of the plain request (upstream ROCm).
     return accelerator != preferred_accelerator(
         image_install_accelerator(backend), card
     ) and _accelerator_changed(resident, accelerator)
