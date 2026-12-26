@@ -323,6 +323,18 @@ export function findChosenRow<T extends PickerRow>(
   );
 }
 
+/** Only the chip follows a solo assistant's connected model. Picker actions still target Chat. */
+export function findAssistantChipRow<T extends PickerRow>(
+  rows: readonly T[],
+  assistantId: string | undefined,
+  checkpoint: string | null | undefined,
+  available: (id: string) => boolean,
+): T | undefined {
+  if (!assistantId || assistantId === checkpoint) return undefined;
+  const row = rows.find((r) => r.kind === "external" && r.id === assistantId);
+  return row && available(assistantId) ? row : undefined;
+}
+
 const rowHaystacks = new WeakMap<PickerRow, string>();
 
 function rowHaystack(row: PickerRow): string {

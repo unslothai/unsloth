@@ -18,6 +18,7 @@ import {
   downloadedQuants,
   effortLabel,
   filterRows,
+  findAssistantChipRow,
   findChosenRow,
   isChatTask,
   isTestFixtureRepo,
@@ -51,6 +52,23 @@ const row = (over: Partial<PickerRow>): PickerRow => ({
   ...over,
 });
 const none = () => false;
+
+test("a solo assistant's connected model labels the chip independently of the chat model", () => {
+  const local = row({});
+  const a = row({ id: "cloud-a", label: "A", kind: "external" });
+  const b = row({ id: "cloud-b", label: "B", kind: "external" });
+  const rows = [local, a, b];
+  const available = (id: string) => id === a.id;
+
+  for (const chat of [local, b]) {
+    assert.equal(findAssistantChipRow(rows, a.id, chat.id, available), a);
+    assert.equal(findChosenRow(rows, chat.id), chat);
+  }
+  assert.equal(findAssistantChipRow(rows, undefined, b.id, available), undefined);
+  assert.equal(findAssistantChipRow(rows, a.id, b.id, none), undefined);
+  assert.equal(findAssistantChipRow(rows, a.id, a.id, available), undefined);
+  assert.equal(findAssistantChipRow(rows, local.id, b.id, () => true), undefined);
+});
 
 test("the chosen row matches by id or by a checkpoint alias, on device before Recommended", () => {
   const rows = [
@@ -1142,7 +1160,7 @@ test("Compare panes pick through the composer picker, each with its own thinking
   );
   assert.match(
     picker,
-    /const ownsReasoning = !pane \|\| pane\.reasoningPane !== undefined;[\s\S]*const reasoningChip = ownsReasoning \? reasoning\.chipLabel : null;/,
+    /const ownsReasoning = !pane \|\| pane\.reasoningPane !== undefined;[\s\S]*const reasoningChip = ownsReasoning && !assistantRow \? reasoning\.chipLabel : null;/,
   );
   assert.match(picker, /const chosenLoaded = pane\s*\? pane\.loaded === true/);
   // Reopened Run settings start from the pane's own config, not the saved one.
@@ -1174,7 +1192,7 @@ test("Compare and the API page always show the picker's dropdown chevron", () =>
   );
   assert.equal(
     picker.match(
-      /\{\(chosenName \|\| modelLoading \|\| pending\) && !pane \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
+      /\{\(assistantRow \|\| chosenName \|\| modelLoading \|\| pending\) && !pane \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
     )?.length,
     1,
   );

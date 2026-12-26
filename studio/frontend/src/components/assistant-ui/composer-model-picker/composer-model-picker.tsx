@@ -37,6 +37,7 @@ import {
   revealFineTunedModel,
   useChatActive,
 } from "@/features/chat";
+import { useCharacterChat } from "@/features/characters/chat/character-chat-context";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 import {
   isExternalModelId,
@@ -49,6 +50,7 @@ import { providerLogoPath } from "@/features/chat/provider-logo-path";
 import { ensureServedModelControls } from "@/features/chat/served-model-catalog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
+import { resolveExternalRouting } from "@/features/chat/utils/chat-title";
 import {
   type Capability,
   CapabilityGlyph,
@@ -291,6 +293,7 @@ import {
   downloadedQuants,
   ejectTargetId,
   filterRows,
+  findAssistantChipRow,
   findChosenRow,
   hubSizeIds,
   isChatTask,
@@ -3243,6 +3246,13 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   };
 
   const chosen = findChosenRow(rows, checkpoint);
+  const soloAssistant = useCharacterChat()?.soloAssistant;
+  const assistantRow = findAssistantChipRow(
+    rows,
+    pane || browseOnly ? undefined : soloAssistant?.model?.id,
+    checkpoint,
+    (id) => resolveExternalRouting(id).kind === "external",
+  );
   const chosenId = chosen?.id;
   // A pick names the chip at once; the checkpoint follows only once its load lands.
   const [pendingPick, setPending] = useState<Row | null>(null);
@@ -4455,7 +4465,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     ownsReasoning && reasoning.supportsReasoning && !showEffort;
   const showFastSwitch = !pane && reasoning.supportsFast && !showEffort;
   const showPreserve = !pane && reasoning.supportsPreserve;
-  const reasoningChip = ownsReasoning ? reasoning.chipLabel : null;
+  const reasoningChip = ownsReasoning && !assistantRow ? reasoning.chipLabel : null;
   const hasFoot =
     showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
 
@@ -4571,8 +4581,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     return { title: t("composerModelPicker.empty.noModels") };
   };
 
-  const chipLabel = chosenName ?? pane?.placeholder ?? t("composerModelPicker.chip.selectModel");
+  const chipLabel =
+    assistantRow?.label ?? chosenName ?? pane?.placeholder ?? t("composerModelPicker.chip.selectModel");
   const chosenVariant = browseOnly ? undefined : shown?.variant;
+  const chipVariant = assistantRow ? undefined : chosenVariant;
   const formatDetail =
     activeVariant && chosenLoaded && !pending
       ? `${loadedIsMlx ? "MLX" : "GGUF"} · ${activeVariant}`
@@ -4598,14 +4610,15 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         {loraNames.length > 1 ? `+${loraNames.length} LoRA` : "+ LoRA"}
       </span>
     ) : null;
-  const chipDetail =
-    [chosenVariant, formatDetail, loadedDetail, attachedLoraDetail]
+  const chipDetail = assistantRow
+    ? assistantRow.providerName
+    : [chosenVariant, formatDetail, loadedDetail, attachedLoraDetail]
       .filter(Boolean)
       .join(" · ") ||
     undefined;
   const [chipTipOpen, setChipTipOpen] = useState(false);
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
-  const effortTip = showEffort && !(modelLoading || pending);
+  const effortTip = !assistantRow && showEffort && !(modelLoading || pending);
   const chipTip = effortTip || chipDetail !== undefined;
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
@@ -6326,7 +6339,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               }}
               className={cn(
                 "unsloth-thinking-pill composer-model-chip group/chip",
-                !(chosenName || modelLoading || pending) &&
+                !(assistantRow || chosenName || modelLoading || pending) &&
                   "composer-model-chip-empty",
                 monoIcons && "picker-mono",
               )}
@@ -6336,15 +6349,19 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               aria-label={
                 reasoningChip
                   ? t("composerModelPicker.chip.ariaLabelWithReasoning", {
-                      model: chosenVariant ? `${chipLabel} · ${chosenVariant}` : chipLabel,
+                      model: chipVariant ? `${chipLabel} · ${chipVariant}` : chipLabel,
                       reasoning: reasoningChip,
                     })
                   : t("composerModelPicker.chip.ariaLabel", {
-                      model: chosenVariant ? `${chipLabel} · ${chosenVariant}` : chipLabel,
+                      model: chipVariant ? `${chipLabel} · ${chipVariant}` : chipLabel,
                     })
               }
             >
-              {modelLoading || pending ? (
+              {assistantRow ? (
+                <span className="composer-chip-mark flex shrink-0">
+                  <RowMark row={assistantRow} />
+                </span>
+              ) : modelLoading || pending ? (
                 <Spinner className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0" />
               ) : chosenName && chosenEjectable ? (
                 <Hint label={t("composerModelPicker.chip.ejectModel")}>
@@ -6389,19 +6406,19 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               <span className="unsloth-thinking-label composer-model-chip-name truncate">
                 {chipLabel}
               </span>
-              {chosenVariant ? (
+              {chipVariant ? (
                 <span className="unsloth-thinking-label composer-model-chip-detail max-w-[45%] shrink-0 truncate">
-                  {chosenVariant}
+                  {chipVariant}
                 </span>
               ) : null}
-              {(chosenName || modelLoading || pending) && !pane ? null : (
+              {(assistantRow || chosenName || modelLoading || pending) && !pane ? null : (
                 <HugeiconsIcon
                   icon={ChevronDownStandardIcon}
                   strokeWidth={1.75}
                   className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
                 />
               )}
-              {loraChip}
+              {!assistantRow && loraChip}
               {reasoningChip ? (
                 <span className="unsloth-thinking-label composer-model-chip-detail shrink-0">
                   {reasoningChip}
