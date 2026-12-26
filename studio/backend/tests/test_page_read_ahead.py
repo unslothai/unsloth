@@ -481,3 +481,28 @@ def test_windows_answers_for_a_real_drive(tmp_path):
     assert pra._windows_drive_is_fast(str(tmp_path)) in (True, False)
     assert pra._windows_drive_is_fast("\\\\server\\share\\x") is False
     pra._lowest_priority()
+
+
+def test_the_page_knows_that_the_last_models_needed_no_checks(studio, monkeypatch, tmp_path):
+    def load(kind, plain):
+        pra.load_started(kind)
+        pra.note(studio)
+        if plain:
+            pra.needed_no_checks()
+        pra.loaded(kind)
+
+    assert not pra.last_needed_no_checks()
+    load("images", True)
+    assert pra.last_needed_no_checks()
+    load("video", False)
+    assert not pra.last_needed_no_checks()
+    load("video", True)
+    assert pra.last_needed_no_checks()
+    load("images", False)
+    assert not pra.last_needed_no_checks()
+    load("images", True)
+    record = next((tmp_path / "cache").glob("images-*.json"))
+    record.write_text('{"format": 2, "files": []}', encoding = "utf-8")
+    assert not pra.last_needed_no_checks()
+    record.write_text("broken", encoding = "utf-8")
+    assert not pra.last_needed_no_checks()

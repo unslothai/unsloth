@@ -132,6 +132,7 @@ from core.inference.lookup_tables import (
     is_per_layer_embedding as _is_per_layer_embedding,
     lazy_read_bytes as _lookup_lazy_read_bytes,
 )
+from core.inference.port_owner import listener_is_ours
 from core.inference.stream_errors import (
     DEGENERATE_OUTPUT_MESSAGE,
     DEGENERATE_OUTPUT_MESSAGE_NO_RESET,
@@ -1395,9 +1396,6 @@ _LOG_LEVEL_TOKEN_RE = re.compile(rf"^{_ANSI}(?:\d+\.\d+\.\d+\.\d+{_ANSI} )?{_ANS
 _STDOUT_TRIM_AT = 20000
 _STDOUT_TAIL_KEEP = 5000
 _STDOUT_HEAD_MAX = 5000
-_LOOPBACK_REACHABLE_BIND_IPS = frozenset(
-    {"127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1", "::ffff:0.0.0.0"}
-)
 
 
 def _socket_owner_is_always_named() -> bool:
@@ -15402,6 +15400,7 @@ class _PinOptIn:
     # byte strings one of the globs libraries must also contain
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
+    cuda_sms: frozenset = frozenset()
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
 
@@ -15947,10 +15946,13 @@ class _PromptFreeFloor(NamedTuple):
     graph_reserve_mib: Optional[int] = None
     # (context, micro-batch, K/V type, drafter) it was measured with, None for every launch
     launch: Optional[tuple] = None
+    no_drafter: bool = False
     pinned: bool = False
     linux_only: bool = True
     # Raised by as much as the floor rose, so the groups stay as they were and only the expert cache shrinks.
     fit_target: Optional[int] = None
+    beside: Optional[str] = None
+    cuda_sms: frozenset = frozenset()
 
 
 def _prompt_free_floor_launch(
@@ -15962,8 +15964,15 @@ def _prompt_free_floor_launch(
         return False
     if row.pinned and not _argv_loads_pinned(cmd, env):
         return False
+    if row.beside and (
+        env.get(row.beside, "1") != "1"
+        or _moe_switch(f"UNSLOTH_{row.beside.split('_', 1)[1]}") == "off"
+    ):
+        return False
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if not model.startswith(row.name):
+        return False
+    if row.no_drafter and _args_run_a_draft_context(cmd, env):
         return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
@@ -16038,6 +16047,26 @@ def _swa_kv_max_measured(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
             )
         )
     )
+
+
+def _swa_kv_max_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Gemma-4-26B, resident or placed by --fit: an install without ROCm torch plans Strix Halo that way."""
+    cmd = [*cmd, "--fit", "off"]
+    return _swa_kv_max_measured(cmd, env) and _argv_gguf_ints_match(
+        cmd, env, {"gemma4.embedding_length": 2816}
+    )
+
+
+def _inkling2_small_steps(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        sys.platform.startswith("linux")
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+    )
+
+
+def _inkling2_small_steps_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _inkling2_small_steps([*cmd, "--fit", "off"], env)
 
 
 def _cpu_fa_mtp_decode(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -16143,6 +16172,20 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
             env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
             or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
         )
+    )
+
+
+def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
+    model, draft = (
+        os.path.basename(_last_flag_value(cmd, flags) or "").lower()
+        for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
+    )
+    return (
+        "ud-q4_k_xl" in model
+        and "q8_0" in draft
+        and _x86_64_linux()
+        and _nemochonk_draft_head_plan(cmd, env)
     )
 
 
@@ -16459,6 +16502,46 @@ def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+_PROMPT_ROOM_ENVS = ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "GGML_CUDA_GRAPH_RESERVE_MIB")
+# Measured (pool, graph reserve) MiB for 12 to 16 GB cards; less can end under 256 MiB free.
+_PROMPTS_FROM_RAM = {
+    "qwen4-35b-a3b-ud-q4_k_xl": {"1024": (288, 224), "1536": (384, 384), "2048": (384, 384)},
+    "qwen4-35b-a3b-ud-iq3_xxs": {"1024": (296, 384), "1536": (384, 384)},
+}
+
+
+def _prompts_from_ram(cmd: Sequence[str], env: Mapping[str, str]) -> Optional[tuple]:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    room = next((r.get(ubatch) for m, r in _PROMPTS_FROM_RAM.items() if model.startswith(m)), None)
+    return room if _moe_cache_on(cmd, env) and _argv_loads_pinned(cmd, env) else None
+
+
+def _qwen4_prompts_from_ram_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "2048" and bool(
+        _prompts_from_ram(cmd, env)
+    )
+
+
+def _prompts_from_ram_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    need = _prompts_from_ram(cmd, env)
+    try:
+        return need is not None and all(
+            int(env.get(name) or 0) >= mib for name, mib in zip(_PROMPT_ROOM_ENVS, need)
+        )
+    except ValueError:
+        return False
+
+
+def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
+
+
+_MOE_CACHE_PLACED_MARKER = (
+    b"the addresses of the MoE cache and of the compute buffer are too far apart"
+)
+
+
 # Reading a long prompt takes memory that fit does not count.
 _MEASURED_RESERVE_SWITCH = "UNSLOTH_MEASURED_RESERVE"
 _LM_GROW_FLOOR_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
@@ -16668,6 +16751,15 @@ def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _qwen4_q4_mtp_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _argv_fully_gpu_resident(cmd, env)
+        and _extra_args_requests_mtp(cmd, env)
+    )
+
+
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
@@ -16686,6 +16778,28 @@ _PROMPT_FREE_FLOORS = (
         384,
         launch = (32768, 1536, "f16", "draft-mtp"),
         pinned = True,
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        (11 * 1024, _KV_LEND_FREE_MIB[1]),
+        384,
+        384,
+        launch = (131072, 1536, "f16", "draft-mtp"),
+        pinned = True,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
+    ),
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_16,
+        296,
+        384,
+        launch = (65536, 1024, "f16", "draft-dflash"),
+        pinned = True,
+        beside = "LLAMA_MOE_PROMPT_CHAIN",
+        cuda_sms = frozenset({89}),
     ),
     # The higher floor without the higher --fit-target made long prompts 12% slower.
     _PromptFreeFloor(
@@ -16710,6 +16824,24 @@ _PROMPT_FREE_FLOORS = (
     ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
+    # Qwen3.6 kept 100 to 180 MiB. 320 instead of 256 costs 0.4% of writing on 12 GB.
+    *(
+        _PromptFreeFloor(
+            frozenset({_QWEN35_MOE_ARCH}),
+            "qwen3.6-35b-a3b-ud-q4_k_xl",
+            free,
+            room,
+            room,
+            no_drafter = True,
+            fit_target = 384 + room,
+        )
+        for free, room in (
+            (_KV_LEND_FREE_MIB_10, 320),
+            ((10 * 1024, 11648), 320),  # q8_0 K/V up to here, f16 above
+            ((11648, 15 * 1024), 256),  # measured at 11,916 and 15,053
+            (_KV_LEND_FREE_MIB_16, 320),
+        )
+    ),
 )
 
 
@@ -16736,6 +16868,92 @@ def _prompt_free_floor_argv(
             out[at] = str(row.fit_target)
             return out if out != list(cmd) else None
     return None
+
+
+# Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
+# The switch below turns all of these off.
+_QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
+_RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
+_CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
+_QWEN4_STEP_KERNELS = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE")
+_QWEN4_STEP_EXPERT_SMS = frozenset({89})
+_QWEN4_STEP_EXPERT_KERNELS = (
+    "GGML_CUDA_MOE_STEP_TAIL",
+    "GGML_CUDA_MOE_MISS_STREAM",
+    "GGML_CUDA_HC_PRE_FINE",
+)
+_MOE_CACHE_IDS_IN_PLACE_ENV = "LLAMA_MOE_CACHE_IDS_IN_PLACE"
+_CUDA_CACHE_ASSIGN_QUICK_ENV = "GGML_CUDA_CACHE_ASSIGN_QUICK"
+
+
+def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and (
+        _extra_args_requests_dflash(cmd, env) or _extra_args_requests_mtp(cmd, env)
+    )
+
+
+# On 12 and 16 GB: UD-Q4_K_XL at micro-batch 1024 was no faster; 2048 was not timed.
+_QWEN4_STEP_SMALL_CARDS = {
+    "qwen4-35b-a3b-ud-q4_k_xl": ("1536",),
+    "qwen4-35b-a3b-ud-iq3_xxs": ("1024", "1536"),
+}
+
+
+def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    return (
+        any(model.startswith(m) and ubatch in u for m, u in _QWEN4_STEP_SMALL_CARDS.items())
+        and _prompts_from_ram_with_room(cmd, env)
+        and _qwen4_step_kernels(cmd, env)
+    )
+
+
+# Faster only on these cards (89 = RTX 40). Any quant: llama.cpp skips what it cannot join.
+_QWEN4_STEP_CARDS = (
+    (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
+    (
+        frozenset({89}),
+        (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        _qwen4_step_kernels_with_room,
+    ),
+)
+
+
+def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_step_kernels(cmd, env) and _argv_moe_cache_auto(cmd)
+
+
+def _qwen4_step_pair(
+    when: Callable, llama_env: str, cuda_env: str, cmd: Sequence[str], env: Mapping[str, str]
+) -> bool:
+    """Tested only together, so both or neither."""
+    lib_dir = _llama_lib_dir(cmd[0])
+    return (
+        when(cmd, env)
+        and env.get(cuda_env, "1") == "1"
+        and _moe_switch(f"UNSLOTH_{cuda_env.split('_', 1)[1]}") != "off"
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, llama_env)
+        and _lib_reads_env(lib_dir, _GGML_CUDA_LIB_GLOBS, cuda_env)
+    )
+
+
+def _qwen4_state_copies_joined(when: Callable) -> Callable:
+    return functools.partial(_qwen4_step_pair, when, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV)
+
+
+def _qwen4_step_experts_new_gpu_code(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Not with the cuda12-legacy bundle, whose lookup counts a missing expert as cached: wrong replies."""
+    sms = LlamaCppBackend._installed_llama_cuda_sms(cmd[0])
+    return (sms is None or max(sms) >= 70) and _qwen4_step_experts(cmd, env)
+
+
+_qwen4_expert_lookup = functools.partial(
+    _qwen4_step_pair,
+    _qwen4_step_experts_new_gpu_code,
+    _MOE_CACHE_IDS_IN_PLACE_ENV,
+    _CUDA_CACHE_ASSIGN_QUICK_ENV,
+)
 
 
 _PIN_OPT_INS = (
@@ -16852,6 +17070,8 @@ _PIN_OPT_INS = (
             sets = ((_CUDA_GRAPH_RESERVE_ENV, str(row.graph_reserve_mib)),)
             if row.graph_reserve_mib
             else (),
+            cuda_sms = row.cuda_sms,
+            markers = (row.beside.encode(),) if row.beside else (),
         )
         for row in _PROMPT_FREE_FLOORS
     ),
@@ -16890,6 +17110,16 @@ _PIN_OPT_INS = (
         when = _nemochonk_draft_head_plan,
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = (28 * 1024, 33 * 1024),
+    ),
+    # Windows was not measured, so the gate excludes it.
+    _PinOptIn(
+        "LLAMA_NEMOCHONK_MTP_SHARE_OUTPUT",
+        "UNSLOTH_NEMOCHONK_MTP_SHARE_OUTPUT",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        requires = ("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",),
+        when = _nemochonk_output_matrix_shared,
         free_mib = (28 * 1024, 33 * 1024),
     ),
     _PinOptIn(
@@ -17091,6 +17321,46 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         hip_archs = frozenset({"gfx1200"}),
     ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_prompts_from_ram_24gb,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({89}),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _prompts_from_ram_with_room,
+        host = _x86_64_linux,
+        free_mib = (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        cuda_sms = frozenset({89}),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_EXPERTS_AT",
+        "UNSLOTH_MOE_EXPERTS_AT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN",),
+        when = _moe_cache_near_compute,
+        host = _x86_64_linux,
+        cuda_sms = frozenset({89}),
+    ),
+    _PinOptIn(
+        "LLAMA_MOE_EXPERTS_AT",
+        "UNSLOTH_MOE_EXPERTS_AT",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN",),
+        host = _x86_64_linux,
+        cuda_sms = frozenset({89}),
+        markers = (_MOE_CACHE_PLACED_MARKER,),
+    ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
         "LLAMA_KV_LEND_CARRY",
@@ -17190,6 +17460,45 @@ _PIN_OPT_INS = (
         value = "8",
         gpu_only = True,
         hip_archs = frozenset({"gfx1200"}),
+    ),
+    # Beside an expert cache a full context leaves too little free memory; Windows is unmeasured.
+    _PinOptIn(
+        "GGML_HIP_STEP_FUSE",
+        "UNSLOTH_HIP_STEP_FUSE",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _qwen4_q4_mtp_on_gpu,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "LLAMA_RS_PENDING_FIRST",
+        "UNSLOTH_RS_PENDING_FIRST",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        requires = ("GGML_HIP_STEP_FUSE",),
+        when = _qwen4_q4_mtp_on_gpu,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        hip_archs = frozenset({"gfx1201"}),
+    ),
+    _PinOptIn(
+        "GGML_CUDA_GET_ROWS_JOIN",
+        "UNSLOTH_CUDA_GET_ROWS_JOIN",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        requires = ("GGML_HIP_STEP_FUSE",),
+        when = _qwen4_q4_mtp_on_gpu,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (28 * 1024, 33 * 1024),
+        hip_archs = frozenset({"gfx1201"}),
     ),
     _PinOptIn(
         "GGML_CUDA_MOE_REDUCE_COL_GRID",
@@ -17346,6 +17655,39 @@ _PIN_OPT_INS = (
         when = _swa_kv_max_measured,
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
+    ),
+    # Strix Halo, 4 slots: 11% faster per step after a 16K prompt. The other Gemma 4 sizes were not timed there.
+    _PinOptIn(
+        "LLAMA_SWA_KV_MAX",
+        "UNSLOTH_SWA_KV_MAX",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = _swa_kv_max_fitted,
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    ),
+    # After a 16K prompt, F16 K/V is 5-11% faster per step; q8_0 K/V gains only 2%, so it stays off.
+    _PinOptIn(
+        "LLAMA_INKLING_DENSE_NMAX",
+        "UNSLOTH_INKLING_ROCM_SMALL_STEPS",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _inkling2_small_steps,
+        value = "8",
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1200", "gfx1201"}),
+    ),
+    _PinOptIn(
+        "LLAMA_INKLING_DENSE_NMAX",
+        "UNSLOTH_INKLING_ROCM_SMALL_STEPS",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _inkling2_small_steps_fitted,
+        value = "8",
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
     _PinOptIn(
         "GGML_HIP_FA_WMMA_512",
@@ -17580,6 +17922,75 @@ _PIN_OPT_INS = (
         cpu_only = True,
         value = "25",
     ),
+    *(
+        _PinOptIn(
+            name,
+            f"UNSLOTH_{name.split('_', 1)[1]}",
+            globs,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = when,
+            host = _x86_64_linux,
+            gpu_only = True,
+            free_mib = free,
+            cuda_sms = sms,
+        )
+        for name, globs, requires, when, sms, free in (
+            *(
+                row
+                for sms, free, drafts in _QWEN4_STEP_CARDS
+                for row in (
+                    *(
+                        (n, _GGML_CUDA_LIB_GLOBS, (), drafts, sms, free)
+                        for n in _QWEN4_STEP_KERNELS
+                    ),
+                    (
+                        _RS_PENDING_FIRST_ENV,
+                        _LLAMA_LIB_GLOBS,
+                        (),
+                        _qwen4_state_copies_joined(drafts),
+                        sms,
+                        free,
+                    ),
+                    (
+                        _CUDA_GET_ROWS_JOIN_ENV,
+                        _GGML_CUDA_LIB_GLOBS,
+                        (_RS_PENDING_FIRST_ENV,),
+                        _qwen4_state_copies_joined(drafts),
+                        sms,
+                        free,
+                    ),
+                )
+            ),
+            *(
+                (
+                    name,
+                    _GGML_CUDA_LIB_GLOBS,
+                    (*_QWEN4_STEP_KERNELS, _CUDA_GET_ROWS_JOIN_ENV),
+                    _qwen4_step_experts,
+                    _QWEN4_STEP_EXPERT_SMS,
+                    None,
+                )
+                for name in _QWEN4_STEP_EXPERT_KERNELS
+            ),
+            (
+                _MOE_CACHE_IDS_IN_PLACE_ENV,
+                _LLAMA_LIB_GLOBS,
+                (*_QWEN4_STEP_KERNELS, _CUDA_GET_ROWS_JOIN_ENV),
+                _qwen4_expert_lookup,
+                _QWEN4_STEP_EXPERT_SMS,
+                None,
+            ),
+            (
+                _CUDA_CACHE_ASSIGN_QUICK_ENV,
+                _GGML_CUDA_LIB_GLOBS,
+                (_MOE_CACHE_IDS_IN_PLACE_ENV,),
+                _qwen4_expert_lookup,
+                _QWEN4_STEP_EXPERT_SMS,
+                None,
+            ),
+        )
+    ),
 )
 
 
@@ -17595,6 +18006,7 @@ def _pin_opt_in_env(
     weights_on_cpu: Union[bool, Callable[[], bool]] = False,
     gpu_free_mib: Optional[Sequence[int]] = None,
     hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
+    cuda_sm: Union[Optional[int], Callable[[], Optional[int]]] = None,
 ) -> list:
     """Set in `env` the opt-in switches of `rows` whose gates pass; returns the names set."""
     binary = binary or (cmd[0] if cmd else None)
@@ -17658,6 +18070,10 @@ def _pin_opt_in_env(
             if switch != "on" and row.hip_archs:
                 gfx = hip_arch() if callable(hip_arch) else hip_arch
                 if str(gfx or "").split(":")[0].strip().lower() not in row.hip_archs:
+                    continue
+            if switch != "on" and row.cuda_sms:
+                sm = cuda_sm() if callable(cuda_sm) else cuda_sm
+                if sm not in row.cuda_sms:
                     continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
@@ -36216,92 +36632,12 @@ class LlamaCppBackend:
         bind_host = None,
     ) -> bool:
         """False when the /health port is demonstrably foreign: another local user could take it and receive prompts."""
-        pid = getattr(process, "pid", None)
-        if not isinstance(pid, int) or not isinstance(port, int):
-            return True
-        # A child that already exited cannot be the server that answered.
-        poll = getattr(process, "poll", None)
-        if callable(poll) and poll() is not None:
-            return False
-        try:
-            import psutil
-            from core.inference.sd_cpp_server import _has_ancestor
-        except Exception:  # noqa: BLE001 -- optional dependency
-            return True
-        try:
-            root = psutil.Process(pid)
-            tree = [root, *root.children(recursive = True)]
-        except psutil.NoSuchProcess:
-            return False
-        except Exception:  # noqa: BLE001 -- access denied / platform quirk
-            return True
-
-        windows = _socket_owner_is_always_named()
-        bind_ips = set(_LOOPBACK_REACHABLE_BIND_IPS)
-        if bind_host:
-            try:
-                bind_ips.update(a[4][0] for a in socket.getaddrinfo(bind_host, port))
-            except OSError:
-                pass
-
-        def _listens(conn) -> bool:
-            laddr = getattr(conn, "laddr", None)
-            if not (
-                bool(laddr)
-                and getattr(laddr, "port", None) == port
-                and getattr(laddr, "ip", None) in bind_ips
-            ):
-                return False
-            if conn.status == psutil.CONN_LISTEN:
-                return True
-            # Windows can report the live listener as NONE: a TCP socket with no peer still is one.
-            return (
-                windows
-                and conn.status == psutil.CONN_NONE
-                and not getattr(conn, "raddr", None)
-                and getattr(conn, "type", socket.SOCK_STREAM) == socket.SOCK_STREAM
-            )
-
-        tree_readable = True
-        for member in tree:
-            try:
-                read = getattr(member, "net_connections", None) or member.connections
-                if any(_listens(c) for c in read(kind = "inet")):
-                    return True
-            except psutil.NoSuchProcess:
-                continue
-            except Exception:  # noqa: BLE001 -- access denied / platform quirk
-                tree_readable = False
-        tree_pids = {m.pid for m in tree}
-        foreign = None
-        try:
-            # Scan every listener: a foreign one listed before ours must not refuse our start.
-            for conn in psutil.net_connections(kind = "inet"):
-                # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
-                if not _listens(conn) or conn.pid is None or (windows and conn.pid == 0):
-                    continue
-                if conn.pid in tree_pids or _has_ancestor(conn.pid, pid):
-                    return True
-                foreign = conn.pid
-        except Exception as exc:  # noqa: BLE001 -- permissions / platform quirks
-            logger.debug("llama-server port ownership check unavailable: %s", exc)
-        if foreign is not None:
-            logger.error(
-                "llama-server port %s is held by pid %s, not our child %s; refusing to use it",
-                port,
-                foreign,
-                pid,
-            )
-            return False
-        if tree_readable and not windows:
-            logger.error(
-                "llama-server port %s answered /health but our child %s is not listening on it; "
-                "refusing to use it",
-                port,
-                pid,
-            )
-            return False
-        return True
+        ours, why = listener_is_ours(
+            process, port, bind_host, windows = _socket_owner_is_always_named()
+        )
+        if why:
+            logger.error("llama-server %s; refusing to use it", why)
+        return ours
 
     def _note_load_stage(self, pid: int, line: str) -> bool:
         """Tracks "fit", "placed", then "weights"; a weight-load line inside the fit search is a probe's."""
@@ -42001,6 +42337,12 @@ class LlamaCppBackend:
                     return gfx
             return _hip_listed_arch_for_load(cmd[0], env)
 
+        def _pin_cuda_sm() -> Optional[int]:
+            ids = child_gpu_physical_ids
+            if ids is None:
+                ids = tuple(self._cuda_compute_caps())
+            return self._single_cuda_gpu_sm(ids[0]) if len(ids) == 1 else None
+
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
         if (
@@ -42026,6 +42368,7 @@ class LlamaCppBackend:
             weights_on_cpu = _pin_weights_on_cpu,
             gpu_free_mib = getattr(self, "_detected_gpu_free_mib", None),
             hip_arch = _pin_hip_arch,
+            cuda_sm = _pin_cuda_sm,
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None

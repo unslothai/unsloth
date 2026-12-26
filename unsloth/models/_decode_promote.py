@@ -416,6 +416,32 @@ def _lift_experts(swapper, budgets):
     return lift(budgets) if lift is not None and _expert_cache_on() else 0
 
 
+def _park_for_expert_cache(swapper, experts, rows, new_tokens):
+    make_room = swapper.__dict__.get("_unsloth_make_room")
+    if (
+        not make_room
+        or rows < 4
+        or new_tokens < 64
+        or getattr(swapper, "_disk_tier", None) is not None
+        or os.environ.get("UNSLOTH_PARK_FOR_EXPERT_CACHE", "1") == "0"
+        or len(getattr(experts, "per_slot", ())) != 1
+        or experts.cached
+    ):
+        return None
+    ((device, per_slot),) = experts.per_slot.items()
+    count = experts.first.experts
+    if count < 64 or any(e.experts != count for entry in experts.layers for e in entry):
+        return None
+    key = (rows, new_tokens, per_slot, count)
+    previous, traffic = swapper.__dict__.pop("_unsloth_expert_reads", (None, 0))
+    # A slot holds one expert in each layer. Two optimizer transfers pay off only after a rollout with many reads.
+    if previous == key and traffic >= 12 * 16 * per_slot:
+        room = experts.spare(device)
+        if 0 <= room <= per_slot * (count // 4):
+            make_room(16 * per_slot, max_bytes = min(traffic // 12, per_slot * (count // 2)))
+    return key, experts.stats["bytes"] + per_slot * count
+
+
 def _expert_cache_room(model, rows, prompt_len, new_tokens, floor):
     kv = _kv_bytes(model, rows, prompt_len + new_tokens) - _kv_bytes(model, rows, prompt_len)
     return lambda device: _usable_bytes(model, device) - int((kv + floor) * _MARGIN)
@@ -617,6 +643,7 @@ def generate_with_decode_promote(generate, for_training = None):
                 self, rows, prompt_len, new_tokens, _floor_bytes(swapper)
             )
             experts.prompt_peak = 0
+            sample = _park_for_expert_cache(swapper, experts, rows, new_tokens)
         base = torch.cuda.memory_allocated(device)
         peak = [base]
         # The allocator's high-water mark counts for this call only if it set a new one.
@@ -681,6 +708,13 @@ def generate_with_decode_promote(generate, for_training = None):
             # The decode graphs' own fallback repeated this generate, without them.
             _after_out_of_memory(swapper)
         if experts is not None:
+            if sample is not None:
+                # Discount a full prefill. Keep only scalars, never the reader or an optimizer reference.
+                shape, start_bytes = sample
+                swapper._unsloth_expert_reads = (
+                    shape,
+                    max(0, experts.stats["bytes"] - start_bytes),
+                )
             # The cache of experts grew into what the prompt left: only the prompt's own peak counts.
             if experts.prompt_peak <= prior_peak:
                 return output

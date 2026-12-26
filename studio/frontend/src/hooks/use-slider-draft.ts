@@ -3,34 +3,51 @@
 
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { usePacedCommit } from "./use-paced-commit";
 
 export function useSliderDraft(
   value: number,
   onCommit: (value: number) => void,
   onDraft?: (value: number | null) => void,
+  {
+    preview = false,
+    stored = value,
+  }: {
+    preview?: boolean;
+    /** What the owner holds, when `value` stands in for an unset one. */
+    stored?: number | null;
+  } = {},
 ) {
   const [draft, setDraft] = useState<number | null>(null);
   const pointers = useRef(new Set<number>());
-  const dragged = useRef<{ value: number; base: number } | null>(null);
-  const owner = useRef(value);
+  const dragged = useRef<{ value: number; base: number | null } | null>(null);
+  const paced = usePacedCommit();
+  const owner = useRef(stored);
   useLayoutEffect(() => {
-    owner.current = value;
-  }, [value]);
+    owner.current = stored;
+  }, [stored]);
   const show = (next: number | null) => {
     setDraft(next);
     onDraft?.(next);
   };
-  const end = () => {
-    const drag = dragged.current;
-    pointers.current.clear();
-    dragged.current = null;
-    show(null);
+  const commit = (drag: typeof dragged.current) => {
     if (
       drag !== null &&
       drag.base === owner.current &&
       drag.value !== owner.current
     )
       onCommit(drag.value);
+  };
+  const end = () => {
+    const drag = dragged.current;
+    pointers.current.clear();
+    dragged.current = null;
+    show(null);
+    if (preview) paced.end();
+    else commit(drag);
+  };
+  const hold = ({ pointerId }: { pointerId: number }) => {
+    pointers.current.add(pointerId);
   };
   const release = ({ pointerId }: { pointerId: number }) => {
     if (!pointers.current.delete(pointerId)) return;
@@ -54,15 +71,16 @@ export function useSliderDraft(
     draft,
     sliderProps: {
       value: [draft ?? value],
-      onPointerDown: ({ pointerId }: { pointerId: number }) => {
-        pointers.current.add(pointerId);
-      },
+      onPointerDown: hold,
+      // After a release it missed, Firefox ends the old capture behind the new press.
+      onGotPointerCapture: hold,
       onValueChange: ([next]: number[]) => {
         if (pointers.current.size === 0) return;
         const drag = { value: next, base: owner.current };
         dragged.current = drag;
         flushSync(() => show(next));
         drag.base = owner.current;
+        if (preview) paced.next(() => commit(drag));
       },
       onValueCommit: ([next]: number[]) => {
         if (pointers.current.size === 0) onCommit(next);

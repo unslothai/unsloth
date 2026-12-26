@@ -547,11 +547,13 @@ def _q(**kw):
 
 def test_tensor_parallel_alone_keeps_what_tp_native_supports():
     from unsloth import parallel_capabilities as caps
+
     for extra in (dict(mode = "full"), dict(moe = True, family = "qwen3_moe")):
         assert caps.cell_status(_q(tp = 2, **extra))[0] in ("single", "unverified"), extra
         caps.check(_q(tp = 2, **extra))
     with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x mode"):
-        caps.check(_q(pp = 2, mode = "full"))
+        caps.check(_q(pp = 2, dp = 2, fsdp2 = True, mode = "full"))
+    caps.check(_q(pp = 2, mode = "full"))
 
 
 @pytest.mark.parametrize(
@@ -572,7 +574,11 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
             "pp x trainer",
             "pp alone, with tp or with DDP replicas",
         ),
-        (dict(pp = 2, mode = "full"), "pp x mode", "use LoRA, or UNSLOTH_FSDP2=1"),
+        (
+            dict(pp = 2, dp = 2, fsdp2 = True, mode = "full"),
+            "pp x mode",
+            "pp alone, with tp or with DDP replicas, LoRA",
+        ),
         (dict(tp = 2, vllm = True), "pp / tp x vLLM", "fast_inference = False"),
     ],
 )
@@ -1231,8 +1237,10 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**gpt_oss_q, "attention": "sdpa"}))
     with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x schedule"):
         caps.check(_q(pp = 2, pp_schedule = "interleaved", **moe_q))
-    with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x mode"):
-        caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**moe_q, "mode": "full"}))
+    full = {**moe_q, "mode": "full", "expert_lora": False}
+    caps.check(_q(pp = 2, pp_schedule = "gpipe", **full))
+    with pytest.raises(NotImplementedError, match = r"Qwen3-MoE only"):
+        caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**full, "family": "mixtral"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
         caps.check(_q(pp = 3, pp_schedule = "gpipe", memory = "gc", **moe_q))
     for stages in (2, 4):

@@ -15,9 +15,26 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
         "terminal",
         "python",
     )
+    live = {id(m) for m in fitted}
+    insert = next((i for i, m in enumerate(fitted) if m.get("role") == "user"), None)
+    if insert is None:
+        return fitted, tokens
+    # Only what stands in front: ids like call_0 come back in later turns.
+    seen = {m["tool_call_id"] for m in fitted[:insert] if isinstance(m.get("tool_call_id"), str)}
+    # Never move a receipt ahead of a retained question that originally preceded it.
+    edge = next((i for i, m in enumerate(messages) if m is fitted[insert]), None)
+    if edge is None:
+        remaining = fitted.count(fitted[insert])
+        edge = 0
+        for i in reversed(range(len(messages))):
+            if messages[i] == fitted[insert]:
+                remaining -= 1
+                if not remaining:
+                    edge = i
+                    break
     latest = {}
     user = None
-    for i in range(len(messages) - 1):
+    for i in range(min(edge, len(messages) - 1)):
         message = messages[i]
         if message.get("role") == "user":
             user = i
@@ -41,22 +58,6 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
         ):
             latest[name] = (user, i)
 
-    seen = {m["tool_call_id"] for m in fitted if isinstance(m.get("tool_call_id"), str)}
-    live = {id(m) for m in fitted}
-    insert = next((i for i, m in enumerate(fitted) if m.get("role") == "user"), None)
-    if insert is None:
-        return fitted, tokens
-    # Never move a receipt ahead of a retained question that originally preceded it.
-    edge = next((i for i, m in enumerate(messages) if m is fitted[insert]), None)
-    if edge is None:
-        remaining = fitted.count(fitted[insert])
-        edge = 0
-        for i in reversed(range(len(messages))):
-            if messages[i] == fitted[insert]:
-                remaining -= 1
-                if not remaining:
-                    edge = i
-                    break
     ceiling = min(limit, tokens + 256)
     groups = []
     for kind in kinds:
@@ -67,8 +68,7 @@ def with_tool_receipts(messages, fitted, tokens, limit, count_tokens):
         cid = reply["tool_call_id"]
         body = reply.get("content")
         if (
-            i >= edge
-            or cid in seen
+            cid in seen
             or id(assistant) in live
             or not isinstance(question.get("content"), str)
             or len(question["content"]) > 512

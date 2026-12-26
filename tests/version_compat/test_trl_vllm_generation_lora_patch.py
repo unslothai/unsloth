@@ -659,3 +659,30 @@ def test_sampling_mask_request_kept_for_an_engine_that_returns_masks(monkeypatch
     _rl_replacements().vllm_generation_init_patch()
     self = _init_with_fast_inference_engine(cls, engine_returns_mask = True)
     assert self.return_sampling_mask is True
+
+
+@pytest.mark.parametrize("shared_weights", [True, False])
+def test_an_adapter_loaded_without_get_peft_model_still_reaches_the_engine(
+    monkeypatch, shared_weights
+):
+    cls = _build_fake_trl(monkeypatch, _GENERATE_TRL_1_10)
+    _rl_replacements().vllm_generation_init_patch()
+    zoo = types.ModuleType("unsloth_zoo.vllm_utils")
+    zoo.load_lora = lambda model, name, load_tensors = False: f"LORA[{name}|{load_tensors}]"
+    zoo.save_lora = lambda model, path: None
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.vllm_utils", zoo)
+
+    log = []
+    engine = FakeEngine(log, shared_weights = shared_weights)
+    inner = types.SimpleNamespace(
+        vllm_engine = engine, fast_generate = None, fast_generate_batches = None
+    )
+    model = types.SimpleNamespace(
+        model = inner, vllm_engine = engine, peft_config = {"default": object()}
+    )
+    self = cls.__new__(cls)
+    self.mode, self.sampling_params, self._llm_weights_sleeping = "colocate", {"n": 1}, False
+    cls._init_vllm(self, model)
+    cls.generate(self, ["hello"])
+    want = f"LORA[{_lora_name()}|True]" if shared_weights else "ABSENT"
+    assert _lora_requests(log) == [want]

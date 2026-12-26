@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  COMPOSER_CLEARANCE_VAR,
+  cornerInsetScope,
+  cornerInsets,
+  watchComposerClearance,
+} from "../src/lib/toast-offset.ts";
+
+type Box = { left: number; top: number; width: number; height: number };
+
+/** The page as the browser lays it out: a rail in the corner, and a composer 16px above the bottom. */
+function page(t: { after: (fn: () => void) => void }, width: number, height = 900) {
+  const observers: (() => void)[] = [];
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const saved = ["window", "ResizeObserver", "getComputedStyle"].map(
+    (name) => [name, globals[name]] as const,
+  );
+  globals.window = {
+    innerWidth: width,
+    innerHeight: height,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globals.ResizeObserver = class {
+    constructor(callback: () => void) {
+      observers.push(callback);
+    }
+    observe() {}
+    disconnect() {}
+  };
+  globals.getComputedStyle = (card: { position?: string }) => ({
+    position: card.position ?? "static",
+  });
+  const cards: Record<string, unknown>[] = [];
+  const rail = {
+    dataset: { overlayRail: "" },
+    style: { setProperty() {}, removeProperty() {} },
+    children: cards,
+    getBoundingClientRect: () => ({ left: 0 }),
+  };
+  const release = cornerInsetScope(rail as unknown as HTMLElement);
+  const box: Box = { left: 0, top: 0, width: 0, height: 0 };
+  const composer = {
+    parentElement: null,
+    getBoundingClientRect: () => ({
+      ...box,
+      right: box.left + box.width,
+      bottom: box.top + box.height,
+    }),
+  };
+  let stop: (() => void) | undefined;
+  t.after(() => {
+    stop?.();
+    release?.();
+    for (const [name, value] of saved) globals[name] = value;
+  });
+  return {
+    /** The rail's cards from top to bottom, right edges 16px from the window. */
+    show(...sizes: [cardWidth: number, cardHeight: number, position?: string][]) {
+      let top = 0;
+      cards.splice(0);
+      for (const [cardWidth, cardHeight, position] of sizes) {
+        cards.push({
+          offsetWidth: cardWidth,
+          offsetHeight: cardHeight,
+          offsetLeft: width - 16 - cardWidth,
+          offsetTop: top,
+          position,
+        });
+        top += cardHeight + 8;
+      }
+      for (const callback of observers) callback();
+    },
+    composer(left: number, composerWidth: number, composerHeight = 102, top?: number) {
+      Object.assign(box, {
+        left,
+        width: composerWidth,
+        height: composerHeight,
+        top: top ?? height - 16 - composerHeight,
+      });
+      if (stop) for (const callback of observers) callback();
+      else stop = watchComposerClearance(composer as unknown as HTMLElement);
+    },
+    lift: () => Number.parseFloat(cornerInsets.style.getPropertyValue(COMPOSER_CLEARANCE_VAR)) || 0,
+    /** The free pixels between the lowest card and the composer. */
+    gap: () => box.top - (height - 16 - page.lift()),
+  } as const;
+}
+page.lift = () =>
+  Number.parseFloat(cornerInsets.style.getPropertyValue(COMPOSER_CLEARANCE_VAR)) || 0;
+
+const NOTICE = [448, 147] as [number, number];
+const PILL = [44, 44] as [number, number];
+
+for (const [name, width, left, composerWidth] of [
+  ["a phone", 390, 20, 350],
+  ["1,024 wide", 1024, 300, 704],
+  ["1,280 wide", 1280, 412, 736],
+  ["1,400 wide, as in the report", 1400, 464, 743],
+  ["1,920 wide", 1920, 732, 736],
+] as const) {
+  test(`the update notice stays above the chat input: ${name}`, (t) => {
+    const at = page(t, width);
+    at.composer(left, composerWidth);
+    at.show(width < 480 ? [width - 32, 147] : NOTICE);
+    const overlaps = left + composerWidth > width - 16 - NOTICE[0];
+    assert.equal(at.lift() > 0, overlaps);
+    if (overlaps) assert.ok(at.gap() >= 8, `${at.gap()}px`);
+    // A long input grows upwards and takes the notice with it.
+    at.composer(left, composerWidth, 320);
+    if (overlaps) assert.ok(at.gap() >= 8, `${at.gap()}px`);
+  });
+}
+
+test("the notice goes back to the corner when the sidebar or a wider window makes room", (t) => {
+  const at = page(t, 1700);
+  at.composer(622, 736);
+  at.show(NOTICE);
+  assert.ok(at.lift() > 0);
+  at.composer(482, 736);
+  assert.equal(at.lift(), 0);
+});
+
+test("a card that does not reach the chat input stays in the corner", (t) => {
+  const at = page(t, 1400);
+  at.composer(464, 743);
+  at.show(PILL);
+  assert.equal(at.lift(), 0);
+  at.show(NOTICE, PILL);
+  assert.ok(at.lift() > 0);
+  // Dragged elsewhere by the user, so it is out of the stack.
+  at.show([400, 300, "fixed"], PILL);
+  assert.equal(at.lift(), 0);
+  at.show();
+  assert.equal(at.lift(), 0);
+});
+
+test("a chat input in the middle of the page does not lift the notice", (t) => {
+  const at = page(t, 1400);
+  at.composer(464, 743, 102, 400);
+  at.show(NOTICE);
+  assert.equal(at.lift(), 0);
+  at.show([448, 480]);
+  assert.ok(at.lift() > 0);
+});

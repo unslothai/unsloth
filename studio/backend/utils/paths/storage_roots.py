@@ -20,7 +20,12 @@ import tempfile
 
 from loggers import get_logger
 from utils.account_context import current_account, is_owner_context
-from utils.paths.path_utils import drop_appledouble_metadata, host_normalize_path
+from utils.paths.path_utils import (
+    drop_appledouble_metadata,
+    host_normalize_path,
+    is_network_or_device_path,
+    is_path_within,
+)
 from utils.paths.private_tmp import private_tmp_dir, private_tmp_path
 from utils.scan_memo import memoized
 
@@ -1140,7 +1145,21 @@ def _is_absolute_user_path(path: Path) -> bool:
     return path.is_absolute() and PurePosixPath(expanded).is_absolute()
 
 
+def share_outside_account(path, *also_allowed) -> bool:
+    """Judged by text: realpath() alone makes Windows sign in to the share's host (NTLM)."""
+    if is_owner_context() or not is_network_or_device_path(path):
+        return False
+    roots = (workspace_root(), project_workspaces_root(), tmp_root(), *also_allowed)
+    return not any(
+        is_path_within(path, spelling, allow_root = True, pathmod = os.path)
+        for root in roots
+        for spelling in (root, os.path.realpath(root))
+    )
+
+
 def _assert_contained(resolved: Path, root: Path) -> None:
+    if share_outside_account(resolved):
+        raise ValueError(f"path escapes the account workspace: {resolved!s}")
     try:
         resolved_real = Path(os.path.realpath(resolved))
         root_real = Path(os.path.realpath(root))
@@ -1157,6 +1176,8 @@ def _assert_contained(resolved: Path, root: Path) -> None:
 def within_account(path: Path) -> bool:
     if is_owner_context():
         return True
+    if share_outside_account(path):
+        return False
     try:
         real = Path(os.path.realpath(path))
     except OSError:

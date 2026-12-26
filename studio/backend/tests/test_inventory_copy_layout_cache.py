@@ -137,14 +137,14 @@ def test_unreadable_snapshot_tree_does_not_break_the_scan(tmp_path, monkeypatch)
     _copy_layout(tmp_path)
     other = _repo_dir(tmp_path, "unsloth/Other-GGUF")
     _write(other / "blobs" / "b")
-    real_iterdir = Path.iterdir
+    real_scandir = os.scandir
 
-    def iterdir(self):
-        if self.name == "snapshots" and self.parent == _repo_dir(tmp_path):
+    def scandir(path = "."):
+        if Path(path) == _repo_dir(tmp_path) / "snapshots":
             raise PermissionError("denied")
-        return real_iterdir(self)
+        return real_scandir(path)
 
-    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(os, "scandir", scandir)
     assert _discovered_ids(tmp_path) == ["unsloth/Other-GGUF"]
 
 
@@ -301,6 +301,9 @@ def test_an_entry_that_cannot_be_statted_is_skipped(tmp_path, monkeypatch):
 
         def is_file(self, follow_symlinks = True):
             return self._entry.is_file(follow_symlinks = follow_symlinks)
+
+        def is_symlink(self):
+            return self._entry.is_symlink()
 
     monkeypatch.setattr(os, "scandir", lambda path = ".": _SortedListing(path, real_scandir, _Entry))
     assert _discovered_ids(tmp_path) == [REPO]

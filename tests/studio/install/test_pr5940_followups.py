@@ -552,7 +552,7 @@ def test_windows_rocm_repair_nonfatal_keeps_cpu_torch_on_index_failure(monkeypat
         ps = _load_pystack()
     except Exception as exc:  # minimal CI without backend deps
         pytest.skip(f"install_python_stack deps unavailable: {exc}")
-    calls = {"try": [], "fatal": 0, "bnb": 0}
+    calls = {"try": [], "fatal": 0}
     monkeypatch.setattr(ps, "IS_WINDOWS", True)
     monkeypatch.setattr(ps, "IS_MACOS", False)
     monkeypatch.setattr(ps, "_TORCH_BACKEND", "rocm", raising = False)
@@ -573,11 +573,6 @@ def test_windows_rocm_repair_nonfatal_keeps_cpu_torch_on_index_failure(monkeypat
     monkeypatch.setattr(
         ps, "pip_install", lambda *a, **k: calls.__setitem__("fatal", calls["fatal"] + 1)
     )
-    monkeypatch.setattr(
-        ps,
-        "_install_bnb_windows_rocm",
-        lambda *a, **k: calls.__setitem__("bnb", calls["bnb"] + 1) or True,
-    )
     monkeypatch.delenv("UNSLOTH_ROCM_TORCH_INSTALLED", raising = False)
 
     ps._ensure_rocm_torch()
@@ -588,7 +583,6 @@ def test_windows_rocm_repair_nonfatal_keeps_cpu_torch_on_index_failure(monkeypat
     assert "torch>=2.11.0,<2.12.0" in args, "torch must be pinned to the rocm7.2 floor"
     assert "torchvision>=0.26.0,<0.27.0" in args, "torchvision companion must be pinned"
     assert "torchaudio>=2.11.0,<2.12.0" in args, "torchaudio companion must be pinned"
-    assert calls["bnb"] == 0, "a failed ROCm torch install must not proceed to bitsandbytes"
 
 
 if __name__ == "__main__":

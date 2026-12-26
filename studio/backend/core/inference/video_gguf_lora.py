@@ -34,10 +34,14 @@ def layer_class() -> Any:
     class SideBranchLinear(LoraLinear):
         """Adds into the packed layer's output: no second full-size tensor, and the sum is rounded once."""
 
+        # Every LoRA of this layer is at 0. Not in MiniMax-H3's layers: another set of skipped ones compiles again.
+        idle = False
+
         def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
             # An offload or cast hook on a factor only runs when the factor is called.
             if (
                 is_compiling()
+                or self.disable_adapters
                 or torch.is_grad_enabled()
                 or self.active_adapters != [adapter]
                 or self.merged
@@ -105,6 +109,7 @@ def attach_(module: Any, deltas: dict) -> None:
             held.weight = torch.nn.Parameter(value, requires_grad = False)
             held.out_features, held.in_features = value.shape
         layer.r[adapter] = layer.lora_alpha[adapter] = int(a.shape[0])
+        setattr(layer, video_lora.SIDE_BRANCH_DTYPE_ATTR, dtype)
     module.requires_grad_(False)
     setattr(module, video_lora.SIDE_BRANCH_ATTR, count)
     # Cache writers read this, so an adapted denoiser is never served as the base.

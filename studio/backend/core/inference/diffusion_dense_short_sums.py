@@ -62,12 +62,14 @@ def card_index(target: Any) -> Optional[int]:
     try:
         import torch
 
+        from .rocm_bf16 import is_rocm_torch
+
         if (
             not enabled()
             or getattr(target, "device", None) != "cuda"
             or getattr(target, "dtype", None) is not torch.bfloat16
             or not torch.version.cuda
-            or getattr(torch.version, "hip", None)
+            or is_rocm_torch(torch)
             # a second card may hold a replica or half of the blocks: not covered yet
             or torch.cuda.device_count() != 1
             or tuple(torch.cuda.get_device_capability(0)) not in _CAPS

@@ -222,17 +222,24 @@ def test_joined_qkv_and_its_parts_share_one_scaled_weight(card):
     joined = _fuse_linears(parts)
     assert _share_storage(joined, parts)
     attn.__dict__[_QKV_ATTR] = (joined, *parts)
+    # with AMX the stock product of a wider layer rounds differently, so its bits are its own
+    want_joined = joined(x)
     before = [bits(p.weight.data) for p in parts]
     assert engage(root) == (8, 8)
     assert all(ds.is_short_sum_linear(m) for m in (joined, *parts))
     assert parts[1].weight.data_ptr() == joined.weight.data_ptr() + K * K * 2
+    served = [
+        ds.unpacked(ds._as_fp16(m.weight.data), m._unsloth_short_sums_scale)
+        for m in (joined, *parts)
+    ]
+    assert torch.equal(served[0], torch.cat(served[1:]))
     for got, single, stock in zip(joined(x).chunk(3, dim = -1), (p(x) for p in parts), want):
-        assert torch.equal(got, single)
-        assert ((got - stock).float().norm() / stock.float().norm()) < 0.01
+        for out in (got, single):
+            assert ((out - stock).float().norm() / stock.float().norm()) < 0.01
     assert torch.equal(bits(parts[1]._unsloth_short_sums_group.exact(parts[1])), before[1])
     parts[1].to("cpu")
     assert all(torch.equal(bits(p.weight.data), b) for p, b in zip(parts, before))
-    assert torch.equal(joined(x), torch.cat(want, -1)) and not ds._flipped(joined)
+    assert torch.equal(joined(x), want_joined) and not ds._flipped(joined)
 
 
 def test_the_parts_come_back_after_their_joined_layer_is_gone(card):

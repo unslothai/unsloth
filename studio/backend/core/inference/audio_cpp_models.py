@@ -1278,6 +1278,10 @@ def parse_identifier(identifier: Optional[str]) -> Optional[AudioCppRef]:
             hint = _LEGACY_SUBFOLDER_VARIANTS.get(f"{folder}/{sub}".lower(), sub)
         return AudioCppRef(f"{AUDIO_CPP_REPO}/{folder}", AUDIO_CPP_REPO, folder, hint)
     if text.lower().endswith(".gguf"):
+        from utils.paths.storage_roots import share_outside_account
+
+        if share_outside_account(text):
+            return None
         path = Path(text).expanduser()
         try:
             if path.is_file():

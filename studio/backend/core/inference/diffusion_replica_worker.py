@@ -51,6 +51,12 @@ def _cancel(backend: Any, ticket: Any = None) -> None:
 
 def main() -> int:
     conn = _connect()
+    # As main.py does in the parent: nothing here imports unsloth, and Windows has no bitsandbytes package.
+    from utils.bnb_stand_in import install_bnb_stand_in
+    from utils.subprocess_compat import survive_refused_windows_libraries
+
+    survive_refused_windows_libraries()
+    install_bnb_stand_in()
     from core.inference.diffusion import get_diffusion_backend
     from utils.windows_power import full_speed_without_window
 

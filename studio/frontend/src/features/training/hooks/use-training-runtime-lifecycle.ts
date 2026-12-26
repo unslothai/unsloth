@@ -164,6 +164,7 @@ export function useTrainingRuntimeLifecycle(): void {
       try {
         const metrics = await getTrainingMetrics(initial.jobId, requestKey, {
           fresh: options?.fresh,
+          held: initial,
         });
         const current = runtimeStore.getState();
         if (disposed || !isTrainingStatusRequestCurrent(requestKey, current)) {
@@ -187,6 +188,7 @@ export function useTrainingRuntimeLifecycle(): void {
       try {
         const status = await getTrainingStatus(requestKey, {
           fresh: options?.fresh,
+          held: initial,
         });
         const current = runtimeStore.getState();
         if (disposed || !isTrainingStatusRequestCurrent(requestKey, current)) {

@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import threading
+from bisect import bisect_left
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -3778,8 +3779,25 @@ def _training_status_identity(backend) -> TrainingStatusIdentitySnapshot:
     )
 
 
+def _first_new_step(backend, history_from: Optional[int]) -> Optional[int]:
+    """None = all steps: also when the caller is ahead of this history, so holds another one."""
+    steps = backend.step_history
+    return (
+        history_from if history_from is not None and steps and history_from <= steps[-1] else None
+    )
+
+
+def _history_from(first_step: Optional[int], steps: list, *series: list) -> list[list]:
+    start = 0 if first_step is None else bisect_left(steps, first_step)
+    return [values[start:] for values in (steps, *series)]
+
+
 def _build_training_status(
-    backend, identity: TrainingStatusIdentitySnapshot, is_active: bool
+    backend,
+    identity: TrainingStatusIdentitySnapshot,
+    is_active: bool,
+    history_job_id: Optional[str] = None,
+    history_from: Optional[int] = None,
 ) -> TrainingStatus:
     if job_is_foreign(backend):
         return TrainingStatus(
@@ -3898,15 +3916,28 @@ def _build_training_status(
 
     metric_history = None
     if exposes_owner_state and backend.step_history:
+        first = _first_new_step(backend, history_from if history_job_id == job_id else None)
+        steps, loss, lr = _history_from(
+            first, backend.step_history, backend.loss_history, backend.lr_history
+        )
+        grad_norm_steps, grad_norm = _history_from(
+            first,
+            getattr(backend, "grad_norm_step_history", []),
+            getattr(backend, "grad_norm_history", []),
+        )
+        eval_steps, eval_loss = _history_from(
+            first, backend.eval_step_history, backend.eval_loss_history
+        )
+        rl = getattr(backend, "rl_metric_history", [])
         metric_history = {
-            "steps": list(backend.step_history),
-            "loss": list(backend.loss_history),
-            "lr": list(backend.lr_history),
-            "grad_norm": list(getattr(backend, "grad_norm_history", [])),
-            "grad_norm_steps": list(getattr(backend, "grad_norm_step_history", [])),
-            "eval_loss": list(backend.eval_loss_history),
-            "eval_steps": list(backend.eval_step_history),
-            "rl": list(getattr(backend, "rl_metric_history", [])),
+            "steps": steps,
+            "loss": loss,
+            "lr": lr,
+            "grad_norm": grad_norm,
+            "grad_norm_steps": grad_norm_steps,
+            "eval_loss": eval_loss,
+            "eval_steps": eval_steps,
+            "rl": [point for point in rl if first is None or point["step"] >= first],
         }
 
     return TrainingStatus(
@@ -3931,6 +3962,8 @@ def _build_training_status(
 async def get_training_status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    history_job_id: Optional[str] = None,
+    history_from: Optional[int] = None,
 ):
     try:
         backend = get_training_backend()
@@ -3940,7 +3973,9 @@ async def get_training_status(
             identity = _training_status_identity(backend)
             if identity != identity_before:
                 continue
-            status = _build_training_status(backend, identity, is_active)
+            status = _build_training_status(
+                backend, identity, is_active, history_job_id, history_from
+            )
             if _training_status_identity(backend) == identity:
                 return await asyncio.to_thread(
                     lambda: redact_host_paths(status, via_api_key = via_api_key)
@@ -3961,21 +3996,37 @@ async def get_training_status(
 # name= pins the OpenAPI operation id and summary; the function name does not.
 @router.get("/status", name = "get_training_status")
 async def read_training_status(
+    history_job_id: Optional[str] = None,
+    history_from: Optional[int] = None,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """Get the current training status; host paths are redacted for API-key callers."""
-    status = await get_training_status(current_subject = current_subject, via_api_key = via_api_key)
+    """
+    Get the current training status; host paths are redacted for API-key callers.
+
+    `metric_history` holds every step, or only the steps from `history_from` on while
+    `history_job_id` is the current job.
+    """
+    status = await get_training_status(
+        current_subject = current_subject,
+        via_api_key = via_api_key,
+        history_job_id = history_job_id,
+        history_from = history_from,
+    )
     body = await asyncio.to_thread(to_json, status, inf_nan_mode = "null")
     return Response(body, media_type = "application/json")
 
 
 @router.get("/metrics", response_model = TrainingMetricsResponse)
 async def get_training_metrics(
-    expected_job_id: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    expected_job_id: Optional[str] = None,
+    history_from: Optional[int] = None,
+    current_subject: str = Depends(get_current_subject),
 ):
     """
     Get training metrics (loss, learning rate, steps).
+
+    With `expected_job_id`, `history_from` leaves out the steps before it.
     """
     if job_is_foreign(get_training_backend()):
         return TrainingMetricsResponse(
@@ -3995,11 +4046,15 @@ async def get_training_metrics(
         ):
             raise HTTPException(status_code = 409, detail = "Training job was superseded")
 
-        loss_history = list(backend.loss_history)
-        lr_history = list(backend.lr_history)
-        step_history = list(backend.step_history)
-        grad_norm_history = list(getattr(backend, "grad_norm_history", []))
-        grad_norm_step_history = list(getattr(backend, "grad_norm_step_history", []))
+        first = _first_new_step(backend, history_from if expected_job_id is not None else None)
+        step_history, loss_history, lr_history = _history_from(
+            first, backend.step_history, backend.loss_history, backend.lr_history
+        )
+        grad_norm_step_history, grad_norm_history = _history_from(
+            first,
+            getattr(backend, "grad_norm_step_history", []),
+            getattr(backend, "grad_norm_history", []),
+        )
 
         if (
             getattr(backend, "_new_job_spawn_id", None) is not None
@@ -4744,6 +4799,7 @@ async def start_diffusion_training(
     config["allow_ambient"] = via_api_key is not True
     try:
         from utils.paths import account_path, outputs_root, resolve_output_dir
+        from utils.paths.storage_roots import share_outside_account
 
         config["data_dir"] = str(_resolve_diffusion_data_dir(config["data_dir"]))
         # A name cleaning to nothing resolves to the outputs root, where listings miss the adapter.
@@ -4765,6 +4821,8 @@ async def start_diffusion_training(
 
         cond_cache = str(config.get("cond_cache_dir") or "").strip()
         cond_cache_off = cond_cache_is_off(cond_cache)
+        if share_outside_account(cond_cache):
+            raise ValueError("cond_cache_dir is outside this account's workspace")
         # A resumed run sends back the default cache path; treat that as unset.
         if cond_cache_off or (
             Path(cond_cache).is_absolute()

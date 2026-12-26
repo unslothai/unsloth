@@ -47,6 +47,7 @@ import {
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotionConfig } from "motion/react";
 import {
@@ -420,7 +421,9 @@ function FontSelect({
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        removeImportedFont(font.name);
+                        onceOnDoubleClick(() => removeImportedFont(font.name))(
+                          e,
+                        );
                       }}
                       className="ml-auto rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground"
                     >
@@ -1014,19 +1017,22 @@ export function ElementOutlineSliderRow() {
   const themeOutline = useThemeElementOutline(outline === null);
   const value = outline ?? themeOutline ?? GLASS_ELEMENT_OUTLINE[resolved];
   const set = (next: number) => patch({ elementOutline: next });
+  const { draft, sliderProps } = useSliderDraft(value, set, undefined, {
+    preview: true,
+    stored: outline,
+  });
   const label = t("settings.appearance.custom.elementOutline.label");
   return (
     <div className="flex w-64 items-center gap-3">
       <Slider
-        value={[value]}
+        {...sliderProps}
         min={0}
         max={100}
         step={1}
-        onValueChange={(values: number[]) => set(values[0])}
         aria-label={label}
       />
       <NumericValueInput
-        value={value}
+        value={draft ?? value}
         min={0}
         max={100}
         step={1}
@@ -1047,18 +1053,21 @@ export function ComposerOutlineSliderRow() {
   const patch = useAppearanceCustomStore((s) => s.patch);
   const value = outline ?? backgroundOutline ?? 0;
   const set = (next: number) => patch({ composerOutline: next });
+  const { draft, sliderProps } = useSliderDraft(value, set, undefined, {
+    preview: true,
+    stored: outline,
+  });
   return (
     <div className="flex w-64 items-center gap-3">
       <Slider
-        value={[value]}
+        {...sliderProps}
         min={0}
         max={100}
         step={1}
-        onValueChange={(values: number[]) => set(values[0])}
         aria-label={t("chatBackground.outline")}
       />
       <NumericValueInput
-        value={value}
+        value={draft ?? value}
         min={0}
         max={100}
         step={1}

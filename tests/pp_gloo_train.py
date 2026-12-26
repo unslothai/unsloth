@@ -71,6 +71,9 @@ if cfg.get("fast"):  # Unsloth's own forwards and one-token step, which a CPU lo
     patcher.pre_patch()
     L._record_pre_patch_changes(before)
     L._gate_pre_patch_to_unsloth_models(before)
+if cfg.get("loaded"):  # the GPU loaders' wrapper, which refuses and shards at the load; a CPU load has its own
+    from unsloth.models import tp_env
+    FastLanguageModel.from_pretrained = tp_env.tensor_parallel_env_load(FastLanguageModel.from_pretrained)
 model, tok = FastLanguageModel.from_pretrained(
     path, max_seq_length = cfg.get("max_seq_length", 128), load_in_4bit = four,
     dtype = torch.float32 if cfg.get("dtype", "float32") == "float32" else None,
@@ -82,6 +85,9 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
+for name, p in model.named_parameters():
+    if any(part in name for part in cfg.get("freeze", ())):
+        p.requires_grad_(False)
 if gc and not gpu:  # as a GPU load records it: Unsloth's trainers, forced here, read it over TRL's default
     model._unsloth_gradient_checkpointing = gc["use_gradient_checkpointing"]
 if cfg.get("fast"):
@@ -277,7 +283,11 @@ def prediction_step(model, inputs, *a, **k):
 trainer.prediction_step = prediction_step
 if cfg.get("eval"):
     evals = {k: v for k, v in trainer.evaluate().items() if isinstance(v, float) and "runtime" not in k and "per_second" not in k}
-if cfg.get("save"):
+if cfg.get("save") == "model":
+    from unsloth.save import patch_saving_functions
+    patch_saving_functions(model)  # a CPU load leaves it out
+    model.save_pretrained(out + "_saved")
+elif cfg.get("save"):
     trainer.save_model(out + "_saved")
 stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
 log = [x for x in trainer.state.log_history if "loss" in x]
@@ -415,12 +425,16 @@ def train(
         }
     )
     logs, procs = [], []
-    share = world > 1 and gpus and "," not in gpus
-    if share:  # both ranks on one card: correctness only
+    cards = gpus.split(",") if gpus else []
+    share = world > len(cards) > 0  # several ranks per card: correctness only
+    if share:
         full.update(NCCL_MULTI_RANK_GPU_ENABLE = "1", LOCAL_WORLD_SIZE = "1")
     for rank in range(world):
-        local = "0" if share else str(rank)
-        ranked = dict(full, RANK = str(rank), LOCAL_RANK = local) if world > 1 else full
+        ranked = full
+        if world > 1:
+            ranked = dict(full, RANK = str(rank), LOCAL_RANK = "0" if share else str(rank))
+        if share:
+            ranked["CUDA_VISIBLE_DEVICES"] = cards[rank * len(cards) // world]
         logs.append(open(f"{out}.{rank}.log", "w+"))
         procs.append(
             subprocess.Popen(
@@ -486,7 +500,8 @@ def merged(
         for name in set(out) & set(part):  # peers of one stage hold the same numbers
             mine, theirs = out[name], part[name]
             assert (mine is None) == (theirs is None), name
-            assert mine is None or torch.allclose(mine, theirs, rtol = 1e-6, atol = 1e-9), name
+            if mine is not None:  # CUDA adds an embedding's gradients in any order: not bitwise
+                assert (mine - theirs).norm() <= 1e-6 * theirs.norm(), name
         out.update(part)
     return out
 

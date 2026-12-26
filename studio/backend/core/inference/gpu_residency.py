@@ -1119,7 +1119,12 @@ def _amd_apu_pool(gpu: int) -> Optional[dict]:
 
 def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     try:
-        from utils.hardware import DeviceType, get_device, get_visible_gpu_utilization
+        from utils.hardware import (
+            DeviceType,
+            device_free_vram_gb,
+            get_device,
+            get_visible_gpu_utilization,
+        )
 
         if get_device() == DeviceType.MLX:
             return _metal_pool()
@@ -1134,7 +1139,7 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     rows: dict[int, dict] = {}
     apus = _linux_rocm_apu_ids() if util.get("backend") == "rocm" else set()
     for device in util.get("devices") or ():
-        total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
+        total_gb, free_gb = device.get("vram_total_gb"), device_free_vram_gb(device)
         if device["index"] in apus:
             pool = _amd_apu_pool(device["index"])
             if pool is not None:
@@ -1143,11 +1148,11 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
         if device.get("unified_memory") or device.get("shared_memory") or not total_gb:
             rows[device["index"]] = {"unified": True}
             continue
-        if used_gb is None:
+        if free_gb is None:
             continue
         total = int(total_gb * 1024)
         rows[device["index"]] = {
-            "free_mib": max(int(total - used_gb * 1024), 0),
+            "free_mib": int(free_gb * 1024),
             "total_mib": total,
         }
     return rows, None

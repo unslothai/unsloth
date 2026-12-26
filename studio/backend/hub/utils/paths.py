@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from loggers import get_logger
+from utils.account_context import is_owner_context
 from utils.paths import path_utils as _path_utils
 
 # One policy in utils.paths.storage_roots; a local copy drifted before.
@@ -90,6 +91,8 @@ def is_local_path(path: str) -> bool:
     )
     if path.count("/") == 1 and not has_local_syntax:
         return False
+    if _path_utils.is_network_or_device_path(path) and not is_owner_context():
+        return True
     try:
         if has_local_syntax and Path(normalized).expanduser().exists():
             return True

@@ -147,10 +147,11 @@ def test_saved_queues_survive_navigation_but_abandoned_temporary_queues_stop():
         "const hydratePersistedSettings",
     )
     assert "if (wasIncognito)" in temporary_toggle
-    assert "requestTemporaryPromptQueueStop()" in temporary_toggle
-    assert temporary_toggle.index("requestTemporaryPromptQueueStop()") < temporary_toggle.index(
-        "if (onEmptyScratchChat) return"
-    )
+    # Before every way out of the toggle, so no path leaves the abandoned queue running.
+    before_stop, found, after_stop = temporary_toggle.partition("requestTemporaryPromptQueueStop()")
+    assert found
+    assert not re.search(r"\breturn\b", before_stop)
+    assert re.search(r"\breturn\b", after_stop)
     cancel_registrar = _between(
         RUNTIME_PROVIDER,
         "function CancelRegistrar()",
