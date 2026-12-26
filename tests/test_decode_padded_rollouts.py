@@ -206,9 +206,11 @@ def allow_tf32():
 
 def test_tf32_only_where_torch_may_use_it(allow_tf32):
     allow_tf32(False)
-    assert D._precision() == "ieee"
+    assert D._precision(torch.float32) == "ieee"
     allow_tf32(True)
-    assert D._precision() == "tf32"
+    assert D._precision(torch.float32) == "tf32"
+    # Exact products would cost 12% of a decode step in 16 bit and gain nothing there.
+    assert D._precision(torch.bfloat16) is None and D._precision(torch.float16) is None
 
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")

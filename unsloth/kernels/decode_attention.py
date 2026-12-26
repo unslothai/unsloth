@@ -105,8 +105,11 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
     return n_heads % n_kv_heads == 0 and head_dim >= 16 and head_dim & (head_dim - 1) == 0
 
 
-def _precision():
-    """Triton's own default is TF32, which cuts every factor to 10 bits; torch.matmul only takes it when allowed."""
+def _precision(dtype):
+    """Of the products. Triton's own default is TF32, which cuts every factor to 10 bits: float32 loses what it is chosen
+    for, and torch.matmul only takes it when allowed. A 16-bit factor has no more bits to lose, and TF32 is faster there."""
+    if dtype != torch.float32:
+        return None
     flags = torch.backends.cuda.matmul
     # On torch >= 2.9, reading allow_tf32 raises once fp32_precision was set.
     allowed = (
@@ -127,7 +130,7 @@ def decode_attention(Q, cache, keep, slot, scale):
     parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
-        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, PRECISION = _precision(),
+        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, PRECISION = _precision(q.dtype),
         num_warps = WARPS, enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](
