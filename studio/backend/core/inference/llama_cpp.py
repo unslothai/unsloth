@@ -17257,6 +17257,20 @@ def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
 
+def _qwen4_q4_k_xl_prompts(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    ubatch: str = "1024",
+) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith("qwen4-35b-a3b-ud-q4_k_xl")
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == ubatch
+        and _moe_cache_near_compute(cmd, env)  # not timed with a kept cache
+        and _prompts_from_ram_with_room(cmd, env)
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -18278,6 +18292,31 @@ _PIN_OPT_INS = (
             ("LLAMA_MOE_PROMPT_CHAIN", ()),
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
         )
+    ),
+    # UD-IQ3_XXS gained under 3% with this one, 24 GB was not timed.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+        when = _qwen4_q4_k_xl_prompts,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        cuda_sms = frozenset({89}),
+    ),
+    # The value is the tile size: 3 was the fastest on RTX 40, 2 gained under 1%.
+    _PinOptIn(
+        "GGML_CUDA_HC_UPMIX",
+        "UNSLOTH_CUDA_HC_UPMIX",
+        _GGML_GPU_LIB_GLOBS["cuda"],
+        _QWEN4_ARCHS,
+        requires = (_CUDA_HC_PROMPT_FUSE_ENV,),
+        when = _qwen4_q4_k_xl_prompts,
+        value = "3",
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        cuda_sms = frozenset({89}),
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower, CUDA is unmeasured (#24831).
     _PinOptIn(
