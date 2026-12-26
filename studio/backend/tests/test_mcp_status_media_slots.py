@@ -116,3 +116,17 @@ def test_studio_status_reports_the_new_fields(monkeypatch):
     assert status["image"]["prompt_hint"] == "Refer to inputs as Image 1, Image 2."
     assert status["video"]["references"] is True
     assert status["video"]["size_presets"] == ["1280x720"]
+
+
+def test_status_lists_the_loras_the_loaded_image_model_takes(monkeypatch):
+    loras = {
+        "loras": [{"id": "pixel", "name": "Pixel", "weight": 0.8, "trigger": "pxl"}, {"id": 3}]
+    }
+    overrides = {
+        ("GET", "/api/inference/images/status"): {**IMAGE_STATUS, "supports_lora": True},
+        ("GET", "/api/inference/images/loaded-loras"): loras,
+    }
+    result, _studio = _status(monkeypatch, overrides)
+    assert result["structuredContent"]["image"]["loras"] == [
+        {"id": "pixel", "weight": 0.8, "trigger": "pxl"}
+    ]

@@ -224,6 +224,7 @@ async def _start_load(
     pick: MediaModelPick,
     current_subject: str,
     hf_token: Optional[str] = None,
+    loras: Optional[list[dict]] = None,
 ) -> None:
     partition = expected_partition(pick)
     if owner == DIFFUSION:
@@ -251,6 +252,7 @@ async def _start_load(
                 model_kind = pick.model_kind,
                 family_override = family_override,
                 hf_token = hf_token,
+                loras = loras,
             ),
             current_subject,
             user_initiated = False,

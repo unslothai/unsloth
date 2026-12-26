@@ -7416,7 +7416,17 @@ def _ask_user_streak(messages) -> int:
     return streak + (1 if seen_reply and asked else 0)
 
 
-def _with_create_image_note(tools: list[dict], server_id: str) -> list[dict]:
+def _loaded_image_loras() -> list:
+    from core.inference.generate_image_tool import chat_loras
+    from core.inference.media_chat_tools import media_chat_status
+    return chat_loras(media_chat_status("text-to-image"))
+
+
+def _with_create_image_note(
+    tools: list[dict],
+    server_id: str,
+    loras_note: str = "",
+) -> list[dict]:
     """Appends the Create image hint to that server's generate_image, copying the cached dicts."""
     from core.inference.generate_image_tool import _CREATE_IMAGE_NOTE
 
@@ -7430,7 +7440,7 @@ def _with_create_image_note(tools: list[dict], server_id: str) -> list[dict]:
             out.append(tool)
             continue
         copied = copy.deepcopy(tool)
-        copied["function"]["description"] = description + _CREATE_IMAGE_NOTE
+        copied["function"]["description"] = description + _CREATE_IMAGE_NOTE + loras_note
         out.append(copied)
     return out
 
@@ -7498,7 +7508,7 @@ async def _select_request_tools(
     if tools_on and payload.enabled_tools is not None:
         # Opt-in by name too, and only while an image or video model this account may use is loaded.
         from core.inference.media_chat_tools import offered_media_chat_tools, remember_server_loop
-        media_tools = offered_media_chat_tools(payload.enabled_tools)
+        media_tools = await asyncio.to_thread(offered_media_chat_tools, payload.enabled_tools)
         if media_tools:
             # The tools run on a worker thread and hand the render back to this loop.
             remember_server_loop(asyncio.get_running_loop())
@@ -7609,7 +7619,9 @@ async def _select_request_tools(
         tools += mcp_tools
         create_image_server = getattr(payload, "create_image_server", None)
         if create_image_server:
-            tools = _with_create_image_note(tools, create_image_server)
+            from core.inference.generate_image_tool import mcp_loras_note
+            loras_note = mcp_loras_note(await asyncio.to_thread(_loaded_image_loras))
+            tools = _with_create_image_note(tools, create_image_server, loras_note)
     # Some callers pass lighter payloads that may lack deep_research_armed, so read it with getattr.
     if getattr(payload, "deep_research_armed", None):
         # Past every filter incl. tools_on: arming research is what offers this tool.
@@ -62756,6 +62768,18 @@ async def diffusion_status(
     }
     # Answered long after the resolving request ended, so no handle is in context.
     return redact_host_paths(DiffusionStatusResponse(**status_dict), via_api_key = via_api_key)
+
+
+@studio_router.get("/images/loaded-loras")
+async def loaded_image_loras(current_subject: str = Depends(get_current_subject)):
+    """The installed LoRA adapters the loaded image model can apply without a download or a reload."""
+    offers = await asyncio.to_thread(_loaded_image_loras)
+    return {
+        "loras": [
+            {"id": o.id, "name": o.name, "weight": o.weight_default, "trigger": o.trigger or None}
+            for o in offers
+        ]
+    }
 
 
 @studio_router.get("/images/info", response_model = DiffusionInferenceInfoResponse)
