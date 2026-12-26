@@ -6692,6 +6692,7 @@ export function createOpenAIStreamAdapter(
       // Must precede liveCustom, which reads it (temporal dead zone).
       let contextWindowExceeded = false;
       let quoteCut = false;
+      let repeating = false;
       let reasoningCheckpoint: boolean | undefined;
       // Provisional reason on every yield, since aborts skip terminal yields; a reported window outranks it.
       const liveCustom = () => ({
@@ -8184,6 +8185,11 @@ export function createOpenAIStreamAdapter(
 
               if (chunk.quote_cut) {
                 quoteCut = true;
+                continue;
+              }
+
+              if (chunk.repeating) {
+                repeating = true;
                 continue;
               }
 
@@ -9800,6 +9806,7 @@ export function createOpenAIStreamAdapter(
           ...documentCitationParts,
         ];
         const finalIncompleteReason =
+          (repeating ? "repeating" : null) ??
           resolveIncompleteReason(incompleteReason, contextWindowExceeded) ??
           (quoteCut ? "quote_cut" : null) ??
           (hasRenderableContent(finalContent) ? null : "empty");

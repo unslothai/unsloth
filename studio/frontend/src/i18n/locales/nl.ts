@@ -10152,11 +10152,13 @@ export const nl = {
         contextWindow: "Het antwoord heeft het contextvenster van het model gevuld.",
         empty: "Het model gaf een leeg antwoord.",
         quoteCut: "Dit antwoord is mogelijk te vroeg gestopt.",
+        repeating: "Gestopt omdat het model steeds dezelfde tekst herhaalde.",
       },
       remedy: {
         contextWindow: "Start een nieuwe chat of maak deze korter om door te gaan.",
         empty: "Probeer het opnieuw of kies een ander model.",
         quoteCut: "Het model heeft mogelijk een speciaal token uitgevoerd terwijl het dat citeerde. Schrijf speciale tokens met een spatie erin, zoals < |im_end|> of < end_of_turn>, vraag het model hetzelfde te doen en probeer het opnieuw.",
+        repeating: "Het antwoord tot nu toe blijft bewaard. Probeer het opnieuw of verlaag het redeneerniveau.",
       },
     },
     infoHint: {

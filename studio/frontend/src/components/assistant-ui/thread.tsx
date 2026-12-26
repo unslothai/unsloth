@@ -8689,7 +8689,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {remedy ? null : (
+      {remedy && !(reason === "repeating" && resumable) ? null : (
         <Button
           type="button"
           size="sm"

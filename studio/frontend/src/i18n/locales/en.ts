@@ -9330,11 +9330,13 @@ export const en = {
         contextWindow: "Response filled the model's context window.",
         empty: "The model returned an empty response.",
         quoteCut: "This response may have ended early.",
+        repeating: "Stopped because the model kept repeating the same text.",
       },
       remedy: {
         contextWindow: "Start a new chat, or shorten this one, to keep going.",
         empty: "Try again, or pick a different model.",
         quoteCut: "The model may have emitted a special token while quoting it. Write special tokens with a space inside, like < |im_end|> or < end_of_turn>, ask the model to do the same, and try again.",
+        repeating: "The reply so far is kept. Try again, or lower the reasoning effort.",
       },
     },
     infoHint: {

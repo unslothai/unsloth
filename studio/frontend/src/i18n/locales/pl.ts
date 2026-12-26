@@ -10136,11 +10136,13 @@ export const pl = {
         contextWindow: "Odpowiedź wypełniła okno kontekstu modelu.",
         empty: "Model zwrócił pustą odpowiedź.",
         quoteCut: "Ta odpowiedź mogła zakończyć się przedwcześnie.",
+        repeating: "Zatrzymano, ponieważ model wciąż powtarzał ten sam tekst.",
       },
       remedy: {
         contextWindow: "Rozpocznij nowy czat lub skróć ten, aby kontynuować.",
         empty: "Spróbuj ponownie lub wybierz inny model.",
         quoteCut: "Model mógł wygenerować token specjalny podczas jego cytowania. Zapisuj tokeny specjalne ze spacją w środku, np. < |im_end|> lub < end_of_turn>, poproś model o to samo i spróbuj ponownie.",
+        repeating: "Dotychczasowa odpowiedź została zachowana. Spróbuj ponownie lub zmniejsz poziom rozumowania.",
       },
     },
     infoHint: {

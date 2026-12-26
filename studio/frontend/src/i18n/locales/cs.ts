@@ -10098,11 +10098,13 @@ export const cs = {
         contextWindow: "Odpověď zaplnila kontextové okno modelu.",
         empty: "Model vrátil prázdnou odpověď.",
         quoteCut: "Tato odpověď možná skončila předčasně.",
+        repeating: "Zastaveno, protože model stále opakoval stejný text.",
       },
       remedy: {
         contextWindow: "Chcete-li pokračovat, začněte nový chat, nebo tento zkraťte.",
         empty: "Zkuste to znovu, nebo vyberte jiný model.",
         quoteCut: "Model mohl při citování speciálního tokenu tento token skutečně vydat. Speciální tokeny pište s mezerou uvnitř, například < |im_end|> nebo < end_of_turn>, požádejte model, aby to dělal stejně, a zkuste to znovu.",
+        repeating: "Dosavadní odpověď zůstala zachována. Zkuste to znovu nebo snižte úroveň uvažování.",
       },
     },
     infoHint: {

@@ -9778,11 +9778,13 @@ export const de = {
         contextWindow: "Die Antwort hat das Kontextfenster des Modells gefüllt.",
         empty: "Das Modell hat eine leere Antwort zurückgegeben.",
         quoteCut: "Diese Antwort wurde möglicherweise zu früh beendet.",
+        repeating: "Gestoppt, weil das Modell immer wieder denselben Text wiederholt hat.",
       },
       remedy: {
         contextWindow: "Starte einen neuen Chat oder kürze diesen, um weiterzumachen.",
         empty: "Versuche es erneut oder wähle ein anderes Modell.",
         quoteCut: "Das Modell hat beim Zitieren möglicherweise ein Spezial-Token ausgegeben. Schreibe Spezial-Tokens mit einem Leerzeichen darin, etwa < |im_end|> oder < end_of_turn>, bitte das Modell, dasselbe zu tun, und versuche es erneut.",
+        repeating: "Die bisherige Antwort bleibt erhalten. Versuche es erneut oder verringere den Denkaufwand.",
       },
     },
     infoHint: {

@@ -9762,11 +9762,13 @@ export const it = {
         contextWindow: "La risposta ha riempito la finestra di contesto del modello.",
         empty: "Il modello ha restituito una risposta vuota.",
         quoteCut: "Questa risposta potrebbe essersi conclusa in anticipo.",
+        repeating: "Interrotto perché il modello continuava a ripetere lo stesso testo.",
       },
       remedy: {
         contextWindow: "Avvia una nuova chat, o accorcia questa, per continuare.",
         empty: "Riprova oppure scegli un altro modello.",
         quoteCut: "Il modello potrebbe aver emesso un token speciale mentre lo citava. Scrivi i token speciali con uno spazio all'interno, come < |im_end|> o < end_of_turn>, chiedi al modello di fare lo stesso e riprova.",
+        repeating: "La risposta fin qui è conservata. Riprova o riduci il livello di ragionamento.",
       },
     },
     infoHint: {
