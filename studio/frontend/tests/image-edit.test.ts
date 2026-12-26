@@ -142,6 +142,27 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
   assert.equal(downloads.useEditDownload.getState().now, null);
 });
 
+test("a model on another computer takes the extra pictures it takes there", () => {
+  const { maxReferences } = loadWithStubs<{ maxReferences: (model: object) => number }>(
+    new URL("../src/features/images/edit-bar/edit-models.ts", import.meta.url),
+    {
+      react: {},
+      "../api": {},
+      "../connected-models-api": {},
+      "../edit-conditioning": conditioning,
+      "../image-size": sizes,
+      "../lib/connected-models": connected,
+      "./edit-download": {},
+    },
+  );
+  const klein = (workflows: string[]) => ({
+    kind: "connected",
+    source: { remote: { workflows, conditioning: { max_condition_images: 4, unified_edit: false, multi_image_edit: false } } },
+  });
+  assert.equal(maxReferences(klein(["txt2img", "reference"])), 3);
+  assert.equal(maxReferences(klein(["txt2img", "edit"])), 0);
+});
+
 test("an erase leaves the clear parts of a picture clear", () => {
   const source = Uint8ClampedArray.from([9, 9, 9, 255, 0, 0, 0, 0, 40, 50, 60, 128, 7, 7, 7, 255]);
   const patched = Uint8ClampedArray.from([9, 9, 9, 255, 255, 255, 255, 255, 147, 152, 157, 255, 80, 80, 80, 255]);
