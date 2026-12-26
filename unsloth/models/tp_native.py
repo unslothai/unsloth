@@ -215,7 +215,6 @@ _MLA_KV_NAMES = ("kv_a_proj_with_mqa", "kv_b_proj", "kv_a_layernorm")
 _LATENT_MQA_REPLICATED = ("q_a_proj", "q_a_norm", "kv_proj", "kv_norm", "compressor", "indexer")
 _LATENT_MQA_COL = ("q_b_proj", "o_a_proj")
 _LATENT_MQA_ROW = ("o_b_proj",)
-# Multi-head latent attention: latents are whole on every rank (partial-sum grads), per-head expansions shard by heads.
 _MLA_REPLICATED = (
     "q_a_proj",
     "q_a_layernorm",
@@ -291,7 +290,6 @@ class _Region:
     )
     # (child module, parameter name, parts[, dim]) sharded on dim (default 0) outside projections.
     child_params: list = dataclasses.field(default_factory = list)
-    # (RMSNorm over every head, its feature count, whether it casts after the weight).
     wide_norms: list = dataclasses.field(default_factory = list)
     # Read whole per local head (Inkling 2 position bias): replicated, grads summed over tp.
     replicated_params: list = dataclasses.field(default_factory = list)
@@ -623,7 +621,6 @@ def _attention_sizes(module, projs, text):
 
 
 def _mla_sizes(module, projs, heads):
-    """(heads, heads, query width of one head): every expansion must hold whole heads, contiguous per head."""
     widths = {}
     for proj in projs:
         out_features, in_features = _logical_shape(*_weight(proj.module))
@@ -655,7 +652,6 @@ def derive_tp_plan(
         raise ValueError(f"Unsloth: tensor parallel size must be >= 1, got {tp_size}.")
     user = bool(plan)
     plan = dict(plan) if plan else _hf_plan(model)
-    # "local_params" marks the owner of a bare sharded parameter (attention sinks), which has its own entry.
     compiled = [(k, _pattern(k), v) for k, v in plan.items() if v != "local_params"]
     layers_path, layers = _decoder_layers(model)
     _refuse_latent(layers, _text_config(model))
@@ -832,7 +828,6 @@ def _region(path, module, kind, compiled, text, tp):
             )
             wide = heads if "q" in name.split("_")[0] else kv_heads
             if numel == wide * head_dim and _is_rms_norm(norm) and not region.kv_replicated:
-                # One norm over all heads: its weight shards with the heads, its mean square is summed over tp.
                 norms.remove((name, norm))
                 region.child_params.append((norm, "weight", (numel,)))
                 region.wide_norms.append((norm, numel, _is_rms_norm(norm) == "weight first"))
@@ -882,7 +877,6 @@ def _region(path, module, kind, compiled, text, tp):
 
 
 def _is_rms_norm(norm):
-    """For x * rsqrt(mean(x^2) + eps) * weight: whether the weight or the cast to x's dtype comes first, else False."""
     if set(norm._parameters) != {"weight"} or norm._modules:
         return False
     if type(getattr(norm, "variance_epsilon", None)) is not float:
@@ -925,7 +919,7 @@ class _SumOverTP(torch.autograd.Function):
 def _wide_rms_norm_forward(self, hidden_states):
     wide = self.__dict__["_unsloth_tp_wide_norm"]
     if wide["region"]().__dict__.get("_unsloth_tp_gathered"):
-        return type(self).forward(self, hidden_states)  # tp_replica: whole rows, whole weight
+        return type(self).forward(self, hidden_states)
     dtype = hidden_states.dtype
     hidden_states = hidden_states.to(torch.float32)
     total = _SumOverTP.apply(hidden_states.pow(2).sum(-1, keepdim = True), wide["group"])

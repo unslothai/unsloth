@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Attention sinks, latent attention and q / k norms over all heads: tp 2 on gloo CPU ranks against one process."""
-
 import multiprocessing
 import importlib.metadata
 import os
@@ -76,7 +74,6 @@ LATENT = {
 }
 WIDE_NORM = {name: {} for name in ("olmo2", "olmo3", "olmoe", "flex_olmo", "minimax_m2")}
 FAMILIES = {**SINKS, **LATENT, **WIDE_NORM}
-# The others are refused there: experts styled "local", or a forward that reshapes by the global width.
 ON_TRANSFORMERS_4 = ("deepseek_v2", "olmo2", "olmo3", "flex_olmo")
 
 
@@ -225,7 +222,6 @@ def test_a_wide_norm_rounds_like_the_models_own_norm(monkeypatch, family, order,
     whole_x = x.clone().requires_grad_()
     want = type(norm).forward(norm, whole_x)
     want.float().square().sum().backward()
-    # One rank holding every head: the sum over tp is the identity.
     monkeypatch.setattr(tpn, "_all_reduce", lambda t, group: t)
     norm.__dict__["_unsloth_tp_wide_norm"] = dict(
         group = None,
