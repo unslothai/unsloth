@@ -6,6 +6,9 @@ import { stringifyToolResult, stripAnsi } from "../../lib/strip-ansi";
 // Footer added by backend tools._truncate; marks where the result stops copying the stream.
 const TRUNCATION_FOOTER_MARKER = "\n\n... (truncated";
 
+// Between the start and the end that `_truncate` keeps of a failed command's output.
+const OMITTED_GAP = "\n... [output omitted] ...\n";
+
 const TIMEOUT_STATUS_TAIL = /\nExecution timed out after \d+ seconds\.$/;
 
 // Backend `_defuse_sentinels` indents these in the result but not the stream; normalize both.
@@ -48,7 +51,9 @@ export function preferFullToolOutput(rawFull: string, rawResult: string): string
   const exitMatch = core.match(
     /^(Exit code -?\d+:\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
   );
-  if (exitMatch && full.startsWith(exitMatch[2])) {
+  const [start, ...rest] = exitMatch?.[2].split(OMITTED_GAP) ?? [];
+  // The stream is capped, so the end of the output may be only in the result.
+  if (exitMatch && full.startsWith(start) && rest.every((part) => full.includes(part))) {
     const hint = result.match(/\nHint:[\s\S]*$/)?.[0] ?? "";
     return `${exitMatch[1]}${full}${hint}`;
   }
