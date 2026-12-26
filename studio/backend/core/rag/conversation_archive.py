@@ -200,6 +200,8 @@ def _probe_text(message: dict) -> str:
         return [spaced] if spaced == compact else [spaced, compact]
 
     content = message.get("content")
+    if isinstance(content, str) and content and not message.get("tool_calls"):
+        return content
     if isinstance(content, list):
         for part in content:
             if not isinstance(part, dict):
@@ -1921,11 +1923,23 @@ _REQUEST_ONLY_TEXT = re.compile(
 )
 
 
+# One request reads every turn of a chat several times, the next one again.
+_seat_texts: dict = {}
+_SEAT_TEXTS_CHARS = 8 << 20
+
+
 def _seat_text(message: dict) -> str:
     text = _probe_text(message)
-    if str(message.get("role") or "") == "user":
-        text = _REQUEST_ONLY_TEXT.sub("", text)
-    return _normalise_cased(text)
+    user = str(message.get("role") or "") == "user"
+    key = user, len(text), hash(text)
+    seat = _seat_texts.get(key)
+    if seat is None:
+        seat = _normalise_cased(_REQUEST_ONLY_TEXT.sub("", text) if user else text)
+        _seat_texts[key] = seat
+        _seat_texts[None] = kept = _seat_texts.get(None, 0) + len(seat) + 200
+        if kept > _SEAT_TEXTS_CHARS:
+            _seat_texts.clear()
+    return seat
 
 
 def _fallback_ordinal(conn, scope: str, positions: Optional[list[list[str]]]) -> int:
