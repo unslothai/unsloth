@@ -221,6 +221,21 @@
       "reason": "The path of a constraints file."
     },
     {
+      "file": "studio/backend/core/inference/science_packages.py",
+      "code": "{name: asked[package] for name, package in _REFUSED.items()}",
+      "reason": "The rows of studio/backend/requirements/on-demand.txt."
+    },
+    {
+      "file": "studio/backend/core/inference/science_packages.py",
+      "code": "()",
+      "reason": "The default of `again`: nothing to repair."
+    },
+    {
+      "file": "studio/backend/core/inference/science_packages.py",
+      "code": "_unfinished() & _begun()",
+      "reason": "Packages of _CLOSURE that an earlier install was cut off at, in the version that is there."
+    },
+    {
       "file": "studio/install_python_stack.py",
       "code": "buf.value",
       "reason": "The path of a constraints file."

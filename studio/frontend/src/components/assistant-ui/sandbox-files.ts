@@ -110,6 +110,41 @@ export function hasCreatedFiles(toolName: unknown, result: unknown): boolean {
   return Array.isArray(files) && files.length > 0;
 }
 
+function withoutMoveNumber(name: string): string {
+  return name.replace(/ \((?:[2-9]|[1-9]\d{1,2})\)(?=(?:\.[^./]*)?$)/, "");
+}
+
+export function withRowAfterMove<T extends RanIn & { text: string; files: SandboxFile[] }>(
+  toolName: unknown,
+  result: T,
+  messages: readonly { content: unknown }[],
+  unmarkedFolder?: (sessionId: string) => number | undefined,
+): T {
+  const receipt = editedSandboxReceiptPath(toolName, result.text);
+  if (!receipt?.startsWith("./")) return result;
+  const name = receipt.slice(2);
+  const folderOf = ({ sessionId, folder = unmarkedFolder?.(sessionId) }: RanIn) => folderSession({ sessionId, folder });
+  const here = folderOf(result);
+  let last = here;
+  const original = withoutMoveNumber(name);
+  let sawOriginal = false;
+  const parts = messages.flatMap(({ content }) => (Array.isArray(content) ? content : []));
+  for (const part of parts as ({ toolName?: unknown; result?: unknown } | null)[]) {
+    if (!part || !hasCreatedFiles(part.toolName, part.result)) continue;
+    const row = part.result as T;
+    const at = folderOf(row);
+    for (const file of row.files) {
+      if (file.name === original) sawOriginal = true;
+      if (file.name === name) last = at;
+      else if (at !== here) {
+        const source = withoutMoveNumber(file.name);
+        if (file.name === original || source === name || (sawOriginal && source === original)) last = at;
+      }
+    }
+  }
+  return last === here ? result : { ...result, files: [{ name, size: null }] };
+}
+
 /** ASGI decodes %2F before it matches a route. */
 const PATH_SAFE_SESSION = /^[A-Za-z0-9_-]{1,64}(?:@\d+)?$/;
 

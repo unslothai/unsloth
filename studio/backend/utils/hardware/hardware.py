@@ -3860,6 +3860,40 @@ def _rocm_windows_pdh_samples(pdh, counter) -> list[tuple[str, float]]:
     ]
 
 
+# Get-Counter is slow and times out for some users (#18005), and without a reading the planner has no limit.
+_WINDOWS_GPU_PDH_ENV = "UNSLOTH_WINDOWS_GPU_PDH"
+_ALL_3D_ENGINES = -1
+
+
+def _windows_gpu_pdh_on() -> bool:
+    return os.environ.get(_WINDOWS_GPU_PDH_ENV, "1").strip().lower() not in _OFF
+
+
+def _windows_gpu_memory_samples(counter: str) -> Optional[list[tuple[str, float]]]:
+    from ctypes import byref, wintypes
+    query = pdh = None
+    try:
+        pdh = _rocm_windows_pdh()
+        handle, handle_counter = wintypes.HANDLE(), wintypes.HANDLE()
+        if pdh.PdhOpenQueryW(None, 0, byref(handle)):
+            return None
+        query = handle
+        if pdh.PdhAddEnglishCounterW(
+            query, f"\\GPU Adapter Memory(*)\\{counter}", 0, byref(handle_counter)
+        ) or pdh.PdhCollectQueryData(query):
+            return None
+        return _rocm_windows_pdh_samples(pdh, handle_counter)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("GPU Adapter Memory counters unreadable in-process: %s", e)
+        return None
+    finally:
+        if query is not None:
+            try:
+                pdh.PdhCloseQuery(query)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, float]]]:
     """In-process PDH because a standard user's Get-Counter timed out (#18005)."""
     from ctypes import byref, wintypes
@@ -3871,7 +3905,12 @@ def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, 
                 query, counter = wintypes.HANDLE(), wintypes.HANDLE()
                 if pdh.PdhOpenQueryW(None, 0, byref(query)):
                     return None
-                path = f"\\GPU Engine(*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*)\\Utilization Percentage"
+                instances = (
+                    "*engtype_3D*"
+                    if luid == _ALL_3D_ENGINES
+                    else f"*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*"
+                )
+                path = f"\\GPU Engine({instances})\\Utilization Percentage"
                 if pdh.PdhAddEnglishCounterW(
                     query, path, 0, byref(counter)
                 ) or pdh.PdhCollectQueryData(query):
@@ -4085,10 +4124,7 @@ def rocm_windows_apu_card_bytes(
 def _rocm_windows_apu_own_bytes(
     device: Any = None, more_than: int = 0
 ) -> Optional[tuple[int, int]]:
-    """(free, size) of the memory that the firmware set aside for a shared-memory AMD GPU under Windows (96 of 128 GB on
-    many Ryzen AI Max PCs), apart from the RAM that Windows shows. What spilled into RAM counts as used, so free is
-    never too high. None on every other machine, when it is not larger than ``more_than`` (the counters are not asked
-    then) and when a reading is missing."""
+    """(free, size) of firmware-set AMD shared GPU memory on Windows; None if not over more_than or unavailable."""
     if platform.system() != "Windows" or not IS_ROCM:
         return None
     try:
@@ -4119,9 +4155,7 @@ def rocm_windows_apu_own_free_bytes(device: Any = None) -> Optional[int]:
 
 
 def rocm_windows_apu_own_memory(device: Any = None) -> Optional[tuple[int, int]]:
-    """(free, size) in bytes to plan image and video models with, where that own memory is larger than the RAM: they
-    stay inside it. HIP's total adds a part of the RAM, which such a PC has little of, and past what Windows really
-    lends the GPU no allocation fails, the process loses the GPU. None elsewhere."""
+    """Windows ROCm APU (free, size) if own memory exceeds RAM, else None. Plan image/video models within it."""
     if platform.system() != "Windows" or not IS_ROCM:
         return None
     from utils import host_memory
@@ -4134,7 +4168,9 @@ def _rocm_windows_pdh_prune(live: set[int]) -> None:
     with _rocm_win_pdh_lock:
         # The GPU inventory does not include a separately monitored NPU.
         for luid in [
-            luid for luid in _rocm_win_pdh_queries if luid not in live and luid != _npu_luid
+            luid
+            for luid in _rocm_win_pdh_queries
+            if luid not in live and luid not in (_npu_luid, _ALL_3D_ENGINES)
         ]:
             entry = _rocm_win_pdh_queries.pop(luid)
             try:
@@ -4148,7 +4184,12 @@ def _rocm_windows_perf_counter_gpu_util_pct(luid: Optional[int] = None) -> Optio
     if platform.system() != "Windows":
         return None
     try:
-        if luid is None:
+        samples = None
+        if luid is None and _windows_gpu_pdh_on():
+            samples = _rocm_windows_adapter_engine_samples(_ALL_3D_ENGINES)
+        if samples:
+            pass
+        elif luid is None:
             stdout = _rocm_windows_counter_stdout(
                 ("util", "3D"), _rocm_windows_engine_counter_ps("*engtype_3D*")
             )
@@ -4483,6 +4524,9 @@ def _rocm_windows_perf_counter_vram_by_adapter(
     if platform.system() != "Windows":
         return None
     try:
+        samples = _windows_gpu_memory_samples(counter) if _windows_gpu_pdh_on() else None
+        if samples:
+            return [(name.strip().lower(), used) for name, used in samples if used >= 0] or None
         ps = (
             f"$s=(Get-Counter '\\GPU Adapter Memory(*)\\{counter}'"
             " -ErrorAction SilentlyContinue).CounterSamples;"

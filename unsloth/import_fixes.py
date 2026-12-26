@@ -1958,9 +1958,7 @@ def _has_inline_reasoning(content):
 
 @functools.lru_cache(maxsize = 64)
 def _turns_with_a_second_think_block(chat_template, render):
-    """Qwen3.8, Qwen3-VL Thinking and DeepSeek V4.1 write <think></think> from reasoning_content before a reply, so
-    reasoning inside the content comes out as <think></think><think>...</think>; Qwen3 and 3.5 take it from the content.
-    None, "last" (only replies after the last user turn) or "all"."""
+    """Finds templates that write an empty <think></think> before reasoning left in the content."""
     if "reasoning_content" not in chat_template or "<think>" not in chat_template:
         return None
 
@@ -1982,8 +1980,6 @@ def _turns_with_a_second_think_block(chat_template, render):
 
 
 def _split_inline_reasoning(content):
-    """(reasoning, answer) of a content that opens with its reasoning, else None. The opening tag may be missing, as in
-    replies whose prompt already held it."""
     if isinstance(content, (list, tuple)):
         part = content[0] if content else None
         split = _split_inline_reasoning(part.get("text")) if isinstance(part, dict) else None
@@ -2056,8 +2052,7 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def _without_null_tool_fields(conversations):
-    """Drops None tool_calls / tool_call_id that datasets fills in, and empty call lists: Llama 3, Mistral v0.3 and
-    gpt-oss test only key presence."""
+    """Llama 3, Mistral v0.3 and gpt-oss templates test only key presence."""
 
     def clean(message):
         nulls = isinstance(message, dict) and [
@@ -2242,8 +2237,7 @@ _RESULT_ROLES = ("tool", "tool_results")
 
 
 def _with_nine_character_call_ids(turns, exact):
-    """New ids for the calls whose id the template refuses, and the same id for their results. Other ids stay. A call
-    without content gets an empty one: Small 3.2 stops when it is missing or null."""
+    """New ids for calls whose id the template refuses, and their results; Small 3.2 also needs non-null content."""
 
     def usable(value):
         return isinstance(value, str) and (len(value) == 9 if exact else len(value) >= 9)
@@ -2469,103 +2463,9 @@ def _decode_tool_schemas(tools):
     return decoded
 
 
-_MISTRAL_SYSTEM_GUARD = "loop.last and system_message is defined"
-_MISTRAL_TURNS_LOOP = "{%- for message in loop_messages %}"
-
-
-@functools.lru_cache(maxsize = 64)
-def _mistral_system_in_last_user_turn(template):
-    """Put the system message in the last user turn even when the chat ends in an answer, as training rows do."""
-    start = template.rfind(_MISTRAL_TURNS_LOOP, 0, max(template.find(_MISTRAL_SYSTEM_GUARD), 0))
-    if start < 0 or template.count(_MISTRAL_SYSTEM_GUARD) != 1:
-        return template
-    find_last_user = (
-        "{%- if system_message is defined %}\n"
-        "    {%- set last_user = namespace(index = -1) %}\n"
-        "    {%- for message in loop_messages %}\n"
-        "        {%- if message['role'] == 'user' %}{%- set last_user.index = loop.index0 %}{%- endif %}\n"
-        "    {%- endfor %}\n"
-        "{%- endif %}\n"
-    )
-    return (template[:start] + find_last_user + template[start:]).replace(
-        _MISTRAL_SYSTEM_GUARD, "system_message is defined and loop.index0 == last_user.index"
-    )
-
-
-# DeepSeek R1 Distill, R1-0528-Qwen3 and DeepScaleR cut the reasoning out of every answer. [1] is the condition.
-_R1_CUTS_REASONING = re.compile(
-    r"\{%-? if ('</think>' in content) %\}\s*"
-    r"\{%-? set content = \(?content\.split\('</think>'\)(?:\[-1\]|\|last)\)? %\}\s*(?=\{%-? endif %\})"
-)
-_R1_KEEPS_LAST_REASONING = (
-    "{%- elif loop.last and '</think>' in content and '<think>' not in content %}"
-    "{%- set content = '<think>\\n' + content %}"
-    "{%- elif loop.last and message['reasoning_content'] and '</think>' not in content %}"
-    "{%- set content = '<think>\\n' + message['reasoning_content'] + '\\n</think>\\n\\n' + content %}"
-)
-_REKA_CUTS_REASONING = (
-    "if message['role'] == 'assistant' and '</reasoning>' in message['content'] else"
-)
-# With a system message first, writes the fixed system prompt for every turn and none of the chat.
-_PHI4_TESTS_FIRST_ROLE = (
-    "{% for message in messages %}{% if messages[0]['role'] == 'system' %}{{'<|im_start|>system"
-)
-
-
-def _reasoning_of_the_last_answer(template):
-    """Earlier turns lose their reasoning on purpose. The last answer is what a training row teaches: it keeps it."""
-    template = template.replace(
-        _REKA_CUTS_REASONING, _REKA_CUTS_REASONING.replace(" else", " and not loop.last else")
-    )
-    cut = _R1_CUTS_REASONING.search(template) if "<｜Assistant｜>" in template else None
-    if cut is None:
-        return template
-    kept = cut[0].replace(cut[1], cut[1] + " and not loop.last", 1) + _R1_KEEPS_LAST_REASONING
-    return template[: cut.start()] + kept + template[cut.end() :]
-
-
-_LAST_IS_ANSWER = "not add_generation_prompt and messages[-1]['role'] == 'assistant'"
-# (template text, repair): Apertus, Reka Flash 3, LLaVA 1.5, LLaVA 1.6 Mistral.
-_ENDS_THE_LAST_ANSWER = (
-    (
-        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
-        "{%- if " + _LAST_IS_ANSWER + " and not messages[-1].tool_calls -%}\n"
-        "    {{ end_assistant_token }}\n{%- endif -%}\n"
-        "{%- if add_generation_prompt -%}\n    {{ assistant_token }}",
-    ),
-    (
-        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}{% endif %}",
-        "{% if add_generation_prompt and merged_messages[-1]['role'] != 'assistant' %}{{ 'assistant:' }}"
-        "{% elif " + _LAST_IS_ANSWER + " %}{{ ' <sep>' + eos_token }}{% endif %}",
-    ),
-    (
-        # From the generation block on: Vicuna ends alike but already writes the end token.
-        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}",
-        "{% endgeneration %}{% endfor %}{% endif %}{% endfor %}"
-        "{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% elif "
-        + _LAST_IS_ANSWER
-        + " %}{% generation %}{{ eos_token }}{% endgeneration %}{% endif %}",
-    ),
-    ("+ '<\\s> '}}", "+ '</s> '}}"),
-)
-
-
-@functools.lru_cache(maxsize = 64)
-def _repaired_chat_template(template):
-    """The template without the known faults that drop text, or the end of the last answer, from a training row."""
-    template = _mistral_system_in_last_user_turn(template)
-    template = _reasoning_of_the_last_answer(template)
-    for text, repaired in _ENDS_THE_LAST_ANSWER:
-        if repaired not in template:
-            template = template.replace(text, repaired)
-    return template.replace(
-        _PHI4_TESTS_FIRST_ROLE,
-        _PHI4_TESTS_FIRST_ROLE.replace("{% if messages", "{% if loop.first and messages"),
-    )
-
-
 def fix_gemma4_string_tool_arguments():
+    from unsloth._chat_template_repairs import repaired_chat_template
+
     try:
         from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
@@ -2585,7 +2485,7 @@ def fix_gemma4_string_tool_arguments():
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
         if isinstance(chat_template, str):
             # Caller- or trainer-supplied templates skip the load-time repair.
-            chat_template = _repaired_chat_template(chat_template)
+            chat_template = repaired_chat_template(chat_template)
             if len(args) > 3:
                 args = (*args[:3], chat_template, *args[4:])
             else:
@@ -14042,12 +13942,7 @@ def _guard_peft_torchao_dispatcher(original):
         return getattr(importlib.import_module(module_name), name, None)
 
     def _redo_dispatch(classes, args, kwargs):
-        """Upstream's body, with `classes` standing in for the two-class isinstance tuple.
-
-        Arguments are read by POSITION because peft 0.19 renamed the third parameter from
-        `lora_config` to `config`, and forwarded as `target, adapter_name, **kwargs`, which is
-        exactly how peft <= 0.18 builds TorchaoLoraLinear.
-        """
+        """Reads arguments by position because peft 0.19 renamed `lora_config` to `config`."""
         try:
             signature = inspect.signature(original)
             bound = signature.bind(*args, **kwargs)
@@ -15157,7 +15052,6 @@ def _make_safe_int_mm(mod, original):
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
         if dynamo_is_compiling() or _is_fake_tensor(input):
             if input.device.type == "cpu":
-                # Matmul in int32 is slow on CPU and not supported well by Inductor cpp backend
                 return out_dtype(
                     torch.ops.aten.mm.default, torch.int32, input.float(), mat2.float()
                 )

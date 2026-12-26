@@ -339,6 +339,7 @@ def _host_hf_credentials() -> "tuple[bool, tuple]":
     return (True, tuple(value for value in (ambient, saved) if value))
 
 
+# A one-off X-Unsloth-HF-Token is stored nowhere; without this record its repos would read as public.
 _REQUEST_TOKEN_REPOS_SETTING_KEY = "hub_repos_fetched_with_a_request_token"
 
 
@@ -473,6 +474,7 @@ _HOST_CREDENTIAL_IDENTITIES_MAX = 64
 _noted_credential_identities: "set[str]" = set()
 
 
+# One-way: the ledger must never be readable back into a credential.
 def _credential_identity(token: str) -> str:
     return hashlib.sha256(
         b"unsloth-hf-credential-identity:" + token.encode("utf-8", "surrogatepass")

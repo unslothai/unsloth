@@ -145,6 +145,7 @@ import {
   readChatImageDataURL,
 } from "./image-normalize";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
+import type { SideChatMessage } from "./lib/side-chat";
 import {
   MAX_OPEN_DOCUMENT_ARCHIVE_BYTES,
   OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
@@ -191,6 +192,7 @@ import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime
 import { useCharactersStore } from "@/features/characters/store";
 import { takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
+import { endLeftTemporaryChats, endTemporaryChat, keepTemporaryChat } from "./utils/temporary-chat-end";
 import { takeCarriedDraft } from "./utils/draft-project-pick";
 import {
   claimUntitledForkTitle,
@@ -267,6 +269,7 @@ import {
 } from "./utils/chat-attachment-events";
 import { chatHistoryClearBoundary } from "./utils/chat-history-clear-boundary";
 import { useBranchHeadRecorder } from "./hooks/use-branch-head-recorder";
+import { unmarkedFolder } from "./hooks/use-chat-projects";
 import { savedBranchHead } from "./utils/branch-head";
 import {
   createParentResolver,
@@ -1417,7 +1420,7 @@ function scheduleGenerationRecovery(
           ),
       resolve: (partId) =>
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
-    });
+    }, history, unmarkedFolder);
     // Settled before disarmAll so an arm cannot land after the run is over.
     let seededApprovals: Promise<void> | null = null;
     let { raw, reasoningOpen } = stored;
@@ -2169,6 +2172,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    keepTemporaryChat(threadId);
     saveTemporaryChatSettings(threadId);
     if (character) character.saved(scene);
     return savedAttachmentOriginals(records);
@@ -3450,8 +3454,11 @@ function ThreadAutoSwitch({
       if (claims.length > MAX_PENDING_SAVED_THREAD_SWITCHES) {
         claims.splice(0, claims.length - MAX_PENDING_SAVED_THREAD_SWITCHES);
       }
-      requestTemporaryPromptQueueStop();
       const switchResult = aui.threads().switchToThread(threadId) as unknown;
+      // A failed switch leaves the chat open. Back still opens the nonce's own; the next new chat ends that one.
+      if (newThreadSwitchStateRef.current.nonceThread?.threadId !== mainThreadId) {
+        void Promise.resolve(switchResult).then(() => endTemporaryChat(mainThreadId), () => undefined);
+      }
       if (
         switchResult &&
         typeof (switchResult as Promise<void>).then === "function"
@@ -3602,7 +3609,9 @@ function ThreadNewChatSwitch({
     const returningToOwnChat = Boolean(
       recorded && recordedRemoteId && !isChatThreadDeleted(recordedRemoteId),
     );
+    const left = new Set<string | undefined>();
     if (!returningToOwnChat) {
+      left.add(switchState.nonceThread?.threadId).add(aui.threads().getState().mainThreadId);
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
@@ -3628,7 +3637,7 @@ function ThreadNewChatSwitch({
     if (shouldClearAttachments && !clearAfterSwitch) {
       clearAttachments();
     }
-    requestTemporaryPromptQueueStop();
+    if (!returningToOwnChat) requestTemporaryPromptQueueStop();
     // A project landing remounts with the old nonce, so the reopen must be cancellable.
     let reopenClaim: PendingSavedThreadSwitch | null = null;
     if (returningToOwnChat && recorded) {
@@ -3660,10 +3669,15 @@ function ThreadNewChatSwitch({
     ).then(
       () => {
         settleReopenClaim();
+        for (const id of left) void endTemporaryChat(id);
         {
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {
             switchStateNow.landedAttempt = attempt;
+            // An unsent chat keeps its thread under a new address, so no change of thread records it below.
+            const { mainThreadId: landed } = aui.threads().getState();
+            const isLate = switchStateNow.pendingSavedThreadIds.some(({ id }) => id === landed);
+            if (landed && !isLate) switchStateNow.nonceThread = { nonce, threadId: landed };
             const store = useChatRuntimeStore.getState();
             if (returningToOwnChat && store.activeThreadId === null) {
               store.setActiveThreadId(recorded);
@@ -4710,7 +4724,7 @@ export function useInComparePane(): boolean {
 const DetachedChatContext = createContext(false);
 
 type SideChatBinding = {
-  context: () => { role: "user" | "assistant"; content: string }[];
+  context: () => SideChatMessage[];
   messages: () => readonly MessageWithFiles[];
   chat: () => string;
 };
@@ -4793,6 +4807,7 @@ export function ChatRuntimeProvider({
   }, [modelType, onInitialHistoryReady, pairId, signalReady]);
 
   const aui = useAui({});
+  useEffect(endLeftTemporaryChats, []);
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
       newThreadSwitchStateRef.current.hasSwitched = true;

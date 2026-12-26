@@ -3655,6 +3655,7 @@ export const it = {
             matplotlib: "Cache dei font Matplotlib",
             vllm: "Cache di vLLM",
             unslothCompiled: "Moduli compilati di Unsloth",
+            mlxDiffusion: "Modelli di immagini convertiti per Mac",
             hfXet: "Cache di trasferimento Hugging Face",
             hfAssets: "Cache delle risorse Hugging Face",
             hfDatasets: "Cache dei set di dati Hugging Face",
@@ -4032,6 +4033,8 @@ export const it = {
         size: "{used} / {max} KB",
         save: "Salva",
         saved: "Memoria salvata",
+        changedElsewhere: "Questo testo è stato modificato altrove, quindi il tuo non è stato salvato. Il testo salvato è qui sotto. Salva di nuovo per sostituirlo con il tuo oppure annulla per mantenerlo.",
+        savedText: "Testo salvato",
         loadError: "Impossibile caricare la memoria.",
         saveError: "Impossibile salvare la memoria.",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md memoria ricorda personalizzazione profilo note",
@@ -6308,7 +6311,7 @@ export const it = {
       presencePenalty: "Penalità di presenza",
       modelDefaultHint: "Se disattivato, vale l'impostazione della chat.",
       webFetch: "Leggi pagine web",
-      webFetchHint: "Consente alle nuove chat di aprire e leggere link.",
+      webFetchHint: "Consente alle nuove chat di aprire e leggere link. Attiva Ricerca se serve al modello.",
       deepResearch: "Ricerca approfondita",
       deepResearchHint: "Attiva la ricerca approfondita nelle nuove chat.",
       settings: "Impostazioni",
@@ -8242,6 +8245,10 @@ export const it = {
         "Nessun sidecar DFlash corrispondente trovato. Metti il relativo dflash-*.gguf accanto al modello, poi ricarica il modello.",
       dflashNotFoundRemote:
         "Non è stato possibile scaricare il sidecar DFlash, quindi questo modello è in esecuzione senza decodifica speculativa. Controlla la rete o l'accesso a Hugging Face, poi ricaricalo.",
+      drafterNotPublished:
+        "Il repository di questo modello non contiene un drafter {drafter}, quindi il modello funziona senza decodifica speculativa. Scegli Auto o un altro metodo di decodifica speculativa.",
+      mtpNotInModel:
+        "Questo modello non ha né una testa MTP né un drafter MTP, quindi MTP non viene usato. Scegli Auto o un altro metodo di decodifica speculativa.",
       mtpNotFoundLocal:
         "Questo modello locale supporta MTP, ma non è stato trovato alcun file drafter corrispondente. Metti il relativo mtp-*.gguf accanto al modello o nella sua cartella MTP, poi ricarica il modello.",
       mtpNotFoundRemote:
@@ -8801,6 +8808,7 @@ export const it = {
       fastVerifyHint: "Accelera la decodifica speculativa con controlli più rapidi dei token del drafter. Le risposte possono cambiare leggermente rispetto alla decodifica normale, sempre allo stesso modo a ogni esecuzione. Si applica solo quando viene caricato un drafter; modificarla ricarica il modello.",
       ggufHint: "Generazione più veloce. Auto sceglie la strategia migliore per il modello e la piattaforma, oppure scegline una per forzarla. DSpark e DFlash scaricano un sidecar drafter (circa 11 GB e 1,5 GB) e scambiano VRAM per velocità; MTP e ngram non cambiano l'output.",
       ggufDraftTokensHint: "Numero massimo di token del draft per passo. Lascia vuoto per il predefinito (2 o 3, a seconda della strategia e del dispositivo).",
+      noDrafter: "Questo modello non ha un drafter {drafter}.",
     },
     npu: {
       powerSaver: "Risparmio energetico",
@@ -9818,6 +9826,20 @@ export const it = {
     newFolder: "Nuova cartella",
     folderName: "Nome cartella",
     confirm: "Usa questa cartella",
+  },
+  recipePackages: {
+    title: "Preparazione di Data Recipes",
+    body: "Data Recipes ha bisogno di qualche altro pacchetto. Succede solo una volta e richiede circa mezzo minuto; poi la tua ricetta prosegue.",
+    preparing: "Preparazione...",
+    waiting: "In attesa che finisca un’altra installazione...",
+    downloading: "Download di {packages}...",
+    installing: "Installazione...",
+    failedTitle: "Impossibile preparare Data Recipes",
+    offline: "Unsloth non è riuscito a raggiungere il server dei pacchetti. Controlla la connessione a Internet.",
+    diskFull: "Lo spazio libero su disco non è sufficiente.",
+    failed: "L’installazione non è terminata. I dettagli sono nel log del server.",
+    retry: "Riprova",
+    notInstalled: "I pacchetti di Data Recipes non sono ancora installati.",
   },
   projectDialog: {
     removeItem: "Rimuovi {name}",

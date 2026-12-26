@@ -4125,6 +4125,7 @@ export const nl = {
             matplotlib: "Matplotlib-lettertypecache",
             vllm: "vLLM-cache",
             unslothCompiled: "Gecompileerde Unsloth-modules",
+            mlxDiffusion: "Voor Mac geconverteerde afbeeldingsmodellen",
             hfXet: "Hugging Face-overdrachtscache",
             hfAssets: "Hugging Face-assetcache",
             hfDatasets: "Hugging Face-datasetcache",
@@ -4529,6 +4530,8 @@ export const nl = {
         size: "{used} / {max} KB",
         save: "Opslaan",
         saved: "Geheugen opgeslagen",
+        changedElsewhere: "Deze tekst is ergens anders gewijzigd, dus die van jou is niet opgeslagen. De opgeslagen tekst staat hieronder. Sla opnieuw op om die door jouw tekst te vervangen, of annuleer om die te behouden.",
+        savedText: "Opgeslagen tekst",
         loadError: "Kan geheugen niet laden.",
         saveError: "Kan geheugen niet opslaan.",
         keywords:
@@ -6621,7 +6624,7 @@ export const nl = {
       presencePenalty: "Aanwezigheidsstraf",
       modelDefaultHint: "Uit gebruikt de eigen instelling van de chat.",
       webFetch: "Webpagina's lezen",
-      webFetchHint: "Laat nieuwe chats links openen en lezen.",
+      webFetchHint: "Laat nieuwe chats links openen en lezen. Zet Zoeken aan als het model dat nodig heeft.",
       deepResearch: "Diepgaand onderzoek",
       deepResearchHint: "Zet Diepgaand onderzoek aan in nieuwe chats.",
       settings: "Instellingen",
@@ -8632,6 +8635,10 @@ export const nl = {
         "Geen bijpassende DFlash-sidecar gevonden. Zet de bijbehorende dflash-*.gguf naast het model en laad het model opnieuw.",
       dflashNotFoundRemote:
         "De DFlash-sidecar kon niet worden gedownload, dus dit model draait zonder speculatieve decodering. Controleer het netwerk of de toegang tot Hugging Face en laad het opnieuw.",
+      drafterNotPublished:
+        "De repository van dit model bevat geen {drafter}-drafter, dus het draait zonder speculatieve decodering. Kies Auto of een andere methode voor speculatieve decodering.",
+      mtpNotInModel:
+        "Dit model heeft geen MTP-kop en geen MTP-drafter, dus MTP wordt niet gebruikt. Kies Auto of een andere methode voor speculatieve decodering.",
       mtpNotFoundLocal:
         "Dit lokale model ondersteunt MTP, maar er is geen bijpassend drafterbestand gevonden. Zet de bijbehorende mtp-*.gguf naast het model of in de MTP-map ervan en laad het model opnieuw.",
       mtpNotFoundRemote:
@@ -9191,6 +9198,7 @@ export const nl = {
       fastVerifyHint: "Versnelt speculatieve decodering door de tokens van de drafter sneller te controleren. Antwoorden kunnen iets afwijken van gewoon decoderen, bij elke run op dezelfde manier. Geldt alleen als er een drafter wordt geladen; wijzigen laadt het model opnieuw.",
       ggufHint: "Sneller genereren. Automatisch kiest de beste strategie voor het model en platform, of kies er een om die af te dwingen. DSpark en DFlash downloaden een drafter-sidecar (ongeveer 11 GB en 1,5 GB) en ruilen VRAM in voor snelheid; MTP en ngram veranderen de uitvoer niet.",
       ggufDraftTokensHint: "Maximaal aantal drafttokens per stap. Leeg laten voor de standaard (2 of 3, afhankelijk van de strategie en het apparaat).",
+      noDrafter: "Dit model heeft geen {drafter}-drafter.",
     },
     npu: {
       powerSaver: "Energiebesparing",
@@ -10208,6 +10216,20 @@ export const nl = {
     newFolder: "Nieuwe map",
     folderName: "Mapnaam",
     confirm: "Deze map gebruiken",
+  },
+  recipePackages: {
+    title: "Data Recipes wordt voorbereid",
+    body: "Data Recipes heeft nog een paar pakketten nodig. Dit gebeurt maar één keer en duurt ongeveer een halve minuut; daarna gaat je recept verder.",
+    preparing: "Voorbereiden...",
+    waiting: "Wachten tot een andere installatie klaar is...",
+    downloading: "{packages} downloaden...",
+    installing: "Installeren...",
+    failedTitle: "Data Recipes kon niet worden voorbereid",
+    offline: "Unsloth kon de pakketserver niet bereiken. Controleer je internetverbinding.",
+    diskFull: "Er is niet genoeg vrije schijfruimte.",
+    failed: "De installatie is niet voltooid. De details staan in het serverlogboek.",
+    retry: "Opnieuw proberen",
+    notInstalled: "De pakketten voor Data Recipes zijn nog niet geïnstalleerd.",
   },
   projectDialog: {
     removeItem: "{name} verwijderen",
