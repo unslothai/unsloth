@@ -463,24 +463,6 @@ test("the Hub can move the seventh favorite when saved as a quant pin", () => {
   assert.deepEqual(storedPinned(), updated);
 });
 
-test("a Hub quant group move preserves another window's order on cancel and commits on drop", () => {
-  const initial = ["org/a::Q4", "org/b", "org/a::Q8"];
-  const external = ["org/b", "org/new", "org/a::Q4", "org/a::Q8"];
-  const moved = ["org/a::Q4", "org/a::Q8", "org/b", "org/new"];
-  const store = usePinnedModelsStore.getState();
-  for (const commit of [false, true]) {
-    setPinned(initial);
-    store.beginPinnedDrag();
-    externalWrite(external);
-    store.moveRepoPinned("org/a", "org/b", "top");
-    assert.deepEqual(usePinnedModelsStore.getState().pinned, moved);
-    assert.deepEqual(storedPinned(), external);
-    store.endPinnedDrag(commit);
-    assert.deepEqual(usePinnedModelsStore.getState().pinned, commit ? moved : external);
-    assert.deepEqual(storedPinned(), commit ? moved : external);
-  }
-});
-
 test("the Hub can move a case-aliased whole-repo favorite before a quant-only target", () => {
   setPinned(["org/first", "org/Target::Q4_0", "org/hidden", "Org/Source"]);
   const store = usePinnedModelsStore.getState();

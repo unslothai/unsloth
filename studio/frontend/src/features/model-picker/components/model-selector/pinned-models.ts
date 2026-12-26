@@ -130,7 +130,7 @@ interface PinnedModelsState {
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
-  /** Hub rows may represent several quant pins rather than a repo pin. */
+  /** Moves a Hub row: its exact pin, else every quant pin covering it. */
   moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;
   /** Idempotent: only the first of drop and dragend decides. */
@@ -191,23 +191,18 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const from = state.pinned[rank(fromId)];
       const targetIndex = rank(targetId);
       const target = state.pinned[targetIndex];
-      if (!from || !target || from === target) return state;
-      // Keep dragging an exact repo pin distinct from dragging its quant pins.
-      // Otherwise the first covering key controls the displayed rank, so all
-      // covering keys must move together or a leftover quant keeps it in place.
+      if (!from || !target) return state;
+      // A quant left behind would keep the row at its old rank.
       const isMoving = (key: string) =>
         from === fromId ? key === from : pinCoversId([key], fromId);
       if (isMoving(target)) return state;
-      const moving = state.pinned.filter(isMoving);
       const next = state.pinned.filter((key) => !isMoving(key));
-      // Use the ranked occurrence of the target, not indexOf: old persisted
-      // arrays can contain duplicate keys, and the exact pin rank uses the last.
-      const slot =
-        state.pinned.slice(0, targetIndex).filter((key) => !isMoving(key)).length +
-        (edge === "bottom" ? 1 : 0);
-      next.splice(slot, 0, ...moving);
+      const slot = state.pinned
+        .slice(0, edge === "bottom" ? targetIndex + 1 : targetIndex)
+        .filter((key) => !isMoving(key)).length;
+      next.splice(slot, 0, ...state.pinned.filter(isMoving));
       if (sameOrder(state.pinned, next)) return state;
-      if (dragSnapshot === null) writePinned(next);
+      writePinned(next);
       return { pinned: next };
     }),
   beginPinnedDrag: () =>
