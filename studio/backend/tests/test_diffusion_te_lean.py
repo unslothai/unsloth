@@ -8,10 +8,13 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("transformers.models.qwen3_vl")
 try:
+    from diffusers.pipelines.flux2.pipeline_flux2_klein import Flux2KleinPipeline
     from diffusers.pipelines.krea2.pipeline_krea2 import Krea2Pipeline
     from diffusers.pipelines.z_image.pipeline_z_image import ZImagePipeline
 except Exception as exc:  # noqa: BLE001 - an older or broken diffusers: nothing to wrap
-    pytest.skip(f"diffusers Z-Image / Krea 2 pipelines unavailable: {exc}", allow_module_level = True)
+    pytest.skip(
+        f"diffusers Z-Image / Krea 2 / klein pipelines unavailable: {exc}", allow_module_level = True
+    )
 
 from core.inference import diffusion_te_lean as lean  # noqa: E402
 from core.inference import diffusion_te_select as sel  # noqa: E402
@@ -46,7 +49,7 @@ class _Tokenizer:
         return_tensors = None,
     ):
         rows, masks = [], []
-        for t in text:
+        for t in [text] if isinstance(text, str) else text:
             ids = [10 + (ord(c) * 7 + i) % (VOCAB - 20) for i, c in enumerate(t)]
             if max_length is not None:
                 ids = ids[:max_length]
@@ -78,6 +81,14 @@ def _zimage_encoder():
     config._attn_implementation = "sdpa"
     torch.manual_seed(0)
     return Qwen3Model(config).eval()
+
+
+def _klein_encoder():
+    from transformers import Qwen3ForCausalLM
+
+    config = _zimage_encoder().config
+    torch.manual_seed(0)
+    return Qwen3ForCausalLM(config).eval()
 
 
 def _krea2_encoder():
@@ -146,6 +157,25 @@ class _Krea2:
     def encode(self):
         return self.get_text_hidden_states(
             ["a red fox", "a long prompt about a rainy city"], max_sequence_length = 40, device = "cpu"
+        )
+
+
+class _Klein:
+    _get_qwen3_prompt_embeds = staticmethod(Flux2KleinPipeline._get_qwen3_prompt_embeds)
+    layers = (2, 3, 5)
+
+    def __init__(self):
+        self.text_encoder = _klein_encoder()
+        self.tokenizer = _Tokenizer()
+
+    def encode(self):
+        return self._get_qwen3_prompt_embeds(
+            text_encoder = self.text_encoder,
+            tokenizer = self.tokenizer,
+            prompt = ["a red fox", "a long prompt about a rainy city"],
+            device = "cpu",
+            max_sequence_length = 32,
+            hidden_states_layers = self.layers,
         )
 
 
@@ -224,6 +254,43 @@ def test_install_is_idempotent_transparent_and_each_kill_switch_keeps_its_half(m
     out, caches = _run(no_select)
     assert sel.call_count() == before and caches == [None]
     _bitwise(out, stock)
+
+
+def test_klein_keeps_the_three_states_it_reads_and_is_bitwise(monkeypatch):
+    pipe = _Klein()
+    seen, stack = [], torch.stack
+    monkeypatch.setattr(
+        torch, "stack", lambda states, *a, **k: seen.append(len(states)) or stack(states, *a, **k)
+    )
+    stock = pipe.encode()
+    assert lean.lean_text_encode(pipe) is True
+    wrapped = pipe.__dict__["_get_qwen3_prompt_embeds"]
+    assert lean.lean_text_encode(pipe) is True and pipe._get_qwen3_prompt_embeds is wrapped
+    before = sel.call_count()
+    out = pipe.encode()
+    assert sel.call_count() == before + 1 and seen == [3, 3]
+    _bitwise(out, stock)
+
+    args = (pipe.text_encoder, pipe.tokenizer, "a red fox", None, "cpu", 32, (1, 4, 5))
+    _bitwise(wrapped(*args), Flux2KleinPipeline._get_qwen3_prompt_embeds(*args))
+    assert lean._klein_layers(Flux2KleinPipeline.__new__(Flux2KleinPipeline), {}) == (9, 18, 27)
+
+
+def test_a_pipeline_made_from_the_loaded_one_is_wrapped_too(monkeypatch):
+    import types
+
+    from core.inference.diffusion import DiffusionBackend
+
+    made = _Klein()
+    stock = made.encode()
+    be = DiffusionBackend()
+    monkeypatch.setattr(be, "_from_pipe_no_recast", lambda pipe, cls: made)
+    family = types.SimpleNamespace(name = "flux.2-klein", pipeline_class = "Flux2KleinPipeline")
+    be._state = types.SimpleNamespace(family = family, repo_id = "r", pipe = types.SimpleNamespace())
+    pipe = be._workflow_pipe(be._state, "Flux2KleinInpaintPipeline", "inpaint")
+    before = sel.call_count()
+    _bitwise(pipe.encode(), stock)
+    assert pipe is made and sel.call_count() == before + 1
 
 
 def test_other_pipelines_are_left_alone():

@@ -6229,6 +6229,15 @@ def _norm_sums_in_fixed_blocks():
     return True
 
 
+def norm_sums_in_fixed_blocks():
+    if (
+        os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") != "1"
+        and torch.cuda.is_available()
+        and _torch_supported()
+    ):
+        _norm_sums_in_fixed_blocks()
+
+
 def _flex_split_hook():
     """Some masks do not lower inside a larger graph (torch 2.13, Gemma-4 12B): flex then compiles on its own."""
     try:
@@ -7991,6 +8000,7 @@ def _in_distributed_session(state, layers):
 
 
 def patch_block_compile(model):
+    norm_sums_in_fixed_blocks()
     # The env fills only unstamped layers, so a re-patch keeps the stamp.
     forced = getattr(model, "_unsloth_forced_float32", None)
     env = os.environ.get("UNSLOTH_FORCE_FLOAT32", "0") == "1"
@@ -8080,7 +8090,6 @@ def patch_block_compile(model):
     _flex_split_hook()
     _close_abandoned_contexts()
     _sdpa_alignment_without_guard()
-    _norm_sums_in_fixed_blocks()
     _gemma4_router_hook()
     _stable_parametrized_classes()
     if any(type(m).__name__ == "Linear4bit" for m in model.modules()):
