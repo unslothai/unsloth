@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""load_in_fp8 over pipeline stages, load_in_8bit = "int8" under expert parallel and packed GGUF under ep x tp: the GPU
-loaders let them through, and losses, gradient norms, the resumed run and the saved adapter match one process."""
 
 from __future__ import annotations
 
@@ -127,7 +125,6 @@ def _write_gguf(moe, out):
 
 
 def _far(out, a, b):
-    """Distance of the trained adapters, as a share of the first one."""
     from safetensors.torch import load_file
 
     x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))

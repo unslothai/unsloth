@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""load_in_fp8 and load_in_8bit = "int8" for the CPU layout tests: the flags go through the GPU loaders' wrappers, and
-the 16-bit model that the CPU loader returns is then converted as those loaders do."""
 
 import os
 import sys
@@ -43,7 +41,6 @@ def _to_float8_tensors(model):
 
 
 def loader(load, kind):
-    """(`load` as the GPU loaders wrap it, the flags a script passes)."""
     from unsloth.models import float8_training as float8
     from unsloth.models import onthefly_quant, tp_env
 
@@ -75,8 +72,8 @@ def loader(load, kind):
 
 
 def before_training(model, kind):
-    """The int8 base goes on with the adapter, which only a GPU's get_peft_model does. Returns the layers that hold
-    the format."""
+    """The int8 base goes on with the adapter, which only a GPU's get_peft_model does.
+    Returns how many layers hold the format."""
     if kind == "int8":
         from _int8_lora_ddp_worker import _cpu_kernels
 

@@ -237,7 +237,6 @@ def test_ep_env_load_refuses_unsupported_precision_before_loading(monkeypatch, f
 
 
 def test_low_precision_loads_say_what_runs_instead(monkeypatch):
-    """What each layout refuses, and that the int8 base is not called fp8 training."""
     import types
 
     from unsloth.models import tp_env
