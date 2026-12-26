@@ -716,7 +716,7 @@ def test_a_failed_clip_says_why_and_leaves_the_page_usable(served, monkeypatch):
 def test_an_engine_crash_on_the_command_line_names_the_cause(engine):
     engine.load(WAN5B)
     engine.cli.write_text(
-        f"#!{sys.executable}\nimport os, sys\nif '--help' not in sys.argv:\n  print('GGML_ASSERT: tensor too large', flush = True)\n  os.abort()\n"
+        f"#!{sys.executable}\nimport os, sys\nif '--help' not in sys.argv:\n  print('GGML_ASSERT: tensor too large', flush = True)\n  try:\n    import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0\n  except Exception:\n    pass\n  os.abort()\n"
     )
     state = engine.backend._state
     rebuilt = replace(state.pipe, binary_identity = v._sd_cli_identity(str(engine.cli)))

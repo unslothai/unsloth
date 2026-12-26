@@ -43,12 +43,10 @@ test("an ?npu= link switches the format filter to NPU only when the NPU list can
 test("the Hub switches to NPU on the link's tab before the clearing effect can drop ?npu", async () => {
   const page = await readSrcAsync("features/hub/hub-page.tsx");
   const effects = page.slice(page.indexOf("const npuLinkPending"));
-  // setFormatFilter picks Discover or On Device from the current tab.
   assert.match(effects, /if \(npuLinkPending\) setFormatFilter\("npu"\);/);
   assert.match(effects, /if \(\s*!urlNpu \|\|\s*npuLinkPending \|\|/);
-  // Closing the pane forgets the link, so the same link followed again switches again.
+  // Closing the pane forgets the link, so following it again switches again.
   assert.match(effects, /if \(!urlNpu\) setNpuLinkShown\(null\);/);
-  // An NPU runtime still in setup keeps the link until the list can resolve it.
   assert.match(
     page,
     /const npuListing =\s*showNpuCatalog && \(!npuCatalog\?\.ready \|\| npuModels === null\);/,

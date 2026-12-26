@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An offline lookup must keep an intact install and never report success over nothing installed."""
-
 from __future__ import annotations
 
 import email.message
@@ -32,7 +30,7 @@ M = load_studio_module(
 
 HostInfo = M.HostInfo
 
-# The merge base of studio-prebuilt-precheck, for the pre-PR comparison below.
+# The merge base of studio-prebuilt-precheck, for the pre-PR comparison.
 MERGE_BASE = "191b69c12b4434b5247f1fd7a455b4a760b169ae"
 
 RELEASE_TAG = "v1.9.1-unsloth.1"
@@ -89,7 +87,6 @@ def _artifact(host: HostInfo, asset: str, sha256: str, **extra) -> dict:
 
 
 def _build_cpu_bundle(tmp_path: Path, host: HostInfo) -> tuple[Path, str, str]:
-    """A real archive on disk: the install path extracts and hashes it for real."""
     asset = M.whisper_asset_name(RELEASE_TAG, host, "cpu")
     archive = tmp_path / asset
     with tarfile.open(archive, "w:gz") as tar:
@@ -116,7 +113,7 @@ def _bundle(host: HostInfo, asset: str, sha256: str, **artifact_extra):
 
 
 def _seed_install(tmp_path: Path, host: HostInfo, **artifact_extra) -> Path:
-    """Seeds a real prebuilt tree and marker under its own MonkeyPatch; the injected failure stays live."""
+    """Uses its own MonkeyPatch so the caller's injected failure stays live."""
     archive, asset, sha256 = _build_cpu_bundle(tmp_path, host)
     install_dir = tmp_path / "whisper.cpp"
     bundle = _bundle(host, asset, sha256, **artifact_extra)
@@ -145,21 +142,19 @@ def _http_error(code: int, url: str) -> urllib.error.HTTPError:
 
 
 FAILURE_MODES = (
-    "offline",  # urllib.error.URLError: no network at all
-    "timeout",  # socket.timeout on both the CDN HEAD and every GET
-    "http_403",  # api.github.com rate limit -> fetch_json raises RuntimeError
-    "http_429",  # api.github.com secondary rate limit -> same RuntimeError
+    "offline",
+    "timeout",
+    "http_403",  # GitHub rate limit, so fetch_json raises RuntimeError
+    "http_429",
     "http_404",
     "http_500",
-    "truncated_json",  # a body that stops mid-object
-    "malformed_json",  # a captive-portal/proxy HTML page where JSON was expected
+    "truncated_json",
+    "malformed_json",
     "empty_releases",
 )
 
 
 class _InjectedNetwork:
-    """Replaces download_bytes and _URL_OPENER with one injected failure; calls shows it fired."""
-
     def __init__(self, mode: str) -> None:
         self.mode = mode
         self.calls: list[tuple[str, str]] = []
@@ -179,7 +174,7 @@ class _InjectedNetwork:
         url = getattr(request, "full_url", str(request))
         self.calls.append(("head", url))
         self._raise_transport(url)
-        # A 404 is how download_host_latest_release_tag says 'cannot name the release': None, not a raise.
+        # A 404 makes download_host_latest_release_tag return None, not raise.
         raise _http_error(404, url)
 
     def download_bytes(self, url, **_kwargs) -> bytes:
@@ -206,12 +201,11 @@ class _InjectedNetwork:
 
     @property
     def install_calls(self) -> list[tuple[str, str]]:
-        """Install-path calls only; a fully offline run never reaches download_bytes at all."""
         return [(kind, url) for kind, url in self.calls if kind != "precheck"]
 
 
 def _inject(monkeypatch, mode: str) -> _InjectedNetwork:
-    """Patch both modules' primitives and prebuilt_core._URL_OPENER; one alias alone intercepts nothing."""
+    """Patch every alias; patching one alone intercepts nothing."""
     net = _InjectedNetwork(mode)
     for module in (M, M.llama):
         monkeypatch.setattr(module, "download_bytes", net.download_bytes)
@@ -228,9 +222,8 @@ def _inject(monkeypatch, mode: str) -> _InjectedNetwork:
 
 
 def _run_cli(monkeypatch, capsys, host: HostInfo, install_dir: Path, *extra: str):
-    """Drive main(), the entrypoint setup.sh runs, and return (exit code, log text)."""
     monkeypatch.setattr(M, "detect_host", lambda: host)
-    # main() flips this module global; register the current value so it is restored.
+    # main() flips this global; register the current value so it is restored.
     monkeypatch.setattr(M, "_LOG_TO_STDOUT", M._LOG_TO_STDOUT)
     capsys.readouterr()
     code = M.main(["--install-dir", str(install_dir), "--backend", "cpu", *extra])
@@ -249,7 +242,6 @@ def _tree_snapshot(install_dir: Path) -> dict[str, bytes]:
 
 
 def _partial_artifacts(install_dir: Path) -> list[str]:
-    """Anything a half-finished install would leave: staging trees and atomic temps."""
     if not install_dir.exists():
         return []
     return sorted(
@@ -261,7 +253,6 @@ def _partial_artifacts(install_dir: Path) -> list[str]:
 
 @pytest.mark.parametrize("mode", FAILURE_MODES)
 def test_every_lookup_failure_keeps_an_intact_install(tmp_path, monkeypatch, capsys, mode):
-    """An unpinned update whose release lookup fails keeps the intact install and exits 0."""
     host = _host("linux", "x64")
     install_dir = _seed_install(tmp_path, host)
     before = _tree_snapshot(install_dir)
@@ -275,7 +266,6 @@ def test_every_lookup_failure_keeps_an_intact_install(tmp_path, monkeypatch, cap
     # The substring setup.sh and setup.ps1 grep for.
     assert KEEP_TOKEN in log, f"{mode}: {log}"
     assert FAIL_TOKEN not in log, f"{mode}: {log}"
-    # Not "already matches": that arm names a release this run never fetched.
     assert MATCH_TOKEN not in log, f"{mode}: {log}"
 
     assert net.downloads == [], f"{mode}: a kept install downloaded {net.downloads}"
@@ -292,7 +282,6 @@ def test_every_lookup_failure_keeps_an_intact_install(tmp_path, monkeypatch, cap
 def test_no_failure_mode_reports_success_without_a_working_install(
     tmp_path, monkeypatch, capsys, mode, damage
 ):
-    """Every failure mode and damage shape must exit non-zero with 'prebuilt install failed'."""
     host = _host("linux", "x64")
     if damage == "absent":
         install_dir = tmp_path / "whisper.cpp"
@@ -303,7 +292,7 @@ def test_no_failure_mode_reports_success_without_a_working_install(
         if damage == "no_marker":
             marker.unlink()
         elif damage == "zero_byte_server":
-            # Keeps its mode bits, so neither the execute-bit nor the existence check sees it.
+            # Keeps mode bits, so execute-bit and existence checks miss it.
             server.write_bytes(b"")
         elif damage == "server_deleted":
             server.unlink()
@@ -333,7 +322,6 @@ def test_no_failure_mode_reports_success_without_a_working_install(
 
 @pytest.mark.parametrize("mode", FAILURE_MODES)
 def test_an_explicitly_pinned_release_is_never_silently_kept(tmp_path, monkeypatch, capsys, mode):
-    """An explicitly pinned release must fail rather than keep a different installed release."""
     host = _host("linux", "x64")
     install_dir = _seed_install(tmp_path, host)
     before = _tree_snapshot(install_dir)
@@ -361,7 +349,6 @@ def test_an_explicitly_pinned_release_is_never_silently_kept(tmp_path, monkeypat
     ids = ["force", "upstream-tag-pin", "force-compile"],
 )
 def test_an_explicit_request_never_keeps(tmp_path, monkeypatch, capsys, extra_argv, env):
-    """--force, --whisper-tag and UNSLOTH_WHISPER_FORCE_COMPILE=1 ask for work that keeping would skip."""
     host = _host("linux", "x64")
     install_dir = _seed_install(tmp_path, host)
 
@@ -377,7 +364,6 @@ def test_an_explicit_request_never_keeps(tmp_path, monkeypatch, capsys, extra_ar
 
 
 def test_the_keep_arm_names_the_reason_and_the_release_it_kept(tmp_path, monkeypatch, capsys):
-    """setup.sh shows only its status line, so that line must name the release and reason."""
     host = _host("linux", "x64")
     install_dir = _seed_install(tmp_path, host)
     _inject(monkeypatch, "http_403")
@@ -388,12 +374,10 @@ def test_the_keep_arm_names_the_reason_and_the_release_it_kept(tmp_path, monkeyp
     assert RELEASE_TAG in log, log
     assert "update unavailable, existing prebuilt kept" in log, log
     assert "prebuilt update reason:" in log, log
-    # The 403 is fetch_json's RuntimeError, not OSError; only the wrap makes it a PrebuiltFallback.
     assert "403" in log, log
 
 
 def test_a_release_compatibility_error_is_never_papered_over(tmp_path, monkeypatch, capsys):
-    """Exit 2 means the lookup answered with no compatible bundle; it must never become a kept success."""
     host = _host("linux", "x64")
     install_dir = _seed_install(tmp_path, host)
     _inject(monkeypatch, "offline")
@@ -409,12 +393,12 @@ def test_a_release_compatibility_error_is_never_papered_over(tmp_path, monkeypat
 
 
 def _macos_listing_failure(tmp_path, monkeypatch, host):
-    """When the release listing fails, the newest release's incompatibility in first_error is discarded."""
+    """A failed release listing discards the newest release's incompatibility in first_error."""
     newer_dir = tmp_path / "newer"
     newer_dir.mkdir(parents = True, exist_ok = True)
     archive, asset, sha256 = _build_cpu_bundle(newer_dir, host)
     newest = _bundle(host, asset, sha256, min_os = "26.0")
-    # Control: the same bundle selects on a newer Mac, so the rejection is the min_os floor.
+    # Control: a newer Mac selects this bundle, so the rejection is the min_os floor.
     M.select_artifact_with_cpu_fallback(
         newest.manifest, _host("macos", host.whisper_arch, macos_version = (26, 0)), "cpu"
     )
@@ -431,7 +415,6 @@ def _macos_listing_failure(tmp_path, monkeypatch, host):
 def test_macos_incompatible_newest_plus_unreachable_listing_keeps_a_runnable_install(
     tmp_path, monkeypatch, capsys
 ):
-    """Unreachable listing rules nothing out, so keep the min_os-compatible install."""
     host = _host("macos", "arm64", macos_version = (13, 0))
     install_dir = _seed_install(tmp_path, host, min_os = "13.0")
     before = _tree_snapshot(install_dir)
@@ -439,7 +422,6 @@ def test_macos_incompatible_newest_plus_unreachable_listing_keeps_a_runnable_ins
     net = _macos_listing_failure(tmp_path, monkeypatch, host)
     code, log = _run_cli(monkeypatch, capsys, host, install_dir)
 
-    # This is the call whose failure discards first_error.
     assert [url for _kind, url in net.install_calls] == [
         "https://api.github.com/repos/unslothai/whisper.cpp/releases?per_page=100"
     ], net.install_calls
@@ -453,7 +435,6 @@ def test_macos_incompatible_newest_plus_unreachable_listing_keeps_a_runnable_ins
 def test_macos_incompatible_newest_plus_unreachable_listing_fails_without_an_install(
     tmp_path, monkeypatch, capsys
 ):
-    """With no install and an unreachable listing, exit 1 rather than report a false success."""
     host = _host("macos", "arm64", macos_version = (13, 0))
     install_dir = tmp_path / "whisper.cpp"
 
@@ -467,12 +448,11 @@ def test_macos_incompatible_newest_plus_unreachable_listing_fails_without_an_ins
 
 
 def test_macos_keep_refuses_an_install_below_this_hosts_floor(tmp_path, monkeypatch, capsys):
-    """An install built for a newer macOS must not be kept offline on an older Mac; it cannot load there."""
     build_host = _host("macos", "arm64", macos_version = (15, 0))
     install_dir = _seed_install(tmp_path, build_host, min_os = "15.0")
     older_mac = _host("macos", "arm64", macos_version = (13, 0))
 
-    # Assert the tree is intact on its own Mac so the exit 1 cannot pass for another reason.
+    # Prove the tree is intact on its own Mac, so exit 1 cannot pass for another reason.
     intact = dict(
         published_repo = M.DEFAULT_PUBLISHED_REPO,
         requested_backend = "cpu",
@@ -500,17 +480,6 @@ requires_merge_base = pytest.mark.skipif(
 
 @requires_merge_base
 def test_pre_pr_an_unreachable_release_listing_escaped_as_an_uncaught_oserror():
-    """Evidence for the verdict above, from the code this PR replaced.
-
-    Pre-PR, ``_release_plan_for_host`` iterated ``_published_release_tags(...)`` directly
-    and ``install_prebuilt`` had no except arm at all, so an unreachable listing left the
-    OSError to main()'s catch-all: "unexpected error", exit 1, over an intact install --
-    which setup.sh then reported as "prebuilt install failed".
-
-    So the macOS case is not a real verdict being converted into a false success. Pre-PR
-    there was no verdict to lose: first_error was discarded then too (the OSError simply
-    replaced it by propagating), and the user got a failure instead of a working runtime.
-    """
     pre = _git("show", f"{MERGE_BASE}:studio/install_whisper_prebuilt.py")
     assert pre.returncode == 0, pre.stderr
     source = pre.stdout
@@ -531,11 +500,9 @@ def test_pre_pr_an_unreachable_release_listing_escaped_as_an_uncaught_oserror():
 
 
 def test_the_keep_arm_sits_beside_the_status_arms_it_did_not_replace():
-    """Keep arm must sit beside existing status arms, one per runtime per script, without rewriting them."""
     setup_sh = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
     setup_ps1 = (PACKAGE_ROOT / "studio" / "setup.ps1").read_text(encoding = "utf-8")
 
-    # One keep arm per runtime per script, each in its own shell's syntax.
     sh_keeps = [line for line in setup_sh.splitlines() if KEEP_TOKEN in line]
     ps1_keeps = [line for line in setup_ps1.splitlines() if KEEP_TOKEN in line]
     # llama.cpp, whisper.cpp and audio.cpp.
@@ -558,7 +525,6 @@ _PS1_WHISPER_START = "if ($whisperExit -eq 0) {"
 _SH_LLAMA_START = 'if [ "$_PREBUILT_STATUS" -eq 0 ]; then'
 _PS1_LLAMA_START = "if ($prebuiltExit -eq 0) {"
 
-# `step` echoes both args to tell llama's keep from whisper's.
 _SH_HARNESS = """
 set -u
 C_OK=""; C_WARN=""; C_ERR=""
@@ -612,7 +578,7 @@ def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
 def _sh_block(name: str) -> str:
     setup_sh = (PACKAGE_ROOT / "studio" / "setup.sh").read_text(encoding = "utf-8")
     start = setup_sh.index(_SH_WHISPER_START if name == "whisper" else _SH_LLAMA_START)
-    # Both chains end at the first dedented "    fi"; every nested fi inside is indented deeper.
+    # Both chains end at the first " fi"; nested ones are indented deeper.
     end = setup_sh.index("\n    fi\n", start)
     return setup_sh[start : end + len("\n    fi\n")]
 
@@ -620,7 +586,7 @@ def _sh_block(name: str) -> str:
 def _ps1_block(name: str) -> str:
     setup_ps1 = (PACKAGE_ROOT / "studio" / "setup.ps1").read_text(encoding = "utf-8")
     if name == "whisper":
-        # The exit-2 arm ends with the same words then '} else {', so the newline pins the final brace.
+        # The exit-2 arm ends alike but with '} else {', so the newline pins the final brace.
         return _extract_block(setup_ps1, _PS1_WHISPER_START, 'remain available" "Yellow"\n    }\n')
     return _extract_block(setup_ps1, _PS1_LLAMA_START, 'retry setup."\n        }')
 
@@ -630,7 +596,6 @@ def _run_bash(script: str) -> subprocess.CompletedProcess:
 
 
 def _steps(stdout: str) -> dict[str, str]:
-    """The component -> label decision each block reached."""
     found = {}
     for line in stdout.splitlines():
         if line.startswith("step|"):
@@ -701,7 +666,6 @@ requires_bash = pytest.mark.skipif(
     reason = "setup.sh is the POSIX installer",
 )
 
-# `output` is what the installer printed, `label` what the user sees; last three rows disagree.
 STATUS_CASES = [
     (
         "up-to-date",
@@ -732,7 +696,6 @@ STATUS_CASES = [
     ),
 ]
 
-# Non-zero exits: the label must never claim success, whatever the output says.
 FAILURE_CASES = [
     ("plain-failure", 1, "[whisper-prebuilt] prebuilt install failed: could not fetch release"),
     (
@@ -783,8 +746,7 @@ def test_setup_ps1_status_labels(tmp_path, name, status, output, label):
     "name, status, output", FAILURE_CASES, ids = [case[0] for case in FAILURE_CASES]
 )
 def test_setup_sh_never_reports_success_for_a_non_zero_exit(tmp_path, name, status, output):
-    """Success text printed before a non-zero exit must not become a success label; progress and
-    errors share one stream, so the exit check must come before the grep."""
+    """Progress and errors share one stream, so the exit check must precede the grep."""
     result = _run_bash(_sh_whisper_script(tmp_path, status, output))
     assert result.returncode == 0, result
     label = _steps(result.stdout).get("whisper.cpp")
@@ -814,7 +776,6 @@ def test_setup_ps1_never_reports_success_for_a_non_zero_exit(tmp_path, name, sta
     "name, status, output, label", STATUS_CASES, ids = [case[0] for case in STATUS_CASES]
 )
 def test_both_shells_agree_on_the_label(tmp_path, name, status, output, label):
-    """Compare the two shells' labels directly, not each to a constant, so they cannot drift."""
     sh = _run_bash(_sh_whisper_script(tmp_path, status, output))
     ps = _run_ps1(tmp_path, _ps1_whisper_script(tmp_path, status, output))
     assert sh.returncode == 0 and ps.returncode == 0, (sh, ps.stdout, ps.stderr)
@@ -824,18 +785,7 @@ def test_both_shells_agree_on_the_label(tmp_path, name, status, output, label):
 @requires_bash
 @requires_pwsh
 def test_a_success_token_inside_an_unrelated_line_still_decides_the_label(tmp_path):
-    """Characterisation, and a real limit of the contract, in both shells.
-
-    The grep is a plain substring on the WHOLE log, so any line that happens to contain
-    "already matches" wins the first arm even when the run actually installed something.
-    No shipped installer line does this today (the only producers are
-    existing_install_current_without_plan and the keep arm), so it is a latent precision
-    limit rather than a live bug -- and it can only ever choose between two SUCCESS labels,
-    never turn a failure into one, which the FAILURE_CASES above pin down.
-
-    This is here so that a future log line containing the token fails loudly instead of
-    silently relabelling a fresh install as "up to date".
-    """
+    """Known limit: any log line containing "already matches" labels a success "up to date"."""
     output = (
         "[whisper-prebuilt] no published release already matches this host's runtime; "
         "downloading\n[whisper-prebuilt] installed whisper.cpp v1.9.2-unsloth.3 (cpu)"
@@ -849,14 +799,7 @@ def test_a_success_token_inside_an_unrelated_line_still_decides_the_label(tmp_pa
 @requires_bash
 @requires_pwsh
 def test_the_two_shells_differ_on_token_case(tmp_path):
-    """Characterisation of a real divergence with no live trigger.
-
-    ``grep -Fq`` is case sensitive; PowerShell's ``-match`` is case INSENSITIVE by default.
-    So a log saying "Already Matches" is reported as a fresh install on Linux and as up to
-    date on Windows. Every line the installer actually emits is lowercase, so nothing
-    triggers it today -- but it is a divergence in the contract, recorded here rather than
-    left to be discovered by the first capitalised log line.
-    """
+    """Known divergence: grep -Fq is case sensitive, PowerShell -match is not."""
     output = "[whisper-prebuilt] existing whisper.cpp install Already Matches v1.9.1-unsloth.1"
     sh = _run_bash(_sh_whisper_script(tmp_path, 0, output))
     ps = _run_ps1(tmp_path, _ps1_whisper_script(tmp_path, 0, output))
@@ -866,7 +809,6 @@ def test_the_two_shells_differ_on_token_case(tmp_path):
 
 @requires_bash
 def test_setup_sh_routes_the_remaining_whisper_exit_codes(tmp_path):
-    """Exit 2 and exit 3 keep their own labels; neither is the new keep arm."""
     busy = _run_bash(_sh_whisper_script(tmp_path, 3, "[whisper-prebuilt] install busy"))
     assert _steps(busy.stdout)["whisper.cpp"] == "install busy; keeping existing runtime"
 
@@ -905,8 +847,6 @@ _LLAMA_KEEP_LOG = (
 
 @requires_bash
 def test_setup_sh_reports_each_component_separately(tmp_path):
-    """llama's keep arm and whisper's failure must yield two separate labels; each block reads its
-    own log file and status variable, so there is no cross-talk."""
     llama_log = tmp_path / "prebuilt.log"
     llama_log.write_text(_LLAMA_KEEP_LOG + "\n", encoding = "utf-8")
     whisper_log = tmp_path / "whisper.log"
@@ -934,7 +874,6 @@ def test_setup_sh_reports_each_component_separately(tmp_path):
     steps = _steps(result.stdout)
     assert steps["llama.cpp"] == "update unavailable, existing prebuilt kept", steps
     assert steps["whisper.cpp"].startswith(_FAILURE_LABEL_PREFIX), steps
-    # A failed whisper never aborts setup: dictation is fail-open.
     assert "setup_fail|" not in result.stdout, result.stdout
 
 
@@ -967,7 +906,6 @@ def test_setup_ps1_reports_each_component_separately(tmp_path):
 
 @requires_bash
 def test_the_installer_emits_exactly_the_substrings_the_scripts_grep(tmp_path, monkeypatch, capsys):
-    """Feeds real offline installer log to setup.sh; a reworded line shows as a wrong label."""
     host = _host("linux", "x64")
     install_dir = _seed_install(tmp_path, host)
     _inject(monkeypatch, "offline")
@@ -980,7 +918,7 @@ def test_the_installer_emits_exactly_the_substrings_the_scripts_grep(tmp_path, m
     ), result.stdout
 
 
-# Digest mismatch is tamper, not offline; only end-to-end CLI run caught the removed re-raise.
+# A digest mismatch is tamper, not offline, so it must not be kept as unavailable.
 def test_a_tampered_release_is_not_reported_as_an_unavailable_update(tmp_path, monkeypatch, capsys):
     host = _host("linux", "x64")
     install_dir = _seed_install(tmp_path, host)
@@ -1002,7 +940,6 @@ def test_a_tampered_release_is_not_reported_as_an_unavailable_update(tmp_path, m
 
 
 def test_an_unavailable_lookup_still_keeps_the_install(tmp_path, monkeypatch, capsys):
-    """The other half of the same fork, so the fix above cannot be 'refuse everything'."""
     host = _host("linux", "x64")
     install_dir = _seed_install(tmp_path, host)
 

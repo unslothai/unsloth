@@ -334,8 +334,8 @@ class DiffusionFamily:
         return self.deploy_base_repo or trained_base
 
 
-# Fresh processes pick near-tied norm-reduction configs, so one seed rendered 2-4 variants.
-_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = ((8, 0), (8, 9), (12, 0))
+# Fresh processes pick near-tied norm-reduction configs, so one seed rendered 2-4 variants. (8, 6): RTX 30.
+_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = ((8, 0), (8, 6), (8, 9), (12, 0))
 # FLUX.1 races on B200 too (schnell int8, cold inductor cache): 15 fresh processes denoised one seed into 3 latents; with
 # the filter 12/12 matched bitwise. Kontext runs the same DiT.
 _FLUX1_REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = _REDUCTION_RACE_ARCHS + ((10, 0),)
@@ -730,6 +730,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
                 hosted_plain = True,
             ),
+            # 4B (Qwen3-4B, 3 x 2560) only; the 9B is not measured. BFL's fp8 file and our GGUFs keep this layer in bf16.
+            int8_float_input = (("context_embedder", 7680),),
             preview_factors = "flux2",
             # The KV checkpoint is no base or variant here (its GGUFs take the 9B's companions), but its own repo
             # loads as a pipeline and its quantised files tag it as their base.
@@ -3388,7 +3390,11 @@ def assert_pipeline_class_available(
     """Raises ValueError before any download if diffusers lacks the class (400 on routes); strict=True also refuses an unimportable diffusers."""
     try:
         from loggers import get_logger
+        from utils.lean_media_imports import install_lean_media_imports
         from utils.torch_warmup import close_dynamo_import_window
+
+        # A load asks this before hand_media_imports_to_load runs.
+        install_lean_media_imports()
         close_dynamo_import_window(get_logger(__name__))
     except Exception:  # noqa: BLE001, S110 - optimisation only, and this module has no logger
         pass

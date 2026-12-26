@@ -220,6 +220,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
+from ._compute_device import compute_device
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
@@ -237,6 +238,7 @@ from ._utils import (
     resolve_attention_implementation,
     requests_flex_attention,
     _EXPLICIT_FLEX_ATTR,
+    _is_sdpa_excluded,
     _config_prefers_flex_attention,
     _config_set,
     _iter_attention_configs,
@@ -286,7 +288,13 @@ from ._custom_dtype import cast_mixed_linear_inputs, resolve_dtype, trusted_cust
 from ._mamba_lora import patch_mamba_fused_lora
 from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
-from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
+from . import (
+    _decode_graphs,
+    _generic_decode_graphs,
+    _flex_decode,
+    _decode_row_compaction,
+    _prompt_compile,
+)
 from .inkling2 import inkling2_owns_modelopt_quantization
 from .inkling2_default_load import inkling2_nf4_experts_only
 from .inkling2_packed import convert_inkling2_packed_experts_to_nf4
@@ -335,6 +343,8 @@ from .loader_utils import (
     _dequantize_bitsandbytes_for_full_finetuning,
     planner_class_mismatch_reason,
     planner_model_class,
+    planner_takes_config,
+    planner_text_config,
     exclude_no_placement_params,
     backfill_fp8_modules_to_convert,
     planner_quantization_kwargs,
@@ -1218,7 +1228,7 @@ def _patch_trainer_move_keeps_host_embeddings():
         pass
 
 
-def _pin_device_to_decoder(model):
+def _pin_device_to_decoder(model, flag = "_unsloth_embedding_offloaded"):
     # `model.device` is the offloaded embedding's (CPU), so `inputs.to(model.device)` would leave
     # position_ids on CPU. Report the first parameter on an accelerator instead, read live.
     cls = type(model)
@@ -1228,7 +1238,9 @@ def _pin_device_to_decoder(model):
             return False
 
         def _unsloth_device(self):
-            if getattr(self, "_unsloth_embedding_offloaded", False):
+            if getattr(self, "_unsloth_embedding_offloaded", False) or getattr(
+                self, "_unsloth_embedding_on_cpu", False
+            ):
                 for param in self.parameters():
                     if param.device.type not in ("cpu", "meta"):
                         return param.device
@@ -1237,7 +1249,7 @@ def _pin_device_to_decoder(model):
         cls.device = property(_unsloth_device)
         cls._unsloth_device_skips_offload = True
     # A plain bool, so nn.Module.__setattr__ leaves it off the parameter and module registries.
-    model._unsloth_embedding_offloaded = True
+    setattr(model, flag, True)
     return True
 
 
@@ -1384,9 +1396,8 @@ def _input_side_embeddings(model):
 
 def _accelerator_device(model):
     # Headless backbones (AutoModel) have no head to say where the decoder runs.
-    return next(
-        (p.device for p in model.parameters() if p.device.type not in ("cpu", "meta")), None
-    )
+    device = compute_device(model)
+    return None if device is None or device.type in ("cpu", "meta") else device
 
 
 def _keep_mapped_dtype(embedding):
@@ -2300,6 +2311,172 @@ class _NonFlexGenerate:
                     _config_set(c, field, value)
 
 
+# Flash attention builds no mask for static-cache empty slots: with "1", these models decode on a growing cache, no CUDA graphs.
+_FLASH_GENERATE_ENV_VAR = "UNSLOTH_FLASH_ATTENTION_GENERATE"
+_FLASH_GENERATE_TURNS = {}
+
+
+class _FlashGenerateTurn:
+    """One thread at a time per config: a switch under another thread's call would break its cache or mask."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def __enter__(self):
+        with _FLEX_GENERATE_LOCK:
+            self.turn = _FLASH_GENERATE_TURNS.setdefault(
+                id(self.config), types.SimpleNamespace(lock = threading.Lock(), calls = 0, owner = None)
+            )
+            self.turn.calls += 1
+        try:
+            self.turn.lock.acquire()
+        except BaseException:
+            self._leave()
+            raise
+        self.turn.owner = threading.get_ident()
+        return self
+
+    def _leave(self):
+        with _FLEX_GENERATE_LOCK:
+            self.turn.calls -= 1
+            if self.turn.calls == 0:
+                _FLASH_GENERATE_TURNS.pop(id(self.config), None)
+
+    def __exit__(self, *exc):
+        self.turn.owner = None
+        self.turn.lock.release()
+        self._leave()
+        return False
+
+
+def _flash_generate_turn(model):
+    config = getattr(model, "config", None)
+    with _FLEX_GENERATE_LOCK:
+        # Under the lock: a config is only switched while its turn is listed, so an unlisted one reads true.
+        turn = _FLASH_GENERATE_TURNS.get(id(config))
+        if turn is not None:
+            return None if turn.owner == threading.get_ident() else _FlashGenerateTurn(config)
+        if config is None or not _uses_flash_attention_for_generation(config):
+            return None
+    if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
+        return None
+    with _decode_graphs.generate_scope():
+        return _FlashGenerateTurn(config) if _decode_graphs.enabled() else None
+
+
+class _SdpaGenerate:
+    def __init__(self, model, configs):
+        self.model, self.configs, self.saved = model, configs, None
+
+    def __enter__(self):
+        self.saved = [
+            (c, field, _config_get(c, field, None))
+            for c in _iter_attention_configs(self.model.config)
+            for field in ("_attn_implementation", "attn_implementation")
+            if _config_get(c, field, None) is not None
+        ]
+        text = {id(c) for c in self.configs}
+        try:
+            # A parent's setter writes its children, so the text configs come last.
+            for c, field, value in self.saved:
+                if id(c) not in text:
+                    _config_set(c, field, value)
+            for c in self.configs:
+                _config_set(c, "_attn_implementation", "sdpa")
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        for c, field, value in self.saved:
+            _config_set(c, field, value)
+        return False
+
+
+def _sdpa_prefill_mask_does_not_fit(model, args, kwargs, input_ids):
+    """Over a static cache SDPA prefills with a dense [rows, 1, prompt, keys] mask, which flash attention never builds."""
+    try:
+        device = model.device
+        if device.type != "cuda":
+            return False
+        rows = _decode_graphs.decode_batch(
+            int(input_ids.shape[0]), kwargs, getattr(model, "generation_config", None)
+        )
+        keys = max(
+            _generic_decode_graphs._plan_len(model, args, kwargs),
+            getattr(model, "_previous_max_cache_length", -1),
+        )
+        # The mask, its construction copies and SDPA's float copy, as fsdp2_native._generate_request_bytes counts them.
+        need = rows * int(input_ids.shape[1]) * keys * (3 * model.dtype.itemsize + 2)
+        # mem_get_info is a slow driver call.
+        if need * 16 <= torch.cuda.get_device_properties(device).total_memory:
+            return False
+        free = torch.cuda.mem_get_info(device)[0]
+        free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+        # The static cache may take half.
+        return need > free // 4
+    except Exception:
+        return False
+
+
+def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
+    if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
+        return None
+    if os.environ.get("UNSLOTH_DISABLE_STATIC_GENERATION", "0") != "0":
+        return None
+    generation_config = kwargs.get("generation_config") or getattr(model, "generation_config", None)
+    if any(
+        (kwargs[k] if k in kwargs else getattr(generation_config, k, None)) is not None
+        for k in ("assistant_model", "prompt_lookup_num_tokens", "assistant_early_exit")
+    ):
+        return None
+    if (
+        kwargs.get("cache") is not None
+        or kwargs.get("past_key_values") is not None
+        or kwargs.get("cache_implementation") is not None
+        or kwargs.get("synced_gpus")
+        or _wants_attentions(model, kwargs)
+        or getattr(model, "_unsloth_bfloat16_mixed_precision", False)
+    ):
+        return None
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    cls = type(base)
+    # Transformers' own classes read the attention from the config in every call; remote code may fix it at load.
+    if not any(
+        c.__module__.startswith("transformers.models.") and c.__name__ == cls.__name__
+        for c in cls.__mro__
+    ):
+        return None
+    config = getattr(base, "config", None)
+    if (
+        not getattr(cls, "_supports_sdpa", False)
+        or not getattr(cls, "_supports_static_cache", getattr(cls, "_can_compile_fullgraph", False))
+        or _is_sdpa_excluded(str(getattr(config, "model_type", None) or ""))
+    ):
+        return None
+    configs = [
+        c
+        for c in _text_attention_configs(config)
+        if _config_get(c, "_attn_implementation", None) == "flash_attention_2"
+    ]
+    if not configs:
+        return None
+    with _decode_graphs.generate_scope():
+        if not _generic_decode_graphs.would_replay(model, args, kwargs, input_ids):
+            return None
+    if (
+        _needs_bidirectional_multimodal_mask(model, kwargs)
+        or _sdpa_prefill_mask_does_not_fit(model, args, kwargs, input_ids)
+        or _static_cache_does_not_fit(model, input_ids, kwargs)
+    ):
+        return None
+    scope = _SdpaGenerate(model, configs)
+    with scope:
+        # A sub-config this scope does not cover still names flash attention.
+        return None if _uses_flash_attention_for_generation(model.config) else scope
+
+
 def _compiles_decode(model):
     if unsloth_decode_compile is None:
         return False
@@ -2733,6 +2910,13 @@ def _clear_generation_caches(model):
 
 
 def unsloth_base_fast_generate(self, *args, **kwargs):
+    # Guarded: tests exec this function alone.
+    _turn = globals().get("_flash_generate_turn")
+    _turn = _turn and _turn(self)
+    if _turn:
+        with _turn:
+            return unsloth_base_fast_generate(self, *args, **kwargs)
+
     if len(args) != 0:
         input_ids = args[0]
     elif "input_ids" in kwargs:
@@ -2872,14 +3056,21 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         isinstance(unsupported_fields, dict) and "cache_implementation" in unsupported_fields
     )
     if _uses_flash_attention_for_generation(self.config):
+        _on_sdpa = globals().get("_sdpa_generate_for_graphs")
+        _on_sdpa = _on_sdpa and _on_sdpa(self, args, kwargs, input_ids)
+        if _on_sdpa:
+            with _on_sdpa:
+                return unsloth_base_fast_generate(self, *args, **kwargs)
         # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL); skip it when the caller passed a cache.
         if _caller_cache is None and not rejects_cache_fields:
             _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
+        prompt_pass = _prompt_compile.PromptPass(self, input_ids, kwargs)
         try:
             with (
                 _get_inference_mode_context_manager(self),
                 autocaster,
                 _lora_fold_generate(self, args, kwargs),
+                prompt_pass,
             ):
                 return self._old_generate(*args, **kwargs)
         except torch.cuda.OutOfMemoryError:
@@ -2894,6 +3085,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _get_inference_mode_context_manager(self),
                 autocaster,
                 _lora_fold_generate(self, args, kwargs, retry = True),
+                prompt_pass,
             ):
                 return self._old_generate(*args, **kwargs)
         finally:
@@ -2983,6 +3175,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         _set_generate_param(kwargs, "compile_config", compile_config)
 
     decode_scope = _CompileDecodeOnRepeat(self) if compile_decode else contextlib.nullcontext()
+    prompt_pass = _prompt_compile.PromptPass(self, input_ids, kwargs)
 
     def _eager_scope():
         return _EagerDecodeSteps(self) if _eager_decodes(self) else contextlib.nullcontext()
@@ -3007,6 +3200,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             autocaster,
             # retry: the eager redo after an OOM runs unfolded.
             _lora_fold_generate(self, args, kwargs, retry = retry),
+            prompt_pass,
         ):
             out = self._old_generate(*args, **kwargs)
             if isinstance(scope, _GraphDecodeSteps):
@@ -4347,6 +4541,7 @@ _LOADER_STATE_ATTRIBUTES = (
     "quantization_method",
     "hf_quantizer",
     "_is_quantized_training_enabled",
+    "_unsloth_fp8_source",
 )
 
 
@@ -4926,6 +5121,13 @@ def _patch_large_head_attention(model):
             raise
         return False  # no Triton here: SDPA stays
     return patch_large_head_attention(model)
+
+
+def _give_loading_attributes(config_class):
+    """BitsAndBytesConfig lacks a method transformers may ask for. On the class, not on the config: what a config
+    holds is written to config.json, and a function there makes every save of the model fail."""
+    if not hasattr(config_class, "get_loading_attributes"):
+        config_class.get_loading_attributes = lambda self: {}
 
 
 class FastBaseModel:
@@ -5748,6 +5950,9 @@ class FastBaseModel:
                 "needs every layer on one GPU; pass offload_layers to get_peft_model instead.",
             )
 
+        # text_only: the planner sizes the decoder that loads from its resolved config.
+        _plan_text_decoder = text_only_decoder and planner_takes_config()
+
         def _auto_plan_kwargs(hybrid_skip, gguf_kwargs, gguf_skip):
             return dict(
                 max_seq_length = max_seq_length,
@@ -5758,8 +5963,13 @@ class FastBaseModel:
                 or _planner_skip_reason
                 or (
                     "the planner cannot rebuild this checkpoint's prepared config"
-                    if _planner_config is not None and not gguf_kwargs
+                    if _planner_config is not None and not gguf_kwargs and not _plan_text_decoder
                     else None
+                ),
+                **(
+                    {"config": planner_text_config(_planner_config, model_name)}
+                    if _plan_text_decoder and not gguf_kwargs
+                    else {}
                 ),
                 **planner_config_overrides(kwargs),
                 token = token,
@@ -5949,8 +6159,8 @@ class FastBaseModel:
             os.environ["UNSLOTH_ENABLE_FULL_FINETUNING"] = "0"
 
         # Fix AttributeError: 'BitsAndBytesConfig' object has no attribute 'get_loading_attributes'.
-        if bnb_config is not None and not hasattr(bnb_config, "get_loading_attributes"):
-            bnb_config.get_loading_attributes = lambda *args, **kwargs: {}
+        if bnb_config is not None:
+            _give_loading_attributes(type(bnb_config))
 
         # Cannot be None, since HF now checks for the config.
         if load_in_4bit or load_in_8bit:
@@ -7008,6 +7218,7 @@ class FastBaseModel:
         # Saving restores sentencepiece assets from the repo name alone, which carries no branch. Stamped here, not per processor branch, so a fallback cannot lose it.
         _mark_loaded_revision(tokenizer, _tokenizer_revision)
         model = _mark_forced_float32(model, do_forced_float32)
+        model = _mark_new_model_path(model, True)
         model = _mark_full_finetuning(model, full_finetuning)
         model = _mark_bfloat16_mixed_precision(model, bfloat16_mixed_precision)
         if _explicit_flex:
@@ -7660,10 +7871,20 @@ class FastBaseModel:
             _LoraModel._create_and_replace = _patched_car
 
         from .lora_init import fast_lora_init, record_fast_pissa
-        from ._utils import block_swap_shaped
+        from ._utils import LORA_CALL, block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
         from ._accelerate_onload import adapters_on_execution_device
+        from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
 
+        # Before the adapters exist, so it is readable above an out-of-memory error.
+        _expert_lora_cost_note = getattr(model, "unsloth_expert_lora_cost_note", None)
+        if callable(_expert_lora_cost_note):
+            # cast_lora_adapters_ leaves the adapters of a float16 model in float32.
+            _bf16 = resolve_lora_dtype((LORA_CALL.get() or {}).get("dtype")) is not None and all(
+                p.dtype != torch.float16 for p in model.parameters()
+            )
+            if _note := _expert_lora_cost_note(lora_config, bf16 = _bf16):
+                print(_note)
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
         make_room_for_expert_lora(model, lora_config)
@@ -7936,6 +8157,11 @@ class FastBaseModel:
         from ..kernels.dequant_cache import clear_dequant_cache
 
         clear_dequant_cache()
+        from ..kernels.nf4_generic_decode import install_lora_decode
+        from ..kernels.radeon_generic_decode import install_radeon_lora_decode
+
+        install_lora_decode()
+        install_radeon_lora_decode()
 
         def _for_inference(m):
             if hasattr(m, "gradient_checkpointing"):

@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
 
-// The Images page may mount later or sit off-route, so the source waits here until taken.
+// Images page may not be mounted yet.
 interface ImageEditSource {
   dataUrl: string;
   galleryId?: string;

@@ -145,7 +145,21 @@ export function repoWhileRunning<T>(given: T, partial = false): T {
   } as T;
 }
 
-/** A repo read back from storage has its dates as text, which the thread cannot show. */
+/** The thread replaces a changed message, never edits it, so the same objects mean nothing to save. */
+export function sameRepo(repo: unknown, before: unknown): boolean {
+  const now = repo as Repo;
+  const then = before as Repo;
+  return (
+    now.headId === then.headId &&
+    now.messages.length === then.messages.length &&
+    now.messages.every(
+      ({ message, parentId }, index) =>
+        message === then.messages[index].message &&
+        parentId === then.messages[index].parentId,
+    )
+  );
+}
+
 export function repoWithDates<T>(given: unknown): T {
   const repo = given as Repo;
   return {
@@ -168,7 +182,8 @@ export function sideChatFileSessions(given: unknown): string[] {
     for (const part of content) {
       const result = (part as { result?: unknown } | null)?.result;
       const { sessionId } = (result ?? {}) as { sessionId?: unknown };
-      if (typeof sessionId === "string" && sessionId) found.add(sessionId);
+      // A project's folder holds every chat's files, and Files lists the chat's own project already.
+      if (typeof sessionId === "string" && sessionId && !sessionId.startsWith("project-")) found.add(sessionId);
     }
   }
   return [...found];

@@ -36,7 +36,6 @@ test("a pasted Shift restores into the Shift box and is sent on a model with the
   assert.deepEqual(value, { shift: "3.1", baseShift: "", maxShift: "" });
   assert.deepEqual(shiftRequestFields(SD3, value), { shift: 3.1 });
   assert.deepEqual(shiftNotApplied(r, SD3), []);
-  // No Shift control, or the ModelSamplingFlux node: named, not dropped.
   assert.deepEqual(shiftNotApplied(r, null), ["shift 3.1"]);
   assert.deepEqual(shiftNotApplied(r, FLUX), ["shift 3.1"]);
   assert.deepEqual(importNotApplied(r, "sd3"), []);
@@ -78,7 +77,7 @@ test("TI hashes names stay reported unless an installed embedding matches", () =
   );
   assert.ok(r);
   assert.deepEqual(r.textual_inversions, ["easynegative", "badhandv4"]);
-  // Without a model that takes embeddings (or before the lookup) every name is reported, as #14508 did.
+  // Without a model that takes embeddings, or before the lookup, every name is reported (#14508).
   assert.deepEqual(importNotApplied(r, "sdxl"), [
     "textual inversion easynegative",
     "textual inversion badhandv4",
@@ -90,7 +89,6 @@ test("TI hashes names stay reported unless an installed embedding matches", () =
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /const resolved = new Map<string, string \| null>\(\[\n\s+\.\.\.installed\.map\(\(n\): \[string, null\] => \[textualInversionLabel\(n\), null\]\),/);
   assert.match(page, /`\$\{textualInversionLabel\(n\)\} \(not installed\)`/);
-  // Superseded or model-switched imports drop the embedding match, like the LoRA lookup.
   assert.match(
     page,
     /if \(seq !== importSeq\.current\) return false;\n[^\n]*\n\s+if \(triggers && loadedModelKey\(statusRef\.current\) === modelBefore\)\n\s+tiMatch = splitInstalledEmbeddings\(tiNames, triggers\);/,

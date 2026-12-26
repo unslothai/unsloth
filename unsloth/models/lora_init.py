@@ -20,8 +20,7 @@ _FLOATS = (torch.float32, torch.float16, torch.bfloat16)
 
 @contextlib.contextmanager
 def _tf32(enabled):
-    # torch >= 2.9: reading allow_tf32 raises once fp32_precision was set (transformers 5 tf32=True), and writing it
-    # pins matmul off "none" so a later global fp32_precision="tf32" no longer reaches it. The new API restores exactly.
+    # On torch >= 2.9, reading allow_tf32 raises once fp32_precision was set, so prefer the new API.
     flags = torch.backends.cuda.matmul
     if hasattr(flags, "fp32_precision"):
         name, value = "fp32_precision", "tf32" if enabled else "ieee"
@@ -39,9 +38,7 @@ _EPS32 = torch.finfo(torch.float32).eps / 2  # unit roundoff u
 
 
 def _orthonormalize_(Y, shift, failures, householder):
-    """Y <- Y R^-1 in place via fp32 shifted CholeskyQR (Fukaya et al. 2020), no host sync; columns
-    unit-normed first; shift is Rump-Ogita's 2.2 (n + 1) u tr(G) plus sqrt(m) u n for the Gram's
-    rounding error; breakdowns in failures rerun with Householder QR."""
+    """In-place shifted CholeskyQR (Fukaya et al. 2020) with Rump-Ogita's shift; breakdowns go to `failures`."""
     if householder:
         Y.copy_(torch.linalg.qr(Y).Q)
         return
@@ -61,7 +58,7 @@ def _orthonormalize_(Y, shift, failures, householder):
 
 @functools.lru_cache(maxsize = 8)
 def _sketch(N, q):
-    # Seeded CPU draw: reloading re-runs this init and must rebuild the same residual on any device.
+    # Seeded CPU draw: a reload re-runs this init and must rebuild the same residual on any device.
     return torch.randn(N, q, dtype = torch.float32, generator = torch.Generator().manual_seed(3407))
 
 
@@ -75,19 +72,13 @@ def randomized_svd(
     generator = None,
     _safe = False,
 ):
-    """Truncated W ~= U diag(S) Vh by randomized subspace iteration (Halko et al. 2011, Alg. 4.4 + 5.1).
-
-    fp32 throughout, one host sync per call. Oversampling defaults to max(rank, 10): LLM spectra decay
-    slowly, so a wider sketch buys more accuracy per ms than iterations. Shifted CholeskyQR replaces
-    cuSOLVER QR for sketches 32+ wide (geqrf + ormqr was no faster: ormqr applies the full m x m Q);
-    the final basis gets `final_passes` unshifted passes after the shifted one.
-    """
+    """Truncated W ~= U diag(S) Vh by randomized subspace iteration (Halko et al. 2011, Alg. 4.4 + 5.1)."""
     m, n = W.shape
     A = W if m >= n else W.mT
     A = A.float()
     scale = None
     if _safe:
-        # rocSOLVER's geqrf / gesvd square entries without LAPACK's scaling and overflow above ~1e19.
+        # rocSOLVER's geqrf / gesvd square entries unscaled and overflow above ~1e19.
         scale = A.abs().amax().clamp_min_(torch.finfo(torch.float32).tiny)
         A = A / scale
     M, N = A.shape
@@ -98,11 +89,11 @@ def randomized_svd(
     else:
         Z = torch.randn(N, q, device = A.device, dtype = A.dtype, generator = generator)
     failures = []
-    # Below q = 32 one Householder QR beats CholeskyQR's ~8 launches.
+    # Below q = 32 one Householder QR is faster than CholeskyQR.
     householder = _safe or q < 32
 
     def _power(k):
-        # Both half steps: skipping one squares cond(Y) (~2e3 on real r = 128 weights), past fp32.
+        # Orthonormalize both half steps: skipping one squares cond(Y), past fp32.
         for _ in range(k):
             _orthonormalize_(Y, True, failures, householder)
             torch.matmul(A.mT, Y, out = Z)
@@ -120,8 +111,7 @@ def randomized_svd(
             _orthonormalize_(Y, False, failures, householder)
     with _tf32(False):
         torch.matmul(A.mT, Y, out = Z)  # Z = (Q^T A)^T, N x q
-    # From q = 128, eigh of [[0, R2], [R2^T, 0]] (eigenvalues +-sigma) beats cuSOLVER's fp32 SVD (~60x accuracy).
-    # cuSOLVER syevd / rocSOLVER gesvd refuse degenerate R2 (rank 0 / 1): the safe rerun uses LAPACK.
+    # eigh of [[0, R2], [R2^T, 0]] has eigenvalues +-sigma; the safe rerun uses LAPACK for degenerate R2.
     Q2, R2 = torch.linalg.qr(Z)
     try:
         if q < 128 or _safe:
@@ -146,7 +136,7 @@ def randomized_svd(
     U = Y @ Vr
     if scale is not None:
         S = S * scale
-    # cuSOLVER's Householder QR cannot fail on finite input; ROCm's can overflow, and CPU syncs for free.
+    # cuSOLVER's Householder QR cannot fail on finite input, so skip the host sync there.
     if not _safe and (not householder or A.device.type != "cuda" or torch.version.hip is not None):
         bad = torch.stack(failures).ne(0).any() if failures else S.new_zeros((), dtype = torch.bool)
         bad = bad | ~torch.isfinite(S).all() | ~torch.isfinite(U).all() | ~torch.isfinite(V).all()
@@ -167,17 +157,13 @@ def _fast_fp64(device):
         return False
     if getattr(torch.version, "hip", None):
         return "gfx9" in getattr(torch.cuda.get_device_properties(device), "gcnArchName", "")
-    # Full-rate fp64: P100, V100, A100, H100, B200. B300 (10.3) and consumer / L4 / T4 parts run fp64 at 1/64.
+    # Compute capabilities with full-rate fp64: P100, V100, A100, H100, B200.
     return torch.cuda.get_device_capability(device) in ((6, 0), (7, 0), (8, 0), (9, 0), (10, 0))
 
 
 @torch.no_grad()
 def mica_basis(W, r):
-    """U[:, -r:] of the reduced SVD of W (out x in) as fp32, via fp64 eigh of the smaller Gram matrix.
-
-    fp64 Gram squaring costs ~1e-16 * cond^2, below fp32 SVD's own error on LLM weights. lobpcg does not
-    converge here: the relative gaps between the smallest singular values are ~1e-5..1e-3.
-    """
+    """U[:, -r:] of W's reduced SVD via fp64 eigh of the smaller Gram matrix; lobpcg does not converge here."""
     out_features, in_features = W.shape
     A = W.to(torch.float64)
     wide = out_features <= in_features
@@ -195,8 +181,7 @@ def mica_basis(W, r):
 
 
 def _routed(base):
-    # Routed compressed-tensors linears: loader_utils' wrapper (the saved original) densifies them first. Packed
-    # GGUF linears: gguf_packed's wrapper refuses inits that rewrite the base, which stays in its GGUF blocks.
+    # These bases need the saved original wrapper, which densifies them or refuses the init.
     return (
         type(base).__name__ == "_UnslothNVFP4Linear"
         or getattr(base, "_unsloth_compressed_tensors_fp8", False)
@@ -205,7 +190,7 @@ def _routed(base):
 
 
 def _pp_placeholder(weight):
-    # pipeline_sharded_loading's zero-stride stand-in for a weight another pipeline rank reads.
+    # Zero-stride stand-in for a weight that another pipeline rank reads.
     return bool(getattr(weight, "_unsloth_pp_placeholder", False))
 
 
@@ -238,10 +223,10 @@ def _pissa_init(self, adapter_name, init_lora_weights):
         parts = init_lora_weights.split("_niter_")
         if len(parts) != 2:
             return _ORIGINAL["pissa_init"](self, adapter_name, init_lora_weights)
-        # PEFT's svd_lowrank(q = r, niter = N), device-independent so reloads rebuild the same residual.
+        # Matches PEFT's svd_lowrank(q = r, niter = N).
         n_iter, n_oversamples = int(parts[-1]), 0
     if _pp_placeholder(weight):
-        # Other stage owns it, inits from real weight; split drops its adapter; no global RNG.
+        # Another pipeline stage owns this layer and inits it from the real weight.
         return
     if not torch.isfinite(weight).all():
         return _ORIGINAL["pissa_init"](self, adapter_name, init_lora_weights)
@@ -270,7 +255,7 @@ def _mica_init(self, adapter_name):
     weight = self.get_base_layer().weight
     _check_float_weight(weight, "mica")
     if _pp_placeholder(weight):
-        return  # another pipeline stage owns this layer (see _pissa_init)
+        return  # another pipeline stage owns this layer
     r = self.r[adapter_name]
     if (
         self.lora_B[adapter_name].weight.device.type == "meta"
@@ -292,13 +277,13 @@ _ORIGINAL = {}
 _ORIGINAL_ANY = {}
 _OWNER = {}
 _STATE = {"pissa": False}
-# One owner at a time: the swap is process-wide, so a second thread must not build layers mid-restore.
+# The swap is process-wide, so a second thread must not build layers mid-restore.
 _LOCK = threading.RLock()
 SIDECAR = "unsloth_lora_init.json"
 
 
 def _rewrites_base(init):
-    # LoRA inits that write the base weight (residual or requantized base), matched as LoraLayer.update_layer does.
+    # LoRA inits that write the base weight, matched as PEFT's LoraLayer.update_layer does.
     if not isinstance(init, str):
         return False
     return (
@@ -309,7 +294,7 @@ def _rewrites_base(init):
 
 
 def guard_copied_adapter_init():
-    """Zero-init a copied-config adapter (TRL "ref") so PiSSA/OLoRA/CorDA/LoftQ don't rewrite the base again."""
+    """Zero-init a copied-config adapter (TRL "ref") so its init does not rewrite the base again."""
     try:
         from peft import PeftModel
     except ImportError:
@@ -334,16 +319,11 @@ def guard_copied_adapter_init():
 
 @contextlib.contextmanager
 def fast_lora_init(force = False):
-    """Swap PEFT's LoraLayer.pissa_init / mica_init for the fast versions during get_peft_model.
-
-    Yields a dict whose "pissa" is True once a layer took the fast PiSSA path. UNSLOTH_FAST_LORA_INIT=0
-    keeps PEFT's own SVD unless `force` (reloading an adapter that recorded the fast path).
-    """
+    """Yields a dict whose "pissa" is True once a layer took the fast path; `force` overrides the env opt-out."""
     global _STATE
     guard_copied_adapter_init()
     with _LOCK:
         if _ORIGINAL:
-            # Nested use keeps the outer swap.
             yield _STATE
             return
         if not force and os.environ.get("UNSLOTH_FAST_LORA_INIT", "1") == "0":
@@ -372,7 +352,6 @@ def fast_lora_init(force = False):
 
 
 def fast_pissa_adapters(model):
-    """Adapters for which a local layer actually took Unsloth's PiSSA path."""
     names = set()
     for module in model.modules():
         names.update(getattr(module, "_unsloth_fast_pissa", ()))
@@ -380,7 +359,6 @@ def fast_pissa_adapters(model):
 
 
 def write_fast_pissa_markers(save_directory, names):
-    """Bind the residual-base algorithm to the final PEFT files, including named adapters."""
     for name in names:
         folder = save_directory if name == "default" else os.path.join(save_directory, name)
         weights = _adapter_weights(folder)
@@ -439,12 +417,17 @@ def adapter_used_fast_pissa(path, **hub_kwargs):
         return os.path.isfile(sidecar) and _marker_matches(sidecar, _adapter_weights(path))
     from huggingface_hub import constants, hf_hub_download
     from huggingface_hub.utils import EntryNotFoundError, HFValidationError, LocalEntryNotFoundError
+    from unsloth._gguf_load import _gpu_loader_utils
 
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
+    utils = _gpu_loader_utils()
+    where = hub_kwargs.get("revision"), hub_kwargs.get("cache_dir")
+    if utils is not None and utils._cached_as_missing(path, SIDECAR, *where):
+        return False
     try:
         sidecar = hf_hub_download(path, SIDECAR, **hub_kwargs)
     except LocalEntryNotFoundError:
-        # Offline: uncached = absent (the prefetch fetches it). Online: unreachable Hub, never guess.
+        # Offline, uncached means absent; online, an unreachable Hub must raise.
         if hub_kwargs.get("local_files_only") or constants.HF_HUB_OFFLINE:
             return False
         raise
@@ -458,7 +441,7 @@ def adapter_used_fast_pissa(path, **hub_kwargs):
     return False
 
 
-# Compiled modules skip hooks added later (skip_nnmodule_hook_guards): CorDA then divides by zero.
+# Compiled modules skip hooks added later, which makes CorDA divide by zero.
 def _calibration_functions():
     found = []
     try:
@@ -493,7 +476,7 @@ def patch_peft_calibration_eager():
             __original = original,
             **kwargs,
         ):
-            # Runs before get_peft_model, so the tokenizer still pads left; labelled training forwards drop the mask.
+            # The tokenizer still pads left here, and labelled training forwards would drop the mask.
             model = args[0] if args else kwargs.get("model")
             masked = []
             if isinstance(model, torch.nn.Module):

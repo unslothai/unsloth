@@ -2257,8 +2257,7 @@ async def start_oauth_sign_in(
         await _on_signed_in(original, tools, session, staged)
 
     async def retire_previous(candidate):
-        # No awaits between publishing the grant and marking the flow connected.
-        # Cancellation during teardown must not clear the newly selected session.
+        # No awaits from grant publish to marking connected.
         try:
             await _close_server_sessions(original)
         finally:

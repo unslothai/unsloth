@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small SMT hosts (2 physical cores x 2, e.g. GitHub x64 runners) launch on every logical CPU."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -28,11 +26,11 @@ def _host(
     physical,
     affinity = None,
 ):
-    # A bare stand-in: importing the real psutil here races other tests that re-import it.
+    # Importing the real psutil here races other tests that re-import it.
     fake = types.ModuleType("psutil")
     fake.cpu_count = lambda logical = True: n_logical if logical else physical
     monkeypatch.setitem(sys.modules, "psutil", fake)
-    # raising=False: Windows / macOS lack the API, and the helper checks it with hasattr.
+    # raising=False: Windows and macOS lack sched_getaffinity.
     monkeypatch.setattr(
         llama_cpp.os,
         "sched_getaffinity",
@@ -44,7 +42,7 @@ def _host(
 @pytest.mark.parametrize(
     "logical, physical, affinity, extra, want",
     [
-        (4, 2, None, None, 4),  # GitHub ubuntu-latest / windows-latest
+        (4, 2, None, None, 4),
         (2, 1, None, None, 2),
         (4, 4, None, None, None),
         (8, 4, None, None, None),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for SyntheticDataKit.chunk_data: short-document handling and overlap validation."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import tempfile
@@ -34,7 +34,6 @@ def _make_kit(
 
 
 def _chunk(text, kit = None):
-    """Returns (chunk_filenames, chunk_contents); reads content before cleanup."""
     if kit is None:
         kit = _make_kit()
     with tempfile.NamedTemporaryFile("w", suffix = ".txt", delete = False) as f:
@@ -56,7 +55,6 @@ def _chunk(text, kit = None):
 
 
 def test_chunk_data_keeps_single_chunk_document():
-    # A one-chunk document must still produce one output file.
     out, contents = _chunk("word " * 50)
     assert len(out) == 1, f"single-chunk doc should yield 1 file, got {len(out)}"
     assert contents[0] != "", "the chunk file must contain the document text"
@@ -74,7 +72,7 @@ def test_chunk_data_empty_document_yields_no_chunks():
 
 def test_chunk_data_short_document_is_not_split_into_fragments():
     kit = _make_kit(max_seq_length = 2048, max_generation_tokens = 920, overlap = 64)  # max_tokens = 80
-    out, contents = _chunk("word " * 50, kit = kit)  # 50 tokens < overlap (would be 4 chunks)
+    out, contents = _chunk("word " * 50, kit = kit)  # 50 tokens < overlap
     assert len(out) == 1, f"sub-overlap doc should yield 1 chunk, got {len(out)}"
     assert contents[0].split() == [
         f"w{i}" for i in range(50)
@@ -135,8 +133,7 @@ def test_chunk_data_chunks_do_not_exceed_max_tokens():
 
 
 def test_chunk_data_does_not_over_split():
-    # n_chunks = ceil((length - overlap) / stride); ceil(length / stride) over-splits.
-    # 673 tokens (max_tokens=400, overlap=64) -> 2 chunks.
+    # n_chunks = ceil((length - overlap) / stride); 673 tokens (max 400, overlap 64) give 2.
     kit = _make_kit(max_seq_length = 2048, max_generation_tokens = 760, overlap = 64)
     max_tokens = 2048 - 760 * 2 - 128
     out, contents = _chunk("word " * 673, kit = kit)

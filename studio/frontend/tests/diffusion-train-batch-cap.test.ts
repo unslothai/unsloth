@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// MiniMax-H3 rejects batch > 1 rather than clamping; the panel payload is inline, so test source.
+// MiniMax-H3 rejects batch > 1 without clamping.
 
 import assert from "node:assert/strict";
 import test from "node:test";

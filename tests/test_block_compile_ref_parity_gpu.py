@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""GPU: a fresh LoRA adapter is its own reference, so with learning_rate 0 every DPO step scores log 2 and
-every GRPO step a KL of exactly 0.
-
-The reference forward (and the first pass of a checkpointed layer) runs the compiled decoder block without
-grad. Inductor's inference graph fused the first residual add into the second one and kept it in fp32,
-while the grad graph rounds it to bf16 like eager, so the reference scored different logps from the
-policy: Qwen3-0.6B DPO 0.6954 instead of 0.6931 at step 1 without checkpointing and from step 2 with it
-(layers whose activations fit stop checkpointing), GRPO KL 1e-3 at step 1."""
-
 from __future__ import annotations
 
 import json
@@ -106,7 +97,7 @@ def _run(tmp_path, kind, gc):
     ):
         env.pop(key, None)
     env.setdefault("UNSLOTH_COMPILE_LOCATION", str(tmp_path / "cc"))
-    # The child runs a script from tmp_path: pin it to this checkout, not whatever unsloth is installed.
+    # Pin the child to this checkout, not whatever unsloth is installed.
     env["PYTHONPATH"] = os.pathsep.join(p for p in (REPO, env.get("PYTHONPATH")) if p)
     script = tmp_path / "run.py"
     script.write_text(SCRIPT, encoding = "utf-8")
@@ -122,8 +113,7 @@ def _run(tmp_path, kind, gc):
     out = json.loads(lines[-1][len("RESULT ") :])
     origin = os.path.realpath(out["unsloth_file"])
     assert origin == os.path.realpath(os.path.join(REPO, "unsloth", "__init__.py")), (origin, REPO)
-    # Correct numbers from an eager (stock) forward would pass the checks below without testing the
-    # compiled block: every decoder block must have run compiled both without and with grad.
+    # A stock eager forward would pass below, so every block must have run compiled with and without grad.
     blocks = out["blocks"]
     assert blocks["installed"] and blocks["layers"] > 0, blocks
     assert all(mode != 0 for mode in blocks["modes"]), blocks
@@ -135,7 +125,7 @@ def _run(tmp_path, kind, gc):
 def test_dpo_fresh_adapter_scores_log2_every_step(tmp_path, gc):
     out = _run(tmp_path, "dpo", gc)
     assert len(out["loss"]) == 3, out
-    # Trainer logs the loss rounded to 4 decimals: log 2 shows as 0.6931 (the defect showed 0.6932+).
+    # Trainer rounds loss to 4 decimals: log 2 shows as 0.6931.
     for step, loss in enumerate(out["loss"], 1):
         assert abs(loss - math.log(2)) < 5e-5, (step, loss, out)
 

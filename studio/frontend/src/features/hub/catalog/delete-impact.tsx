@@ -8,7 +8,7 @@ import { translate, useT } from "@/i18n";
 import { type CachedCopyInfo, type DeleteImpact, fetchDeleteImpact } from "../inventory";
 import { useHfTokenStore } from "../stores/hf-token-store";
 
-/** preview reclaimed and shared companion bytes; return `null` so confirmation stays available. */
+/** Returns null on failure so confirmation stays available. */
 export function useDeleteImpact(
   open: boolean,
   repoId: string,
@@ -50,12 +50,11 @@ function joinNames(names: string[]): string {
   });
 }
 
-/** The copies the dialog listed, which the confirmed delete must name. */
+/** The confirmed delete must name these listed copies. */
 export function listedDependents(impact: DeleteImpact | null): CachedCopyInfo[] {
   return impact?.blocked_by.length ? (impact.delete_with ?? []) : [];
 }
 
-/** Offer to delete the models still using these files too; stay blocked when the server lists none. */
 export function deleteConfirmGate(impact: DeleteImpact | null): {
   blocked: boolean;
   confirmLabel?: string;
@@ -71,7 +70,6 @@ export function deleteConfirmGate(impact: DeleteImpact | null): {
   };
 }
 
-/** report reclaimed and retained bytes, but render nothing when the preview is unavailable. */
 export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null }) {
   const t = useT();
   if (!impact) return null;

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic image/video placement: a MIG card never wins by its whole-card row, and the event-loop gate
-never waits on hardware detection."""
-
 import threading
 import time
 import types
@@ -21,7 +18,6 @@ def _dev(index, total, used):
 
 
 def _two_cards(monkeypatch, mig):
-    """2x H100 under PCI_BUS_ID, card 0 busy, card 1 idle by its PHYSICAL row."""
     monkeypatch.setattr(dd, "_PLANNED_ORDINAL", dd._PLANNED_ORDINAL)
     monkeypatch.setattr(hw, "IS_ROCM", False)
     monkeypatch.setattr(hw, "get_parent_visible_gpu_ids", lambda: [0, 1])
@@ -39,7 +35,7 @@ def _two_cards(monkeypatch, mig):
     monkeypatch.setattr(hw, "_nvidia_mig_gpu_indices_or_none", lambda: mig)
 
 
-# G2-1: MIG cards rank by whole-card row, a nonzero ordinal CUDA does not map (pre-R570: none).
+# Whole-card rows can rank a MIG card to a nonzero ordinal that CUDA may not map.
 @pytest.mark.parametrize(
     "mig", [frozenset({1}), frozenset({0}), None], ids = ["card1_mig", "card0_mig", "mig_unknown"]
 )
@@ -50,10 +46,9 @@ def test_media_rank_never_moves_off_card0_on_a_mig_host(monkeypatch, mig):
 
 def test_media_rank_still_moves_on_ordinary_two_card_host(monkeypatch):
     _two_cards(monkeypatch, frozenset())
-    assert dd.resolve_auto_cuda_ordinal() == 1  # #13928's feature is kept
+    assert dd.resolve_auto_cuda_ordinal() == 1
 
 
-# G2-2: the event-loop gate must not wait on _DETECT_LOCK while a detection pass runs.
 @pytest.mark.parametrize("device", [DeviceType.MLX, DeviceType.CPU, DeviceType.CUDA])
 def test_cached_gate_does_not_block_during_detection(monkeypatch, device):
     monkeypatch.setattr(hw, "DEVICE", device)
@@ -80,7 +75,7 @@ def test_cached_gate_does_not_block_during_detection(monkeypatch, device):
     assert waited < 0.3, f"event-loop gate waited {waited:.2f}s on the detection lock"
 
 
-# A MIG-mode card with no instances has no `-L` MIG row and no CUDA device: its row is no ordinal.
+# A MIG-mode card with no instances has no CUDA device, so its row is no ordinal.
 def test_mig_mode_without_instances_counts_as_mig(monkeypatch):
     out = "0, Disabled\n1, Enabled\n"
     monkeypatch.setattr(nvidia, "get_mig_gpu_indices_or_none", lambda: set())
@@ -108,7 +103,6 @@ def test_mig_mode_query_parsing(monkeypatch, out, expected):
     assert nvidia.get_mig_mode_gpu_indices_or_none() == expected
 
 
-# The event-loop gate answers from memory and never calls get_device(), which waits on _DETECT_LOCK.
 @pytest.mark.parametrize(
     "mask, count, expected",
     [

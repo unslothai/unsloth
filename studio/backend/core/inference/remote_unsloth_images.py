@@ -63,20 +63,32 @@ def problem_text(problem: str) -> str:
     return _PROBLEM_TEXT.get(problem, problem)
 
 
+def model_id(status: Mapping[str, Any]) -> str:
+    from core.inference.model_ids import display_model_name, public_model_id
+
+    name = status.get("display_repo_id") or status.get("repo_id") or ""
+    # One repo can hold several models (Turbo and Base), each with its own defaults: the file tells them apart.
+    checkpoint = str(status.get("gguf_filename") or "").replace("\\", "/").rpartition("/")[2]
+    base = public_model_id(name) or _model_label(display_model_name(name))
+    return base + (f":{checkpoint}" if checkpoint else "")
+
+
+def _model_label(name: Optional[str]) -> str:
+    return re.sub(r"-GGUF$", "", name or "Image model", flags = re.IGNORECASE)
+
+
 def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> dict[str, Any]:
     from core.inference.diffusion_conditioning import omitted_txt2img_size
-    from core.inference.model_ids import display_model_name, public_model_id
+    from core.inference.model_ids import display_model_name
     from hub.utils.gguf import extract_quant_token
 
     name = status.get("display_repo_id") or status.get("repo_id") or ""
-    label = re.sub(r"-GGUF$", "", display_model_name(name) or "Image model", flags = re.IGNORECASE)
+    label = _model_label(display_model_name(name))
     filename = status.get("gguf_filename") if status.get("model_kind") == "gguf" else None
     quant = status.get("gguf_variant") or (extract_quant_token(filename) if filename else None)
     width, height = omitted_txt2img_size(status.get("family")) or (1024, 1024)
-    # One repo can hold several models (Turbo and Base), each with its own defaults: the file tells them apart.
-    checkpoint = str(status.get("gguf_filename") or "").replace("\\", "/").rpartition("/")[2]
     return {
-        "id": (public_model_id(name) or label) + (f":{checkpoint}" if checkpoint else ""),
+        "id": model_id(status),
         "label": f"{label} {quant}" if quant else label,
         "family": status.get("family"),
         "workflows": list(status.get("workflows") or ["txt2img"]),
@@ -458,7 +470,14 @@ class RemoteImageRun:
 
     async def _send(self) -> str:
         content = await asyncio.to_thread(lambda: json.dumps(self._body).encode("utf-8"))
-        response = await self._call("POST", "/queue", content = content, timeout = _TRANSFER_TIMEOUT)
+        # Uploading the images takes a while; the model checked before it may be gone by now.
+        response = await self._call(
+            "POST",
+            "/queue",
+            content = content,
+            params = {"expect_model": self._model},
+            timeout = _TRANSFER_TIMEOUT,
+        )
         if response.status_code == 401:
             raise self._error(502, problem_text(remote_unsloth.PEER_REFUSED_KEY))
         if response.status_code != 200:

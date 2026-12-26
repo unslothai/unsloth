@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UI resolutions must be real family presets, and each family needs one (generate indexes [0])."""
-
 from __future__ import annotations
 
 import re
@@ -30,7 +28,6 @@ def _family(name: str):
 
 
 def _all_presets() -> set[tuple[int, int]]:
-    """Every (width, height) any family offers -- the domain the UI may draw from."""
     return {tuple(p) for name in _FAMILY_NAMES for p in _family(name).resolution_presets}
 
 
@@ -40,8 +37,6 @@ def test_the_registry_is_not_empty():
 
 @pytest.mark.parametrize("name", _FAMILY_NAMES)
 def test_every_family_declares_at_least_one_resolution_preset(name):
-    """``video.py`` resolves an omitted size with ``width or fam.resolution_presets[0][0]``.
-    A family with an empty tuple would IndexError there instead of generating."""
     fam = _family(name)
     assert len(fam.resolution_presets) >= 1, (
         f"{name} declares no resolution presets; generate() indexes resolution_presets[0] "
@@ -53,7 +48,7 @@ def test_every_family_declares_at_least_one_resolution_preset(name):
 
 @pytest.mark.parametrize("name", _FAMILY_NAMES)
 def test_every_preset_survives_the_family_snap_unchanged(name):
-    """UI sends presets verbatim, so each must lie on the family grid or the clip is resized."""
+    """The UI sends presets verbatim, so an off-grid one would be resized."""
     fam = _family(name)
     for width, height in fam.resolution_presets:
         assert isinstance(width, int) and isinstance(height, int)
@@ -66,7 +61,7 @@ def test_every_preset_survives_the_family_snap_unchanged(name):
 
 @pytest.mark.parametrize("name", _FAMILY_NAMES)
 def test_presets_are_unique_and_land_in_the_status_payload(name):
-    """Read presets through the real VideoBackend.status(), so a hardcoded preset list cannot pass."""
+    """The real status() is used, so a hardcoded preset list cannot pass."""
     import core.inference.video as video_module
 
     fam = _family(name)
@@ -96,7 +91,6 @@ def test_presets_are_unique_and_land_in_the_status_payload(name):
 
 
 def _fallback_presets() -> list[tuple[int, int]]:
-    """``FALLBACK_RESOLUTION_PRESETS`` from video-page.tsx."""
     src = _VIDEO_PAGE.read_text(encoding = "utf-8")
     start = src.index("const FALLBACK_RESOLUTION_PRESETS")
     body = src[start : src.index("];", start)]
@@ -116,7 +110,6 @@ def test_the_frontend_fallback_offers_only_real_family_presets():
 
 
 def test_the_frontend_fallback_is_a_usable_default_for_the_family_it_mirrors():
-    """The frontend fallback must be non-empty, with its first entry a family's presets[0] default."""
     fallback = _fallback_presets()
     assert len(fallback) >= 1
     firsts = {
@@ -130,9 +123,6 @@ def test_the_frontend_fallback_is_a_usable_default_for_the_family_it_mirrors():
 
 
 def test_the_size_controls_follow_the_backend_presets_not_a_hardcoded_list():
-    """The trained-size select and the size limits must read the memo fed by
-    ``status.defaults.resolution_presets``; if they were rebound to the fallback the backend's
-    per-family list would never show."""
     src = _VIDEO_PAGE.read_text(encoding = "utf-8")
     memo = src[src.index("const resolutionPresets = useMemo<") :]
     memo = memo[: memo.index("\n  }, [")]
@@ -141,8 +131,7 @@ def test_the_size_controls_follow_the_backend_presets_not_a_hardcoded_list():
     assert "presets && presets.length > 0" in memo
     assert "{resolutionPresets.map(([w, h]) => (" in src
     assert "videoSizeLimits(status?.defaults, resolutionPresets)" in src
-    # The request size is one memo over everything it reads (#19622): handleGenerate spreads it and depends on it,
-    # so Generate never sends a matchedResolution from before the latest frame swap.
+    # #19622: handleGenerate must depend on the request size memo, or it sends a stale resolution.
     memo = src[src.index("const generateCanvas = useMemo(") :]
     memo = memo[: memo.index(");\n")]
     assert "requestCanvas(sourceSized, matchedResolution, videoSize, !autoMatchSource)" in memo
