@@ -8,7 +8,6 @@ export function needsNode(reason: UnavailableReason): boolean {
   return reason === "node_missing" || reason === "transform_missing";
 }
 
-/** Keeps the cards' "Needs Node.js" note in step with the last compile's answer. */
 export function noteNodeAvailability(prepared: { status: string; reason?: UnavailableReason }): void {
   if (prepared.status === "unavailable" && !(prepared.reason && needsNode(prepared.reason))) return;
   useChatArtifactsStore.getState().setReactPreviewUnavailable(prepared.status === "unavailable");

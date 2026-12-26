@@ -80,10 +80,7 @@ def upsert_recipe(
     base_updated_at: int | None = None,
     also_base: list[int] | tuple[int, ...] = (),
 ) -> dict:
-    """``base_updated_at`` is the version the caller edited; a newer stored row is a conflict.
-
-    ``also_base`` lists further versions the edit may build on (writes whose answer was lost);
-    checking them in this one statement lets no other write slip between the candidates."""
+    """also_base lists versions from writes whose answer was lost; they are also accepted."""
     bases = "".join(f", ?{9 + i}" for i in range(len(also_base)))
     conn = get_connection()
     try:

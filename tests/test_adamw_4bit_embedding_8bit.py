@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""optim = "adamw_4bit_unsloth": embeddings / lm_head keep 8-bit blockwise state by default
-(unsloth/optimizers/adamw_4bit.py, embedding_bits)."""
-
 import copy
 
 import pytest
@@ -24,7 +21,6 @@ def _oracle(
     eps = 1e-8,
     wd = 0.01,
 ):
-    """float64 AdamW, decoupled decay before the step."""
     p = p0.to(D).clone()
     m, v = torch.zeros_like(p), torch.zeros_like(p)
     for t, g in enumerate(grads, 1):
@@ -82,7 +78,7 @@ def test_embedding_bits_routing(monkeypatch, kwargs, env, bits):
         monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", env)
-    monkeypatch.setattr(A, "_on_cuda", lambda params: True)  # the default on CUDA weights
+    monkeypatch.setattr(A, "_on_cuda", lambda params: True)
     emb = torch.nn.Parameter(torch.randn(100, 128))
     lin = torch.nn.Parameter(torch.randn(64, 128))
     opt = _make([emb, lin], (emb.numel(),), raw = True, **kwargs)
@@ -153,7 +149,7 @@ def test_8bit_non_finite_gradients_like_the_kernel():
     m = A._dequantize_8bit(st["state1"], st["absmax1"], st["qmap1"].float()).view(p.shape)
     v = A._dequantize_8bit(st["state2"], st["absmax2"], st["qmap2"].float()).view(p.shape)
     assert torch.isfinite(p).all() and m[3, 7] == 0 and v[3, 7] == 0
-    assert p[3, 7] == before[3, 7]  # the kernel keeps the weight too
+    assert p[3, 7] == before[3, 7]
 
 
 def test_8bit_torch_path_chunks_large_weights(monkeypatch):
@@ -186,7 +182,7 @@ def test_8bit_state_dict_round_trip_is_bitwise():
     q = torch.nn.Parameter(p.detach().clone())
     opt2 = _make(q, (q.numel(),))
     opt2._use_triton = False
-    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))  # as a checkpoint: no tensor shared
+    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))
     assert sorted(opt2.state[q]) == sorted(opt.state[p])
     g = torch.randn_like(p)
     p.grad, q.grad = g.clone(), g.clone()
@@ -199,7 +195,7 @@ def test_dense_8bit_embedding_restart_preserves_first_moment_and_next_update():
     from unsloth.models.portable_resume import _normalize_entry
 
     torch.manual_seed(831)
-    p = torch.nn.Parameter(torch.randn(101, 129))  # partial final block
+    p = torch.nn.Parameter(torch.randn(101, 129))
     opt = _make(p, (p.numel(),))
     for _ in range(3):
         p.grad = torch.randn_like(p)
@@ -267,7 +263,7 @@ def test_8bit_triton_resume_continues_bitwise():
         opt.step()
     q = torch.nn.Parameter(p.detach().clone())
     opt2 = _make(q, (q.numel(),))
-    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))  # as a checkpoint: no tensor shared
+    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))
     g = torch.randn_like(p)
     p.grad, q.grad = g.clone(), g.clone()
     opt.step()
@@ -276,8 +272,6 @@ def test_8bit_triton_resume_continues_bitwise():
 
 
 def test_resume_checkpoint_saved_with_4bit_embedding_state():
-    """A checkpoint with 4-bit embedding state loads into the default; the embedding moves to 8-bit state."""
-
     def build(bits, eps = 1e-8):
         torch.manual_seed(0)
         emb = torch.nn.Parameter(torch.randn(64, 128))
@@ -329,13 +323,13 @@ def test_resume_8bit_checkpoint_at_4bit_requantizes():
     st4 = opt4.state[q]
     assert "m_codes" in st4 and "state1" not in st4 and float(st4["step"]) == 1
     m4, _ = A._dequantize_4bit(st4, q.numel(), opt4._table, 1e-8)
-    assert ((m4 - m8).norm() / m8.norm()).item() < 0.2  # 4-bit NF4 m: ~10%
+    assert ((m4 - m8).norm() / m8.norm()).item() < 0.2
 
 
 def test_parallel_planner_prices_8bit_embedding_state(monkeypatch):
     from types import SimpleNamespace
 
-    monkeypatch.setattr(A, "cpu_keeps_4bit", lambda params: False)  # priced as on CUDA
+    monkeypatch.setattr(A, "cpu_keeps_4bit", lambda params: False)
 
     from unsloth import parallel_auto as P
 
@@ -366,8 +360,7 @@ def test_bitsandbytes_32bit_state_names_are_not_read_as_8bit():
 
 
 def _tiny_v_jump(device, triton):
-    """A coordinate whose v falls below the block's smallest code while m stays live: the next zero-gradient step
-    must not divide m by eps alone."""
+    """A v below the block's smallest code must not make the next zero-gradient step divide by eps."""
     p = torch.nn.Parameter(torch.zeros(1, 256, device = device))
     opt = _make(p, (p.numel(),))
     opt._use_triton = triton
@@ -433,7 +426,7 @@ def test_torch_adam_resumes_8bit_embedding_state():
 def test_offload_credit_check_prices_8bit_embedding_state(monkeypatch):
     from types import SimpleNamespace
 
-    monkeypatch.setattr(A, "cpu_keeps_4bit", lambda params: False)  # priced as on CUDA
+    monkeypatch.setattr(A, "cpu_keeps_4bit", lambda params: False)
 
     from unsloth import parallel_auto as P
 
@@ -467,7 +460,6 @@ def _stepped_8bit_state(dtype = torch.float32):
 
 
 def test_cpu_optimizer_step_resumes_8bit_embedding_state(monkeypatch):
-    """Saved without UNSLOTH_CPU_OPTIMIZER_STEP, resumed with it: the host slot gets the moments."""
     zoo = pytest.importorskip("unsloth_zoo.cpu.stochastic_rounding")
     import threading
 
@@ -487,7 +479,7 @@ def test_cpu_optimizer_step_resumes_8bit_embedding_state(monkeypatch):
 
 
 def test_portable_resume_into_adamw_subclass_reads_8bit_embedding_state(tmp_path, monkeypatch):
-    """An AdamW subclass from the user's own module reads exp_avg: the 8-bit state is decoded for it."""
+    """A user's own AdamW subclass reads exp_avg, so the 8-bit state is decoded."""
     import inspect
 
     transformers = pytest.importorskip("transformers")
@@ -519,7 +511,6 @@ def test_portable_resume_into_adamw_subclass_reads_8bit_embedding_state(tmp_path
 
 
 def test_cpu_optimizer_step_stock_load_decodes_8bit_embedding_state():
-    """torch's own load_state_dict under the CPU step (a tied embedding it does not own) gets exp_avg / exp_avg_sq."""
     from unsloth.optimizers import cpu_offload_step as C
 
     p, opt, m, v = _stepped_8bit_state()
@@ -573,7 +564,7 @@ def test_bitsandbytes_32bit_state_loads_as_dense_moments():
     "kwargs, env, bits", [({}, None, 4), ({}, "8", 8), ({"embedding_bits": 8}, None, 8)]
 )
 def test_cpu_embeddings_keep_4bit_state_unless_asked(monkeypatch, kwargs, env, bits):
-    """No native CPU 8-bit step: only an explicit request gives CPU embeddings 8-bit state."""
+    """There is no native CPU 8-bit step."""
     if env is None:
         monkeypatch.delenv("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", raising = False)
     else:
@@ -637,7 +628,6 @@ def test_planner_prices_cpu_embeddings_at_4bit_without_cuda(monkeypatch):
 
 
 def test_trainer_lookup_routes_per_call_not_per_class(monkeypatch):
-    """Two models looked up before either optimizer is built: each keeps its own embedding routing."""
     from transformers import Trainer
     from unsloth.trainer import UnslothTrainingArguments
 
@@ -675,15 +665,14 @@ def test_load_keeps_unchanged_saved_8bit_group_bitwise():
 
 @pytest.mark.parametrize("route", ["codes", "dense"])
 def test_imported_8bit_zero_v_code_under_live_m_is_floored(monkeypatch, route):
-    """bitsandbytes rounds a tiny v to the zero code beside a live m: the next zero-gradient step must not jump,
-    whether the codes load as they are or portable resume decodes them to float32 first."""
+    """bitsandbytes can round a tiny v to code zero beside a live m, which must not make p jump."""
     monkeypatch.setattr(A, "_CHUNK_8BIT", A.BLOCK_8BIT)  # the floor runs chunk by chunk
     p = torch.nn.Parameter(torch.zeros(2, 256))
     opt = _make(p, (p.numel(),))
     opt._use_triton = False
     g = torch.full((512,), 1e-5)
     g[0] = g[300] = 0.1
-    m, v = 0.1 * g, 0.001 * g * g  # one AdamW step
+    m, v = 0.1 * g, 0.001 * g * g
     sd = opt.state_dict()
     entry = {"step": torch.tensor(1.0)}
     maps = A._maps_8bit("cpu")

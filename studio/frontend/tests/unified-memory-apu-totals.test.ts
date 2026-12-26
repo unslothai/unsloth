@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** An APU's GTT window may move between dedicated and shared, but the TOTAL must not:
- * fit verdicts are measured against the aggregate. */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -14,15 +11,14 @@ import {
   sharesHostMemory,
 } from "../src/hooks/gpu-vram.ts";
 
-/** Strix Halo gfx1151 under ROCm/Linux. host-backed is a MEASURED zero: the 64 GiB is a
- * BIOS carve-out disjoint from MemTotal (allocating 8 GiB VRAM did not move MemAvailable). */
+/** The 64 GiB BIOS carve-out is disjoint from MemTotal. */
 const linuxApu = {
   memory_total_gb: 64.0,
   shared_memory: false,
   unified_memory: true,
   shared_memory_host_backed_gb: 0.0,
 };
-/** Split UNKNOWN (sysfs unreadable, as on WSL): absent means assume the whole window is host RAM. */
+/** An absent split means assume the whole window is host RAM. */
 const linuxApuUnknownSplit = {
   memory_total_gb: 64.0,
   shared_memory: false,
@@ -37,7 +33,6 @@ const windowsApu = {
 const discrete = { memory_total_gb: 179.06, shared_memory: false };
 
 test("a Linux ROCm APU whose carve-out is MEASURED reads as dedicated VRAM", () => {
-  // The measured zero means the carve-out is as dedicated as a discrete card's.
   const totals = gpuMemoryTotalsGb([linuxApu]);
   assert.equal(totals.dedicated, 64);
   assert.equal(totals.shared, 0);
@@ -46,7 +41,6 @@ test("a Linux ROCm APU whose carve-out is MEASURED reads as dedicated VRAM", () 
 });
 
 test("a Linux ROCm APU whose split is UNKNOWN is still shared host memory", () => {
-  // With nothing measured, assume a view INTO system RAM; only a measured zero moves it to dedicated.
   const totals = gpuMemoryTotalsGb([linuxApuUnknownSplit]);
   assert.equal(totals.dedicated, 0);
   assert.equal(totals.shared, 64);
@@ -72,7 +66,6 @@ test("a discrete card beside an APU keeps its own VRAM separate", () => {
 });
 
 test("a multi-socket unified host keeps one pool per socket", () => {
-  // `unified_memory` shares with its OWN cpu, so a multi-socket node has a pool per socket.
   const totals = gpuMemoryTotalsGb([
     { memory_total_gb: 48, shared_memory: false, unified_memory: true },
     { memory_total_gb: 48, shared_memory: false, unified_memory: true },
@@ -141,7 +134,7 @@ test("only the two flags route; nothing else about a device does", () => {
 });
 
 test("callers that already folded the two flags get the same answer", () => {
-  // Folding is NOT idempotent for several unified devices, so no caller pre-folds.
+  // Folding is not idempotent for several unified devices.
   for (const device of [linuxApu, windowsApu, discrete]) {
     const preFolded = {
       memory_total_gb: device.memory_total_gb,
@@ -158,7 +151,6 @@ test("callers that already folded the two flags get the same answer", () => {
 });
 
 test("every call site agrees on a multi-socket unified host", () => {
-  // The totals and capacity paths must give the same answer for multi-socket inventories.
   const devices = [
     { memory_total_gb: 48, shared_memory: false, unified_memory: true },
     { memory_total_gb: 48, shared_memory: false, unified_memory: true },
@@ -185,7 +177,6 @@ test("every call site agrees on a multi-socket unified host", () => {
 });
 
 test("one host pool is still counted once, on every path", () => {
-  // `shared_memory` devices ARE views of one pool, so widening the unified case must not widen this.
   const devices = [
     { memory_total_gb: 48, shared_memory: true },
     { memory_total_gb: 48, shared_memory: true },

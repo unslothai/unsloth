@@ -1,6 +1,4 @@
-"""Static guards (no import/network/GPU, like test_save_shell_injection.py) that
-install_llm_compressor()'s first-use auto-install of llm-compressor stays version-pinned to a vetted
-range and keeps its opt-out env gate, so a compromised/inflated release can't be auto-pulled."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -46,7 +44,6 @@ def test_spec_is_a_bounded_pin() -> None:
 
 
 def test_ceiling_blocks_inflated_versions() -> None:
-    """Cap to the exact vetted patch: block an inflated 0.x, a new major, and any higher in-range patch."""
     from packaging.requirements import Requirement
 
     spec = Requirement(_spec_value()).specifier

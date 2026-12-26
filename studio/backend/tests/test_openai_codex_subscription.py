@@ -650,13 +650,7 @@ def test_pasted_denied_callback_fails_the_flow(monkeypatch):
 
 
 def _patch_poll_sleep(monkeypatch, record = None):
-    """Make the device poll's asyncio.sleep instant, for this test's thread only.
-
-    codex_auth.asyncio is the asyncio module, so the patch reaches every event loop in the
-    process. A loop another test left running in this xdist worker then called the fake on
-    every tick: it never slept, spun, and flooded `sleeps` until the assert's repr of that
-    list ran past pytest-timeout. Other threads get the real sleep.
-    """
+    """codex_auth.asyncio is global: other threads' loops must get the real sleep, or they spin."""
     real_sleep = asyncio.sleep
     owner = threading.get_ident()
 
@@ -1290,8 +1284,7 @@ def _gated_release_client(
 def test_overlapping_lookups_keep_the_newest_release(
     monkeypatch, live_release_lookup, later_response, later_error
 ):
-    """Two model-list reads past the expiry overlap; the one that finishes last must not cache the
-    expired 9.1.0 (or a stale mirror's answer) over the 9.2.0 the other just read."""
+    """The read finishing last must not cache an expired version over a newer one."""
     monkeypatch.setattr(codex_client, "_client_version_cache", (0.0, "9.1.0"))
 
     async def run():
@@ -1318,8 +1311,7 @@ def test_overlapping_lookups_keep_the_newest_release(
 
 
 def test_reload_waiting_on_npm_commits_its_newer_catalog(monkeypatch, live_release_lookup):
-    """A reload asks npm for 9.2.0 while a plain listing starts on the cached 9.1.0; the reload shows
-    gpt-6.3, so its catalog must be the one committed, else saving gpt-6.3 is refused."""
+    """The reload's newer catalog must be committed, else saving gpt-6.3 is refused."""
     monkeypatch.setattr(codex_client, "_client_version_cache", (time.time() + 3600, "9.1.0"))
     forget_subscription_models("provider-race")
 
@@ -1366,8 +1358,7 @@ def test_reload_waiting_on_npm_commits_its_newer_catalog(monkeypatch, live_relea
 
 
 def test_disconnect_during_the_release_lookup_retires_the_read(monkeypatch, live_release_lookup):
-    """The lookup runs before the read holds a ticket; a disconnect then must still stop it from
-    re-offering the dropped account's slugs or clearing the stale marker."""
+    """The lookup precedes the read's ticket; a disconnect then must still retire the read."""
     forget_subscription_models("provider-gone")
 
     class FakeClient:
@@ -1412,8 +1403,7 @@ def test_disconnect_during_the_release_lookup_retires_the_read(monkeypatch, live
 
 
 def test_client_version_survives_a_restart_with_npm_down(monkeypatch, live_release_lookup):
-    """A restart while npm is down must not shrink the catalog: the smaller plan catalog is saved and
-    sends to a model it drops are refused."""
+    """With npm down, a shrunken catalog is saved and sends to dropped models are refused."""
     online = _release_client(httpx.Response(200, json = {"version": "9.1.0"}))
     monkeypatch.setattr(codex_client, "_create_http_client", lambda: online)
     assert asyncio.run(codex_client.codex_client_version()) == "9.1.0"
@@ -3436,8 +3426,7 @@ def test_a_cold_worker_rejects_credentials_for_another_account(monkeypatch):
 
     def _bundle(_pid):
         reads.append(1)
-        # The gate reads acct-a and authorizes off the proof; a rebind lands before
-        # resolve_access answers, which then returns acct-b.
+        # A rebind lands after the gate's proof read, so resolve returns acct-b.
         return {"account_id": "acct-a", "catalog_account_id": "acct-a"}
 
     async def _resolve(
@@ -3679,8 +3668,6 @@ def test_quota_metadata_marks_a_terminal_refusal():
 
 
 def test_quota_metadata_falls_back_to_retry_after_ms():
-    """The client's own backoff already reads retry-after-ms; dropping it here left the delay
-    honoured on this side of the proxy and guessed at on the other."""
     request = httpx.Request("POST", "https://chatgpt.com/backend-api/codex/responses")
     ms_only = httpx.Response(429, headers = {"retry-after-ms": "30000"}, request = request)
     assert codex_client._quota_metadata(ms_only) == {"retry_after": "30.0"}
@@ -3728,8 +3715,7 @@ def _quota_error_for(monkeypatch, body):
 
 
 def test_a_terminal_code_is_recognised_behind_a_generic_message(monkeypatch):
-    """_upstream_error_detail prefers the display message, so a terminal code arrived hidden
-    behind a "slow down" sentence and the refusal was retried as if waiting could clear it."""
+    """_upstream_error_detail prefers the display message, which can hide a terminal code."""
     hidden = _quota_error_for(
         monkeypatch,
         {"error": {"message": "Too many requests.", "code": "insufficient_quota"}},

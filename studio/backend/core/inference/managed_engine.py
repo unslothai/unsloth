@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""HTTP server lifecycle for optional inference engines."""
-
 from __future__ import annotations
 
 import functools
@@ -86,8 +84,7 @@ _CA_BUNDLE_VARIABLES = ("SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "
 
 
 def _point_tls_at_studio_ca_bundle(child_env: dict[str, str]) -> None:
-    """Engines verify TLS with Studio's current certifi unless the user chose a bundle: their
-    hash-pinned venvs keep an old certifi (2026.7.22 still trusts the revoked emSign roots)."""
+    """The engines' hash-pinned venvs keep an old certifi that still trusts revoked roots."""
     if any(child_env.get(name) for name in _CA_BUNDLE_VARIABLES):
         return
     try:
@@ -163,7 +160,7 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
     from utils.hardware import hardware
 
     def key(name):
-        return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
+        return hardware._normalize_adapter_name(str(name or ""))
 
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
@@ -259,8 +256,7 @@ def validate_load(engine: str, request) -> list[int]:
     if not wsl_host.active() and profile(engine)["platform"] == "rocm":
         from utils.hardware.hardware import _rocm_visibility_masks_are_stacked
 
-        # HIP renumbers devices after GPU_DEVICE_ORDINAL, and a HIP mask over a ROCr mask indexes
-        # what ROCr left: either way the engine's own mask could name another card.
+        # HIP renumbers devices under these masks, so the engine's own mask could name another card.
         if os.environ.get("GPU_DEVICE_ORDINAL", "").strip():
             mask = "GPU_DEVICE_ORDINAL set"
         elif _rocm_visibility_masks_are_stacked():
@@ -314,7 +310,7 @@ def validate_load(engine: str, request) -> list[int]:
         return gpu_ids
     from .engine_adapters import _release_at_least
 
-    # Refused here, before the resident model is unloaded, not when the engine command is built.
+    # Refused here, before the resident model is unloaded.
     precision = getattr(request, "engine_precision", "auto")
     loadable = profile(engine)["precisions"]
     if precision not in loadable:
@@ -337,8 +333,6 @@ def validate_load(engine: str, request) -> list[int]:
 
 
 def _model_chat_template(config, hf_token = None):
-    """Read the same template files native tokenizers use, without loading weights."""
-
     def read(name):
         if config.is_local:
             path = Path(config.path) / name
@@ -547,7 +541,7 @@ def validate_model(
         or (engine == "vllm" and precision == "int4" and parallelism != "pipeline")
         else "auto",
     }
-    # Unset options stay out of the dict, so a default load keeps today's argv and cache key.
+    # Unset options stay out of the dict, so a default load keeps its argv and cache key.
     if kv_cache_dtype != "auto":
         options["kv_cache_dtype"] = kv_cache_dtype
     if seed is not None:
@@ -595,7 +589,7 @@ def validate_model(
             # Eager TorchAO FP8 on Ampere: Triton cannot compile its casts, SGLang online FP8 is invalid.
             options["disable_cuda_graph"] = any(cap < 8.9 for cap in caps)
         if kv_cache_dtype == "fp8" and any(cap < 8.0 for cap in caps):
-            # vLLM 0.30 refuses it at startup on Turing ("native FP8 requires SM89+"); Ampere runs it.
+            # vLLM 0.30 refuses an FP8 KV cache at startup on Turing; Ampere runs it.
             raise ValueError(
                 "An FP8 KV cache needs an Ampere or newer NVIDIA GPU. "
                 "Choose Model default for KV cache on this GPU."
@@ -628,8 +622,7 @@ def validate_model(
 
 
 def _deep_gemm_unloadable(environment: str) -> bool:
-    """vLLM bundles DeepGEMM's _C for one CPython only; a mismatch still reads as present, so
-    Hopper/Blackwell warmup crashes even bf16 models (vllm-project/vllm#41849)."""
+    """vLLM's DeepGEMM _C fits one CPython only; a mismatch crashes Hopper/Blackwell warmup (vllm-project/vllm#41849)."""
     for site in Path(environment).glob("lib/python3.*/site-packages"):
         if (site / "deep_gemm").is_dir():
             return False
@@ -650,8 +643,7 @@ _DEVICE_MEMORY = (
 
 
 def _memory_line(output: str) -> list:
-    """The probe's JSON out of everything the engine's imports print: wsl.exe returns stderr with
-    stdout, and torch can warn there after the measurement."""
+    """wsl.exe returns stderr with stdout, and torch can warn there after the measurement."""
     for line in reversed(output.splitlines()):
         if line.startswith("[["):
             return json.loads(line)
@@ -659,9 +651,7 @@ def _memory_line(output: str) -> list:
 
 
 def _wsl_amd_usable_mib(gpu_ids) -> list[tuple[float, bool]] | None:
-    """Returns (MiB, is an APU) per selected AMD GPU for what it can allocate through WSL, or None
-    when Windows cannot say; a discrete card keeps its dedicated memory, but an APU adds 80% of
-    host RAM available now, since DXG allocations past host capacity hang rather than fail."""
+    """(MiB, is an APU) per GPU, or None; DXG allocations past host capacity hang rather than fail."""
     try:
         import psutil
         import torch
@@ -729,8 +719,7 @@ def _engine_memory_rows(
             if not match:
                 raise ValueError("Could not read the memory of the WSL environment")
             caps = [(int(match.group(1)) / 1024, True)] * len(rows)
-        # A discrete card's cap is its whole dedicated memory; what is already allocated in HIP's
-        # pool comes off it. An APU's cap is read from what the host has available now.
+        # A discrete card's cap is its whole dedicated memory, so what HIP already allocated comes off it.
         rows = [
             (total, max(0.0, min(free, cap if unified else cap - (total - free))))
             for (total, free), (cap, unified) in zip(rows, caps)
@@ -739,9 +728,7 @@ def _engine_memory_rows(
 
 
 def _rocm_visibility(env: dict, gpu_ids) -> dict:
-    """The child's device mask on ROCm. vLLM refuses a HIP_VISIBLE_DEVICES that differs from
-    CUDA_VISIBLE_DEVICES, and HIP numbers devices after an inherited ROCR_VISIBLE_DEVICES, so the
-    physical ids become ordinals into that list, or the ROCr mask goes when they cannot."""
+    """vLLM refuses differing HIP and CUDA masks, and HIP numbers devices after ROCR_VISIBLE_DEVICES."""
     from utils.hardware.hardware import _rocr_relative_visibility
 
     physical = ",".join(str(i) for i in gpu_ids)
@@ -761,9 +748,7 @@ _UNCACHED_OPTIONS = frozenset(
 
 
 def _free_port(limit: int | None = _PORT_LIMIT) -> int:
-    """A free local port no higher than ``limit`` (None: any). Windows hands out ephemeral ports in
-    sequence from 49152, so once its counter passes the limit the OS never offers a low enough
-    one; free ports below it are then tried at random."""
+    """Windows hands out ephemeral ports in sequence, so past the limit only random tries find a lower one."""
     limit = limit or 65535
     for attempt in range(100):
         with socket.socket() as sock:
@@ -779,7 +764,7 @@ def _free_port(limit: int | None = _PORT_LIMIT) -> int:
 
 
 def _port_accepts(base_url: str, timeout: float = 2) -> bool:
-    """True if ``base_url``'s port accepts a TCP connect. Sends nothing, so a squatter learns no key."""
+    """Sends nothing, so a process squatting on the port learns no key."""
     from urllib.parse import urlsplit
 
     target = urlsplit(base_url)
@@ -795,7 +780,7 @@ STARTUP_STALL_S = 3600
 STARTUP_LIMIT_S = 4 * 3600
 UNSIZED_READY_S = 60
 
-# vLLM 0.30 on hybrid models when its default max_num_seqs outruns the KV budget (Qwen3.8 NVFP4 on 32 GB, #8861).
+# vLLM 0.30 error on hybrid models when its default max_num_seqs outruns the KV budget (#8861).
 _MAMBA_SEQ_LIMIT = re.compile(
     r"max_num_seqs \((\d+)\) exceeds available Mamba cache blocks \((\d+)\)"
 )
@@ -816,8 +801,7 @@ class _EngineExited(RuntimeError):
 
 
 def _token_file_token(env, *, for_log = False) -> str | None:
-    """The `hf auth login` token a local engine would read from its inherited HF_HOME; the WSL
-    guest gets its own HF_HOME, so the token has to cross over. Anonymous loads keep none."""
+    """The WSL guest gets its own HF_HOME, so the `hf auth login` token has to cross over."""
     if (env.get("HF_HUB_DISABLE_IMPLICIT_TOKEN") or "").upper() in ("1", "ON", "YES", "TRUE"):
         return None
     home = env.get("HF_HOME") or os.path.join(
@@ -924,9 +908,7 @@ def chat_template_kwargs_for_probe(body: dict) -> dict:
 
 
 def sglang_prefill(message: dict, opens_thought: bool) -> dict:
-    """SGLang drops the trailing assistant turn, renders a fresh generation prompt and appends only
-    its string content, so a separately sent thought must travel in that content. Without one the
-    content goes as is: where the prompt opens <think>, SGLang's raw text already holds any close."""
+    """SGLang appends only the trailing assistant turn's string content to the prompt, so a thought must be in it."""
     content = message.get("content")
     if isinstance(content, list):
         content = "".join(part.get("text") or "" for part in content if isinstance(part, dict))
@@ -1034,11 +1016,9 @@ class ManagedEngine:
             )
 
     def _drafter_retry(self, model, model_path, options) -> bool:
-        """A failed vLLM start that passed a drafter's --speculative-config is retried without it."""
         if self.engine != "vllm" or (options or {}).get("no_speculative_config"):
             return False
         from core.inference.engine_adapters import vllm_speculative_args
-
         return bool(vllm_speculative_args(model_path or model))
 
     def _start_seq_limited(
@@ -1111,7 +1091,7 @@ class ManagedEngine:
                 port = _free_port(_PORT_LIMIT if self.engine == "sglang" else None)
                 self.base_url = f"http://127.0.0.1:{port}"
                 if self.engine == "sglang" and model_path and ":" in model:
-                    # SGLang reserves colons for LoRA aliases. Keep the real path separate.
+                    # SGLang reserves colons for LoRA aliases.
                     model = "unsloth-local-" + hashlib.sha256(model.encode()).hexdigest()[:16]
                 picks = self.server is not None and self.server.picks_context
                 self.model, self.context = model, context or (0 if picks else 4096)
@@ -1120,6 +1100,13 @@ class ManagedEngine:
                 self.thought_template = (options or {}).get("thought_template")
                 stdin = None
                 cwd = None
+                if sys.platform.startswith("linux"):
+                    from core._linux_cc import ensure_linux_c_compiler
+
+                    ensure_linux_c_compiler(warn = False)
+                    env = {k: v for k, v in env.items() if k != "CC"}
+                    if cc := os.environ.get("CC"):
+                        env["CC"] = cc
                 if self.server is not None:
                     command, child_env, cwd = self._server_command(
                         info, env, gpu_ids, options, model, model_path, port, cancel_event
@@ -1459,8 +1446,7 @@ class ManagedEngine:
     def _wsl_command(
         self, info, env, gpu_ids, options, trust_remote_code, model, model_path, port
     ) -> tuple[list[str], dict]:
-        """The engine inside Studio's WSL distro: only the variables it needs cross over, since
-        Studio's Windows paths mean nothing there; the token crosses through WSLENV, not argv."""
+        """Only needed variables cross into WSL; the token crosses through WSLENV, not argv."""
         from . import wsl_host
         from hub.utils.hf_tokens import _HF_TOKEN_ENV_KEYS
 
@@ -1696,7 +1682,6 @@ class ManagedEngine:
         return fields
 
     def continue_final_message(self, body: dict) -> None:
-        """Resume the trailing assistant turn of ``body["messages"]`` in place."""
         body.update(CONTINUATION_FIELDS)
         if self.engine == "sglang" and body.get("messages"):
             *head, last = body["messages"]
@@ -1786,8 +1771,7 @@ class ManagedEngine:
             kwargs.get("reasoning_effort"),
             kwargs.get("preserve_thinking"),
         )
-        # /tokenize takes template controls only in chat_template_kwargs; /chat/completions moves the
-        # top-level effort there itself, and turns thinking on for it unless told otherwise.
+        # /tokenize takes template controls only in chat_template_kwargs; /chat/completions moves effort there itself.
         effort = fields.pop("reasoning_effort", None)
         if effort is not None:
             template_kwargs = fields["chat_template_kwargs"]

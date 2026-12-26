@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_block_compile_ddp_no_split.py. Loads _block_compile.py by file path: importing
-the unsloth package needs an accelerator."""
+"""Loaded by path: importing unsloth needs an accelerator."""
 
 from __future__ import annotations
 
@@ -55,7 +54,6 @@ def run_rank(
         original_compile_fn = dynamo_distributed.DDPOptimizer.compile_fn
 
         def counting_compile_fn(self, gm, example_inputs, **kwargs):
-            # A decoder block's graph reads the layer's own weights (L_self_modules_...).
             if any(n.op == "placeholder" and n.name.startswith("l_self_") for n in gm.graph.nodes):
                 splits.append(len(gm.graph.nodes))
             return original_compile_fn(self, gm, example_inputs, **kwargs)
@@ -63,7 +61,7 @@ def run_rank(
         dynamo_distributed.DDPOptimizer.compile_fn = counting_compile_fn
 
         torch.manual_seed(0)
-        # Layers above DDP's 1 MB first bucket, so DDPOptimizer would split each block graph.
+        # Layers exceed DDP's 1 MB first bucket, so DDPOptimizer would split them.
         config = transformers.LlamaConfig(
             vocab_size = 128,
             hidden_size = 256,
@@ -73,14 +71,11 @@ def run_rank(
             num_key_value_heads = 2,
         )
         model = transformers.LlamaForCausalLM(config)
-        # What Unsloth arms for VLMs under DDP (vision.py): non-reentrant checkpointing.
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
         model.train()
         phase = [0]
         if recompute_miss:
-            # A guard that differs between the forward and the checkpoint recompute (same branch, so
-            # numerics are unchanged): the recompute misses the forward's cache entry and compiles
-            # the block again, outside DDP.forward. This is the DeepSeek-OCR condition.
+            # A guard mismatch on recompute forces a recompile outside DDP.forward.
             def hook(module, args):
                 if phase[0] >= 0:
                     return None
@@ -89,9 +84,7 @@ def run_rank(
             for layer in model.model.layers:
                 layer.mlp.register_forward_pre_hook(hook)
         is_available = torch.cuda.is_available
-        torch.cuda.is_available = (
-            lambda: True
-        )  # patch_block_compile only installs on an accelerator
+        torch.cuda.is_available = lambda: True
         try:
             wrapped = block.patch_block_compile(model)
         finally:

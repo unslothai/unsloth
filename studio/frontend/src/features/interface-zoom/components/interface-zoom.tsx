@@ -60,7 +60,6 @@ function ZoomPopup() {
   const scale = useInterfaceScaleStore((s) => s.scale);
   const token = useZoomPopupStore((s) => s.token);
   const hide = useZoomPopupStore((s) => s.hide);
-  // Divided back out below, so the popup keeps one on-screen size at every zoom.
   const pageZoom = useSyncExternalStore(
     subscribeAppliedInterfaceZoom,
     getAppliedInterfaceZoom,
@@ -81,7 +80,7 @@ function ZoomPopup() {
     <div
       className="modal-pe-live interface-zoom-position pointer-events-auto fixed right-4"
       style={{ zIndex: Z_LAYER.ZOOM_POPUP }}
-      // Keeps an open modal from treating this as an outside click.
+      // Stops an open modal seeing an outside click.
       onPointerDown={(event) => event.stopPropagation()}
     >
       <div
@@ -156,7 +155,6 @@ function ZoomPopup() {
   );
 }
 
-/** Always mounted, so the first zoom is announced too. */
 function ZoomAnnouncer({ open }: { open: boolean }) {
   const t = useT();
   const scale = useInterfaceScaleStore((s) => s.scale);
@@ -167,13 +165,12 @@ function ZoomAnnouncer({ open }: { open: boolean }) {
   );
 }
 
-/** Cmd/Ctrl +, - and 0, plus Ctrl+wheel off macOS; a zoom scope zooms its own content. */
 export function InterfaceZoom() {
   const open = useZoomPopupStore((s) => s.open);
 
   useEffect(() => {
     const mac = isMacPlatform();
-    // Capture on document, not window, so the shortcut recorder's window listener wins.
+    // Capture on document so the shortcut recorder's window listener wins.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isImeComposing(event)) return;
       const direction = zoomDirectionForKey(event, mac);

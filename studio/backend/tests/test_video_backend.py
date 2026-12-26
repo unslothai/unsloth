@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offline VideoBackend lifecycle on fake torch/diffusers; signatures are explicit so gates run."""
-
 import builtins
 import contextlib
 import json
@@ -21,9 +19,7 @@ import pytest
 
 try:
     from ._sparse_file import extend_sparse
-except (
-    ImportError
-):  # imported top-level by a sibling test, or by file path (test_h3_native_resident.py)
+except ImportError:  # A sibling test or a file path may import this module top-level.
     import importlib.util as _importlib_util
 
     _sparse_spec = _importlib_util.spec_from_file_location(
@@ -64,7 +60,7 @@ def _shared_setup_2():
 def _shared_setup_3():
     from core.inference.video_minimax_h3 import H3_COMPONENT_REPO, H3_GGUF_REPO
 
-    # The third slot was the Comfy-Org repack the components came from; a video load never reads it any more.
+    # The third slot, the old Comfy-Org repack, is None: video loads never read it.
     return H3_COMPONENT_REPO, H3_GGUF_REPO, None
 
 
@@ -151,17 +147,12 @@ def _shared_setup_12(_download, monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _pin_video_fetch_to_the_named_repo(monkeypatch):
-    """These tests are about plan / load decisions, written against the UPSTREAM ids their fake Hub serves. The fetch
-    swap onto the unsloth mirrors depends on the developer's own HF cache, so it is pinned off here, as the image
-    offline-load tests do; tests/test_video_unsloth_mirrors.py covers the swap itself."""
+    """Pinned off: the unsloth mirror swap depends on the developer's own HF cache."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
 
 
 def roomy_host_ram(monkeypatch):
-    """Native H3 loads fit against the host's available RAM, which a CI runner may not have (macos-15: about 3 GiB).
-    Tests that need a tight host stub usable_host_ram_mib themselves, after this. CPU-only loads (no GPU here) are
-    also sized against host RAM before downloading (video_cpu_host), so a 16 GB runner refused cosmos3-nano / Wan.
-    A Mac sizes the whole load against that RAM too (diffusion_memory)."""
+    """CI runners may lack the host RAM a load is sized against; tight-host tests stub it after this."""
     from core.inference import diffusion_memory, diffusion_small_host
     from utils import host_memory
 
@@ -177,9 +168,7 @@ def _roomy_host_ram(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _assume_the_restricted_load_is_available(monkeypatch):
-    """A checkpoint only deserializes where torchao is importable, which here it may not be. These
-    tests are about the load/plan decisions; the capability is covered in
-    test_diffusion_prequant.py."""
+    """torchao may not be importable here, so pretend the restricted load is supported."""
     import core.inference.diffusion_prequant as _pq
 
     monkeypatch.setattr(
@@ -235,7 +224,7 @@ class _FakePipe:
     def enable_vae_tiling(self) -> None:
         self.vae.tiled = True
 
-    # Explicit signature so generate() signature-gated kwargs actually engage; **kwargs would defeat the gates.
+    # Explicit signature: **kwargs would defeat generate()'s signature gates.
     def __call__(
         self,
         *,
@@ -292,17 +281,12 @@ class _FakeTransformer:
         return object()
 
 
-# Wan2.2 fakes: per-DiT trackable transformer; the MoE __call__ carries guidance_scale_2.
-
-
 class FirstBlockCacheConfig:  # noqa: N801 - the name diffusers exports, and what the cache layer matches on
     def __init__(self, threshold = None) -> None:
         self.threshold = threshold
 
 
 class _FakeWanDiT:
-    """Stub Wan denoiser recording the optimisation helpers applied, to prove both experts got them."""
-
     def __init__(self) -> None:
         self.compiled = False
         self.cache_config = None
@@ -327,7 +311,6 @@ class _FakeWanDiT:
 
     @contextlib.contextmanager
     def cache_context(self, name):
-        # Real pipelines open a cache_context around the denoise loop for the First-Block-Cache hook, so the fake provides one.
         yield
 
 
@@ -344,7 +327,6 @@ class _FakeWanVae:
         self.tiled = False
         self.decoder = _FakeWanDecoder()
         self.decodes = 0
-        # Fired from INSIDE the real decode, where the phase must already say "decode".
         self.on_decode = None
         self.decode_raises = None
 
@@ -364,8 +346,6 @@ class _FakeWanVae:
 
 
 class _FakeWanPipeBase:
-    """Shared Wan pipeline state; subclasses give __call__ an explicit signature the gates inspect."""
-
     moe: bool = False
 
     def __init__(self) -> None:
@@ -399,8 +379,7 @@ class _FakeWanPipeBase:
 
 
 class _FakeWanPipeSingle(_FakeWanPipeBase):
-    """Single-DiT Wan pipeline (TI2V-5B): NO guidance_scale_2 in the signature, so the
-    cfg2 gate must not thread it."""
+    """No guidance_scale_2 in the signature, so the cfg2 gate must not thread it."""
 
     moe = False
 
@@ -434,9 +413,6 @@ class _FakeWanPipeSingle(_FakeWanPipeBase):
 
 
 class _FakeWanPipeMoE(_FakeWanPipeBase):
-    """Dual-DiT MoE Wan pipeline (A14B): guidance_scale_2 IS in the signature, matching
-    WanPipeline.__call__ in diffusers 0.39, so the cfg2 gate threads it."""
-
     moe = True
 
     def __call__(
@@ -471,9 +447,7 @@ class _FakeWanPipeMoE(_FakeWanPipeBase):
 
 
 class _FakeWanPipelineSingle:
-    """WanPipeline fake (from_pretrained). One class serves both families and picks the
-    single-DiT / dual-DiT pipe by the repo id, exactly as diffusers dispatches on the
-    repo's model_index.json (A14B lists transformer_2, TI2V-5B does not)."""
+    """One class serves both Wan families, picking single or dual DiT by repo id."""
 
     last: dict = {}
 
@@ -482,9 +456,6 @@ class _FakeWanPipelineSingle:
         _FakeWanPipelineSingle.last = {"repo": repo, **kwargs}
         moe = "a14b" in str(repo).lower()
         return _FakeWanPipeMoE() if moe else _FakeWanPipeSingle()
-
-
-# HunyuanVideo-1.5 fakes: no guidance kwarg, no step callback, a guider carrying the CFG scale, and a scheduler.step-driven loop.
 
 
 class _FakeHV15Scheduler:
@@ -545,7 +516,6 @@ class _FakeHV15Pipe:
             pass
         for _ in range(int(num_inference_steps or 1)):
             self.scheduler.step()
-        # The real pipeline decodes inside __call__, so the decode phase comes from the decoder.
         self.vae.decode(object())
         frames = [[object() for _ in range(int(num_frames or 1))]]
         return types.SimpleNamespace(frames = frames, audio = None)
@@ -560,10 +530,6 @@ class _FakeHV15Pipeline:
         _FakeHV15Pipeline.last = {"repo": repo, **kwargs}
         _FakeHV15Pipeline.instance = _FakeHV15Pipe()
         return _FakeHV15Pipeline.instance
-
-
-# MiniMax-H3 fakes: ModularPipeline takes no step callback; its loop drives
-# pipe.scheduler.step, which the HV15 wrapper hooks.
 
 
 class _FakeH3Scheduler:
@@ -669,7 +635,6 @@ class _FakeHookedEncoder:
 
 
 def _load_h3_modular(backend, *, hf_token = None):
-    """Commit the H3 BF16 state exactly as load_pipeline's Modular Diffusers branch does."""
     diffusers = sys.modules["diffusers"]
     diffusers.ComponentsManager = _FakeComponentsManager
     diffusers.ModularPipeline = _FakeModularPipeline
@@ -718,31 +683,29 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     diffusers.GGUFQuantizationConfig = lambda compute_dtype = None: ("quant", compute_dtype)
     diffusers.LTX2Pipeline = _FakePipeline
     diffusers.LTX2VideoTransformer3DModel = _FakeTransformer
-    # Wan2.2: one pipeline class serves both families (it dispatches on the repo id).
     diffusers.WanPipeline = _FakeWanPipelineSingle
     diffusers.WanTransformer3DModel = _FakeTransformer
     diffusers.HunyuanVideo15Pipeline = _FakeHV15Pipeline
     diffusers.HunyuanVideo15Transformer3DModel = _FakeTransformer
     diffusers.Cosmos3OmniPipeline = _FakePipeline
     diffusers.Cosmos3OmniTransformer = _FakeTransformer
-    # A CLASS named as diffusers names it: the cache layer matches on type(...).__name__.
+    # The cache layer matches on the class name, so use diffusers' own.
     diffusers.FirstBlockCacheConfig = FirstBlockCacheConfig
 
     monkeypatch.setattr("core.inference.diffusion_sdpa_pin.install", lambda: None)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.video.clear_gpu_cache", lambda: None)
-    # Manual-cast classes cached from the real torch by an earlier test would walk the fake pipes.
+    # Manual-cast classes cached from real torch by an earlier test would walk the fake pipes.
     from core.inference import diffusion_manual_cast
 
     monkeypatch.setattr(diffusion_manual_cast, "_CLASSES", {})
-    # LTX-2.5's Gemma 4 encoder is a spawned worker on the transformers sidecar: never start one here.
+    # LTX-2.5's Gemma 4 encoder is a spawned sidecar worker: never start one here.
     monkeypatch.setattr(
         "core.inference.video_ltx25.start_text_encoder",
         lambda **kw: _FakeLtx25Encoder(kw.get("te_quant")),
     )
     monkeypatch.setattr("core.inference.video_ltx25.attach_to_pipeline", lambda *_a, **_kw: None)
-    # MP4 encode needs real frames + PyAV; the contract under test is the byte handoff, so stub the encoder.
     monkeypatch.setattr(
         VideoBackend, "_encode_mp4", staticmethod(lambda frames, fps, audio, pipe: b"MP4")
     )
@@ -768,7 +731,7 @@ def _stub_apply_memory_plan(
     policy = "model",
     vae_tiling = True,
 ) -> list:
-    """Spells out keywords, not **kwargs, so a placement_device mismatch fails as a TypeError."""
+    """Explicit keywords so a placement_device mismatch fails as a TypeError."""
     calls = []
 
     def _fake(
@@ -787,7 +750,7 @@ def _stub_apply_memory_plan(
 
 
 def _assert_placement_follows_the_target(calls, video_mod):
-    """Placement gets the INDEXED device off the resolved target, the policy string stays bare."""
+    """Placement gets the indexed device; the policy string stays bare."""
     target = video_mod.resolve_diffusion_device_target()
     assert calls, "apply_memory_plan was never called"
     assert calls[0]["placement_device"] == target.torch_device
@@ -806,7 +769,6 @@ def test_validate_rejects_unknown_and_untrusted():
     backend = VideoBackend()
     with pytest.raises(ValueError, match = "not a supported"):
         backend.validate_load_request("someorg/some-image-model")
-    # A known family but an untrusted repo id must not open from_pretrained.
     with pytest.raises(ValueError, match = "limited to"):
         backend.validate_load_request("evil/ltx-2-repack")
     # GGUF loads stay open to any repo (single-file read, no pickle).
@@ -849,7 +811,7 @@ def test_validate_gates_base_repo_and_local_paths(tmp_path):
 
 def test_validate_rejects_kind_extension_mismatch(tmp_path):
     backend = VideoBackend()
-    # A kind/extension mismatch must be rejected BEFORE the GPU handoff, not fail in the wrong single-file loader after eviction.
+    # Reject before the GPU handoff, not in the wrong loader after eviction.
     with pytest.raises(ValueError, match = "needs model_kind 'gguf'"):
         backend.validate_load_request(
             "unsloth/LTX-2.3-GGUF",
@@ -916,7 +878,7 @@ def test_validate_rejects_local_file_suffix_kind_mismatch(tmp_path):
 
 def test_validate_rejects_windows_shaped_missing_checkpoint(tmp_path):
     backend = VideoBackend()
-    # A missing Windows-shaped local pick must fail HERE, not be treated as a Hub repo and fail after eviction.
+    # A missing Windows-shaped path must fail here, not pass as a Hub repo.
     with pytest.raises(ValueError, match = "does not exist"):
         backend.validate_load_request(
             "C:\\models\\ltx.gguf",
@@ -945,7 +907,6 @@ def test_validate_rejects_local_pipeline_without_model_index(tmp_path):
     d = tmp_path / "ltx-local"
     (d / "transformer").mkdir(parents = True)
     (d / "transformer" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")
-    # A local dir missing model_index.json is not a loadable pipeline; it must fail preflight BEFORE eviction.
     with pytest.raises(ValueError, match = "model_index.json"):
         backend.validate_load_request(str(d), family_override = "ltx-2")
     (d / "model_index.json").write_text("{}")
@@ -992,7 +953,6 @@ def test_validate_modular_family_requires_modular_manifest(tmp_path, fake_runtim
 
 def test_validate_rejects_local_file_picked_as_pipeline(tmp_path):
     backend = VideoBackend()
-    # A local FILE sent as a pipeline is not a diffusers directory, so gate on .exists() (not .is_dir()) to catch files too.
     f = tmp_path / "ltx-2.safetensors"
     f.write_bytes(b"x")
     with pytest.raises(ValueError, match = "model_index.json"):
@@ -1001,7 +961,6 @@ def test_validate_rejects_local_file_picked_as_pipeline(tmp_path):
 
 def test_validate_rejects_local_base_repo_without_model_index(tmp_path):
     backend = VideoBackend()
-    # A local base_repo dir that is NOT a diffusers pipeline passes the trust check but loads via from_pretrained, so reject it here.
     bad_base = tmp_path / "bare-base"
     bad_base.mkdir()
     with pytest.raises(ValueError, match = "model_index.json"):
@@ -1034,7 +993,6 @@ def test_validate_rejects_local_base_repo_without_model_index(tmp_path):
 
 def test_validate_rejects_gguf_repo_as_pipeline():
     backend = VideoBackend()
-    # A -GGUF repo with no quant filename resolves to pipeline kind and would only fail minutes later, after eviction.
     with pytest.raises(ValueError, match = "pick one of its .gguf files"):
         backend.validate_load_request("unsloth/LTX-2.3-GGUF")
     with pytest.raises(ValueError, match = "pick one of its .gguf files"):
@@ -1044,11 +1002,10 @@ def test_validate_rejects_gguf_repo_as_pipeline():
 def test_detect_load_family_filename_fallback():
     fam = _detect_load_family("Lightricks/LTX-2", None, None)
     assert fam is not None and fam.name == "ltx-2"
-    # Repo id is opaque but the picked filename carries the family: fall back to the combined path so validate and _run_load agree.
     fam = _detect_load_family("someorg/quants", "ltx-2-19b-Q4_K_M.gguf", None)
     assert fam is not None and fam.name == "ltx-2"
     assert _detect_load_family("someorg/quants", None, None) is None
-    # An explicit override resolves by name/alias and skips the filename fallback: a bogus override stays None.
+    # An explicit override skips the filename fallback.
     fam = _detect_load_family("someorg/quants", "ltx-2-19b-Q4_K_M.gguf", "ltxv")
     assert fam is not None and fam.name == "ltx-2"
     assert _detect_load_family("someorg/quants", "ltx-2-19b-Q4_K_M.gguf", "bogus") is None
@@ -1057,13 +1014,11 @@ def test_detect_load_family_filename_fallback():
 def test_detect_load_family_uses_logical_id_for_an_opaque_pinned_snapshot():
     fam = _detect_load_family("/cache/snapshots/deadbeef", None, None, "MiniMaxAI/MiniMax-H3")
     assert fam is not None and fam.name == "minimax-h3"
-    # The logical id outranks a family token in the physical path.
     fam = _detect_load_family("/cache/wan2.2/snapshots/deadbeef", None, None, "Lightricks/LTX-2")
     assert fam is not None and fam.name == "ltx-2"
 
 
 def test_detect_load_family_cached_hub_arch_fallback(monkeypatch):
-    # An opaque repo id and renamed GGUF file resolve the family from the cached blob's arch.
     import huggingface_hub
 
     import utils.models.gguf_metadata as gguf_meta
@@ -1086,7 +1041,6 @@ def test_detect_load_family_cached_hub_arch_fallback(monkeypatch):
     monkeypatch.setattr(gguf_meta, "read_gguf_architecture", lambda path: "wan")
     assert _detect_load_family("someorg/opaque-quants", "model.gguf", None) is None
 
-    # The blob lives in a NON-active cache root: the active probe misses, but the per-root probe finds it.
     import hub.utils.paths as hub_paths
 
     monkeypatch.setattr(hub_paths, "legacy_hf_cache_dir", lambda: "/fake/legacy")
@@ -1104,15 +1058,14 @@ def test_detect_load_family_cached_hub_arch_fallback(monkeypatch):
 
 
 def test_loading_repo_ids_guards_in_flight_delete():
-    # During a background load status() is still False but the repo is downloading, so the delete guard needs loading_repo_ids.
+    # status() is False during a background load, so the delete guard needs loading_repo_ids.
     from core.inference.video import _VideoLoadingState
 
     backend = VideoBackend()
     assert backend.loading_repo_ids() == ()
     backend._loading = _VideoLoadingState(repo_id = "org/ckpt", base_repo = "Lightricks/LTX-2")
-    # The base's unsloth mirror too: that is the id the fetch actually pulls into.
+    # The base's unsloth mirror is the id the fetch actually pulls into.
     assert set(backend.loading_repo_ids()) == {"org/ckpt", "Lightricks/LTX-2", "unsloth/LTX-2-FP8"}
-    # An errored load is no longer in flight, so the files are safe to delete.
     backend._loading = _VideoLoadingState(
         repo_id = "org/ckpt", base_repo = "Lightricks/LTX-2", error = "boom"
     )
@@ -1139,7 +1092,7 @@ def test_load_generate_unload_gguf(fake_runtime, tmp_path):
         prompt = "a sloth surfing", width = 1000, height = 700, num_frames = 120, fps = 24
     )
     call = backend._state.pipe.last_kwargs
-    # Shape snapping happened BEFORE the pipe call: /32 sizes, 8k+1 frames.
+    # Snapped before the pipe call: /32 sizes, 8k+1 frames.
     assert (call["width"], call["height"]) == (992, 672)
     assert call["num_frames"] == 113
     assert call["frame_rate"] == 24.0
@@ -1153,8 +1106,6 @@ def test_load_generate_unload_gguf(fake_runtime, tmp_path):
 
 
 def test_generate_reclaims_model_offload_host_memory(fake_runtime, tmp_path, monkeypatch):
-    """Video shares the image offload lifecycle, so host-allocator memory is reclaimed once per
-    successful 'model'-policy generation, after progress is cleared."""
     from core.inference import video as video_mod
 
     trace = []
@@ -1183,7 +1134,7 @@ def test_generate_reclaims_model_offload_host_memory(fake_runtime, tmp_path, mon
         True,
     ]
 
-    # Progress must already be idle: the trim can block for a few hundred ms.
+    # Progress must already be idle: the trim can block.
     assert backend.generate_progress()["active"] is False
 
 
@@ -1191,10 +1142,7 @@ def test_generate_reclaims_model_offload_host_memory(fake_runtime, tmp_path, mon
 def test_a_stop_during_the_reclaim_cannot_be_answered_true(
     fake_runtime, tmp_path, monkeypatch, encode_outside_lock
 ):
-    """The trim blocks after the last is_set() check, so the event must be deregistered before the
-    trim, under cancel_generate's lock; a Stop in that window must not be answered true. With the
-    encode after the lock the trim comes before the encode, so a Stop there is answered true and
-    does discard the clip."""
+    """With encode inside the lock, a Stop during the post-generation trim must not be answered true."""
     from core.inference import video as video_mod
 
     monkeypatch.setenv("UNSLOTH_VIDEO_ENCODE_OUTSIDE_LOCK", encode_outside_lock)
@@ -1221,7 +1169,6 @@ def test_a_stop_during_the_reclaim_cannot_be_answered_true(
 
 
 def test_load_holds_generate_lock_across_placement(fake_runtime, tmp_path, monkeypatch):
-    # The load holds _generate_lock across GPU placement so unload cannot hand the GPU away.
     import threading
 
     from core.inference import video as video_mod
@@ -1250,7 +1197,6 @@ def test_load_holds_generate_lock_across_placement(fake_runtime, tmp_path, monke
     load_thread.start()
     assert placement_started.wait(timeout = 5), "load never reached placement"
 
-    # Placement is in flight, holding _generate_lock, so unload() must block on its barrier.
     unload_done = []
 
     def do_unload():
@@ -1291,7 +1237,7 @@ def test_generate_defaults_from_variant(fake_runtime, tmp_path):
     call = backend._state.pipe.last_kwargs
     assert call["num_inference_steps"] == 8
     assert call["guidance_scale"] == 1.0
-    # At the distilled default step count the calibrated ltx_core curve is passed verbatim (the scheduler's own spacing lands far off).
+    # At the distilled default step count the calibrated ltx_core sigmas pass verbatim.
     from core.inference.video_ltx2 import LTX23_DISTILLED_SIGMAS
 
     assert call["sigmas"] == list(LTX23_DISTILLED_SIGMAS)
@@ -1307,10 +1253,10 @@ def test_generate_seeds_metal_from_a_cpu_generator(fake_runtime, tmp_path, devic
 
 
 def test_ltx23_load_forwards_the_precast_encoder(fake_runtime, tmp_path, monkeypatch):
-    # The wiring half of the same bug: the 2.3 branch does not use pipe_kwargs, so the loader must pass the pre-cast encoder across explicitly.
+    # The 2.3 branch skips pipe_kwargs, so the pre-cast encoder must be passed explicitly.
     from core.inference import diffusion_te_prequant, video_ltx2
 
-    # The CPU stub cannot cast the encoder; keep the silent fallback for this wiring test.
+    # The CPU stub cannot cast the encoder, so allow the silent fallback.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK", "1")
 
     precast = object()
@@ -1348,7 +1294,7 @@ def test_generate_distilled_custom_steps_keep_scheduler_spacing(fake_runtime, tm
 
 
 def test_generate_dev_base_never_gets_distilled_sigmas(fake_runtime, tmp_path):
-    # The dev/base DiT uses the resolution-shifted scheduler spacing even at 8 steps: the calibrated list is distilled-only.
+    # The calibrated sigma list is distilled-only; dev keeps scheduler spacing even at 8 steps.
     (tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf").write_bytes(b"w")
     backend = VideoBackend()
     backend.load_pipeline(
@@ -1391,7 +1337,6 @@ def test_ltx23_verbatim_sigmas_restores_scheduler_config():
 
 
 def test_generate_resets_step_cache_only_when_engaged(fake_runtime, tmp_path):
-    # Reset FBCache residuals on the DiTs only when a cache is engaged; transformer_2 if present.
     import dataclasses
 
     backend = _load_ltx23_from_dir(tmp_path)
@@ -1515,7 +1460,7 @@ def test_ltx23_scaled_fp8_refused(monkeypatch, tmp_path):
     # The fp8 files carry scale companions, so a plain dtype cast would corrupt them.
     from core.inference import video_ltx2
 
-    # Stub the module tree so this also runs under the CI sim, which blocks the real diffusers import.
+    # Stubbed so this runs under the CI sim, which blocks the real diffusers import.
     diffusers = types.ModuleType("diffusers")
     diffusers.LTX2Pipeline = object
     loaders = types.ModuleType("diffusers.loaders")
@@ -1540,7 +1485,6 @@ def test_ltx23_scaled_fp8_refused(monkeypatch, tmp_path):
 
 
 def _ltx23_assembly_stubs(monkeypatch, tmp_path):
-    """Module tree + component loaders for a 2.3 assembly, so only the encoder choice is under test."""
     from core.inference import video_ltx2
 
     class _Loaded:
@@ -1615,7 +1559,6 @@ def _ltx23_assembly_stubs(monkeypatch, tmp_path):
 
 
 def test_ltx23_assembly_takes_a_supplied_text_encoder(monkeypatch, tmp_path):
-    # The 2.3 assembly builds every component itself, so an fp8 request only reaches it through this argument.
     video_ltx2, pipeline_cls, loaded, path = _ltx23_assembly_stubs(monkeypatch, tmp_path)
     precast = object()
 
@@ -1645,7 +1588,7 @@ def test_generate_without_load_raises(fake_runtime):
 
 def test_generate_progress_and_cancel_idle(fake_runtime):
     backend = VideoBackend()
-    # The idle shape carries the image-endpoint aliases (total_steps / fraction) so one poller works against both APIs.
+    # The idle shape carries image-endpoint aliases so one poller works against both APIs.
     assert backend.generate_progress() == {"active": False, "total_steps": 0, "fraction": 0.0}
     assert backend.cancel_generate() is False
 
@@ -1711,7 +1654,7 @@ def test_finish_generate_job_logs_each_terminal_outcome_once(
 
 
 def test_failed_background_generate_retains_terminal_error(fake_runtime, tmp_path, monkeypatch):
-    # A page mounted AFTER a background job failed reads the outcome from this retained terminal record, so a failure must stay pollable until the next job.
+    # A failed background job must stay pollable until the next job.
     backend = VideoBackend()
     _load_gguf(backend, tmp_path)
 
@@ -1765,7 +1708,7 @@ def test_a_stopped_generation_ticket_cancels_the_video_job(fake_runtime, tmp_pat
 
 
 def test_cache_bytes_counts_incomplete_blobs(fake_runtime, tmp_path, monkeypatch):
-    # scan_cache_dir skips *.incomplete blobs; count both, without double-counting symlinks.
+    # scan_cache_dir skips *.incomplete blobs.
     import core.inference.video as video_mod
 
     repo_dir = tmp_path / "models--Wan-AI--Wan2.2-TI2V-5B-Diffusers"
@@ -1776,7 +1719,7 @@ def test_cache_bytes_counts_incomplete_blobs(fake_runtime, tmp_path, monkeypatch
     snap = repo_dir / "snapshots" / "deadbeef"
     snap.mkdir(parents = True)
     (snap / "model_index.json").symlink_to(blobs / "aa11")  # must not double-count
-    # The live cache root, not huggingface_hub's import-time constant: the counter must follow a mid-session cache change.
+    # The counter must follow a mid-session cache change, not the import-time constant.
     monkeypatch.setattr(video_mod, "hub_cache_dir", lambda: str(tmp_path))
 
     backend = VideoBackend()
@@ -1786,7 +1729,7 @@ def test_cache_bytes_counts_incomplete_blobs(fake_runtime, tmp_path, monkeypatch
 
 
 def test_hv15_guider_and_scheduler_progress(fake_runtime):
-    # HunyuanVideo-1.5: no guidance kwarg (CFG on the guider), no step callback (progress via the scheduler.step wrapper).
+    # HunyuanVideo-1.5 has CFG on the guider and reports progress via scheduler.step.
     backend = VideoBackend()
     status = backend.load_pipeline(
         "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v",
@@ -1833,13 +1776,12 @@ def test_hv15_cancel_unwinds_scheduler_loop(fake_runtime):
         model_kind = "pipeline",
     )
     pipe = _FakeHV15Pipeline.instance
-    # The cancel lands during the FIRST real step; the next wrapped call must raise out of the loop and generate() must surface the sentinel.
     pipe.scheduler.on_step = lambda n: backend.cancel_generate() if n == 1 else None
     with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         backend.generate(prompt = "a fox", steps = 4)
     assert pipe.scheduler.calls == 1
     assert pipe.scheduler.step.__func__ is _FakeHV15Scheduler.step
-    # The exception unwound pipe.__call__ before its own cleanup, so generate() must have freed the offload hooks itself.
+    # The exception skips pipe.__call__'s cleanup, so generate() must free the offload hooks.
     assert pipe.hooks_freed == 1
 
 
@@ -1863,7 +1805,7 @@ def test_a_failed_clip_leaves_no_offloaded_part_on_the_card(fake_runtime, offloa
 
 
 def test_cancel_during_export_discards_clip(fake_runtime, monkeypatch):
-    # A cancel during the blocking export/mux must still discard the clip: cancel_generate() already reported success.
+    # cancel_generate() already reported success, so a cancel during export must discard the clip.
     backend = VideoBackend()
     backend.load_pipeline(
         "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v",
@@ -1881,7 +1823,7 @@ def test_cancel_during_export_discards_clip(fake_runtime, monkeypatch):
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_a_stop_mid_denoise_skips_the_diffusers_decode(fake_runtime, monkeypatch, enabled):
-    # As in diffusers' Wan / LTX-2 pipelines: an interrupt only skips the remaining steps, then the decode still runs.
+    # As in diffusers' Wan / LTX-2, an interrupt skips the remaining steps but still decodes.
     if enabled:
         monkeypatch.delenv("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", raising = False)
     else:
@@ -1911,7 +1853,6 @@ def test_a_stop_mid_denoise_skips_the_diffusers_decode(fake_runtime, monkeypatch
     assert pipe.vae.decodes == (0 if enabled else 1)
     assert "decode" not in vars(pipe.vae)
 
-    # The next render decodes as before.
     stop_at["step"] = None
     before = pipe.vae.decodes
     backend.generate(prompt = "a fox", steps = 4)
@@ -1923,7 +1864,6 @@ def test_singleton():
 
 
 def test_load_wan_ti2v_5b_pipeline(fake_runtime):
-    # A full-pipeline load of the single-DiT TI2V-5B repo: WanPipeline.from_pretrained, no audio, tiling forced on, 4k+1 frame lattice.
     backend = VideoBackend()
     status = backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     assert status["loaded"] is True
@@ -1938,9 +1878,7 @@ def test_load_wan_ti2v_5b_pipeline(fake_runtime):
 
 
 def test_wan_clip_records_the_load_time_shift_it_ran_with(fake_runtime, monkeypatch):
-    """No request override: flow_shift stays None, applied_flow_shift is the family shift set at load."""
-
-    class _UniPC:  # the shipped Wan2.2 scheduler config fields the shift logic reads
+    class _UniPC:
         def __init__(self, **config):
             self.config = dict(config)
 
@@ -1968,7 +1906,7 @@ def test_wan_clip_records_the_load_time_shift_it_ran_with(fake_runtime, monkeypa
 
 
 def test_dmd_student_clip_records_no_static_shift(fake_runtime, monkeypatch):
-    """FastWan swaps in its DMD timesteps after the record is taken: the resident UniPC shift is not what ran."""
+    """FastWan swaps in DMD timesteps after the record, so the UniPC shift never ran."""
     import contextlib
 
     from core.inference import video_dmd
@@ -2011,7 +1949,6 @@ def test_dmd_student_clip_records_no_static_shift(fake_runtime, monkeypatch):
 def test_first_clip_seeds_floats_before_the_denoise_and_keeps_them_before_the_decode(
     fake_runtime, monkeypatch
 ):
-    """Seeds go in at denoise entry and are kept at decode entry."""
     backend = VideoBackend()
     backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     pipe = backend._state.pipe
@@ -2049,7 +1986,7 @@ def test_first_clip_seeds_floats_before_the_denoise_and_keeps_them_before_the_de
 def test_first_clip_seeds_floats_at_the_first_dit_forward_without_a_pipe_progress_bar(
     fake_runtime, monkeypatch
 ):
-    """H3 modular's progress bar is its loop wrapper's: the first DiT forward still seeds first."""
+    """H3 modular's progress bar is its loop wrapper's: the first DiT forward must still seed."""
     backend = VideoBackend()
     backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     pipe = backend._state.pipe
@@ -2096,8 +2033,7 @@ def test_first_clip_seeds_floats_at_the_first_dit_forward_without_a_pipe_progres
 
 
 def _fits_in_memory_snapshot(device):
-    """A memory snapshot big enough that no load is ever refused for size, so a test forcing a
-    device does not inherit the runner's own free memory as a precondition."""
+    """Huge snapshot so a forced device never depends on the runner's free memory."""
     from core.inference.diffusion_memory import DeviceMemory
 
     total = 512 * 1024
@@ -2107,7 +2043,7 @@ def _fits_in_memory_snapshot(device):
 
 @pytest.mark.parametrize("device,hooked", [("mps", 1), ("cuda", 0)])
 def test_load_installs_the_vae_sync_on_mps(fake_runtime, monkeypatch, device, hooked):
-    # Tiling alone does not bound a Wan decode on MPS; the load must arm the sync.
+    # Tiling alone does not bound a Wan decode on MPS.
     torch = sys.modules["torch"]
     syncs = []
     monkeypatch.setattr(
@@ -2133,7 +2069,7 @@ def test_load_installs_the_vae_sync_on_mps(fake_runtime, monkeypatch, device, ho
         monkeypatch.setattr(
             f"core.inference.{module}.resolve_diffusion_device_target", lambda: target
         )
-    # device="mps" reads host free RAM; pin a roomy pool so the result is load-independent.
+    # device="mps" reads host free RAM, so pin a roomy pool.
     monkeypatch.setattr(
         "core.inference.video.settled_snapshot_device_memory",
         _fits_in_memory_snapshot(device),
@@ -2148,7 +2084,7 @@ def test_load_installs_the_vae_sync_on_mps(fake_runtime, monkeypatch, device, ho
 
 
 def test_video_dense_speed_defaults_to_compile_profile(fake_runtime):
-    # A clip denoise amortises the compile within one run, so an UNSET speed on a dense load resolves to `default` -- never max, never off.
+    # A clip amortises compile, so unset speed on a dense load resolves to `default`.
     backend = VideoBackend()
     status = backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     assert status["speed_mode"] == "default"
@@ -2183,7 +2119,7 @@ def test_video_int8_that_auto_picked_keeps_the_auto_badge(fake_runtime, monkeypa
 
 
 def test_video_speed_off_suppresses_auto_dtype_quant(fake_runtime, monkeypatch):
-    # An explicit Speed="off" load with Precision on auto must NOT promote to auto-quant, which would break the bit-exact request.
+    # Speed="off" must not auto-quantise, which would break the bit-exact request.
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -2214,7 +2150,6 @@ def test_video_speed_off_suppresses_auto_dtype_quant(fake_runtime, monkeypatch):
 
 
 def _bf16_offloads_quant_fits(monkeypatch, threshold_mib = 21_000):
-    """Plan a bf16-sized Wan TI2V-5B (~23 GB) at model offload and its int8-sized re-plan (~19 GB) resident."""
     import dataclasses
 
     import core.inference.video as video_mod
@@ -2239,7 +2174,7 @@ def _bf16_offloads_quant_fits(monkeypatch, threshold_mib = 21_000):
 
 
 def _measured_resident(monkeypatch):
-    """Resident plan with a measured budget (fake_runtime's host fallback is unmeasured on macOS / Windows)."""
+    """fake_runtime's host fallback budget is unmeasured on macOS / Windows."""
     import dataclasses
 
     import core.inference.video as video_mod
@@ -2402,7 +2337,6 @@ def test_video_auto_toggle_not_armed_when_the_dit_cannot_cache(fake_runtime, tmp
 
 
 def test_video_gguf_status_does_not_call_a_bf16_gguf_quantized(fake_runtime, tmp_path):
-    # unsloth/LTX-2.5-GGUF also ships a dense BF16 GGUF: the reason names the file's quant, not "quantized weights".
     filename = "ltx-2.3-22b-distilled-1.1-BF16.gguf"
     (tmp_path / filename).write_bytes(b"w")
     backend = VideoBackend()
@@ -2434,7 +2368,6 @@ def test_video_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(
     )
 
     assert status["gguf_variant"] == "Q4_K_M"
-    # The DiT is the GGUF's own quantized weights, not a dense bf16 one.
     quant = status["resolved"]["transformer_quant"]
     assert (quant["value"], quant["source"]) == ("off", "auto")
     assert (
@@ -2489,7 +2422,6 @@ def test_video_status_response_carries_gguf_variant():
 
 
 def test_video_step_cache_auto_toggles_on_actual_steps(fake_runtime):
-    # The AUTO decision follows each generation's ACTUAL step count; an explicit "off" never toggles.
     backend = VideoBackend()
     backend.load_pipeline(
         "Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline", speed_mode = "max"
@@ -2514,18 +2446,17 @@ def test_video_step_cache_auto_toggles_on_actual_steps(fake_runtime):
 
 
 def test_wan_frame_snapping_4k_plus_1(fake_runtime):
-    # Wan snaps num_frames to 4k+1 (temporal factor 4), unlike LTX-2's 8k+1.
     backend = VideoBackend()
     backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     backend.generate(prompt = "a sloth", width = 1000, height = 700, num_frames = 120)
     call = backend._state.pipe.last_kwargs
-    assert call["num_frames"] == 117  # 4*29 + 1
-    # /32 spatial snap for TI2V-5B: its VAE is 16x spatial * patch 2 = 32, so 1000x700 gives 992x672 (not the /16 992x688).
+    assert call["num_frames"] == 117
+    # TI2V-5B snaps to /32 (16x VAE * patch 2), not /16.
     assert (call["width"], call["height"]) == (992, 672)
 
 
 def test_wan_ti2v_defaults_applied(fake_runtime):
-    # No steps/guidance passed -> ComfyUI's TI2V-5B template defaults (20 / 5.0).
+    # ComfyUI's TI2V-5B template defaults.
     backend = VideoBackend()
     backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     backend.generate(prompt = "a sloth")
@@ -2535,7 +2466,7 @@ def test_wan_ti2v_defaults_applied(fake_runtime):
 
 
 def test_wan_ti2v_does_not_thread_cfg2(fake_runtime):
-    # The single-DiT TI2V pipeline has no guidance_scale_2, so a request value must NOT be threaded (WanPipeline raises).
+    # WanPipeline raises if the single-DiT model is given guidance_scale_2.
     backend = VideoBackend()
     backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     backend.generate(prompt = "a sloth", guidance_2 = 3.5)
@@ -2547,8 +2478,7 @@ _REAL_ENCODE_MP4 = VideoBackend.__dict__["_encode_mp4"].__func__
 
 
 def test_a_streamed_clip_still_goes_through_encode_mp4(fake_runtime, monkeypatch):
-    # The streamed mp4 is handed out by _encode_mp4 itself, so a wrapper around it (the in-process bench captures the
-    # frames there) still sees every clip; the session is consumed once and closed after the render.
+    # The in-process bench wraps _encode_mp4, so streamed clips must pass through it too.
     import core.inference.video as vid
 
     class _Session:
@@ -2585,7 +2515,6 @@ def test_a_streamed_clip_still_goes_through_encode_mp4(fake_runtime, monkeypatch
 
 @pytest.mark.parametrize("fail", [False, True])
 def test_a_render_returns_its_pinned_clip_to_the_driver(fake_runtime, monkeypatch, fail):
-    # Each render empties the pinned host cache once, after the session closes and the clip is unreferenced.
     import functools
     import weakref
 
@@ -2614,7 +2543,7 @@ def test_a_render_returns_its_pinned_clip_to_the_driver(fake_runtime, monkeypatc
     real_call = pipe_cls.__call__
     clips = []
 
-    # wraps: the backend reads the pipeline's signature to decide which kwargs it threads.
+    # wraps: the backend reads the pipeline's signature to decide which kwargs to thread.
     @functools.wraps(real_call)
     def call(self, *args, **kwargs):
         out = real_call(self, *args, **kwargs)
@@ -2638,7 +2567,7 @@ def test_a_render_returns_its_pinned_clip_to_the_driver(fake_runtime, monkeypatc
     if fail:
         with pytest.raises(RuntimeError, match = "encode failed"):
             backend.generate(prompt = "a sloth")
-        # The in-flight traceback still holds the clip; the cache is emptied anyway, after the session is closed.
+        # The in-flight traceback still holds the clip.
         assert [closed for closed, _ in released] == [True]
     else:
         assert backend.generate(prompt = "a sloth")["mp4_bytes"]
@@ -2667,7 +2596,6 @@ def test_wan_a14b_cfg2_threaded_when_signature_has_it(fake_runtime):
 
 
 def test_wan_a14b_step_cache_applies_to_both_dits(fake_runtime):
-    # A dual-DiT MoE load must engage the step cache on BOTH experts: transformer_2 would otherwise run uncached.
     backend = VideoBackend()
     status = backend.load_pipeline(
         "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
@@ -2681,7 +2609,7 @@ def test_wan_a14b_step_cache_applies_to_both_dits(fake_runtime):
 
 
 def test_wan_a14b_attention_applies_to_both_dits(fake_runtime, monkeypatch):
-    # An explicit attention backend must be set on both experts. The fake runtime is CPU, where the NVIDIA gate drops explicit kernels, so pin it open.
+    # The CPU fake runtime's NVIDIA gate drops explicit kernels, so pin it open.
     from core.inference import diffusion_attention as attn_mod
 
     monkeypatch.setattr(attn_mod, "_is_cuda_nvidia", lambda target: True)
@@ -2710,7 +2638,6 @@ def test_wan_ti2v_single_dit_only_touches_one(fake_runtime):
 
 
 def test_wan_a14b_dense_quant_applies_to_both_dits(fake_runtime, monkeypatch):
-    # transformer_quant on a pipeline load quantises the dense DiT(s). Stub the quant seams to record which pipe view each helper saw: BOTH experts must be quantised.
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -2741,7 +2668,7 @@ def test_wan_a14b_dense_quant_applies_to_both_dits(fake_runtime, monkeypatch):
 
 
 def test_dense_quant_skipped_under_offload(fake_runtime, monkeypatch):
-    # Offload hooks use Module.to(), which torchao tensors reject, so offload skips the quant.
+    # Offload hooks use Module.to(), which torchao tensors reject.
     import core.inference.video as video_mod
     from core.inference import diffusion_transformer_quant as tq
 
@@ -2762,7 +2689,7 @@ def test_dense_quant_skipped_under_offload(fake_runtime, monkeypatch):
         return "int8"
 
     monkeypatch.setattr(video_mod, "quantize_transformer", _fake_quant)
-    # The CPU fake target never plans an offload, so force one at the plan seam and stub the apply step.
+    # The CPU fake target never plans an offload, so force one.
     import dataclasses
 
     _shared_setup_7(monkeypatch, video_mod)
@@ -2786,8 +2713,7 @@ def test_dense_quant_skipped_under_offload(fake_runtime, monkeypatch):
 
 
 def test_the_video_load_places_on_the_selected_card_not_a_bare_device(fake_runtime, monkeypatch):
-    # enable_model_cpu_offload needs the INDEXED placement_device; `device` stays bare for
-    # policy comparisons against "cuda".
+    # enable_model_cpu_offload needs the indexed device; `device` stays bare for "cuda" comparisons.
     import dataclasses
 
     import core.inference.video as video_mod
@@ -2837,7 +2763,7 @@ def test_explicit_dense_quant_refuses_under_offload(fake_runtime, monkeypatch):
 def test_the_video_refusal_also_names_a_broken_torchao_rather_than_the_gpu(
     fake_runtime, monkeypatch
 ):
-    # A torchao that cannot import looks like a GPU without kernels; do not blame the GPU.
+    # A torchao that cannot import looks like a GPU without kernels.
     import core.inference.diffusion_transformer_quant as tq
     import core.inference.video as video_mod
 
@@ -2856,8 +2782,7 @@ def test_the_video_refusal_also_names_a_broken_torchao_rather_than_the_gpu(
 
 
 def test_begin_load_refuses_dense_quant_on_a_non_pipeline_video_kind(fake_runtime, monkeypatch):
-    # The DiT quant exists only on the pipeline path, so refuse it on a GGUF pick.
-    # Not a host RAM test: a CPU-only runner (16 GB on CI) would refuse the float32 load before the quant check.
+    # Host RAM check off: a 16 GB CI runner would refuse the load before the quant check.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
     backend = VideoBackend()
     with pytest.raises(RuntimeError) as excinfo:
@@ -2871,7 +2796,7 @@ def test_begin_load_refuses_dense_quant_on_a_non_pipeline_video_kind(fake_runtim
 
 
 def test_wan_a14b_partial_quant_fails_the_load(fake_runtime, monkeypatch):
-    # If the first expert quantises but the second does not, the pipe is left at mismatched precision with no way back, so the load must fail cleanly.
+    # One quantised expert leaves mismatched precision with no way back.
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -2938,8 +2863,6 @@ def test_wan_validate_trusted_repos(fake_runtime):
 
 
 def test_wan_a14b_refuses_unpaired_single_file_loads(fake_runtime):
-    # A checkpoint whose name pairs no partner expert covers one of the two A14B experts, so validate refuses it; a
-    # high/low noise expert name loads the pair (test_video_moe_pair.py).
     backend = VideoBackend()
     with pytest.raises(ValueError, match = "dual-expert"):
         backend.validate_load_request(
@@ -2951,7 +2874,6 @@ def test_wan_a14b_refuses_unpaired_single_file_loads(fake_runtime):
         gguf_filename = "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
     )
     assert fam.name == "wan2.2-t2v-a14b"
-    # The single-DiT 5B family still accepts GGUF.
     fam = backend.validate_load_request(
         "unsloth/Wan2.2-TI2V-5B-GGUF",
         gguf_filename = "Wan2.2-TI2V-5B-Q4_K_M.gguf",
@@ -2960,7 +2882,6 @@ def test_wan_a14b_refuses_unpaired_single_file_loads(fake_runtime):
 
 
 def test_second_dit_view_write_through():
-    # Attribute writes on the proxy must land on the real pipe; a ``transformer`` write mirrors onto the second expert.
     from core.inference.video import _SecondDiTView
 
     pipe = types.SimpleNamespace(transformer = "t1", transformer_2 = "t2", flag = None)
@@ -2997,7 +2918,6 @@ _LTX2_SIBLINGS = [
 def test_wan_a14b_gguf_pair_loads_high_as_transformer_and_low_as_transformer_2(
     fake_runtime, tmp_path, monkeypatch, picked
 ):
-    # Either expert of a pair loads both, and the high-noise one always serves the early (transformer) steps.
     high = tmp_path / "HighNoise" / "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
     low = tmp_path / "LowNoise" / "Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
     for path in (high, low):
@@ -3028,7 +2948,6 @@ def test_wan_a14b_gguf_pair_loads_high_as_transformer_and_low_as_transformer_2(
 
 
 def test_wan_a14b_comfy_pair_offloaded_reprices_both_experts(fake_runtime, tmp_path, monkeypatch):
-    # An offloaded ComfyUI-quantized pair reprices both experts at their offload size before the build.
     import core.inference.video as vid
     from core.inference.diffusion_comfy_quant import ComfyQuantScan
 
@@ -3075,7 +2994,6 @@ def test_wan_a14b_comfy_pair_offloaded_reprices_both_experts(fake_runtime, tmp_p
 
 
 def test_base_download_files_scopes_pipeline_pull():
-    # A pipeline load skips the packaged root checkpoint, duplicate encoder shards and non-weight assets.
     info = types.SimpleNamespace(siblings = _LTX2_SIBLINGS)
     files = dict(VideoBackend._base_download_files(info, "pipeline"))
     assert "ltx-2-19b-packaged-fp8.safetensors" not in files
@@ -3083,13 +3001,12 @@ def test_base_download_files_scopes_pipeline_pull():
     assert "assets/example.mp4" not in files
     assert files["text_encoder/model-00001-of-00002.safetensors"] == 25
     assert files["transformer/diffusion_pytorch_model-00001-of-00002.safetensors"] == 20
-    # The standalone chat template must survive the whitelist: apply_chat_template reads it at generation time.
+    # apply_chat_template reads the standalone chat template at generation time, so keep it whitelisted.
     assert "tokenizer/chat_template.jinja" in files
     assert sum(files.values()) == 10 + 1 + 20 + 18 + 25 + 25 + 3 + 1 + 1
 
 
 def test_base_download_files_gguf_drops_transformer():
-    # A GGUF/single-file checkpoint replaces the DiT: the base transformer WEIGHTS never pull.
     info = types.SimpleNamespace(siblings = _LTX2_SIBLINGS)
     names = [n for n, _ in VideoBackend._base_download_files(info, "gguf")]
     transformer = [n for n in names if n.startswith("transformer/")]
@@ -3118,7 +3035,6 @@ _H3_SIBLINGS = [
 
 
 def test_base_download_files_stages_the_h3_partition_the_load_will_open():
-    """H3 stages only the denoiser partition the load opens; staging both would fetch 132 GB."""
     info = types.SimpleNamespace(siblings = _H3_SIBLINGS)
 
     keyframes = [n for n, _ in VideoBackend._base_download_files(info, "pipeline")]
@@ -3140,7 +3056,6 @@ def test_base_download_files_stages_the_h3_partition_the_load_will_open():
 
 
 def test_base_download_files_skips_the_partition_the_prequant_checkpoint_replaces():
-    """The skip must drop the partition this load opens, not a hard-coded transformer/ path."""
     info = types.SimpleNamespace(siblings = _H3_SIBLINGS)
 
     keyframes = dict(
@@ -3156,7 +3071,6 @@ def test_base_download_files_skips_the_partition_the_prequant_checkpoint_replace
     )
     assert not any(n.startswith("transformer_ref/diffusion_pytorch_model") for n in references)
     assert "transformer_ref/config.json" in references
-    # The other partition stays absent too, so the skip cannot swap which one is staged.
     assert not any(n.startswith("transformer/") for n in references)
     # 66 of 68 reference units are the dense denoiser.
     assert sum(references.values()) < sum(
@@ -3165,7 +3079,7 @@ def test_base_download_files_skips_the_partition_the_prequant_checkpoint_replace
 
 
 def _h3_pipeline_load_is_attemptable(fam) -> bool:
-    """Whether this host can reach H3's own pick checks; machine limits are not a rejected pick."""
+    """Machine limits that stop this host reaching H3's pick checks are not a rejected pick."""
     from core.inference.diffusion_device import resolve_diffusion_device_target
     from core.inference.diffusion_families import assert_pipeline_class_available
 
@@ -3187,9 +3101,8 @@ def _h3_pipeline_load_is_attemptable(fam) -> bool:
 
 
 def test_the_h3_attemptability_probe_survives_a_host_without_diffusers(monkeypatch):
-    """The attemptability probe must not raise without diffusers, which studio.txt does not install."""
+    """studio.txt does not install diffusers, so the probe must not raise without it."""
     fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
-    # H3 is modular, so the probe really does reach the import this guards.
     assert fam.modular_workflow
 
     original_import = builtins.__import__
@@ -3204,7 +3117,6 @@ def test_the_h3_attemptability_probe_survives_a_host_without_diffusers(monkeypat
 
 
 def test_a_quantized_reference_load_resolves_the_reference_denoiser():
-    # ref2va artifacts exist now, so the refusal is gone: resolve REFERENCE, not keyframe.
     from core.inference.diffusion_prequant import resolve_prequant_source
 
     backend = VideoBackend()
@@ -3233,7 +3145,7 @@ def test_a_quantized_reference_load_resolves_the_reference_denoiser():
 
 
 def test_load_progress_clamps_overshoot(fake_runtime, monkeypatch):
-    # The cache scan counts blobs a broader previous pull left behind, so the counter must never exceed the scoped estimate.
+    # The cache scan counts blobs left by a broader previous pull.
     backend = VideoBackend()
     backend._loading = types.SimpleNamespace(
         repo_id = "Lightricks/LTX-2", base_repo = None, expected_bytes = 100, error = None
@@ -3246,7 +3158,6 @@ def test_load_progress_clamps_overshoot(fake_runtime, monkeypatch):
 
 
 def test_pipeline_load_uses_predownloaded_dir(fake_runtime, tmp_path):
-    # When the scoped pre-download produced a local snapshot, from_pretrained must receive that dir, keeping its own sweep off the hub.
     backend = VideoBackend()
     backend.load_pipeline(
         "Lightricks/LTX-2",
@@ -3258,7 +3169,6 @@ def test_pipeline_load_uses_predownloaded_dir(fake_runtime, tmp_path):
 
 
 def test_base_download_files_ltx23_keeps_only_shared_components():
-    # A 2.3 checkpoint supplies the DiT, connectors, both VAEs and the vocoder, so the base pull shrinks to scheduler + TE + tokenizer.
     siblings = _LTX2_SIBLINGS + [
         _sibling("scheduler/scheduler_config.json", 1),
         _sibling("connectors/diffusion_pytorch_model.safetensors", 3),
@@ -3276,7 +3186,6 @@ def test_base_download_files_ltx23_keeps_only_shared_components():
 
 
 def test_hv15_720p_repo_gets_720p_family_defaults():
-    # The 720p repack is trusted but must resolve its OWN family entry: the generic entry would default to 832x480.
     from core.inference.video_families import detect_video_family
 
     fam = detect_video_family("hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v")
@@ -3289,7 +3198,7 @@ def test_hv15_720p_repo_gets_720p_family_defaults():
 
 
 def test_predownload_base_honors_cancel_between_files(monkeypatch):
-    # A warm-cache sweep returns each file without consulting the event, so the loop must check it explicitly.
+    # A warm-cache sweep returns each file without consulting the cancel event.
     backend = VideoBackend()
     backend._cancel_event.set()
     calls: list = []
@@ -3323,7 +3232,6 @@ def test_predownload_base_honors_cancel_between_files(monkeypatch):
 
 
 def test_detect_load_family_arch_fallback_for_local_gguf(tmp_path, monkeypatch):
-    # A local GGUF may carry no family token in its path, so the loader must resolve the family from the arch, not the name.
     from core.inference import video as vid
     from core.inference.video_families import detect_video_family
 
@@ -3347,7 +3255,6 @@ def test_detect_load_family_arch_fallback_for_local_gguf(tmp_path, monkeypatch):
     )
     assert vid._detect_load_family(str(d), "model.gguf", None) is None
 
-    # An explicit family_override skips the arch read entirely (worker parity).
     monkeypatch.setattr(
         "utils.models.gguf_metadata.read_gguf_architecture",
         lambda p: "ltxv",
@@ -3389,7 +3296,6 @@ _LTX23_REPO_SIBLINGS = [
 
 
 def _run_h3_native_load(backend = None):
-    """Drive the MiniMax-H3 native load path the way every H3 test does."""
     backend = backend or VideoBackend()
     fam = _detect_load_family("leejet/MiniMax-H3-GGUF", None, "minimax-h3")
     assert fam is not None
@@ -3404,7 +3310,6 @@ def _run_h3_native_load(backend = None):
 
 
 def _load_ltx23_from_dir(tmp_path):
-    """Materialize the LTX-2.3 GGUF in `tmp_path` and load a pipeline off it."""
     (tmp_path / "ltx-2.3-22b-distilled-1.1-Q4_K_M.gguf").write_bytes(b"w")
     backend = VideoBackend()
     backend.load_pipeline(
@@ -3417,7 +3322,6 @@ def _load_ltx23_from_dir(tmp_path):
 
 
 def _plan_api_ltx23(monkeypatch):
-    """The LTX-2.3 GGUF repo plus its LTX-2 base, the pair most plan tests resolve against."""
     _plan_api(
         monkeypatch,
         {
@@ -3466,7 +3370,6 @@ def _plan_api(monkeypatch, repos):
 
 
 def _plan_cache(monkeypatch, cached):
-    """Force the plan's cache verdict for every file."""
     from core.inference.diffusion import DiffusionBackend
     monkeypatch.setattr(
         DiffusionBackend,
@@ -3478,7 +3381,6 @@ def _plan_cache(monkeypatch, cached):
 
 
 def test_download_plan_omits_cached_video_files_but_keeps_the_footprint(monkeypatch):
-    # An unfiltered plan would re-stage a model already on disk.
     _plan_api_ltx23(monkeypatch)
     _plan_cache(monkeypatch, lambda name: name.endswith(".gguf"))
 
@@ -3506,8 +3408,7 @@ def test_download_plan_is_empty_when_the_whole_video_pick_is_cached(monkeypatch)
 
 
 def test_download_plan_restages_a_video_file_shadowed_in_the_live_cache(monkeypatch):
-    # A stale copy in the live root shadows the good one in the import-time root, since
-    # reuse_other_cache_root only switches on a live miss; the shadowed file must be staged.
+    # reuse_other_cache_root only switches on a live miss, so a stale live copy shadows the good one.
     _plan_api_ltx23(monkeypatch)
     from core.inference.diffusion import DiffusionBackend
 
@@ -3531,15 +3432,14 @@ def test_download_plan_restages_a_video_file_shadowed_in_the_live_cache(monkeypa
 
     staged = {f for e in plan["entries"] for f in e["files"]}
     assert shadowed in staged, "a shadowed file must be restaged, not trusted"
-    # The shadowed file has to land in the live root, so the rest of that repo now straddles both
-    # and comes with it. The base repo is wholly in the other root and stays untouched.
+    # The shadowed file lands in the live root, so its repo straddles both roots and comes with it.
     assert staged == {s.rfilename for s in _LTX23_REPO_SIBLINGS} - {
         "vae/ltx-2.3-22b-dev_video_vae.safetensors"
     }
 
 
 def test_download_plan_restages_a_video_base_split_across_cache_roots(monkeypatch):
-    # A base straddling both roots cannot be a from_pretrained snapshot, so it must be staged.
+    # A base straddling both cache roots cannot be a from_pretrained snapshot.
     _plan_api_ltx23(monkeypatch)
     from core.inference.diffusion import DiffusionBackend
 
@@ -3556,7 +3456,6 @@ def test_download_plan_restages_a_video_base_split_across_cache_roots(monkeypatc
         expected_size = None,
         roots = None,
     ):
-        """Half the repo in the live root, half in the other one, nothing missing."""
         if roots == (live_root,):
             return filename not in elsewhere
         return True
@@ -3576,7 +3475,6 @@ def test_download_plan_restages_a_video_base_split_across_cache_roots(monkeypatc
 
 
 def test_download_plan_keeps_a_video_base_that_lives_wholly_in_the_other_root(monkeypatch):
-    # reuse_other_cache_root resolves the whole repo from the other root: nothing to stage.
     _plan_api_ltx23(monkeypatch)
     from core.inference.diffusion import DiffusionBackend
 
@@ -3621,8 +3519,6 @@ def test_the_checkpoint_entry_is_labelled_when_its_file_is_staged(monkeypatch):
 
 
 def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
-    # The mirror carries the Qwen3-VL encoder quants alongside the denoisers AND the VAEs, so a
-    # single repo covers the whole native runtime and the plan names no other owner.
     _plan_api(
         monkeypatch,
         {
@@ -3643,7 +3539,6 @@ def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
     )
 
     by_repo = {entry["repo_id"]: entry for entry in plan["entries"]}
-    # Every plan owner is checked, not just one: a fresh install must not stage from others.
     assert list(by_repo) == ["unsloth/MiniMax-H3-GGUF"]
     assert by_repo["unsloth/MiniMax-H3-GGUF"]["files"] == [
         "minimax_h3_fl2va-Q4_K_M.gguf",
@@ -3684,7 +3579,6 @@ def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
 
 
 def test_h3_native_uses_the_local_bundles_own_text_encoder(monkeypatch, tmp_path):
-    """A local H3 GGUF bundle supplies its own text encoder, so the Hub repo must not be fetched."""
     local = tmp_path / "MiniMax-H3-GGUF"
     local.mkdir()
     (local / "minimax_h3_fl2va-Q4_K_M.gguf").write_bytes(b"x")
@@ -3703,7 +3597,6 @@ def test_h3_native_uses_the_local_bundles_own_text_encoder(monkeypatch, tmp_path
     _plan_api(
         monkeypatch,
         {
-            # VAEs mirror beside the denoisers, so native picks never reach a community repo.
             "unsloth/MiniMax-H3-GGUF": [
                 _PlanSibling("minimax_h3_fl2va-Q4_K_M.gguf", 19),
                 _PlanSibling("qwen3vl_32b_minimax_h3-Q4_K_M.gguf", 18),
@@ -3734,7 +3627,6 @@ _H3_PREQUANT_SIBLINGS = [
 
 
 def test_download_plan_stages_the_prequant_denoiser_it_drops_the_dense_shards_for(monkeypatch):
-    # A hosted pre-quantized DiT replaces the dense shards, so stage it in their place.
     _cuda_bf16_target(monkeypatch)
     _plan_api(
         monkeypatch,
@@ -3752,7 +3644,7 @@ def test_download_plan_stages_the_prequant_denoiser_it_drops_the_dense_shards_fo
     )
 
     by_repo = {entry["repo_id"]: entry for entry in plan["entries"]}
-    # int8 and fp8 share one repo, so the SCHEME picks the file, not the repo.
+    # int8 and fp8 share one repo, so the scheme picks the file.
     assert by_repo["unsloth/MiniMax-H3-FP8"]["files"] == ["MiniMax-H3-INT8.pt"]
     base = by_repo["MiniMaxAI/MiniMax-H3"]
     assert not any(f.startswith("transformer/diffusion_pytorch_model") for f in base["files"])
@@ -3761,7 +3653,6 @@ def test_download_plan_stages_the_prequant_denoiser_it_drops_the_dense_shards_fo
 
 
 def test_download_plan_keeps_the_dense_denoiser_when_the_prequant_repo_is_missing(monkeypatch):
-    # An unavailable checkpoint must keep the dense shards and invent no entry.
     _cuda_bf16_target(monkeypatch)
 
     class _Api:
@@ -3802,8 +3693,7 @@ _H3_REF_BASE_SIBLINGS = _H3_BASE_SIBLINGS + [
 
 
 def test_download_plan_keeps_the_dense_reference_shards_when_its_artifact_is_absent(monkeypatch):
-    # A task-specific row has no filename fallback; dropping transformer_ref/ on the
-    # registry's word alone would leave no denoiser.
+    # A task-specific row has no filename fallback.
     _cuda_bf16_target(monkeypatch)
     _plan_api(
         monkeypatch,
@@ -3830,8 +3720,6 @@ def test_download_plan_keeps_the_dense_reference_shards_when_its_artifact_is_abs
 
 
 def test_download_plan_still_drops_the_reference_shards_its_artifact_replaces(monkeypatch):
-    # The other half of the gate: once the Ref2VA artifact really resolves, the dense reference
-    # shards leave the base entry and the checkpoint is staged in their place.
     _cuda_bf16_target(monkeypatch)
     _plan_api(
         monkeypatch,
@@ -3859,7 +3747,6 @@ def test_download_plan_still_drops_the_reference_shards_its_artifact_replaces(mo
 
 
 def test_the_verified_probe_keeps_the_dense_shards_when_the_artifact_is_absent(monkeypatch):
-    # Only an artifact that really resolves on the Hub earns the 66 GB skip.
     from core.inference.video import _detect_load_family as _fam
 
     fam = _fam("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
@@ -3896,7 +3783,6 @@ def test_the_verified_probe_keeps_the_dense_shards_when_the_artifact_is_absent(m
         is True
     )
 
-    # An unreadable repo is a refusal, not a pass: the dense shards stay.
     class _Boom:
         def model_info(self, *a, **k):
             raise RuntimeError("404 gated")
@@ -3959,13 +3845,11 @@ def test_a_named_dit_view_presents_the_reference_denoiser_as_the_transformer():
     assert pipe.transformer_ref is replacement
     assert not hasattr(pipe, "transformer")
 
-    # A keyframe load is handed the pipe itself, so its behaviour is byte-for-byte unchanged.
     keyframe = types.SimpleNamespace(transformer = ref)
     assert _denoiser_view(keyframe, "transformer") is keyframe
 
 
 def test_the_h3_loader_optimises_the_partition_it_denoises_with():
-    """Optimisation helpers must receive the denoiser this workflow actually runs, not the bare pipe."""
     import ast
     import inspect
     import textwrap
@@ -4051,7 +3935,6 @@ def test_direct_h3_native_load_hands_speed_mode_to_the_sd_cpp_path(monkeypatch):
 
 
 def test_h3_native_load_claims_the_companion_repos_before_the_preflight(monkeypatch, tmp_path):
-    # Claim H3 companion repos before the minutes-long preflight, so deletes stay guarded.
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
 
@@ -4109,14 +3992,13 @@ def test_h3_native_load_claims_the_companion_repos_before_the_preflight(monkeypa
         gguf_filename = "minimax_h3_fl2va-Q4_K_M.gguf",
     )
 
-    # Every repo a component is read from (never the Comfy-Org repack). Same pair begin_load publishes.
+    # Never the Comfy-Org repack; this is the same pair begin_load publishes.
     assert seen == [(H3_GGUF_REPO, H3_COMPONENT_REPO)]
 
 
 def test_begin_load_publishes_the_h3_companion_claim_with_the_loading_state(
     fake_runtime, monkeypatch
 ):
-    # begin_load returns once scheduled, so publish the claim with _loading under one lock.
     import threading
     from types import SimpleNamespace
 
@@ -4143,7 +4025,6 @@ def test_begin_load_publishes_the_h3_companion_claim_with_the_loading_state(
 def test_begin_load_publishes_the_hosted_ltx23_fp8_claim_with_the_loading_state(
     fake_runtime, monkeypatch
 ):
-    # The hosted DiT's repo is claimed with _loading (like H3's), so a delete before the worker's claim cannot race the fetch.
     import threading
     from types import SimpleNamespace
 
@@ -4169,8 +4050,7 @@ def test_begin_load_publishes_the_hosted_ltx23_fp8_claim_with_the_loading_state(
         )
         return backend.loading_repo_ids()
 
-    # Read off the asset claim, not loading_repo_ids(): the pick's own bf16 file is now fetched from that same repo
-    # (it carries Lightricks/LTX-2.3's files), so the delete guard names it either way.
+    # Read the asset claim: loading_repo_ids() names the repo anyway, as the pick's bf16 file lives there.
     def _asset(**kwargs):
         backend = VideoBackend()
         backend.begin_load(
@@ -4189,12 +4069,11 @@ def test_begin_load_publishes_the_hosted_ltx23_fp8_claim_with_the_loading_state(
 
 
 def test_begin_load_claims_no_companion_repos_for_a_non_h3_family(fake_runtime, monkeypatch):
-    # H3-native only, since a pipeline load would block deletes of repos it never reads.
     import threading
     from types import SimpleNamespace
 
     H3_COMPONENT_REPO, H3_GGUF_REPO, _ = _shared_setup_3()
-    # Not a host RAM test: a CPU-only runner (16 GB on CI) would refuse the float32 load before the claim.
+    # A CPU-only runner (16 GB on CI) would fail the host RAM check before the claim.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
 
     backend = VideoBackend()
@@ -4261,8 +4140,6 @@ def test_h3_native_load_honors_install_switch_and_maps_xpu_to_vulkan(monkeypatch
 
 
 def test_h3_native_cpu_fallback_releases_the_video_gpu_claim(monkeypatch, tmp_path):
-    """With the accelerator binary missing the runtime is CPU-only, so /video/load's VIDEO claim
-    must be released, or chat/image evicts a model that is not on the GPU."""
     from core.inference import gpu_arbiter
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
@@ -4303,7 +4180,6 @@ def test_h3_native_cpu_fallback_releases_the_video_gpu_claim(monkeypatch, tmp_pa
 
 
 def test_h3_native_accelerator_load_keeps_the_video_gpu_claim(monkeypatch, tmp_path):
-    """With the accelerator binary present, the GPU is used, so the VIDEO claim must stay."""
     from core.inference import gpu_arbiter
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
@@ -4385,7 +4261,6 @@ def test_the_load_time_accelerator_probe_runs_under_the_reader_claim(monkeypatch
 
     def _watching_probe(binary):
         held.append(sd_cpp_backend._tree_readers)
-        # An install decided at this instant must stand down rather than replace what is running.
         with sd_cpp_backend._tree_claimed_for_install() as claimed:
             held.append(claimed)
         return True
@@ -4414,7 +4289,6 @@ def _load_h3_native_offload(
     installed_accelerator = None,
     backend = None,
 ):
-    """Native H3 load on a stub sd-cli; help_text is the only input the graph-cut gate reads."""
     from core.inference import gpu_arbiter
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
@@ -4434,7 +4308,7 @@ def _load_h3_native_offload(
         "ensure_sd_cpp_binary",
         lambda *, allow_install, accelerator: "/existing/sd-cli",
     )
-    # One probe helper serves both --list-devices and --help, so the ggml device line rides along or the CPU case is unreachable.
+    # One probe serves --list-devices and --help, so the ggml device line rides along.
     if devices is None:
         devices = "CUDA0\tNVIDIA GeForce RTX 4070 Ti\n" if accelerator else "CPU\tAMD Ryzen 9\n"
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *_a: devices + help_text)
@@ -4476,8 +4350,7 @@ def _load_h3_native_offload(
     return backend._state, list(backend._state.pipe.offload_flags)
 
 
-# Both fixtures carry the project banner the identity gate reads and the H3 marker
-# ensure_h3_sd_cpp_binary gates on, and differ only in the graph-cut options.
+# Both fixtures carry the banner the identity gate reads and the H3 marker the binary gate needs.
 _H3_HELP = (
     "stable-diffusion.cpp version master-813\n"
     "  --ref-video           MiniMax-H3 Ref2VA reference video frame directory\n"
@@ -4489,13 +4362,12 @@ _NO_GRAPH_CUT_HELP = _H3_HELP + "  --offload-to-cpu      place the weights in RA
 
 
 def test_h3_native_emits_the_graph_cut_flags_on_an_accelerator(monkeypatch, tmp_path):
-    """H3 needs the graph-cut flags: --offload-to-cpu alone still cudaMallocs each module whole."""
+    """--offload-to-cpu alone still cudaMallocs each H3 module whole."""
     state, offload = _load_h3_native_offload(monkeypatch, tmp_path, help_text = _GRAPH_CUT_HELP)
     assert state.device == "cuda"
-    # auto offloads, which is what makes --stream-layers take effect.
     assert "--offload-to-cpu" in offload
     assert offload[-3:] == ["--max-vram", "-1", "--stream-layers"]
-    # A negative budget auto-detects per device. A fixed number would misjudge the other card.
+    # A negative --max-vram budget auto-detects per device.
     assert "0" not in offload
 
 
@@ -4509,9 +4381,7 @@ def test_h3_native_preserves_vram_headroom_on_current_builds(monkeypatch, tmp_pa
 
 
 def test_h3_native_drops_stream_layers_without_cpu_offload(monkeypatch, tmp_path):
-    """fast keeps the params resident on the device, and upstream only honours --stream-layers when
-    the diffusion params backend is CPU: without --offload-to-cpu it warns and ignores the flag.
-    The budget still segments on its own, so --max-vram stays."""
+    """Upstream ignores --stream-layers unless the diffusion params backend is CPU."""
     _state, offload = _load_h3_native_offload(
         monkeypatch, tmp_path, help_text = _GRAPH_CUT_HELP, memory_mode = "fast"
     )
@@ -4521,7 +4391,7 @@ def test_h3_native_drops_stream_layers_without_cpu_offload(monkeypatch, tmp_path
 
 
 _AMD_VULKAN = "Vulkan0\tAMD Radeon RX 7800 XT (RADV NAVI32)\n"
-# ggml-vulkan's init line rides along on stderr; "uma: 1" is an integrated GPU.
+# "uma: 1" on ggml-vulkan's stderr init line means an integrated GPU.
 _AMD_UMA_VULKAN = (
     "ggml_vulkan: 0 = AMD Radeon Graphics (RADV GFX1151) (radv) | uma: 1 | fp16: 1 | bf16: 0 |\n"
     "Vulkan0\tAMD Radeon Graphics (RADV GFX1151)\n"
@@ -4534,9 +4404,7 @@ def _tiny_gtt(
     encoder_fits: bool,
     free_vram = 1,
 ):
-    """A GTT pool sized against the harness's one-byte files: denoiser 1 + VAEs 2 + encoder 1 bytes past the
-    1 GiB margin. ``encoder_fits=False`` holds everything but the encoder. ``free_vram`` is what the card reports,
-    1 byte by default so Auto can never render resident."""
+    """GTT limit sized to the harness's one-byte files: denoiser 1 + VAEs 2 + encoder 1 past the margin."""
     from core.inference import video as video_mod
     from core.inference import video_minimax_h3
 
@@ -4547,7 +4415,6 @@ def _tiny_gtt(
 
 
 def _discrete_vram(monkeypatch, free = 1 << 50):
-    """The selected card's sysfs free VRAM; the default holds any render's activations, so nothing spills to GTT."""
     from core.inference import video_minimax_h3
     monkeypatch.setattr(video_minimax_h3, "amdgpu_vram_free_bytes", lambda *a, **k: free)
 
@@ -4555,9 +4422,7 @@ def _discrete_vram(monkeypatch, free = 1 << 50):
 def test_h3_native_auto_prepares_the_encoder_on_the_cpu_for_an_offloaded_render(
     monkeypatch, tmp_path
 ):
-    """radv keeps every GPU-run module of an offloaded H3 in GTT (31.35 GiB at Q4, measured), past half of a 48 GB
-    host: the render dies on "Not enough memory for command submission". Auto runs the encoder on the CPU, but
-    only for a render that is offloaded: the committed flags stay the ones a resident render is derived from."""
+    """radv keeps every GPU-run module of an offloaded H3 in GTT."""
     _tiny_gtt(monkeypatch, encoder_fits = False)
     state, offload = _load_h3_native_offload(
         monkeypatch,
@@ -4574,7 +4439,6 @@ def test_h3_native_auto_prepares_the_encoder_on_the_cpu_for_an_offloaded_render(
 
 
 def test_h3_native_detects_an_unowned_vulkan_build_from_its_device_listing(monkeypatch, tmp_path):
-    """SD_CLI_PATH at a user Vulkan build: no install record, and the request was not vulkan."""
     _tiny_gtt(monkeypatch, encoder_fits = False)
     state, _offload = _load_h3_native_offload(
         monkeypatch, tmp_path, help_text = _GRAPH_CUT_HELP, devices = _AMD_VULKAN
@@ -4590,7 +4454,6 @@ def test_h3_native_detects_an_unowned_vulkan_build_from_its_device_listing(monke
     ],
 )
 def test_h3_native_gtt_pool_binds_only_an_amd_vulkan_device(monkeypatch, tmp_path, devices):
-    """An unrelated AMD iGPU's GTT says nothing about an Intel or NVIDIA Vulkan device."""
     _tiny_gtt(monkeypatch, encoder_fits = False)
     state, offload = _load_h3_native_offload(
         monkeypatch, tmp_path, help_text = _GRAPH_CUT_HELP, devices = devices
@@ -4649,8 +4512,7 @@ def test_h3_native_auto_defers_the_gtt_refusal_when_a_resident_render_fits(monke
 def test_h3_native_refuses_a_uma_card_whose_gtt_cannot_hold_the_smallest_clips_activations(
     monkeypatch, tmp_path
 ):
-    """A UMA card (small carve-out) serves the denoiser's compute buffer from GTT too. Measured on a gfx1151 with the
-    pool held to 22.5 GiB free: the weights fit, every default-size render failed in sd.cpp's capacity check."""
+    """A UMA card with a small carve-out serves the denoiser's compute buffer from GTT too."""
     _tiny_gtt(monkeypatch, encoder_fits = True)
     _discrete_vram(monkeypatch, free = 512 << 20)
     with pytest.raises(RuntimeError, match = "activations"):
@@ -4661,7 +4523,6 @@ def test_h3_native_refuses_a_uma_card_whose_gtt_cannot_hold_the_smallest_clips_a
             devices = _AMD_UMA_VULKAN,
             installed_accelerator = "vulkan",
         )
-    # A discrete card's VRAM is not GTT: the same reading leaves its load alone.
     state, offload = _load_h3_native_offload(
         monkeypatch,
         tmp_path,
@@ -4670,6 +4531,40 @@ def test_h3_native_refuses_a_uma_card_whose_gtt_cannot_hold_the_smallest_clips_a
         installed_accelerator = "vulkan",
     )
     assert state.pipe.offload_refusal is None and state.pipe.fit_inputs.uma is False
+
+
+@pytest.mark.parametrize("uma, maps", [("0", True), ("1", False)])
+def test_h3_native_maps_the_weights_only_on_a_radeon_with_its_own_memory(
+    monkeypatch, tmp_path, uma, maps
+):
+    from core.inference import sd_cpp_args, video_minimax_h3
+
+    _tiny_gtt(monkeypatch, encoder_fits = True)
+    monkeypatch.delenv(sd_cpp_args.SD_CPP_MMAP_ENV, raising = False)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(sd_cpp_args, "vulkan_pageable_offload", lambda binary: True)
+    monkeypatch.setattr(sd_cpp_args, "sd_cpp_supports_flag", lambda binary, flag: flag == "--mmap")
+    # The four one-byte files do not fit beside the 3 GiB that a render needs.
+    ram = video_minimax_h3.H3_NATIVE_HOST_OVERHEAD_BYTES
+    monkeypatch.setattr(video_minimax_h3, "h3_native_host_budgets", lambda: (ram, 0))
+
+    def load():
+        return _load_h3_native_offload(
+            monkeypatch,
+            tmp_path,
+            help_text = _GRAPH_CUT_HELP,
+            devices = _AMD_UMA_VULKAN.replace("uma: 1", f"uma: {uma}"),
+            installed_accelerator = "vulkan",
+        )
+
+    if not maps:
+        with pytest.raises(RuntimeError, match = "system RAM"):
+            load()
+        return
+    state, offload = load()
+    assert "--mmap" in state.pipe.offloaded_flags and "--mmap" not in offload
+    assert state.pipe.offload_refusal is None
+    assert "from disk" in state.resolved["memory_mode"]["reason"]
 
 
 def test_h3_native_refuses_balanced_on_an_overflowing_vulkan_gtt_pool(monkeypatch, tmp_path):
@@ -4686,7 +4581,7 @@ def test_h3_native_refuses_balanced_on_an_overflowing_vulkan_gtt_pool(monkeypatc
 
 
 def test_h3_native_host_ram_check_ignores_studios_own_rss(monkeypatch, tmp_path):
-    """sd-cli is its own process: the diffusers guard's add-back of Studio's RssAnon / RssShmem must not admit it."""
+    """sd-cli is its own process, so adding back Studio's RssAnon/RssShmem must not admit it."""
     from core.inference import video_minimax_h3
     from utils import host_memory
 
@@ -4699,7 +4594,6 @@ def test_h3_native_host_ram_check_ignores_studios_own_rss(monkeypatch, tmp_path)
 
 
 def _loaded_with_slot(monkeypatch, tmp_path, slot):
-    """A backend holding a committed native H3 model whose sd-server slot is ``slot``."""
     from core.inference import video_minimax_h3
 
     monkeypatch.setattr(video_minimax_h3, "amdgpu_gtt_reading", lambda *a, **k: (1 << 50, True))
@@ -4738,8 +4632,6 @@ class _ReleasableSlot:
 def test_h3_native_replacement_frees_the_outgoing_idle_server_before_refusing(
     monkeypatch, tmp_path
 ):
-    """A cached H3 model's sd-server in its keepalive window holds the GTT this load measures; the teardown would free
-    it, so the load releases it and measures again instead of refusing until the idle timer fires."""
     from core.inference import video as video_mod
     from core.inference import video_minimax_h3
 
@@ -4766,8 +4658,6 @@ def test_h3_native_replacement_frees_the_outgoing_idle_server_before_refusing(
 
 
 def test_h3_native_a_busy_outgoing_server_is_not_counted_as_freed(monkeypatch, tmp_path):
-    """Mid-render the release is only pending: nothing is freed yet, so no fresh reading is taken, and the refusal
-    says a render is still running rather than blaming the host."""
     from core.inference import video as video_mod
     from core.inference import video_minimax_h3
 
@@ -4849,7 +4739,6 @@ def test_an_offloaded_auto_render_lifts_a_refusal_once_memory_is_free(monkeypatc
     from core.inference.video import _h3_offloaded_render_flags
     from core.inference import video_minimax_h3
 
-    # Room for everything but the encoder: the live fit moves it to the CPU and re-pins it there.
     _live_gtt(monkeypatch, video_minimax_h3.H3_NATIVE_PINNED_MARGIN_BYTES + 3)
     flags = _h3_offloaded_render_flags(
         _render_runtime(snapshot_refusal = "refused at load"),
@@ -4867,7 +4756,6 @@ def test_an_offloaded_render_charges_activations_vram_cannot_hold_to_gtt(monkeyp
     from core.inference.video_minimax_h3 import H3NativeMemoryRefusal, h3_native_compute_bytes
 
     compute = h3_native_compute_bytes(864, 480, 124)
-    # Room for the weights and this clip's activations beside them, nothing more.
     _live_gtt(
         monkeypatch,
         video_minimax_h3.H3_NATIVE_PINNED_MARGIN_BYTES + 4 + compute,
@@ -4887,19 +4775,16 @@ def test_an_offloaded_render_charges_activations_vram_cannot_hold_to_gtt(monkeyp
     assert "--clip-on-cpu" not in render(compute)
     with pytest.raises(H3NativeMemoryRefusal, match = "activations"):
         render(h3_native_compute_bytes(1344, 768, 124))
-    # A discrete card's compute buffer is in VRAM, whatever sysfs says is free there.
     assert "--clip-on-cpu" not in render(h3_native_compute_bytes(1344, 768, 124), uma = False)
-    # A UMA card whose carve-out holds the activations keeps them out of GTT.
     _discrete_vram(monkeypatch, free = 16 << 30)
     assert "--clip-on-cpu" not in render(h3_native_compute_bytes(1344, 768, 124))
-    # Several cards and no slot: the carve-out cannot be read, so the activations count against GTT.
+    # With several cards and no slot the carve-out is unreadable, so activations count against GTT.
     _discrete_vram(monkeypatch, free = None)
     with pytest.raises(H3NativeMemoryRefusal, match = "activations"):
         render(h3_native_compute_bytes(1344, 768, 124))
 
 
 def test_an_explicit_mode_on_a_uma_card_launches_with_the_pinned_reserve(monkeypatch):
-    """Low VRAM keeps its placement; the --max-vram reserve only corrects the budget sd.cpp reads at startup."""
     from core.inference import video_minimax_h3
     from core.inference.video import _h3_offloaded_render_flags
 
@@ -4952,8 +4837,6 @@ def test_a_live_offloaded_server_keeps_its_flags_without_a_reading(monkeypatch):
 
 
 class _ResidentSlot:
-    """A live resident sd-server: ``busy`` keeps it alive through a release (it stops at its render's end)."""
-
     def __init__(self, busy):
         self.busy = busy
         self.alive = True
@@ -5008,8 +4891,6 @@ def test_an_offloaded_render_behind_a_busy_resident_server_says_a_render_is_runn
 
 
 def test_a_new_process_never_reuses_a_live_servers_unchecked_flags(monkeypatch):
-    """Reference video / audio (or a server that could not serve) runs a fresh sd-cli: the live offloaded server is
-    released and the launch is fitted on live readings."""
     from core.inference.video import _h3_offloaded_render_flags
     from core.inference.video_minimax_h3 import H3NativeMemoryRefusal
 
@@ -5066,7 +4947,6 @@ def test_an_explicit_mode_is_re_fitted_before_launch_and_never_altered(monkeypat
         )
         == BALANCED_FLAGS
     )
-    # Room for the encoder-on-CPU set only: Auto would move it, an explicit mode is refused instead.
     _live_gtt(monkeypatch, video_minimax_h3.H3_NATIVE_PINNED_MARGIN_BYTES + 3)
     with pytest.raises(H3NativeMemoryRefusal, match = "Low VRAM"):
         _h3_offloaded_render_flags(
@@ -5090,7 +4970,6 @@ def test_a_reused_server_still_needs_its_per_render_host_ram(monkeypatch):
         _h3_offloaded_render_flags(
             _render_runtime(slot = slot), list(running), render_resident = False, memory_mode = "auto"
         )
-    # Swap does not count; enough RAM lets the reuse through without a full fit.
     _host_ram(monkeypatch, 4 << 30)
     assert _h3_offloaded_render_flags(
         _render_runtime(slot = slot), list(running), render_resident = False, memory_mode = "auto"
@@ -5133,7 +5012,7 @@ class _OffloadedSlot:
 
 
 def test_a_resident_render_frees_an_idle_offloaded_server_before_its_ram_check(monkeypatch):
-    """get() would replace that server on the signature change; its pinned RAM must not refuse the render."""
+    """get() would replace that server on the signature change, so its pinned RAM must not refuse."""
     from core.inference import video_minimax_h3
     from core.inference.video import _h3_offloaded_render_flags
 
@@ -5235,7 +5114,7 @@ def test_h3_native_explicit_modes_keep_their_fit_inputs(monkeypatch, tmp_path):
 
 
 def test_h3_native_names_no_gtt_slot_when_the_vulkan_pin_did_not_resolve(monkeypatch, tmp_path):
-    """Unpinned, sd.cpp picks its own Vulkan device, so the torch card's slot may name another card."""
+    """Unpinned, sd.cpp picks its own Vulkan device, so torch's slot may name another card."""
     from core.inference import video as video_mod
 
     _tiny_gtt(monkeypatch, encoder_fits = True)
@@ -5254,8 +5133,7 @@ def test_h3_native_names_no_gtt_slot_when_the_vulkan_pin_did_not_resolve(monkeyp
 def test_h3_native_replacing_an_in_process_model_defers_the_refusal_to_the_launch(
     monkeypatch, tmp_path
 ):
-    """The outgoing diffusers model's memory is freed by the commit's teardown, before any native process starts;
-    the load does not refuse on a reading that still counts it, and the pre-launch live fit decides."""
+    """The commit's teardown frees the outgoing diffusers model before any native process starts."""
     from core.inference import video as video_mod
     from core.inference import video_minimax_h3
 
@@ -5285,7 +5163,7 @@ _SAGE_HELP = _GRAPH_CUT_HELP + "  --sage-attn           use native CUDA SageAtte
 
 
 def test_h3_native_sage_attention_only_on_speed_max(monkeypatch, tmp_path):
-    """SageAttention is lossy (INT8 QK^T), so it rides only on an explicit speed_mode="max"."""
+    """SageAttention is lossy (INT8 QK^T)."""
     monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
     state, offload = _load_h3_native_offload(
         monkeypatch, tmp_path, help_text = _SAGE_HELP, speed_mode = "max"
@@ -5336,8 +5214,7 @@ _SAGE_HELP_ALL = _GRAPH_CUT_HELP + (
 def test_h3_native_sage_attention_only_where_the_build_has_it(
     monkeypatch, tmp_path, devices, installed, now, later
 ):
-    """The engine refuses the model when the device has no SageAttention kernel, so the option goes only to a class its
-    own help names; a later build that names Vulkan is taken without a list."""
+    """The engine refuses the model when the device has no SageAttention kernel."""
     monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
     if devices.startswith("cuda"):
         devices = _cuda_devices(devices.split()[1])
@@ -5380,8 +5257,7 @@ def test_sage_attention_help_entry_reads_only_its_own_lines(monkeypatch):
 def test_h3_native_sage_attention_follows_the_denoiser_card(
     monkeypatch, tmp_path, caps, split, wanted
 ):
-    """Unpinned renders on CUDA0 and a split keeps only the text encoder on the second card, so the other card's age
-    must not take SageAttention away."""
+    """A split keeps only the text encoder on the second card; unpinned renders run on CUDA0."""
     from core.inference import sd_cpp_multigpu as smg
 
     monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
@@ -5419,7 +5295,7 @@ def test_h3_native_sage_refusal_reruns_without_it_and_corrects_the_status(monkey
             raise RuntimeError(_SAGE_REFUSAL)
         return "/out.avi"
 
-    for _ in range(2):  # the second render does not try it again
+    for _ in range(2):
         out = video_mod._h3_one_shot_with_vram_retry(
             runtime, run, runtime.offload_flags, threading.Event()
         )
@@ -5436,7 +5312,6 @@ def test_h3_native_sage_refusal_reruns_without_it_and_corrects_the_status(monkey
 
 
 def _cuda_devices(*caps):
-    """sd-cli --list-devices on a CUDA build: ggml_cuda_init's stderr lines, then the device table."""
     lines = [f"ggml_cuda_init: found {len(caps)} CUDA devices (Total VRAM: 1 MiB):"]
     lines += [
         f"  Device {i}: NVIDIA Card {i}, compute capability {cc}, VMM: yes, VRAM: 1 MiB"
@@ -5450,8 +5325,6 @@ _BF16 = {"GGML_CUDA_QUANT_CUBLAS_MIN_BATCH": "1024"}
 
 
 def test_h3_native_speed_max_takes_the_bf16_cublas_path(monkeypatch, tmp_path):
-    """With the capability unreadable (no ggml_cuda_init lines), the older rule holds: speed_mode=max
-    hands sd-cli GGML_CUDA_QUANT_CUBLAS_MIN_BATCH, every other mode launches with no extra env."""
     monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
     monkeypatch.delenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", raising = False)
     state, _offload = _load_h3_native_offload(
@@ -5463,7 +5336,6 @@ def test_h3_native_speed_max_takes_the_bf16_cublas_path(monkeypatch, tmp_path):
             monkeypatch, tmp_path, help_text = _SAGE_HELP, speed_mode = mode
         )
         assert state.pipe.env == (), mode
-    # The veto that drops sage drops this too, and a value the user exported (0 included) is never overridden.
     monkeypatch.setenv("UNSLOTH_H3_SAGE_ATTN", "0")
     state, _offload = _load_h3_native_offload(
         monkeypatch, tmp_path, help_text = _SAGE_HELP, speed_mode = "max"
@@ -5479,7 +5351,6 @@ def test_h3_native_speed_max_takes_the_bf16_cublas_path(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("cc", ["8.0", "8.6", "8.9", "9.0", "10.0", "12.0"])
 def test_h3_native_bf16_cublas_is_the_default_on_sm80_plus(monkeypatch, tmp_path, cc):
-    """A CUDA card the build reports as sm80+ takes the BF16 cuBLAS path in every speed mode, sage or not."""
     monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
     monkeypatch.delenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", raising = False)
     for mode in (None, "default", "off", "max"):
@@ -5497,7 +5368,7 @@ def test_h3_native_bf16_cublas_is_the_default_on_sm80_plus(monkeypatch, tmp_path
 
 @pytest.mark.parametrize("value", ["0", "1024", "4096"])
 def test_h3_native_bf16_cublas_user_value_wins(monkeypatch, tmp_path, value):
-    """An exported GGML_CUDA_QUANT_CUBLAS_MIN_BATCH (0 = MMQ) is inherited untouched, never overridden."""
+    """0 means MMQ."""
     monkeypatch.setenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", value)
     for mode in (None, "max"):
         state, _offload = _load_h3_native_offload(
@@ -5512,7 +5383,7 @@ def test_h3_native_bf16_cublas_user_value_wins(monkeypatch, tmp_path, value):
 
 @pytest.mark.parametrize("cc", ["7.5", "7.0", "6.1"])
 def test_h3_native_bf16_cublas_skipped_below_sm80(monkeypatch, tmp_path, cc):
-    """Below sm80 (no BF16 tensor cores) the cuBLAS route is never taken, in any mode."""
+    """Below sm80 there are no BF16 tensor cores."""
     monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
     monkeypatch.delenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", raising = False)
     for mode in (None, "default", "max"):
@@ -5523,7 +5394,6 @@ def test_h3_native_bf16_cublas_skipped_below_sm80(monkeypatch, tmp_path, cc):
 
 
 def test_h3_native_bf16_cublas_reads_the_pinned_card(monkeypatch, tmp_path):
-    """Mixed host: the gate reads the card the load is pinned to, not the first or the best one."""
     from core.inference import sd_cpp_backend
 
     monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
@@ -5542,7 +5412,6 @@ def test_h3_native_bf16_cublas_reads_the_pinned_card(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     "devices",
     [
-        # HIP build: ggml_cuda_init says ROCm, device names are ROCm<i>.
         "ggml_cuda_init: found 1 ROCm devices:\n  Device 0: AMD Radeon Graphics, gfx1151 (0x1151), "
         "compute capability 11.5, VMM: no\nROCm0\tAMD Radeon Graphics\n",
         "Vulkan0\tAMD Radeon RX 7900 XTX (RADV NAVI31)\n",
@@ -5574,7 +5443,6 @@ def test_h3_native_bf16_cublas_never_on_the_cpu_build(monkeypatch, tmp_path):
 
 
 def test_h3_native_status_names_the_matmul_route(monkeypatch, tmp_path):
-    """The speed_mode reason says BF16 cuBLAS exactly when sd-cli gets a nonzero value for it."""
     monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
     monkeypatch.delenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", raising = False)
 
@@ -5629,15 +5497,12 @@ def test_h3_native_sage_attention_never_on_the_cpu_build(monkeypatch, tmp_path):
 
 
 def test_h3_native_skips_the_graph_cut_flags_on_an_older_build(monkeypatch, tmp_path):
-    """sd-cli exits non-zero on an option it does not know, so emitting these unconditionally
-    would break every generation on a build that predates the executor."""
     _state, offload = _load_h3_native_offload(monkeypatch, tmp_path, help_text = _NO_GRAPH_CUT_HELP)
     assert "--max-vram" not in offload
     assert "--stream-layers" not in offload
 
 
 def test_h3_native_skips_the_graph_cut_flags_on_cpu(monkeypatch, tmp_path):
-    """Graph cut needs a device budget; CPU allocates from system RAM, so the cut is skipped."""
     state, offload = _load_h3_native_offload(
         monkeypatch, tmp_path, help_text = _GRAPH_CUT_HELP, accelerator = False
     )
@@ -5646,7 +5511,6 @@ def test_h3_native_skips_the_graph_cut_flags_on_cpu(monkeypatch, tmp_path):
 
 
 def test_h3_native_reused_cpu_binary_still_commits_to_cpu(monkeypatch, tmp_path):
-    """A reused CPU-only sd-cli must still commit native_device to cpu, not keep the GPU claim."""
     from core.inference import gpu_arbiter
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
@@ -5695,7 +5559,6 @@ def test_h3_native_reused_cpu_binary_still_commits_to_cpu(monkeypatch, tmp_path)
 
 
 def _h3_managed_cpu_fallback_load(monkeypatch, tmp_path, *, swap_on_fallback):
-    """CUDA H3 load whose probe falls back to a managed CPU build that an install may swap."""
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
 
@@ -5721,8 +5584,7 @@ def _h3_managed_cpu_fallback_load(monkeypatch, tmp_path, *, swap_on_fallback):
 
     def _ensure(*, allow_install, accelerator):
         if accelerator == "cpu" and swap_on_fallback:
-            # The CPU bundle this call asked for is what came back; the install that replaces it
-            # with a GPU build lands immediately afterwards, before anything probes it again.
+            # An install swaps in a GPU build right after this call, before the next probe.
             swapped.append(True)
         return str(managed)
 
@@ -5774,7 +5636,6 @@ def _h3_managed_cpu_fallback_load(monkeypatch, tmp_path, *, swap_on_fallback):
 
 
 def test_h3_native_cpu_fallback_refuses_a_gpu_build_that_replaced_it(monkeypatch, tmp_path):
-    """Compare against the earlier decision, not a re-sample; a swapped GPU build must be refused."""
     backend, run = _h3_managed_cpu_fallback_load(monkeypatch, tmp_path, swap_on_fallback = True)
     with pytest.raises(RuntimeError, match = "different accelerator"):
         run()
@@ -5782,8 +5643,7 @@ def test_h3_native_cpu_fallback_refuses_a_gpu_build_that_replaced_it(monkeypatch
 
 
 def test_h3_native_cpu_fallback_still_commits_to_a_managed_cpu_build(monkeypatch, tmp_path):
-    """The control: with the binary untouched, the CPU fallback must still load; refusing it for the
-    accelerator it chose would drop H3 on every GPU host with no matching prebuilt."""
+    """Control case: refusing an untouched CPU build would drop H3 on GPU hosts with no matching prebuilt."""
     backend, run = _h3_managed_cpu_fallback_load(monkeypatch, tmp_path, swap_on_fallback = False)
     run()
     assert backend._state is not None
@@ -5792,7 +5652,6 @@ def test_h3_native_cpu_fallback_still_commits_to_a_managed_cpu_build(monkeypatch
 
 
 def test_h3_native_load_publishes_the_companion_repos_while_downloading(monkeypatch, tmp_path):
-    """loading_repo_ids must list companion repos too, or a delete can remove them mid-download."""
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
 
@@ -5825,7 +5684,7 @@ def test_h3_native_load_publishes_the_companion_repos_while_downloading(monkeypa
     guarded: list[tuple[str, ...]] = []
 
     def _download(_repo, wanted, *_args, **_kwargs):
-        # Sampled per file, so the guard has to be armed BEFORE any of the bytes land.
+        # Sampled per file: the delete guard must be armed before any bytes land.
         guarded.append(tuple(backend.loading_repo_ids()))
         path = tmp_path / Path(wanted).name
         path.write_bytes(b"x")
@@ -5852,12 +5711,7 @@ def test_h3_native_load_publishes_the_companion_repos_while_downloading(monkeypa
 
 
 def test_h3_native_load_refuses_a_binary_that_predates_h3(monkeypatch, tmp_path):
-    """ensure_sd_cpp_binary probes runnability only, so an sd.cpp build older than H3 support is
-    handed back and clears the version() gate: the load reported ready and the first generation
-    failed, i.e. AFTER the multi-tens-of-GB bundle had downloaded. Gate on the capability.
-
-    And gate BEFORE the download: the point of refusing early is lost if the four-file bundle has
-    already been fetched by the time the gate runs, which is what the ordering here asserts."""
+    """version() passes pre-H3 sd.cpp builds, so gate on capability, before the multi-GB download."""
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend, sd_cpp_engine
 
@@ -5876,15 +5730,14 @@ def test_h3_native_load_refuses_a_binary_that_predates_h3(monkeypatch, tmp_path)
         "ensure_sd_cpp_binary",
         lambda *, allow_install, accelerator: "/usr/local/bin/sd-cli",
     )
-    # The user's own build: not ours to delete, so the load must fail rather than reinstall.
+    # The user's own build is not ours to delete, so the load must fail, not reinstall.
     monkeypatch.setattr(sd_cpp_backend, "is_managed_binary", lambda _b: False)
-    # A pre-H3 --help: vid_gen and --audio-vae predate H3, so the gate uses H3-only options.
+    # vid_gen and --audio-vae predate H3, so the gate must use H3-only options.
     monkeypatch.setattr(
         sd_cpp_backend,
         "_sd_cpp_probe_output",
         lambda *_args: (
-            # The banner is what identifies it AS stable-diffusion.cpp. Without it the gate would
-            # (correctly) report a different failure: not an old build, not the project at all.
+            # Without the banner the gate reports a different failure: not stable-diffusion.cpp at all.
             "stable-diffusion.cpp version unknown, commit unknown\n"
             "  -M, --mode                    run mode, one of [img_gen, vid_gen, upscale]\n"
             "  --audio-vae <string>          path to standalone LTX audio vae model\n"
@@ -5896,7 +5749,6 @@ def test_h3_native_load_refuses_a_binary_that_predates_h3(monkeypatch, tmp_path)
             self.binary = binary
 
         def version(self):
-            # The old build runs perfectly well, which is exactly why this gate cannot catch it.
             return "stub-version"
 
     monkeypatch.setattr(sd_cpp_engine, "SdCppEngine", _Engine)
@@ -5914,12 +5766,10 @@ def test_h3_native_load_refuses_a_binary_that_predates_h3(monkeypatch, tmp_path)
         _shared_setup_5(backend, fam)
 
     assert backend._state is None
-    # Not one byte of the bundle: the binary is vetted before the four files are resolved.
     assert downloads == []
 
 
 def test_h3_native_load_refuses_a_missing_binary_before_downloading(monkeypatch, tmp_path):
-    """A missing sd-cli must be refused before the four-file bundle downloads, not after the loop."""
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend
 
@@ -5952,8 +5802,7 @@ def test_h3_native_load_refuses_a_missing_binary_before_downloading(monkeypatch,
 
 
 def test_h3_native_load_checks_cancellation_before_the_binary_preflight(monkeypatch):
-    """The preflight may install the sd-cli prebuilt and takes no cancel_event, so cancellation is
-    checked before it."""
+    """The preflight may install sd-cli and takes no cancel_event, so cancel is checked first."""
     from core.inference import video as video_mod
     from core.inference import sd_cpp_backend
 
@@ -6004,7 +5853,7 @@ def test_h3_native_load_refuses_a_binary_that_is_not_sd_cpp_before_downloading(
         lambda *, allow_install, accelerator: "/usr/bin/sd",
     )
     monkeypatch.setattr(sd_cpp_backend, "is_managed_binary", lambda _b: False)
-    # Debian/Ubuntu's find-and-replace `sd`, which is what /usr/bin/sd is on the reporter's box.
+    # Debian/Ubuntu's /usr/bin/sd is an unrelated find-and-replace tool.
     monkeypatch.setattr(
         sd_cpp_backend,
         "_sd_cpp_probe_output",
@@ -6068,7 +5917,6 @@ def test_h3_native_generation_dispatch_does_not_import_torch(monkeypatch):
 
 
 def test_h3_native_loaded_repo_ids_cover_the_companion_repos():
-    # Runtime re-reads the GGUF mirror and component repo, so loaded ones cannot be deleted.
     from core.inference.video import _VideoLoadState
 
     H3_COMPONENT_REPO, H3_GGUF_REPO, _ = _shared_setup_3()
@@ -6098,7 +5946,6 @@ def test_h3_native_loaded_repo_ids_cover_the_companion_repos():
 
 
 def test_h3_modular_load_forwards_the_hub_token_to_the_component_loads(fake_runtime):
-    # The token must reach both the index load and the component from_pretrained calls.
     pipe = _load_h3_modular(VideoBackend(), hf_token = "hf_secret")
     assert _FakeModularPipeline.last["token"] == "hf_secret"
     assert pipe.load_kwargs["token"] == "hf_secret"
@@ -6203,7 +6050,7 @@ def test_h3_modular_load_fails_when_the_vae_cannot_be_fetched(
 
 
 def test_h3_modular_load_pins_the_component_loads_to_the_studio_cache(fake_runtime):
-    """Component loads need the Studio cache_dir, since HF_HUB_CACHE is a snapshot taken at import."""
+    """HF_HUB_CACHE is snapshotted at import, so component loads need the Studio cache_dir."""
     from core.inference.video import hub_cache_dir
 
     pipe = _load_h3_modular(VideoBackend())
@@ -6212,7 +6059,6 @@ def test_h3_modular_load_pins_the_component_loads_to_the_studio_cache(fake_runti
 
 
 def test_h3_modular_load_refuses_a_text_encoder_quant_it_cannot_honour(fake_runtime):
-    """The modular path must raise on a text_encoder_quant it cannot honour, never drop it silently."""
     backend = VideoBackend()
     diffusers = sys.modules["diffusers"]
     diffusers.ComponentsManager = _FakeComponentsManager
@@ -6593,7 +6439,6 @@ def test_h3_native_transcode_is_torch_free_and_keeps_audio(monkeypatch, tmp_path
 
 
 def test_download_plan_narrows_an_ltx23_pick_and_stages_its_extras(monkeypatch):
-    # A 2.3 checkpoint has its own VAEs/vocoder/connectors: stage those, not 2.0 base copies.
     _plan_api_ltx23(monkeypatch)
 
     plan = _ltx23_download_plan()
@@ -6619,7 +6464,6 @@ def test_download_plan_narrows_an_ltx23_pick_and_stages_its_extras(monkeypatch):
 def test_download_plan_stages_the_companions_of_a_cached_checkpoints_content_variant(
     monkeypatch, tmp_path
 ):
-    # A cached checkpoint whose weights are dev under a distilled name stages the dev companions the load reads.
     import core.inference.video as vid
     import core.inference.video_ltx2 as ltx2
 
@@ -6638,7 +6482,7 @@ def test_download_plan_stages_the_companions_of_a_cached_checkpoints_content_var
 
 
 def test_wan_a14b_local_base_excludes_both_experts(fake_runtime, monkeypatch):
-    # A paired pick replaces transformer and transformer_2, so a local base needs neither expert's weights.
+    # A paired pick replaces both transformer and transformer_2.
     import core.inference.diffusion as diffusion
 
     seen = []
@@ -6655,7 +6499,6 @@ def test_wan_a14b_local_base_excludes_both_experts(fake_runtime, monkeypatch):
 
 
 def _cuda_bf16_target(monkeypatch):
-    """Pretend the box can run layerwise fp8, so the pre-cast encoder resolves off-GPU."""
     import torch
     monkeypatch.setattr(
         "core.inference.video.resolve_diffusion_device_target",
@@ -6667,7 +6510,7 @@ _LTX2_FP8_SIBLINGS = [_PlanSibling("LTX-2-text_encoder-FP8.pt", 13_000_000_000)]
 
 
 def test_base_download_files_skips_precast_text_encoder_weights():
-    # The pre-cast checkpoint supplies the encoder WEIGHTS only: the config and shard index stay, since the loader meta-inits from them.
+    # Config and shard index stay because the pre-cast loader meta-inits from them.
     siblings = _LTX2_SIBLINGS + [
         _sibling("text_encoder/config.json", 1),
         _sibling("text_encoder/model.safetensors.index.json", 1),
@@ -6686,7 +6529,6 @@ def test_base_download_files_skips_precast_text_encoder_weights():
 
 
 def test_download_plan_swaps_the_dense_encoder_for_the_precast_checkpoint(monkeypatch):
-    # An fp8 encoder request loads unsloth/LTX-2-FP8, so do not stage the dense Gemma3.
     _cuda_bf16_target(monkeypatch)
     _plan_api(
         monkeypatch,
@@ -6737,7 +6579,6 @@ def test_download_plan_keeps_dense_encoder_for_a_custom_family_pipeline(monkeypa
 
 
 def test_download_plan_keeps_the_dense_encoder_without_an_fp8_request(monkeypatch):
-    # No fp8 request means the dense encoder IS the encoder: dropping it would break the load.
     _cuda_bf16_target(monkeypatch)
     _plan_api_ltx23(monkeypatch)
 
@@ -6749,7 +6590,6 @@ def test_download_plan_keeps_the_dense_encoder_without_an_fp8_request(monkeypatc
 
 
 def test_download_plan_keeps_the_dense_encoder_when_the_precast_repo_is_missing(monkeypatch):
-    # An unavailable hosted artifact must neither drop the dense encoder nor sink the plan.
     _cuda_bf16_target(monkeypatch)
     _plan_api_ltx23(monkeypatch)
 
@@ -6767,7 +6607,7 @@ def test_download_plan_keeps_the_dense_encoder_when_the_precast_repo_is_missing(
 
 
 def test_fetch_te_prequant_only_reports_what_it_downloaded(monkeypatch):
-    # The dense skip is earned by the pre-cast file being on disk; an unreachable checkpoint must report nothing.
+    # The dense skip is allowed only if the pre-cast file is actually on disk.
     backend = VideoBackend()
     source = types.SimpleNamespace(
         kind = "repo", location = "unsloth/LTX-2-FP8", filename = "LTX-2-text_encoder-FP8.pt"
@@ -6816,7 +6656,6 @@ def test_fetch_te_prequant_takes_a_mirrored_encoder_without_the_hub(monkeypatch,
 
 
 def test_load_pipeline_tops_up_the_dense_encoder_when_injection_fails(fake_runtime, tmp_path):
-    # A failed injection must restore the dropped dense shards rather than crash.
     backend = VideoBackend()
     calls: list[dict] = []
     backend._predownload_base = lambda *a, **k: (  # type: ignore[method-assign]
@@ -6838,7 +6677,7 @@ def test_load_pipeline_tops_up_the_dense_encoder_when_injection_fails(fake_runti
 
 
 def test_download_plan_keeps_the_wide_base_for_a_plain_ltx2_pick(monkeypatch):
-    # Only 2.3 checkpoints supply their own companions; a 2.0 pick still needs the base's.
+    # Only 2.3 checkpoints supply their own companions.
     _plan_api(
         monkeypatch,
         {
@@ -6858,7 +6697,6 @@ def test_download_plan_keeps_the_wide_base_for_a_plain_ltx2_pick(monkeypatch):
 
 
 def test_each_video_load_gets_its_own_cancel_event(monkeypatch):
-    """Each load gets its own cancel event; a shared one would un-cancel the previous worker."""
     import threading
     from types import SimpleNamespace
 
@@ -6885,7 +6723,6 @@ def test_each_video_load_gets_its_own_cancel_event(monkeypatch):
     first = backend._cancel_event
     started.append(first)
 
-    # unload() signals the in-flight worker and clears _loading, letting a new load through.
     backend._teardown_waiters = 0
     backend._teardown_state_locked = lambda: None
     backend.unload()
@@ -6899,9 +6736,6 @@ def test_each_video_load_gets_its_own_cancel_event(monkeypatch):
 
 
 class _HookedLock:
-    """threading.Lock wrapper that fires on_release after a release by the named thread, so a
-    generation parked on _generate_lock is admitted at that instant."""
-
     def __init__(self, on_release, thread_name: str) -> None:
         self._lock = threading.Lock()
         self._on_release = on_release
@@ -6924,7 +6758,6 @@ class _HookedLock:
 
 
 def _run_teardown_race(backend, teardown):
-    """Park a generation on _generate_lock, admit it on release, and report its outcome."""
     queued: dict = {}
     admitted = threading.Event()
     finished = threading.Event()
@@ -6942,7 +6775,7 @@ def _run_teardown_race(backend, teardown):
     waiter.start()
 
     def on_release():
-        # The barrier just released _generate_lock: hold the teardown here until the queued generation has had its turn.
+        # Hold the teardown here until the queued generation has had its turn.
         admitted.set()
         finished.wait(timeout = 5)
 
@@ -6972,7 +6805,6 @@ def test_unload_fences_a_generation_queued_behind_its_barrier(fake_runtime, tmp_
 
 
 def test_superseding_load_fences_a_generation_queued_behind_its_barrier(fake_runtime, tmp_path):
-    # The load path takes the same barrier before tearing the old model down, so it has the same hole.
     backend = VideoBackend()
     _load_gguf(backend, tmp_path)
 
@@ -6986,7 +6818,6 @@ def test_superseding_load_fences_a_generation_queued_behind_its_barrier(fake_run
 
 
 def test_generation_refuses_while_a_teardown_is_waiting(fake_runtime, tmp_path):
-    # The fence's effect: with a teardown waiting on _generate_lock, a generation that wins the lock refuses instead of denoising.
     backend = VideoBackend()
     _load_gguf(backend, tmp_path)
     assert backend.generate(prompt = "before", steps = 2)["mp4_bytes"] == b"MP4"
@@ -7001,7 +6832,7 @@ def test_generation_refuses_while_a_teardown_is_waiting(fake_runtime, tmp_path):
 
 
 def test_a_raising_teardown_still_drains_the_fence(fake_runtime, tmp_path, monkeypatch):
-    # clear_gpu_cache() raises on a sticky CUDA fault; the finally keeps the fence from sticking.
+    # clear_gpu_cache() can raise on a sticky CUDA fault; the fence must still drain.
     from core.inference import video as video_mod
 
     backend = VideoBackend()
@@ -7037,7 +6868,7 @@ def test_teardown_returns_freed_host_pages_after_the_gpu_cache(fake_runtime, tmp
 
 
 def test_the_h3_native_load_never_puts_the_vae_on_the_cpu():
-    """H3 must never get --vae-on-cpu, since its audio VAE aborts sd-cli on that path (exit 134)."""
+    """H3's audio VAE aborts sd-cli with --vae-on-cpu (exit 134)."""
     import ast
     from pathlib import Path
 
@@ -7065,14 +6896,12 @@ def test_the_h3_native_load_never_puts_the_vae_on_the_cpu():
 
 
 def test_h3_rejects_companion_checkpoints_as_the_transformer():
-    """Only denoiser partitions are valid H3 transformer picks; the mirror also ships encoder quants."""
     from core.inference.video_minimax_h3 import (
         H3_TASK_KEYFRAMES,
         H3_TASK_REFERENCES,
         h3_transformer_task,
         validate_h3_transformer_filename,
     )
-
     for good, task in (
         ("minimax_h3_fl2va_pruned-UD-Q2_K_XL.gguf", H3_TASK_KEYFRAMES),
         ("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf", H3_TASK_KEYFRAMES),
@@ -7095,7 +6924,7 @@ def test_h3_rejects_companion_checkpoints_as_the_transformer():
 
 
 def _no_legacy_cache(monkeypatch):
-    """Pretend no legacy repo ids are cached, so a machine's real HF cache cannot change the answer."""
+    """Keeps a machine's real HF cache from changing the answer."""
     from core.inference import diffusion_families
     monkeypatch.setattr(
         diffusion_families, "_upstream_is_cached", lambda *a, **k: False, raising = True
@@ -7103,7 +6932,7 @@ def _no_legacy_cache(monkeypatch):
 
 
 def test_every_h3_asset_comes_from_an_unsloth_repo(monkeypatch):
-    """Every H3 repo a fresh install reaches must be Unsloth's; legacy ids are the only exemption."""
+    """Legacy repo ids are the only exemption from Unsloth repos."""
     from core.inference.video_minimax_h3 import (
         H3_COMPONENT_REPO,
         H3_GGUF_REPO,
@@ -7119,7 +6948,6 @@ def test_every_h3_asset_comes_from_an_unsloth_repo(monkeypatch):
 
 
 def test_the_native_h3_vaes_come_from_a_local_bundle_when_it_has_them(tmp_path):
-    """A local mirror clone is self-contained, so its VAEs must not be fetched from the Hub."""
     from core.inference.video import VideoBackend
     from core.inference.video_minimax_h3 import (
         H3_AUDIO_VAE,
@@ -7143,7 +6971,6 @@ def test_the_native_h3_vaes_come_from_a_local_bundle_when_it_has_them(tmp_path):
     assert [repo for repo, _ in requests] == [str(bundle)] * 4
     assert [name for _, name in requests] == [gguf, qwen, H3_VIDEO_VAE, H3_AUDIO_VAE]
 
-    # A bundle missing the audio VAE keeps that ONE file on the mirror, not the whole set.
     (bundle / H3_AUDIO_VAE).unlink()
     assert VideoBackend._h3_native_requests(str(bundle), gguf, qwen) == (
         (str(bundle), gguf),
@@ -7161,9 +6988,7 @@ def test_the_native_h3_vaes_come_from_a_local_bundle_when_it_has_them(tmp_path):
 
 
 def _legacy_cache_holding(monkeypatch, names):
-    """Pretend the repack's cache holds exactly ``names``, and nothing else does."""
     from core.inference import diffusion_families
-
     def _probe(
         repo_id,
         files = None,
@@ -7176,7 +7001,7 @@ def _legacy_cache_holding(monkeypatch, names):
 
 
 def test_the_h3_native_repo_matches_the_family_gguf_repo():
-    """H3_GGUF_REPO must match the family gguf_repo, since the native path never reads that field."""
+    """The native path never reads the family gguf_repo, so the two must match."""
     from core.inference.video_families import detect_video_family
     from core.inference.video_minimax_h3 import (
         H3_GGUF_REPO,
@@ -7195,7 +7020,6 @@ def test_the_h3_native_repo_matches_the_family_gguf_repo():
     encoder_repo, encoder_name = files[1]
     assert transformer_repo == encoder_repo == H3_GGUF_REPO
     assert transformer_name == "minimax_h3_fl2va_pruned-UD-Q2_K_XL.gguf"
-    # The dynamic rung names must still route to the matching encoder tier.
     assert encoder_name == "qwen3vl_32b_minimax_h3-Q2_K_M.gguf"
     assert h3_native_hub_files("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf")[1][1] == (
         "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
@@ -7203,7 +7027,6 @@ def test_the_h3_native_repo_matches_the_family_gguf_repo():
 
 
 def test_h3_names_the_component_when_a_download_is_refused():
-    """A refused H3 download must name its component; the Hub's Repository Not Found is ambiguous."""
     from unittest.mock import Mock
 
     from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
@@ -7231,7 +7054,6 @@ def test_h3_names_the_component_when_a_download_is_refused():
     assert "denoiser" in text
     assert "not published yet" in text
 
-    # The same repo serves the encoder, so the component name has to come from the FILE.
     encoder = str(
         h3_download_error(
             "unsloth/MiniMax-H3-GGUF", H3_QWEN_Q2, _hub_error(RepositoryNotFoundError)
@@ -7239,19 +7061,17 @@ def test_h3_names_the_component_when_a_download_is_refused():
     )
     assert "text encoder" in encoder and "denoiser" not in encoder
 
-    # A gated repo has a different remedy, so it must not reuse the private wording.
     gated = str(h3_download_error("Comfy-Org/MiniMax-H3", H3_AUDIO_VAE, _hub_error(GatedRepoError)))
     assert "audio VAE" in gated
     assert "accept its licence" in gated
     assert "not published yet" not in gated
 
-    # Non-access errors pass through, so a timeout is not reworded as a permissions problem.
     timeout = TimeoutError("read timed out")
     assert h3_download_error("unsloth/MiniMax-H3-GGUF", H3_QWEN_Q2, timeout) is timeout
 
 
 def test_the_h3_native_path_pins_cfg_scale_to_one():
-    """H3 must pin cfg to 1.0 on the native path: any higher cfg hits a ggml assert and aborts sd-cli."""
+    """Any cfg above 1.0 hits a ggml assert in H3 and aborts sd-cli."""
     import ast
     from pathlib import Path
 
@@ -7284,7 +7104,6 @@ def test_the_h3_native_path_pins_cfg_scale_to_one():
 
 
 def _trim_spy(monkeypatch):
-    """Record every install_hunyuan_attention_trim call and report it as engaged."""
     from core.inference import video as video_mod
 
     calls: list = []
@@ -7303,7 +7122,6 @@ def _trim_spy(monkeypatch):
 
 
 def test_attention_trim_installed_and_reported(fake_runtime, monkeypatch):
-    # Padded-text trim installs once per pipe, and reports as a speed optim when engaged.
     calls = _trim_spy(monkeypatch)
     backend = VideoBackend()
     status = backend.load_pipeline(
@@ -7338,7 +7156,6 @@ def test_attention_trim_installed_on_every_speed_tier(fake_runtime, monkeypatch,
 
 
 def _ltx2_mask_spy(monkeypatch):
-    """Record every LTX-2.x full-mask install the load makes and report one DiT hooked."""
     from core.inference import video_ltx2
 
     calls: list = []
@@ -7347,7 +7164,7 @@ def _ltx2_mask_spy(monkeypatch):
         calls.append(pipe)
         return 1
 
-    # raising=False: a tree without the hook never calls it, so the load-path assertions below fail on it
+    # raising=False: without the hook the load-path assertions fail, not this setattr.
     monkeypatch.setattr(video_ltx2, "install_ltx2_full_mask_drop", _fake, raising = False)
     return calls
 
@@ -7374,7 +7191,6 @@ def test_ltx2_full_mask_drop_skipped_on_the_off_tier(fake_runtime, monkeypatch):
 
 
 def _ltx2_qk_rope_spy(monkeypatch):
-    """Record every LTX-2.x fused q/k RoPE install the load makes and report processors swapped."""
     from core.inference import video_ltx25_qk_rope
 
     calls: list = []
@@ -7409,12 +7225,11 @@ def test_ltx2_fused_qk_rope_skipped_on_the_off_tier(fake_runtime, monkeypatch):
 
 
 def test_every_video_fetch_resolves_both_cache_roots():
-    """Every video load fetch must resolve both cache roots, or planner-skipped files get re-pulled."""
-    # Every module on the video load path, including video_ltx2.py.
+    """Every video fetch must resolve both cache roots, or planner-skipped files get re-pulled."""
     root = Path(__file__).resolve().parents[1] / "core/inference"
     for name in ("video.py", "video_ltx2.py"):
         src = (root / name).read_text(encoding = "utf-8")
-        # The bare `from ... import name` has no trailing paren, so this counts call sites only.
+        # The import line has no trailing paren, so this counts call sites only.
         calls = src.count("hf_hub_download_with_xet_fallback(")
         if calls == 0:
             continue
@@ -7426,15 +7241,13 @@ def test_every_video_fetch_resolves_both_cache_roots():
 
 
 def _unified_snapshot(total_gib):
-    """Stand in for a Mac's memory snapshot: unified pool, 80% of RAM free."""
     from core.inference.diffusion_memory import DeviceMemory
-
     total = total_gib * 1024
     return lambda target: DeviceMemory("mps", "mps", "unified_memory", int(total * 0.80), total)
 
 
 def test_unified_memory_refuses_an_oversized_video_load(fake_runtime, monkeypatch):
-    """Unified memory refuses an oversized video load up front; the OS would kill it silently."""
+    """The OS would kill an oversized unified-memory load silently."""
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(16))
@@ -7446,12 +7259,10 @@ def test_unified_memory_refuses_an_oversized_video_load(fake_runtime, monkeypatc
     assert "ltx-2" in message
     assert "unified memory" in message
     assert "UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_LOAD=1" in message
-    # Refused BEFORE the pipeline was built: nothing was allocated and nothing is loaded.
     assert backend.status()["loaded"] is False
 
 
 def test_unified_memory_allows_a_video_load_that_fits(fake_runtime, monkeypatch):
-    # The same family on a 128 GiB Mac fits, so the refusal must stay out of the way.
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
@@ -7473,7 +7284,7 @@ def test_unified_memory_refusal_is_overridable_at_the_video_load_seam(fake_runti
 
 
 def test_discrete_vram_video_load_is_unaffected_by_the_refusal(fake_runtime, monkeypatch):
-    """A discrete-VRAM snapshot must not hit the refusal; offload streams weights from host RAM."""
+    """Discrete VRAM is not refused: offload streams weights from host RAM."""
     import core.inference.video as video_mod
     from core.inference.diffusion_memory import DeviceMemory
 
@@ -7488,7 +7299,7 @@ def test_discrete_vram_video_load_is_unaffected_by_the_refusal(fake_runtime, mon
 
 
 def test_the_mps_allocator_cache_is_released_before_the_budget_is_read(monkeypatch):
-    """Empty the MPS cache before reading the budget; freed pipelines stay reserved and look used."""
+    """Freed pipelines stay reserved in the MPS cache and look used until it is emptied."""
     import sys
     import types
 
@@ -7510,10 +7321,7 @@ def test_the_mps_allocator_cache_is_released_before_the_budget_is_read(monkeypat
 
 
 def _fake_h3_vae():
-    """A stand-in with the shapes that matter: an encoder half, a decoder with both
-    autocast-eligible and float32-only parameters, and a post_quant_conv."""
     import torch
-
     class _VAE(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -7558,7 +7366,7 @@ def test_h3_vae_trim_precasts_only_what_autocast_would_cast():
     vae = _fake_h3_vae()
     trim_h3_video_vae(vae, workflow = "t2va")
 
-    # Linear and Conv weights and biases are what torch.autocast casts on entry.
+    # torch.autocast casts Linear and Conv weights and biases on entry.
     assert vae.decoder.proj.weight.dtype is torch.float16
     assert vae.decoder.proj.bias.dtype is torch.float16
     assert vae.decoder.conv.weight.dtype is torch.float16
@@ -7569,7 +7377,7 @@ def test_h3_vae_trim_precasts_only_what_autocast_would_cast():
 
 
 def test_h3_vae_trim_leaves_the_decode_arithmetic_bit_identical():
-    # Pre-casting is valid because autocast does the same cast; verify on a real matmul.
+    # Pre-casting is valid because autocast does the same cast.
     import torch
 
     from core.inference.video_minimax_h3 import trim_h3_video_vae
@@ -7591,7 +7399,7 @@ def test_h3_vae_trim_leaves_the_decode_arithmetic_bit_identical():
 
 
 def test_h3_vae_trim_survives_a_renamed_attribute():
-    # A diffusers release that moves these attributes should cost the saving, not the render.
+    # A diffusers rename of these attributes should cost the saving, not the render.
     import torch
 
     from core.inference.video_minimax_h3 import trim_h3_video_vae
@@ -7608,10 +7416,9 @@ def test_h3_canvas_follows_the_released_checkpoint_rule():
     assert h3_canvas_for_aspect(1920, 1080) == (1344, 768)
     assert h3_canvas_for_aspect(1080, 1920) == (768, 1344)
     assert h3_canvas_for_aspect(1000, 1000) == (768, 768)
-    # 4:3 stays under the cap, so the short edge is honoured exactly.
     assert h3_canvas_for_aspect(1024, 768) == (1024, 768)
     assert h3_canvas_for_aspect(160, 90) == h3_canvas_for_aspect(3840, 2160)
-    # Outside the trained 1:4 - 4:1 band, refuse rather than generate off-distribution.
+    # The trained aspect band is 1:4 to 4:1.
     with pytest.raises(ValueError, match = "aspect ratios"):
         h3_canvas_for_aspect(2000, 400)
     with pytest.raises(ValueError, match = "aspect ratio"):
@@ -7634,11 +7441,11 @@ def test_h3_keyframe_fit_stretches_the_first_and_crops_the_last():
 
     first = fit_h3_keyframe(source, 128, 128, anchor = H3_ANCHOR_FIRST)
     assert first.size == (128, 128)
-    assert first.getpixel((2, 64))[0] > 200  # the red margin was squeezed in, not cut
+    assert first.getpixel((2, 64))[0] > 200
 
     last = fit_h3_keyframe(source, 128, 128, anchor = H3_ANCHOR_LAST)
     assert last.size == (128, 128)
-    assert last.getpixel((2, 64))[2] > 200  # the red margin fell outside the centre crop
+    assert last.getpixel((2, 64))[2] > 200
 
     with pytest.raises(ValueError, match = "anchor"):
         fit_h3_keyframe(source, 64, 64, anchor = "middle")
@@ -7649,7 +7456,6 @@ def _h3_native_backend(
     calls,
     binary = None,
 ):
-    """H3 sd.cpp backend whose fake engine records params; binary is what the native load vets."""
     from core.inference.video import _VideoLoadState
     from core.inference.video_minimax_h3 import MiniMaxH3NativeRuntime
 
@@ -7657,7 +7463,7 @@ def _h3_native_backend(
         def generate_video(self, files, params, **kwargs):
             from PIL import Image
 
-            # The staged PNGs live in a scratch dir the run deletes, so measure them here.
+            # The staged PNGs are deleted by the run, so measure them here.
             def staged_size(path):
                 if path is None:
                     return None
@@ -7699,7 +7505,7 @@ def _h3_native_backend(
         h3_task = "fl2va",
         gguf_filename = "minimax_h3_fl2va-Q4_K_M.gguf",
     )
-    # Imported inside _generate_h3_native, so patched at their own module.
+    # Imported inside _generate_h3_native, so patch at their own module.
     from core.inference import video_minimax_h3 as h3_mod
 
     monkeypatch.setattr(h3_mod, "inspect_video", lambda path: (1344, 768, 124, True))
@@ -7778,7 +7584,7 @@ def test_h3_native_nfc_skips_an_external_tokenizer():
 
 
 def test_h3_native_generate_records_the_build_it_ran_on(monkeypatch):
-    """Native results must carry build fields; omitted ones are saved as null in the gallery sidecar."""
+    """Omitted build fields are saved as null in the gallery sidecar."""
     pytest.importorskip("PIL.Image")
     calls: list = []
     backend = _h3_native_backend(monkeypatch, calls)
@@ -7825,7 +7631,7 @@ def test_h3_omitted_size_keeps_the_reference_canvas(monkeypatch):
     backend.generate(prompt = "p", first_frame = _data_url(1920, 1080))
     assert (calls[-1]["params"].width, calls[-1]["params"].height) == (1344, 768)
 
-    # The reference keyframe node keeps its 1344x768 whatever the keyframe's aspect (the frame is cropped onto it).
+    # The reference keyframe node keeps 1344x768 whatever the keyframe's aspect.
     backend.generate(prompt = "p", last_frame = _data_url(1080, 1920))
     assert (calls[-1]["params"].width, calls[-1]["params"].height) == (1344, 768)
     assert calls[-1]["end_size"] == (1344, 768)
@@ -7835,7 +7641,6 @@ def test_h3_omitted_size_keeps_the_reference_canvas(monkeypatch):
 
 
 def test_h3_native_clip_records_the_build_it_came_off(monkeypatch):
-    """Native clips must return the diffusers build record, or their saved recipes come out blank."""
     calls: list = []
     backend = _h3_native_backend(monkeypatch, calls)
     import dataclasses
@@ -7859,7 +7664,6 @@ def test_h3_native_clip_records_the_build_it_came_off(monkeypatch):
 
 
 def test_a_cfg_free_family_records_the_guidance_it_actually_ran(monkeypatch):
-    """A CFG-free family must record the guidance it ran, not the caller's requested value."""
     calls: list = []
     backend = _h3_native_backend(monkeypatch, calls)
 
@@ -7870,7 +7674,6 @@ def test_a_cfg_free_family_records_the_guidance_it_actually_ran(monkeypatch):
 
 
 def test_keyframes_are_refused_by_a_family_that_has_none(fake_runtime, tmp_path):
-    # Silently dropping the image would render a text-only clip with nothing to do with it.
     backend = VideoBackend()
     backend.load_pipeline(
         "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v", model_kind = "pipeline"
@@ -7879,7 +7682,7 @@ def test_keyframes_are_refused_by_a_family_that_has_none(fake_runtime, tmp_path)
         backend.begin_generate(prompt = "a sloth", first_frame = _data_url(64, 64))
     with pytest.raises(ValueError, match = "no first or last frame"):
         backend.generate(prompt = "a sloth", last_frame = _data_url(64, 64))
-    # The refusal must not leave the busy flag set, or every later generation 409s.
+    # A refusal must not leave the busy flag set, or every later generation 409s.
     assert backend.generate_progress()["active"] is False
     status = backend.status()
     assert status["supports_first_frame"] is False and status["supports_last_frame"] is False
@@ -7897,12 +7700,8 @@ def test_a_first_frame_only_family_refuses_a_last_frame(fake_runtime, tmp_path):
     assert backend.generate_progress()["active"] is False
 
 
-# ── image-to-video through a declared i2v pipeline (video_i2v) ───────────────────────────────────
-
-
 class _FakeWanI2VPipe(_FakeWanPipeBase):
-    """WanImageToVideoPipeline fake. Constructed only as the template the swap reads its own
-    instance state from; the render then runs this __call__ on the LOADED pipe object."""
+    """Only a template for the swap's instance state; __call__ runs on the loaded pipe object."""
 
     calls: list = []
 
@@ -7999,7 +7798,6 @@ def test_wan_first_frame_runs_the_i2v_pipeline_over_the_loaded_one(fake_i2v):
     result = backend.generate(prompt = "a car", steps = 2, first_frame = _data_url(1920, 1080))
 
     call = _FakeWanI2VPipe.calls[-1]
-    # The loaded object ran the i2v __call__ with the i2v instance state, then got its own class back.
     assert call["self"] is pipe and call["class"] == "_FakeWanI2VPipe"
     assert call["video_processor"] == "i2v-video-processor"
     assert type(pipe) is t2v_cls
@@ -8072,7 +7870,7 @@ def test_ltx2_first_frame_keeps_the_pipeline_crf_default(fake_i2v, tmp_path):
 
 
 def test_begin_generate_rejects_an_undecodable_keyframe(monkeypatch):
-    # begin_generate returns before the job runs, so a bad image has to fail on the POST.
+    # begin_generate returns before the job runs, so a bad image must fail on the POST.
     backend = _h3_native_backend(monkeypatch, [])
     with pytest.raises(ValueError):
         backend.begin_generate(prompt = "p", first_frame = "data:image/png;base64,notanimage")
@@ -8110,7 +7908,7 @@ def test_h3_modular_load_restricts_the_components_not_the_blocks(monkeypatch, tm
 
     backend = VideoBackend()
     status = backend._load_h3_modular_pipeline(
-        # An unset request resolves to int8 now, which takes the hosted-checkpoint path.
+        # An unset request resolves to int8, so ask for "none" explicitly.
         transformer_quant = "none",
         diffusers = diffusers,
         torch = torch,
@@ -8135,7 +7933,7 @@ def test_h3_modular_load_restricts_the_components_not_the_blocks(monkeypatch, tm
 
 
 def test_h3_modular_load_pins_a_hosted_prequant_denoiser_out_of_the_offload_rotation(monkeypatch):
-    """Pin a pre-quantized denoiser at load; torchao modules break on the offload mid-block move."""
+    """torchao modules break on the offload's mid-block move, so pin pre-quantized denoisers."""
     import types
 
     from core.inference.video import VideoBackend
@@ -8213,7 +8011,6 @@ def test_h3_modular_load_pins_a_hosted_prequant_denoiser_out_of_the_offload_rota
 
 
 def test_h3_modular_load_seeds_the_partition_its_workflow_denoises_against(monkeypatch):
-    """Seed the partition the workflow denoises: ref2va reads transformer_ref, fl2va reads transformer."""
     import types
 
     from core.inference.video import VideoBackend
@@ -8283,7 +8080,7 @@ def test_h3_modular_load_seeds_the_partition_its_workflow_denoises_against(monke
     assert calls["workflow"] == "ref2va"
     assert calls["seeded"] == {"transformer_ref": seeded}
     assert calls["pinned"] is seeded
-    # The config comes from the same partition: the scoped download stages only that one.
+    # The scoped download stages only this partition, so its config must come from it.
     assert calls["loader_kwargs"]["config_subfolder"] == "transformer_ref"
 
     status = load("fl2va")
@@ -8293,7 +8090,6 @@ def test_h3_modular_load_seeds_the_partition_its_workflow_denoises_against(monke
 
 
 def test_denoiser_prequant_coverage_is_asked_per_partition():
-    # A scheme whose only artifact belongs to the other partition covers nothing here.
     from core.inference.video_families import VideoFamily
 
     fam = VideoFamily(
@@ -8313,7 +8109,6 @@ def test_denoiser_prequant_coverage_is_asked_per_partition():
 
 
 def test_h3_native_progress_reads_only_the_denoise_bar(monkeypatch):
-    # Replay real log shapes to isolate the denoise progress bar.
     calls: list = []
     backend = _h3_native_backend(monkeypatch, calls)
     transcript = [
@@ -8322,12 +8117,12 @@ def test_h3_native_progress_reads_only_the_denoise_bar(monkeypatch):
         # keyframe VAE encode: same shape, its own loop
         "  |==============>       | 3/6 - 9.17it/s",
         "[INFO ] stable-diffusion.cpp:6899 - generate_video 640x384x124",
-        # the denoiser's own weights streaming in, rated in GB/s
+        # Denoiser weight-loading bar, rated in GB/s.
         "  |======================| 532/532 - 3.81GB/s",
         "  |=====>                | 1/4 - 1.63it/s",
         "  |==========>           | 2/4 - 1.70it/s",
         "[INFO ] stable-diffusion.cpp:6997 - sampling completed, taking 13.20s",
-        # VAE decode tiles, after the denoise window closed
+        # VAE decode tile bar, after the denoise window.
         "  |======================| 6/6 - 9.17it/s",
     ]
 
@@ -8359,11 +8154,10 @@ def test_h3_native_progress_reads_only_the_denoise_bar(monkeypatch):
 
 
 def test_h3_native_progress_survives_the_real_in_place_redraws(monkeypatch):
-    """Reader and bar pattern must be fixed together; the test feeds the real sd-cli redraw bytes."""
     from core.inference.sd_cpp_engine import iter_sd_cpp_records
 
     redraw = "\r  |=====>                | {}/{} - 1.63it/s\x1b[K"
-    # One flush per element, as the child writes them; one big chunk would hide the lateness.
+    # One flush per element, as the child writes; one big chunk would hide lateness.
     flushes = [
         "[INFO ] stable-diffusion.cpp:6899 - generate_video 640x384x124\n",
         redraw.format(1, 4),
@@ -8415,14 +8209,13 @@ def test_h3_native_progress_survives_the_real_in_place_redraws(monkeypatch):
     backend.generate(prompt = "p", width = 640, height = 384, steps = 4)
 
     seen = calls[-1]
-    # Each step is observed while sampling, in order; a redraw yields two records.
+    # A redraw yields two records.
     progression: list[int] = []
     for _reads, step, phase in seen:
         if phase == "denoise" and (not progression or progression[-1] != step):
             progression.append(step)
     assert progression == [0, 1, 2, 3, 4]
-    # Step N must be visible after the flush that carried it (read N + 1, the opening log line
-    # being read 1), not one redraw later. Being "eventually right" is the bug, not the fix.
+    # Step N must show at read N+1 (the log line is read 1), not one redraw later.
     first_read_for = {}
     for reads, step, phase in seen:
         if phase == "denoise" and step:
@@ -8432,7 +8225,6 @@ def test_h3_native_progress_survives_the_real_in_place_redraws(monkeypatch):
 
 
 def _h3_ref_backend(monkeypatch, calls):
-    """The native backend with the Ref2VA partition resident instead of FL2VA."""
     backend = _h3_native_backend(monkeypatch, calls)
     object.__setattr__(backend._state, "h3_task", "ref2va")
     object.__setattr__(backend._state, "gguf_filename", "minimax_h3_ref2va_pruned-Q4_K_M.gguf")
@@ -8447,7 +8239,6 @@ def _reference_video_data_url(
     audio_seconds = None,
     audio_start_seconds = 0.0,
 ):
-    """A real encoded MP4, so the decode path is exercised rather than stubbed."""
     import base64
     import io
 
@@ -8478,7 +8269,6 @@ def _reference_video_data_url(
                 samples = np.zeros((1, count * 2), dtype = np.int16)
                 frame = av.AudioFrame.from_ndarray(samples, format = "s16", layout = "stereo")
                 frame.sample_rate = 44_100
-                # Placing the track later on the shared timeline, as an offset soundtrack does.
                 frame.pts = pts
                 for packet in audio.encode(frame):
                     out.mux(packet)
@@ -8492,7 +8282,6 @@ def _reference_video_data_url(
 
 
 def _vfr_reference_video_data_url():
-    """A four-second VFR clip whose media timeline begins at five seconds."""
     import base64
     import io
     from fractions import Fraction
@@ -8528,7 +8317,6 @@ def _vfr_reference_video_data_url():
 
 
 def _offset_audio_reference_video_data_url():
-    """A four-second video at t=5 whose three-second soundtrack begins at t=6."""
     import base64
     import io
     from fractions import Fraction
@@ -8579,10 +8367,8 @@ def test_h3_reference_video_decodes_onto_the_models_own_clock():
 
     blob = base64.b64decode(_reference_video_data_url(seconds = 3.0, fps = 30).split(",", 1)[1])
     frames, waveform, sample_rate = decode_h3_reference_video(blob)
-    # 3 seconds at 24 fps whatever the container's own rate was.
     assert len(frames) == 72
     assert waveform is not None and sample_rate == 44_100
-    # And onto the canvas its own aspect ratio resolves to, never upscaled past the source.
     assert frames[0].size == (160, 96)
 
 
@@ -8830,7 +8616,7 @@ def test_h3_reference_video_without_trim_discards_aac_padding(duration):
 
 @pytest.mark.parametrize("audio_seconds", [15.05, 15.1, 16.0])
 def test_h3_reference_video_without_trim_clamps_audio_past_the_video(audio_seconds):
-    """A soundtrack longer than its video is clamped, since codec overshoot is normal padding."""
+    """Audio past the video is clamped, since codec overshoot is normal padding."""
     base64, decode_h3_reference_video = _shared_setup_2()
 
     blob = base64.b64decode(
@@ -8899,7 +8685,6 @@ def test_h3_reference_video_trim_seeks_and_stops_both_decoders(monkeypatch):
 
 
 def test_h3_reference_video_trim_outlasting_a_short_soundtrack_stays_silent():
-    """A trim outlasting a short soundtrack keeps the video and pads silence, not refuses."""
     base64, decode_h3_reference_video = _shared_setup_2()
 
     blob = base64.b64decode(
@@ -8912,7 +8697,6 @@ def test_h3_reference_video_trim_outlasting_a_short_soundtrack_stays_silent():
     assert len(frames) == round(6.0 * 24)
     assert waveform is not None
     assert waveform.shape[0] == round(6.0 * sample_rate)
-    # Audio runs out 4s into the interval; everything past that is silence, not a refusal.
     assert abs(waveform[: round(4.0 * sample_rate)]).max() >= 0.0
     assert abs(waveform[round(4.0 * sample_rate) + sample_rate // 10 :]).max() == 0.0
 
@@ -8932,7 +8716,7 @@ def test_h3_reference_video_trim_entirely_past_the_soundtrack_drops_the_audio():
 
 
 def test_h3_reference_video_trim_before_an_offset_soundtrack_drops_the_audio():
-    """A track starting after the trim interval is dropped, not made silent, which would fake a track."""
+    """A late track is dropped, since making it silent would fake a track."""
     base64, decode_h3_reference_video = _shared_setup_2()
 
     blob = base64.b64decode(
@@ -8949,7 +8733,6 @@ def test_h3_reference_video_trim_before_an_offset_soundtrack_drops_the_audio():
 
 
 def test_h3_reference_video_trim_reaching_an_offset_soundtrack_keeps_the_audio():
-    """The same offset track is still decoded by a trim that does overlap it."""
     base64, decode_h3_reference_video = _shared_setup_2()
 
     blob = base64.b64decode(
@@ -8967,7 +8750,6 @@ def test_h3_reference_video_trim_reaching_an_offset_soundtrack_keeps_the_audio()
 
 
 def test_h3_reference_video_trim_tolerates_a_container_longer_than_its_video():
-    """Container duration can overrun the video; the last frame is held, not refused."""
     base64, decode_h3_reference_video = _shared_setup_2()
 
     blob = base64.b64decode(
@@ -8978,7 +8760,6 @@ def test_h3_reference_video_trim_tolerates_a_container_longer_than_its_video():
 
 
 def test_h3_reference_video_trim_still_refuses_a_real_overshoot():
-    """The slack covers container metadata, not a range that genuinely is not there."""
     base64, decode_h3_reference_video = _shared_setup_2()
 
     blob = base64.b64decode(
@@ -9104,7 +8885,6 @@ def test_h3_reference_video_ordinary_seek_decodes_once(monkeypatch, container, g
 
 
 def _decoded_frame_index(image, width = 256):
-    """Recover the source frame index from the bar's left edge."""
     np = pytest.importorskip("numpy")
 
     plane = np.asarray(image.convert("L"), dtype = "float64")
@@ -9207,7 +8987,7 @@ def test_h3_reference_video_ordinal_trim_preserves_subframe_start(monkeypatch, r
 
 
 def test_h3_reference_video_ordinal_fallback_selects_the_same_frames_as_timestamps():
-    """Ordinal fallback picks floor(t*fps) frames; ceiling would drift a fractional start by one."""
+    """Ceiling instead of floor(t*fps) would drift a fractional start by one."""
     av = pytest.importorskip("av")
 
     from core.inference.video_minimax_h3 import (
@@ -9228,7 +9008,6 @@ def test_h3_reference_video_ordinal_fallback_selects_the_same_frames_as_timestam
 
 
 def test_h3_reference_video_falls_back_when_timestamps_are_missing(monkeypatch):
-    """Prove the dispatcher reaches the ordinal decoder at all, rather than raising."""
     av = pytest.importorskip("av")
 
     import core.inference.video_minimax_h3 as h3
@@ -9308,7 +9087,6 @@ def test_h3_replacement_audio_bypasses_a_short_embedded_soundtrack():
 
 
 def test_h3_replacement_audio_starts_at_its_own_zero():
-    """A replacement soundtrack is independent of the video, so it starts at its own zero."""
     pytest.importorskip("av")
     import numpy as np
 
@@ -9337,7 +9115,6 @@ def test_h3_replacement_audio_starts_at_its_own_zero():
 
     _, waveform, sample_rate = references.videos[0]
     assert sample_rate == 32_000
-    # The clip's length, taken from the replacement's start rather than from its 5s mark.
     assert waveform.shape == (96_000, 2)
     energy = np.abs(waveform).max(axis = 1)
     assert energy[: sample_rate // 2].max() > 0.01
@@ -9345,7 +9122,6 @@ def test_h3_replacement_audio_starts_at_its_own_zero():
 
 
 def test_h3_replacement_audio_shorter_than_the_trim_start_is_kept():
-    """The same file, shorter than where the video's trim begins, is padded not refused."""
     pytest.importorskip("av")
 
     from core.inference.video import VideoBackend
@@ -9376,15 +9152,14 @@ def test_h3_replacement_audio_shorter_than_the_trim_start_is_kept():
 
 
 def _resolved_picture_references():
-    """What ``_resolve_references`` returns for one <Picture 1>: no video, so the Ref2VA prefix trim (#23449) keeps the
-    object as is. A bare ``object()`` has no ``videos`` and is never a real resolve result."""
+    """The Ref2VA prefix trim (#23449) needs real references; a bare object() has no `videos`."""
     from core.inference.video_minimax_h3 import MiniMaxH3References
     return MiniMaxH3References(images = (object(),))
 
 
 @pytest.fixture
 def _no_keep_awake(monkeypatch):
-    """On Windows generate() also starts the keep-awake thread, which must not be a test's fake Thread."""
+    """On Windows generate() starts a keep-awake thread, which must not be a test's fake Thread."""
     from utils import keep_awake
     monkeypatch.setattr(keep_awake, "_kernel32", lambda: None)
 
@@ -9410,7 +9185,7 @@ def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch, _no
             kwargs,
             daemon,
         ):
-            # The worker is pinned to its account: the thread target is run_as, the real target rides last in args.
+            # The worker's thread target is run_as; the real target is passed last in args.
             captured.update(target = args[-1] if args else target, kwargs = kwargs, daemon = daemon)
 
         def start(self):
@@ -9438,7 +9213,7 @@ def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch, _no
 
 
 def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch, _no_keep_awake):
-    """Keep the /v1/videos job id out of worker kwargs, or replays into generate() raise TypeError."""
+    """A job id in worker kwargs would make replays into generate() raise TypeError."""
     import core.inference.video as video_mod
 
     backend = _h3_ref_backend(monkeypatch, [])
@@ -9569,7 +9344,6 @@ def test_h3_native_uses_the_loaded_builds_soundtrack_indices(monkeypatch, tmp_pa
     def stop_before_launch():
         raise Accepted()
 
-    # A queued job validates before reservation. A direct call resolves and stages on its own.
     with pytest.raises(Accepted):
         backend.begin_generate(**request, before_commit = stop_before_launch)
     backend.generate(**request)
@@ -9590,14 +9364,11 @@ def test_h3_reference_images_are_fitted_to_the_requested_policy():
     from core.inference.video_minimax_h3 import fit_h3_reference_image
 
     source = Image.new("RGB", (6000, 3000), (0, 0, 0))
-    # "match" brings the reference down to the generation's pixel area, aspect kept.
     matched = fit_h3_reference_image(source, width = 960, height = 544, policy = "match")
     assert matched.size[0] / matched.size[1] == pytest.approx(2.0, abs = 0.05)
     assert matched.size[0] * matched.size[1] <= 960 * 544 * 1.1
-    # "max" targets the reference pipeline's own 2048px short edge instead.
     biggest = fit_h3_reference_image(source, width = 960, height = 544, policy = "max")
     assert min(biggest.size) == 2048 and max(biggest.size) == 4096
-    # Neither ever upscales a source already under its target; it only snaps to 32.
     small = Image.new("RGB", (128, 128), (0, 0, 0))
     assert fit_h3_reference_image(small, width = 1344, height = 768, policy = "max").size == (128, 128)
     with pytest.raises(ValueError, match = "policy"):
@@ -9674,8 +9445,7 @@ def test_h3_reference_image_source_policy_rejects_excessive_area_before_loading(
 
 
 def test_h3_render_failure_is_recorded_against_the_card_the_load_resolved(monkeypatch, tmp_path):
-    """Re-resolving the card when the render dies reads None whenever amd-smi or the inventory is
-    unavailable at that moment, and a card-less record diverts every card. The load's answer is used."""
+    """Re-resolving the card at failure can read None, and a card-less record diverts every card."""
     from core.inference import sd_cpp_backend
     from core.inference.video_minimax_h3 import MiniMaxH3NativeRuntime
 
@@ -9769,7 +9539,6 @@ def _data_url_wav(
     rate = 32_000,
     silent_after = None,
 ):
-    """A 440Hz tone; `silent_after` mutes the tail so a decoded offset is recoverable."""
     import base64
     import io
     import math
@@ -9857,7 +9626,7 @@ def test_h3_m4a_rejects_real_overrun_within_the_same_aac_frame(monkeypatch):
 
 
 def test_h3_reference_audio_refuses_a_clip_past_the_window_while_decoding():
-    # Encoded size does not bound the float32 decode (32 MiB is ~1.9 GB), so refuse during it.
+    # Encoded size does not bound the float32 decode, so refuse during it.
     pytest.importorskip("av")
     import base64
 
@@ -9869,7 +9638,6 @@ def test_h3_reference_audio_refuses_a_clip_past_the_window_while_decoding():
 
 
 def test_h3_partitions_refuse_each_others_conditioning(monkeypatch):
-    # The resident partition decides which conditioning is valid.
     keyframe_backend = _h3_native_backend(monkeypatch, [])
     with pytest.raises(ValueError, match = "Load a minimax_h3_ref2va checkpoint"):
         keyframe_backend.generate(prompt = "p", reference_images = [_data_url(64, 64)])
@@ -9944,7 +9712,7 @@ def test_h3_modular_load_brings_up_the_requested_partition(monkeypatch):
 
     backend = VideoBackend()
     status = backend._load_h3_modular_pipeline(
-        # An unset request resolves to int8 now, which takes the hosted-checkpoint path.
+        # An unset request resolves to int8, which takes the hosted-checkpoint path.
         transformer_quant = "none",
         diffusers = diffusers,
         torch = torch,
@@ -10088,7 +9856,6 @@ def test_h3_native_queued_audio_shift_uses_loaded_binary(monkeypatch, tmp_path):
 
 
 def test_h3_begin_generate_refuses_an_unhonourable_audio_shift(monkeypatch):
-    # Reject unsupported shifts before the asynchronous job starts.
     backend = _h3_native_backend(monkeypatch, [])
     with pytest.raises(ValueError, match = "Diffusers engine"):
         backend.begin_generate(prompt = "p", audio_flow_shift = 6.0)
@@ -10097,7 +9864,6 @@ def test_h3_begin_generate_refuses_an_unhonourable_audio_shift(monkeypatch):
 
 
 def test_h3_ref2va_partition_refuses_a_reference_less_request(monkeypatch):
-    """Ref2VA loads only transformer_ref, so text-only requests are refused up front on both engines."""
     backend = _h3_ref_backend(monkeypatch, [])
     with pytest.raises(ValueError, match = "Add at least one reference"):
         backend.generate(prompt = "a fox in snow", width = 640, height = 384)
@@ -10112,7 +9878,7 @@ def test_h3_ref2va_partition_refuses_a_reference_less_request(monkeypatch):
 
 
 def test_h3_vae_trim_keeps_the_encoder_for_the_workflows_that_encode():
-    """Encoder drop is t2va-only: fl2va and ref2va encode keyframes or references through it."""
+    """fl2va and ref2va encode keyframes or references through the VAE encoder."""
     torch = pytest.importorskip("torch")
     from core.inference.video_minimax_h3 import trim_h3_video_vae
 
@@ -10161,7 +9927,7 @@ def _failing_pipe_call(exc):
 
 
 def _capture_generate_failures(monkeypatch):
-    """Collects video.generate_failed_request lines, since caplog cannot see the structlog logger."""
+    """caplog cannot see the structlog logger."""
     import core.inference.video as video_mod
 
     lines: list = []
@@ -10182,7 +9948,6 @@ def _capture_generate_failures(monkeypatch):
 
 
 def test_a_failed_generation_logs_the_resolved_request(fake_runtime, tmp_path, monkeypatch):
-    # Log the request shape behind an OOM (#8225).
     backend, video_mod = _shared_setup_1(tmp_path)
     _shared_setup_6(backend, monkeypatch)
     monkeypatch.setattr(video_mod, "sdpa_math_only", lambda target, *_: False)
@@ -10193,7 +9958,6 @@ def test_a_failed_generation_logs_the_resolved_request(fake_runtime, tmp_path, m
 
     assert len(records) == 1
     line = records[0]
-    # The SNAPPED shape, which is what actually ran, not the caller's raw request.
     assert "width=992" in line and "height=672" in line and "frames=113" in line
     assert "steps=" in line and "seed=" in line and "family=ltx-2" in line
     assert "device=" in line and "offload=" in line
@@ -10218,7 +9982,7 @@ def test_a_rejected_request_is_not_recorded_as_a_server_failure(
 
 
 def test_the_failure_log_carries_no_prompt_text(fake_runtime, tmp_path, monkeypatch):
-    # A length only: the server log is not the place for user content.
+    # The server log is not the place for user content.
     backend, video_mod = _shared_setup_1(tmp_path)
     monkeypatch.setattr(
         type(backend._state.pipe), "__call__", _failing_pipe_call(RuntimeError("kaboom"))
@@ -10235,7 +9999,6 @@ def test_the_failure_log_carries_no_prompt_text(fake_runtime, tmp_path, monkeypa
 
 
 def test_an_oom_on_a_math_only_device_names_the_quadratic_cost(fake_runtime, tmp_path, monkeypatch):
-    # With no fused kernel, an OOM should carry the score-matrix diagnosis.
     backend, video_mod = _shared_setup_1(tmp_path)
     _shared_setup_6(backend, monkeypatch)
     monkeypatch.setattr(video_mod, "sdpa_math_only", lambda target, *_: True)
@@ -10246,7 +10009,6 @@ def test_an_oom_on_a_math_only_device_names_the_quadratic_cost(fake_runtime, tmp
 
 
 def test_a_non_oom_failure_does_not_blame_attention(fake_runtime, tmp_path, monkeypatch):
-    # Only allocator failures get the diagnosis.
     backend, video_mod = _shared_setup_1(tmp_path)
     monkeypatch.setattr(
         type(backend._state.pipe),
@@ -10261,7 +10023,6 @@ def test_a_non_oom_failure_does_not_blame_attention(fake_runtime, tmp_path, monk
 
 
 def test_a_cancel_is_not_logged_as_a_failure(fake_runtime, tmp_path, monkeypatch):
-    # Cancels share this handler; logging a user stop as a failure would bury the real ones.
     from core.inference.video_families import VIDEO_CANCELLED_MSG
 
     backend = VideoBackend()
@@ -10277,7 +10038,6 @@ def test_a_cancel_is_not_logged_as_a_failure(fake_runtime, tmp_path, monkeypatch
 
 
 def test_a_failure_before_the_request_resolves_logs_nothing(fake_runtime, tmp_path, monkeypatch):
-    # Log nothing until the shape is snapped; a half-bound record is worse than none.
     backend, video_mod = _shared_setup_1(tmp_path)
     records = _capture_generate_failures(monkeypatch)
 
@@ -10293,7 +10053,6 @@ def test_a_failure_before_the_request_resolves_logs_nothing(fake_runtime, tmp_pa
 
 
 def test_a_broken_diagnostic_never_replaces_the_real_failure(fake_runtime, tmp_path, monkeypatch):
-    # If the probe or the formatting raises, the caller must still see the original exception.
     backend, video_mod = _shared_setup_1(tmp_path)
     _shared_setup_6(backend, monkeypatch)
 
@@ -10317,7 +10076,7 @@ def test_a_broken_diagnostic_never_replaces_the_real_failure(fake_runtime, tmp_p
     ],
 )
 def test_out_of_memory_is_recognised_by_text_not_only_by_class(exc, expected):
-    # Some backends raise a plain RuntimeError for OOM, so isinstance alone misses it.
+    # Some backends raise a plain RuntimeError for OOM.
     import core.inference.video as video_mod
     assert video_mod._is_out_of_memory(exc) is expected
 
@@ -10325,8 +10084,7 @@ def test_out_of_memory_is_recognised_by_text_not_only_by_class(exc, expected):
 def test_the_oom_diagnosis_is_skipped_when_an_external_backend_ran(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """AITER / xFormers replace torch's SDPA dispatch, so probing native SDPA describes code never
-    run; with AITER, every OOM was falsely blamed on the quadratic math backend."""
+    """AITER / xFormers replace torch's SDPA dispatch, so probing native SDPA misleads."""
     backend, video_mod = _shared_setup_1(tmp_path)
     backend._state = replace(backend._state, attention_backend = "aiter")
     monkeypatch.setattr(
@@ -10349,8 +10107,7 @@ def test_the_oom_diagnosis_is_skipped_when_an_external_backend_ran(
 
 
 def test_the_oom_probe_uses_the_dtype_the_run_actually_used(fake_runtime, tmp_path, monkeypatch):
-    """Video families promote a resolved fp16 to fp32, but fused SDPA kernels are half-precision
-    only; a dtypeless probe defaults to fp16, answering for a precision never used."""
+    """Fused SDPA kernels are half-precision only, and a dtypeless probe assumes fp16."""
     import torch
 
     backend, video_mod = _shared_setup_1(tmp_path)
@@ -10369,7 +10126,6 @@ def test_the_oom_probe_uses_the_dtype_the_run_actually_used(fake_runtime, tmp_pa
 
 
 def test_the_probe_target_resolves_the_recorded_dtype():
-    """The other half: that recorded string becomes the real torch dtype the probe asks about."""
     import torch
 
     import core.inference.video as video_mod
@@ -10381,13 +10137,10 @@ def test_the_probe_target_resolves_the_recorded_dtype():
     assert video_mod._probe_target({"device": "cuda", "dtype": "nn"}).dtype is None
 
 
-# Text-encoder budgeting: a pre-cast fp8 encoder loads ~half the bf16 table size; for
-# ltx-2 (Gemma3-12B) the bf16 figure would over-state by ~11 GB and refuse fitting loads.
 _MIB_PER_GB = 1000.0**3 / (1024.0 * 1024.0)
 
 
 def _capture_plan(monkeypatch):
-    """Record every plan_diffusion_memory call's kwargs, keeping the real planner."""
     import core.inference.video as video_mod
 
     calls = []
@@ -10402,11 +10155,10 @@ def _capture_plan(monkeypatch):
 
 
 def _allow_te_prequant(monkeypatch, *, injects = True):
-    """Stub the pre-cast encoder as resolvable; injects=False models the dense fallback."""
     import core.inference.diffusion_precision as precision
     import core.inference.diffusion_te_prequant as tpq
 
-    # The CPU stub has no castable encoder; keep the legacy silent fallback here.
+    # The CPU stub has no castable encoder; keep the silent fallback here.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK", "1")
     monkeypatch.setattr(precision, "te_quant_supported", lambda target, mode: True)
     injected = {"text_encoder": object()} if injects else {}
@@ -10480,19 +10232,17 @@ def test_gguf_plan_budgets_a_pre_cast_text_encoder_at_its_real_size(
         gguf_filename = "model.gguf",
         base_repo = "Lightricks/LTX-2",
         family_override = "ltx-2",
-        # Pinned dense: unset now takes the family's hosted fp8 encoder.
+        # Pinned dense: unset takes the family's hosted fp8 encoder.
         text_encoder_quant = "none",
     )
     bf16_companion = calls[0]["companion_dense_mib"]
     bf16_dense = calls[0]["model_dense_mib"]
 
     assert quant_companion == int((text_encoder_gb * scale + vae_gb) * _MIB_PER_GB)
-    # ...the VAE is NOT: nothing on this path quantises it, and the Wan families widen it to fp32.
+    # The VAE is not scaled: nothing on this path quantises it.
     assert quant_companion - int(text_encoder_gb * scale * _MIB_PER_GB) == int(vae_gb * _MIB_PER_GB)
     assert bf16_companion == int((text_encoder_gb + vae_gb) * _MIB_PER_GB)
-    # The saving reaches model_dense_mib, which is the number PR #8213 refuses on.
     assert bf16_dense - quant_dense == bf16_companion - quant_companion
-    # ~11 GB for Gemma3-12B, so this is worth a whole offload tier rather than rounding noise.
     assert (bf16_dense - quant_dense) / _MIB_PER_GB > 8.0
     assert bf16_dense - bf16_companion == quant_dense - quant_companion
 
@@ -10512,8 +10262,6 @@ def test_pipeline_plan_budgets_a_pre_cast_text_encoder_at_its_real_size(fake_run
 
 
 def test_plan_returns_to_bf16_when_the_pre_cast_encoder_does_not_inject(fake_runtime, monkeypatch):
-    # If the checkpoint resolves but cannot load, assembly falls back to dense, so the plan
-    # must be rebuilt at bf16 before placement.
     from core.inference.video_families import detect_video_family
 
     components = detect_video_family("Lightricks/LTX-2").bf16_components_gb
@@ -10528,8 +10276,7 @@ def test_plan_returns_to_bf16_when_the_pre_cast_encoder_does_not_inject(fake_run
 
 
 def test_plan_keeps_the_bf16_budget_without_a_hosted_pre_cast_encoder(fake_runtime, monkeypatch):
-    # A family requesting fp8 without a hosted pre-cast checkpoint casts the dense encoder in place
-    # after assembly, so its peak is bf16 and the budget must not shrink.
+    # Without a hosted pre-cast checkpoint the encoder is cast after assembly, so peak is bf16.
     import dataclasses
 
     import core.inference.video_families as vf
@@ -10552,9 +10299,7 @@ def test_plan_keeps_the_bf16_budget_without_a_hosted_pre_cast_encoder(fake_runti
 
 
 def test_default_load_budgets_the_hosted_encoder_its_family_defaults_to(fake_runtime, monkeypatch):
-    # An unset request on a te_quant_auto family takes the hosted fp8 encoder and budgets its
-    # pre-cast size, as explicit fp8 does; "none" keeps the bf16 budget. The hosted file must be
-    # CONFIRMED (on disk or listed by the Hub) or the dense encoder is budgeted.
+    # The hosted encoder must be confirmed (on disk or on the Hub), else dense is budgeted.
     import core.inference.diffusion_te_prequant as tpq
     from core.inference.video_families import detect_video_family
 
@@ -10578,7 +10323,6 @@ def test_default_load_budgets_the_hosted_encoder_its_family_defaults_to(fake_run
 
 
 def test_plan_is_unchanged_when_no_text_encoder_quant_is_requested(fake_runtime, monkeypatch):
-    # A default load is inert: every family keeps its bf16 budget, so no decision moves.
     from core.inference.diffusion_families import family_pipeline_available
     from core.inference.video_families import _FAMILIES
 
@@ -10592,14 +10336,13 @@ def test_plan_is_unchanged_when_no_text_encoder_quant_is_requested(fake_runtime,
         if fam.modular_workflow:
             continue
         calls.clear()
-        # "none": te_quant_auto families and LTX-2.5 take a confirmed hosted encoder on an unset request, which
-        # test_default_load_budgets_the_hosted_encoder_its_family_defaults_to covers.
+        # "none" because te_quant_auto families and LTX-2.5 take a hosted encoder when unset.
         VideoBackend().load_pipeline(
             fam.base_repo,
             model_kind = "pipeline",
             text_encoder_quant = "none" if fam.te_quant_auto or fam.name == "ltx-2.5" else None,
         )
-        # LTX-2.5's encoder runs in a second process; its CUDA context is priced on top of the table.
+        # LTX-2.5's encoder runs in a second process, whose CUDA context is priced on top.
         from core.inference.video_ltx25 import LTX25_WORKER_RESIDENT_GB
 
         extra_gb = LTX25_WORKER_RESIDENT_GB if fam.name == "ltx-2.5" else 0.0
@@ -10610,7 +10353,6 @@ def test_plan_is_unchanged_when_no_text_encoder_quant_is_requested(fake_runtime,
 
 
 def test_dense_quant_replan_uses_the_scaled_text_encoder(fake_runtime, monkeypatch):
-    # The transformer-quant re-plan must carry the same scaled encoder.
     import core.inference.video as video_mod
     from core.inference.diffusion_auto_policy import _QUANT_STEADY_FACTOR
 
@@ -10669,7 +10411,6 @@ _H3_TWO_PARTITION_SIBLINGS = [
 
 
 def test_a_ref2va_pick_stages_the_reference_denoiser_and_only_that_one():
-    """A ref2va pick stages only transformer_ref/, the one denoiser its load builds."""
     info = types.SimpleNamespace(siblings = _H3_TWO_PARTITION_SIBLINGS)
 
     ref = [n for n, _ in VideoBackend._base_download_files(info, "pipeline", h3_task = "ref2va")]
@@ -10687,7 +10428,6 @@ def test_a_ref2va_pick_stages_the_reference_denoiser_and_only_that_one():
 
 
 def test_download_plan_keys_the_h3_denoiser_on_the_requested_task(monkeypatch):
-    # The task must reach the plan, or a References pick stages 66.28 GB it never opens.
     _cuda_bf16_target(monkeypatch)
     _plan_api(monkeypatch, {"MiniMaxAI/MiniMax-H3": _H3_TWO_PARTITION_SIBLINGS})
 
@@ -10707,7 +10447,6 @@ def test_download_plan_keys_the_h3_denoiser_on_the_requested_task(monkeypatch):
 
 
 def test_h3_records_the_guidance_that_actually_ran(monkeypatch):
-    """H3's supports_cfg=False means recorded guidance must be the value that ran, not the request."""
     pytest.importorskip("PIL.Image")
     calls: list = []
     backend = _h3_native_backend(monkeypatch, calls)
@@ -10743,7 +10482,7 @@ def test_h3_guidance_normalises_to_its_own_default_not_a_neighbours(monkeypatch)
 
 
 def test_h3_records_no_negative_prompt_because_neither_engine_takes_one(monkeypatch):
-    """H3 records no negative prompt: it is guidance-distilled and neither engine can consume one."""
+    """H3 is guidance-distilled, and neither engine can consume a negative prompt."""
     pytest.importorskip("PIL.Image")
     calls: list = []
     backend = _h3_native_backend(monkeypatch, calls)
@@ -10760,8 +10499,7 @@ def test_h3_records_no_negative_prompt_because_neither_engine_takes_one(monkeypa
 
 
 def test_the_video_sidecar_records_the_negative_prompt_that_ran(monkeypatch, tmp_path):
-    """The gallery recipe comes from the RESULT like guidance beside it, not the request;
-    normalising only inside generate() would leave _run_generate persisting the original string."""
+    """Normalising only inside generate() would leave _run_generate persisting the original string."""
     from core.inference import video as video_mod
     from core.inference import video_gallery
 
@@ -10800,8 +10538,7 @@ def test_the_video_sidecar_records_the_negative_prompt_that_ran(monkeypatch, tmp
 
 
 def test_a_managed_h3_native_run_holds_the_install_off(monkeypatch, tmp_path):
-    """An H3 native run is an sd-cli run from the managed tree, so it takes the reader claim;
-    without one, an install's sweep unlinks the CLI it resolved at load."""
+    """Without the reader claim, an install's sweep unlinks the CLI resolved at load."""
     pytest.importorskip("PIL.Image")
     import core.inference.sd_cpp_backend as bk
 
@@ -10816,7 +10553,6 @@ def test_a_managed_h3_native_run_holds_the_install_off(monkeypatch, tmp_path):
 
     def _watching(files, params, **kwargs):
         held.append(bk._tree_readers)
-        # An install decided right now must stand down rather than replace what is executing.
         with bk._tree_claimed_for_install() as claimed:
             held.append(claimed)
         return inner(files, params, **kwargs)
@@ -10829,8 +10565,7 @@ def test_a_managed_h3_native_run_holds_the_install_off(monkeypatch, tmp_path):
 
 
 def test_an_unmanaged_h3_native_run_takes_no_claim(monkeypatch, tmp_path):
-    """A user-supplied sd-cli is one the installer cannot replace, so it must not be blocked
-    behind an unrelated managed install."""
+    """The installer cannot replace a user-supplied sd-cli, so it must not be blocked."""
     pytest.importorskip("PIL.Image")
     import core.inference.sd_cpp_backend as bk
 
@@ -10855,7 +10590,6 @@ def test_an_unmanaged_h3_native_run_takes_no_claim(monkeypatch, tmp_path):
 
 
 def test_an_in_place_binary_swap_stops_the_h3_run(monkeypatch, tmp_path):
-    """Existence is not identity: a binary swapped in place must fail the run, not be accepted."""
     pytest.importorskip("PIL.Image")
     import contextlib
     import os
@@ -10879,7 +10613,6 @@ def test_an_in_place_binary_swap_stops_the_h3_run(monkeypatch, tmp_path):
         backend.generate(prompt = "p", width = 960, height = 544)
     assert len(calls) == 1, "the run must not reach a build the load never checked"
 
-    # A replacement that lands DURING the wait is caught the same way.
     @contextlib.contextmanager
     def _install_lands_during_the_wait(
         _binary,
@@ -10898,8 +10631,7 @@ def test_an_in_place_binary_swap_stops_the_h3_run(monkeypatch, tmp_path):
 
 
 def test_a_cancelled_h3_install_wait_reads_as_a_cancellation(monkeypatch, tmp_path):
-    """The reader is shared with the image path, whose sentinel _run_generate does not recognise.
-    Left untranslated, an ordinary H3 cancellation surfaces as "Video generation failed"."""
+    """The image path's cancel sentinel must be translated, or H3 cancels read as failures."""
     pytest.importorskip("PIL.Image")
     import threading
 
@@ -10922,11 +10654,8 @@ def test_a_cancelled_h3_install_wait_reads_as_a_cancellation(monkeypatch, tmp_pa
     assert calls == []
 
 
-# The unified-memory refusal must read the plan the load will actually take.
-
-
 def _fp32_promoted_cuda_target(monkeypatch):
-    """A CUDA target whose fp16 promotes to fp32, i.e. dtype_scale == 2 in the video planner."""
+    """fp16 promoting to fp32 means dtype_scale == 2 in the video planner."""
     import torch
 
     import core.inference.video as video_mod
@@ -10946,11 +10675,10 @@ def _fp32_promoted_cuda_target(monkeypatch):
 
 
 def test_the_fp32_promotion_does_not_double_an_already_fp32_wan_vae(fake_runtime, monkeypatch):
-    # Wan's VAE is already fp32 and pinned, so the bf16 promotion must not double it.
     from core.inference.diffusion_fp16_guard import FP16_GUARD_ENV
     from core.inference.video_families import detect_video_family
 
-    # TI2V-5B keeps fp16 by default (fp16_guard "native"); the kill switch restores the promotion under test.
+    # TI2V-5B keeps fp16 by default; the kill switch restores the promotion under test.
     monkeypatch.setenv(FP16_GUARD_ENV, "0")
     _fp32_promoted_cuda_target(monkeypatch)
     transformer_gb, te_gb, vae_gb = detect_video_family(
@@ -10959,14 +10687,12 @@ def test_the_fp32_promotion_does_not_double_an_already_fp32_wan_vae(fake_runtime
 
     calls = _capture_plan(monkeypatch)
     VideoBackend().load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
-    # bf16 terms doubled, the fp32 VAE term left exactly where the table put it.
     assert calls[0]["model_dense_mib"] == int(
         ((transformer_gb + te_gb) * 2.0 + vae_gb) * _MIB_PER_GB
     )
 
 
 def test_fp16_native_wan_is_planned_at_fp16_size(fake_runtime, monkeypatch):
-    # On an fp16-only card TI2V-5B now stays fp16, so the plan prices the bf16-sized table as is (no doubling).
     from core.inference.diffusion_fp16_guard import FP16_GUARD_ENV
     from core.inference.video_families import detect_video_family
 
@@ -10983,7 +10709,7 @@ def test_fp16_native_wan_is_planned_at_fp16_size(fake_runtime, monkeypatch):
     "repo", ("Wan-AI/Wan2.2-T2V-A14B-Diffusers", "Wan-AI/Wan2.1-T2V-14B-Diffusers")
 )
 def test_fp16_native_wan_14b_is_planned_at_fp16_size(fake_runtime, monkeypatch, repo):
-    # sm75 (T4): the 14B Wan DiTs stay fp16 instead of the fp32 promotion (A14B 57.2 GB, not 114.4 GB).
+    # sm75 (T4): the 14B Wan DiTs stay fp16 instead of being promoted to fp32.
     from core.inference.diffusion_fp16_guard import FP16_GUARD_ENV
     from core.inference.video_families import detect_video_family
 
@@ -10997,7 +10723,7 @@ def test_fp16_native_wan_14b_is_planned_at_fp16_size(fake_runtime, monkeypatch, 
 
 
 def test_the_fp32_promotion_still_doubles_a_bf16_vae(fake_runtime, monkeypatch):
-    # LTX-2 does not force fp32, so its VAE term IS a bf16 one and must keep scaling with the rest.
+    # LTX-2 does not force fp32, so its VAE term is bf16 and must scale with the rest.
     from core.inference.video_families import detect_video_family
 
     _fp32_promoted_cuda_target(monkeypatch)
@@ -11011,7 +10737,7 @@ def test_the_fp32_promotion_still_doubles_a_bf16_vae(fake_runtime, monkeypatch):
 def test_unified_memory_refuses_on_the_dense_peak_even_when_a_quant_is_requested(
     fake_runtime, monkeypatch
 ):
-    """Refuse on the dense peak: video builds the transformer dense before quantizing in place."""
+    """Video builds the transformer dense before quantizing in place, so refuse on that peak."""
     import torch
 
     import core.inference.video as video_mod
@@ -11032,7 +10758,7 @@ def test_unified_memory_refuses_on_the_dense_peak_even_when_a_quant_is_requested
     monkeypatch.setattr(
         video_mod, "select_transformer_quant_scheme", lambda t, q, family = None, **_kw: "fp8"
     )
-    # Integrated CUDA, 48 GiB shared: dense LTX-2 (~65 GB) cannot fit, but fp8 steady would.
+    # Dense LTX-2 cannot fit in 48 GiB shared memory, but fp8 steady state would.
     total = 48 * 1024
     monkeypatch.setattr(
         video_mod,
@@ -11050,7 +10776,6 @@ def test_unified_memory_refuses_on_the_dense_peak_even_when_a_quant_is_requested
 def test_unified_memory_refuses_the_h3_modular_load_before_load_components(
     fake_runtime, monkeypatch
 ):
-    """H3's modular path skipped the unified-memory refusal, so it must refuse before load_components."""
     import core.inference.video as video_mod
     from core.inference.diffusion_device import DiffusionDeviceTarget
 
@@ -11096,8 +10821,6 @@ def test_unified_memory_refuses_the_h3_modular_load_before_load_components(
 
 
 def test_the_h3_modular_refusal_prices_a_seeded_prequant_denoiser(fake_runtime, monkeypatch):
-    """A hosted pre-quantized denoiser replaces the dense 66.3 GB one, so the refusal must price it,
-    not the dense figure; the encoder and VAEs stay dense."""
     import core.inference.video as video_mod
     from core.inference.video_families import detect_video_family
 
@@ -11113,13 +10836,13 @@ def test_the_h3_modular_refusal_prices_a_seeded_prequant_denoiser(fake_runtime, 
     monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", lambda t: None)
     monkeypatch.setattr(video_mod, "raise_on_unified_memory_shortfall", lambda *a, **k: None)
 
-    # The MEASURED hosted size: H3 checkpoints are pruned, so the 0.55 factor overstates by 16 GB.
+    # The measured hosted size: H3 checkpoints are pruned, so the 0.55 factor overstates.
     assert fam.prequant_resident_gb == 20.3
     for scheme, expected_transformer in (
         (None, transformer_gb),
         ("fp8", fam.prequant_resident_gb),
         ("int8", fam.prequant_resident_gb),
-        # Unknown scheme: the hosted size if published, else the generic factor as fallback.
+        # An unknown scheme also takes the hosted size when one is published.
         ("bogus", fam.prequant_resident_gb),
     ):
         VideoBackend._raise_on_modular_unified_shortfall(
@@ -11133,7 +10856,6 @@ def test_the_h3_modular_refusal_prices_a_seeded_prequant_denoiser(fake_runtime, 
         assert seen[-1] == int(
             (expected_transformer + te_gb + vae_gb) * (1000.0**3 / (1024.0 * 1024.0))
         ), scheme
-    # A unified host that fits ~20.3 GB but not the factor's 36.5 GB must not refuse fp8.
     from core.inference.diffusion_memory import unified_memory_shortfall_message
 
     from core.inference.diffusion_memory import (
@@ -11153,7 +10875,7 @@ def test_the_h3_modular_refusal_prices_a_seeded_prequant_denoiser(fake_runtime, 
     )
     for gb, refused in (
         (fam.prequant_resident_gb + te_gb + vae_gb, False),
-        # What the generic 0.55 factor would have budgeted: refused, for 16 GB that do not exist.
+        # The generic 0.55 factor's budget, which is refused.
         (transformer_gb * 0.55 + te_gb + vae_gb, True),
         (sum(fam.bf16_components_gb), True),
     ):
@@ -11169,7 +10891,6 @@ def test_the_h3_modular_refusal_prices_a_seeded_prequant_denoiser(fake_runtime, 
 def test_the_h3_modular_refusal_reruns_when_the_prequant_checkpoint_does_not_land(
     fake_runtime, monkeypatch
 ):
-    """A hosted denoiser that fails to land must rerun the memory refusal against the dense size."""
     import core.inference.video as video_mod
     from core.inference.diffusion_device import DiffusionDeviceTarget
 
@@ -11202,7 +10923,7 @@ def test_the_h3_modular_refusal_reruns_when_the_prequant_checkpoint_does_not_lan
         return real(family, **kwargs)
 
     monkeypatch.setattr(VideoBackend, "_raise_on_modular_unified_shortfall", staticmethod(_spy))
-    # The checkpoint resolves but does not load: exactly the best-effort None contract.
+    # The checkpoint resolves but does not load: the best-effort None contract.
     import core.inference.diffusion_prequant as prequant_mod
 
     monkeypatch.setattr(
@@ -11230,7 +10951,7 @@ def test_the_h3_modular_refusal_reruns_when_the_prequant_checkpoint_does_not_lan
             target = target,
         )
     assert "minimax-h3" in str(excinfo.value) and "unified memory" in str(excinfo.value)
-    # Sized twice: once for the pick that was requested, once for what actually landed.
+    # Sized twice: for the requested pick, then for what actually landed.
     assert sized == ["fp8", None]
     assert _FakeModularPipeline.instance.load_kwargs is None
 
@@ -11287,7 +11008,6 @@ def test_generation_in_flight_never_builds_a_backend(fake_runtime, monkeypatch):
 
 
 def _video_result(tag: str) -> dict:
-    """The result shape _run_generate_body persists; tag identifies which job produced it."""
     return {
         "mp4_bytes": tag.encode(),
         "negative_prompt": None,
@@ -11319,7 +11039,6 @@ def _until(predicate, timeout = 10.0):
 def test_a_worker_that_never_started_does_not_hold_the_job_open(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """A failed spawn must release begin_generate's slot, or generate stays refused for the session."""
     backend, video_mod = _shared_setup_1(tmp_path)
     monkeypatch.setattr(video_mod, "_backend", backend)
 
@@ -11351,8 +11070,7 @@ def test_a_worker_that_never_started_does_not_hold_the_job_open(
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_a_worker_killed_outright_does_not_hold_the_job_open(fake_runtime, tmp_path, monkeypatch):
-    """The worker names ValueError, RuntimeError and Exception, so SystemExit and KeyboardInterrupt
-    unwound past every terminal path and left the marker lit; unload() does not clear it."""
+    """SystemExit and KeyboardInterrupt bypass the worker's handlers; unload() keeps the marker."""
     backend, video_mod = _shared_setup_1(tmp_path)
     monkeypatch.setattr(video_mod, "_backend", backend)
 
@@ -11382,7 +11100,7 @@ def test_a_worker_killed_outright_does_not_hold_the_job_open(fake_runtime, tmp_p
 def test_a_finished_job_cannot_finalise_the_one_that_replaced_it(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """The backstop must key on the job's own token, not the busy flag, which a successor holds."""
+    """The backstop must key on the job's own token, not the busy flag a successor holds."""
     import core.inference.video as video_mod
     from core.inference import video_gallery
     from core.inference.video_families import VIDEO_GENERATION_BUSY_MSG
@@ -11452,8 +11170,7 @@ def test_a_finished_job_cannot_finalise_the_one_that_replaced_it(
 def test_the_backstop_leaves_a_cancelled_job_reported_as_cancelled(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """Cancellation is a RuntimeError carrying a sentinel the route maps to its own status.
-    A backstop that overwrote it would turn every cancel into a generic failure."""
+    """A backstop overwriting the cancel sentinel would turn every cancel into a generic failure."""
     backend, video_mod = _shared_setup_1(tmp_path)
     monkeypatch.setattr(video_mod, "_backend", backend)
 
@@ -11475,7 +11192,7 @@ def test_the_backstop_leaves_a_cancelled_job_reported_as_cancelled(
     assert progress["phase"] == "failed"
     assert progress["error"] == VIDEO_CANCELLED_MSG
 
-    # The backstop runs after the body returns; give it room to prove it changed nothing.
+    # The backstop runs after the body returns; give it time to show it changed nothing.
     time.sleep(0.1)
     assert backend.generate_progress()["error"] == VIDEO_CANCELLED_MSG
 
@@ -11483,7 +11200,6 @@ def test_the_backstop_leaves_a_cancelled_job_reported_as_cancelled(
 def test_an_interrupted_spawn_leaves_a_live_worker_its_reservation(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """An interrupt inside Thread.start() must keep the reservation: the worker is already running."""
     backend, video_mod = _shared_setup_1(tmp_path)
     monkeypatch.setattr(video_mod, "_backend", backend)
 
@@ -11527,8 +11243,7 @@ def test_an_interrupted_spawn_leaves_a_live_worker_its_reservation(
 
 
 def test_a_direct_worker_call_keeps_the_outcome_it_recorded(fake_runtime, tmp_path, monkeypatch):
-    """_run_generate can run unreserved, finalising with the backstop's token, which must not
-    overwrite the recorded outcome."""
+    """An unreserved _run_generate finalises with the backstop's token, which must keep the recorded outcome."""
     import core.inference.video as video_mod
     from core.inference import video_gallery
 
@@ -11548,8 +11263,6 @@ def test_a_direct_worker_call_keeps_the_outcome_it_recorded(fake_runtime, tmp_pa
 
 
 def test_a_direct_worker_call_keeps_its_cancellation(fake_runtime, tmp_path, monkeypatch):
-    """Same path, the outcome that matters most: a cancellation carries a sentinel the route
-    maps to its own status, and turning it into a generic failure loses that."""
     backend, video_mod = _shared_setup_1(tmp_path)
     monkeypatch.setattr(video_mod, "_backend", backend)
 
@@ -11567,7 +11280,6 @@ def test_a_direct_worker_call_keeps_its_cancellation(fake_runtime, tmp_path, mon
 
 
 def test_cuda_graph_is_a_per_family_opt_in():
-    """No video family opts into CUDA graphs: each is GPU-bound, so capture costs VRAM for no gain."""
     from core.inference.video_families import _FAMILIES, detect_video_family
 
     h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
@@ -11580,7 +11292,6 @@ def test_cuda_graph_is_a_per_family_opt_in():
 
     opted_in = [f.name for f in _FAMILIES if f.supports_cuda_graph]
     assert opted_in == [], f"{opted_in} opts into CUDA graphs with no measurement on record"
-    # Offloaded denoisers: the replay records onloads; each opt-in has a measurement.
     offloaded = sorted(f.name for f in _FAMILIES if f.offload_cuda_graph)
     assert offloaded == sorted(OFFLOAD_GRAPH_FAMILIES), offloaded
     assert (
@@ -11593,8 +11304,6 @@ OFFLOAD_GRAPH_FAMILIES = ("wan2.2-ti2v-5b", "hunyuanvideo-1.5")
 
 
 def test_h3_modular_load_arms_a_deferred_graph_after_placement():
-    """A forced H3 graph is deferred to placement by apply_speed_optims; the modular load must arm it (or record why
-    it stays eager). Without the call the status read "off: armed after placement" for the whole load."""
     import ast
     import textwrap
 
@@ -11609,13 +11318,11 @@ def test_h3_modular_load_arms_a_deferred_graph_after_placement():
     speed = src.index("applied = autoopt.run_speed_layer(")
     arm = src.index("arm_graphs_after_placement(")
     status = src.index('"cuda_graph": (')
-    assert (
-        speed < arm < status
-    )  # after the deferring speed pass, before the resolved record reads the reason
+    assert speed < arm < status
 
 
 def test_every_rebuilt_speed_target_carries_the_backend():
-    """The CUDA-graph arm refuses ROCm by target.backend, which ROCm reports as device "cuda"."""
+    """The CUDA-graph arm refuses ROCm by target.backend, since ROCm reports device "cuda"."""
     import ast
     from pathlib import Path
 
@@ -11635,7 +11342,6 @@ def test_every_rebuilt_speed_target_carries_the_backend():
 
 
 def test_h3_speed_optims_get_the_denoisers_own_placement():
-    """A denoiser pinned under H3's offload policy must not read as offloaded."""
     import ast
     from pathlib import Path
 
@@ -11682,8 +11388,6 @@ def test_h3_speed_optims_get_the_denoisers_own_placement():
 
 
 class _GraphHandle:
-    """Stands in for a captured denoiser graph: only reset() matters to generate()."""
-
     def __init__(self):
         self.resets = 0
 
@@ -11693,7 +11397,6 @@ class _GraphHandle:
 
 
 def test_h3_generate_oom_drops_the_graphs_before_raising(fake_runtime):
-    """H3 is the one video family that captures graphs; an OOM must not leave them pinned."""
     backend = VideoBackend()
     pipe = _load_h3_modular(backend)
     handle = _GraphHandle()
@@ -11709,7 +11412,6 @@ def test_h3_generate_oom_drops_the_graphs_before_raising(fake_runtime):
 
 
 def test_h3_generate_non_oom_error_leaves_the_graphs_alone(fake_runtime):
-    """Only an OOM justifies throwing away working graphs; a bad shape does not."""
     backend = VideoBackend()
     pipe = _load_h3_modular(backend)
     handle = _GraphHandle()
@@ -11733,7 +11435,6 @@ def _stub_denoiser_seed(
     repo = "unsloth/Wan2.2-T2V-A14B-NVFP4",
     plan_scheme = "nvfp4",
 ):
-    """Stub the whole seeding route: plan-time scheme, registry lookup and checkpoint load."""
     import core.inference.video as video_mod
     import core.inference.video_denoiser_prequant as dq
 
@@ -11757,7 +11458,6 @@ def _stub_denoiser_seed(
 
 
 def test_wan_a14b_prequant_seeds_both_dits_instead_of_quantising_them(fake_runtime, monkeypatch):
-    """The prequant twin of ``test_wan_a14b_dense_quant_applies_to_both_dits``."""
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -11829,7 +11529,6 @@ def test_a_checkpoint_that_will_not_load_falls_back_to_the_dense_quant(fake_runt
 
 
 def test_a_superseded_nvfp4_load_cannot_overwrite_the_install_reason(fake_runtime, monkeypatch):
-    # A superseded load returning from the install must not overwrite the newer load's reason.
     import threading
 
     import core.inference.video as video_mod
@@ -11893,7 +11592,6 @@ def test_a_superseded_nvfp4_load_cannot_overwrite_the_install_reason(fake_runtim
 
 
 def test_an_on_the_fly_nvfp4_load_clears_the_previous_install_reason(fake_runtime, monkeypatch):
-    # A skipped install must still clear the previous model's reason.
     import core.inference.video as video_mod
     from core.inference import diffusion_nvfp4_install as inst
 
@@ -11952,7 +11650,7 @@ def test_seeding_is_skipped_entirely_under_offload(fake_runtime, monkeypatch):
 def test_a_seed_declined_by_the_loads_own_offload_plan_reads_the_hosted_native_build(
     fake_runtime, monkeypatch, switch
 ):
-    """Probe prices the seed resident but the load's plan offloads it (LTX-2.5 sidecar encoder): read the hosted file."""
+    """The probe prices the seed resident but the load's plan offloads it (LTX-2.5 sidecar encoder)."""
     import core.inference.video as video_mod
 
     if switch is not None:
@@ -12026,7 +11724,6 @@ def test_a_failed_hosted_read_builds_and_caches_as_a_dense_load(fake_runtime, mo
 
 
 def _plans_for(monkeypatch, video_mod):
-    """Every ``model_dense_mib`` the memory planner was asked to judge, in order."""
     real_plan = video_mod.plan_diffusion_memory
     seen: list = []
 
@@ -12039,7 +11736,6 @@ def _plans_for(monkeypatch, video_mod):
 
 
 def test_the_memory_plan_prices_a_seeded_denoiser_at_the_measured_row(fake_runtime, monkeypatch):
-    """The memory plan prices a seeded denoiser at the measured row, not the dense term."""
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -12062,7 +11758,6 @@ def test_the_memory_plan_prices_a_seeded_denoiser_at_the_measured_row(fake_runti
 
 
 def test_a_failed_seed_replans_at_bf16_and_refuses_again(fake_runtime, monkeypatch):
-    """The artifact-sized budget is valid only once the checkpoint is in hand."""
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -12096,7 +11791,6 @@ def test_a_failed_seed_replans_at_bf16_and_refuses_again(fake_runtime, monkeypat
 
 
 def test_the_planned_scheme_is_what_the_load_seeds(fake_runtime, monkeypatch):
-    """The scheme the plan committed to is the one the load seeds."""
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -12116,7 +11810,6 @@ def test_the_planned_scheme_is_what_the_load_seeds(fake_runtime, monkeypatch):
 
 
 def test_a_seed_the_plan_declined_is_not_re_taken_by_the_load(fake_runtime, monkeypatch):
-    """The load honours the plan's decline, or it would fetch the artifact inline."""
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -12151,7 +11844,6 @@ _A14B_SIBLINGS = [
 
 
 def test_base_download_files_drops_both_experts_and_keeps_both_configs():
-    """A seeded MoE drops both experts' dense shards and keeps both configs."""
     info = types.SimpleNamespace(siblings = _A14B_SIBLINGS)
 
     dense = dict(VideoBackend._base_download_files(info, "pipeline"))
@@ -12182,7 +11874,6 @@ def test_base_download_files_keeps_the_h3_partition_default():
 
 
 def test_the_download_plan_stages_both_experts_artifacts(monkeypatch):
-    """The download plan stages both experts' artifacts."""
     import core.inference.video as video_mod
     import core.inference.video_denoiser_prequant as dq
 
@@ -12302,7 +11993,6 @@ def test_an_explicit_scheme_under_speed_off_stages_the_hosted_experts(monkeypatc
 
 
 def test_the_video_status_response_carries_the_nvfp4_backend_label():
-    """The same backend field the image status exposes: 'NVFP4' alone does not say what ran."""
     from models.inference import VideoStatusResponse
 
     resp = VideoStatusResponse(
@@ -12315,7 +12005,6 @@ def test_the_video_status_response_carries_the_nvfp4_backend_label():
 
 
 def _cuda_plan_target(monkeypatch, video_mod, *, free_gib):
-    """Point the planning path at a cuda card of ``free_gib``, off the test host's own hardware."""
     import torch
 
     from core.inference.diffusion_device import DiffusionDeviceTarget
@@ -12345,7 +12034,6 @@ def _cuda_plan_target(monkeypatch, video_mod, *, free_gib):
 
 
 def _a14b_plan(monkeypatch):
-    """The A14B repo pair the seeded-plan tests resolve against."""
     import core.inference.video_denoiser_prequant as dq
 
     _plan_api(
@@ -12446,7 +12134,6 @@ def test_an_offloading_memory_mode_stages_the_dense_experts_on_any_card(monkeypa
 def test_a_dense_encoder_fallback_that_forces_offload_also_drops_the_seed(
     fake_runtime, monkeypatch
 ):
-    """A dense-encoder fallback re-plan that selects offload must re-take the seed decision."""
     import core.inference.diffusion_te_prequant as te
     import core.inference.video as video_mod
 
@@ -12478,12 +12165,7 @@ def test_a_dense_encoder_fallback_that_forces_offload_also_drops_the_seed(
     assert status["transformer_quant"] is None
 
 
-# Track GPU progress, not the host queue: CUDA-graph steps enqueue in ~1s, denoise for ~26s.
-
-
 class _FakeCudaEvent:
-    """A ``torch.cuda.Event`` stand-in whose completion the test controls."""
-
     def __init__(self) -> None:
         self.done = False
         self.queries = 0
@@ -12494,7 +12176,7 @@ class _FakeCudaEvent:
 
 
 class _ClassDecoder:
-    """A decoder whose ``decode`` lives on the CLASS, as an untouched diffusers VAE's does."""
+    """decode lives on the class, as on an untouched diffusers VAE."""
 
     def __init__(self) -> None:
         self.calls = 0
@@ -12505,7 +12187,6 @@ class _ClassDecoder:
 
 
 def _ticker(monkeypatch, total):
-    """A ticker whose events the test owns, plus the list they land in."""
     import core.inference.video as video_mod
 
     events: list = []
@@ -12528,7 +12209,7 @@ def test_ticker_reports_only_steps_the_gpu_finished(monkeypatch):
     events[0].done = True
     events[1].done = True
     assert ticker.completed() == 2
-    # Still nothing beyond the contiguous run of finished events, even if a later one lands first.
+    # Only the contiguous run of finished events counts, even if a later one finishes first.
     events[5].done = True
     assert ticker.completed() == 2
     for event in events:
@@ -12543,12 +12224,10 @@ def test_ticker_never_walks_backwards_or_past_the_total(monkeypatch):
     for event in events:
         event.done = True
     assert ticker.completed() == 4
-    # A duplicated tick, and an event that starts failing its query, must not lower the bar.
     ticker.record(2)
     for event in events:
         event.done = False
     assert ticker.completed() == 4
-    # Records past the total are counted as enqueued but mark no further events.
     ticker.record(9)
     assert len(events) == 4
     assert ticker.completed() == 4
@@ -12582,7 +12261,6 @@ def test_ticker_falls_back_to_the_host_count_without_device_events(monkeypatch):
 
 @pytest.mark.parametrize("has_event, mps_available", [(True, True), (False, True), (True, False)])
 def test_ticker_follows_mps_events(monkeypatch, has_event, mps_available):
-    # MPS events back the ticker and boundary; no torch.mps.Event or no MPS keeps the host count.
     import core.inference.video as video_mod
 
     events: list = []
@@ -12625,8 +12303,7 @@ def test_ticker_follows_mps_events(monkeypatch, has_event, mps_available):
 
 
 def test_ticker_tracks_real_mps_work(monkeypatch):
-    # Real Apple Silicon: the host enqueues every step long before the GPU runs them, so the bar
-    # must follow the events. The CUDA-only helper this replaced reports all steps done at once.
+    # On Apple Silicon the host enqueues every step long before the GPU runs them.
     torch = pytest.importorskip("torch")
     if not torch.backends.mps.is_available():
         pytest.skip("needs an MPS device")
@@ -12679,7 +12356,6 @@ def test_ticker_tracks_real_mps_work(monkeypatch):
 
 
 def test_ticker_unmarkable_step_does_not_shift_the_ones_after_it(monkeypatch):
-    # Unrecordable step: costs only its own tick, as the step number travels with its event.
     import core.inference.video as video_mod
 
     events: list = []
@@ -12705,7 +12381,7 @@ def test_ticker_unmarkable_step_does_not_shift_the_ones_after_it(monkeypatch):
 
 
 def test_completed_step_poller_advances_with_no_host_ticks(monkeypatch):
-    # The host stops ticking once the last step is enqueued, so a poller must query the GPU.
+    # The host stops ticking after the last enqueue, so a poller must query the GPU.
     import core.inference.video as video_mod
 
     ticker, events = _ticker(monkeypatch, 3)
@@ -12805,7 +12481,6 @@ def test_decode_phase_restores_the_wrapper_when_the_decode_raises():
 
 
 def test_decode_phase_covers_the_audio_decoder_too():
-    # MiniMax-H3 decodes video then audio; whichever runs first names the phase.
     import core.inference.video as video_mod
 
     audio_vae = _ClassDecoder()
@@ -12823,7 +12498,6 @@ def _patch_events(
     done: bool = False,
     run_ahead: bool = True,
 ):
-    """Fake CUDA events, optionally done; run_ahead lets the host outrun events that never finish."""
     import core.inference.video as video_mod
 
     if run_ahead:
@@ -12849,19 +12523,15 @@ def test_step_marker_goes_down_after_the_scheduler_step_not_before(fake_runtime,
     )
     pipe = _FakeHV15Pipeline.instance
     marked_when_step_ran: list = []
-    # Fires inside the original scheduler.step, while step n's latent update is submitted.
     pipe.scheduler.on_step = lambda n: marked_when_step_ran.append((n, len(events)))
 
     backend.generate(prompt = "a fox", steps = 5, num_frames = 9, fps = 24)
 
-    # While step n is submitting, only the n-1 steps BEFORE it are marked. The old ordering made
-    # this (n, n): step n was already marked before its own work was enqueued.
     assert marked_when_step_ran == [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4)]
     assert len(events) == 6  # five steps plus the end-of-denoise boundary marker
 
 
 def test_cancellation_is_still_checked_before_the_step_runs(fake_runtime, monkeypatch):
-    # The cancel check must stay before the next step's work is submitted.
     events = _patch_events(monkeypatch)
     backend = VideoBackend()
     backend.load_pipeline(
@@ -12885,7 +12555,7 @@ def test_cancellation_is_still_checked_before_the_step_runs(fake_runtime, monkey
 def test_a_cancel_stops_a_denoise_the_device_has_not_caught_up_with(
     fake_runtime, monkeypatch, repo
 ):
-    # A step the host has enqueued cannot be cancelled, so the host must not run ahead of the device.
+    # An enqueued step cannot be cancelled, so the host must not run ahead of the device.
     events = _patch_events(monkeypatch, run_ahead = False)
     backend = VideoBackend()
     backend.load_pipeline(repo, model_kind = "pipeline")
@@ -12908,7 +12578,6 @@ def test_a_cancel_stops_a_denoise_the_device_has_not_caught_up_with(
 
 
 def test_phase_reads_encode_until_the_denoise_loop_starts(fake_runtime, monkeypatch):
-    # The prompt encode runs inside pipe() before the first step; the bar said "denoise" through it.
     _patch_events(monkeypatch)
     backend = VideoBackend()
     backend.load_pipeline(
@@ -12930,7 +12599,6 @@ def test_phase_reads_encode_until_the_denoise_loop_starts(fake_runtime, monkeypa
 
 
 def test_hv15_bar_never_outruns_the_gpu_and_holds_the_phase(fake_runtime, monkeypatch):
-    # Scheduler-wrap path: the host reaches the decoder while the GPU has finished nothing.
     events = _patch_events(monkeypatch)
     backend = VideoBackend()
     backend.load_pipeline(
@@ -12949,7 +12617,6 @@ def test_hv15_bar_never_outruns_the_gpu_and_holds_the_phase(fake_runtime, monkey
     backend.generate(prompt = "a fox", steps = 8, num_frames = 9, fps = 24)
 
     assert [enqueued for enqueued, _, _ in seen] == list(range(1, 9))
-    # The invariant: never more steps reported than the GPU has actually completed.
     for enqueued, reported, finished in seen:
         assert reported <= finished, (enqueued, reported, finished)
     assert {reported for _, reported, _ in seen} == {0}
@@ -12981,7 +12648,7 @@ def _settle(
     out,
     timeout = 5.0,
 ):
-    """Wait for the poller to publish the decode phase; reading _gen on decoder entry races the poll."""
+    """Reading _gen on decoder entry races the poller, so wait for the decode phase."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if backend._gen.get("phase") == "decode":
@@ -13115,7 +12782,7 @@ def test_callback_family_keeps_its_own_callback(fake_runtime, monkeypatch):
     backend.generate(prompt = "a sloth", steps = 6, num_frames = 9, fps = 24)
 
     assert wrapped == []
-    # One marker per callback tick, so the callback really ran, plus the boundary marker.
+    # One marker per callback tick, plus the boundary marker.
     assert len(events) == 7
     assert pipe.vae.decodes == 1
     assert at_decode.get("phase") == "decode"
@@ -13125,8 +12792,7 @@ def test_callback_family_keeps_its_own_callback(fake_runtime, monkeypatch):
 def test_a_capture_in_another_pipeline_stops_the_tick_from_touching_events(
     fake_runtime, monkeypatch
 ):
-    # Global capture mode bars event calls in every thread, and is_current_stream_capturing
-    # only sees this pipeline's capture, so tick and marker take the same hold-off.
+    # Global capture mode bars event calls in every thread, not only the capturing pipeline's.
     import core.inference.video as video_mod
 
     events = _patch_events(monkeypatch, done = True)
@@ -13154,7 +12820,6 @@ def test_a_capture_in_another_pipeline_stops_the_tick_from_touching_events(
 
 
 def test_the_tick_marks_every_step_again_once_the_capture_is_over(fake_runtime, monkeypatch):
-    # The guard must still mark when no capture runs, or the whole feature quietly turns off.
     events = _patch_events(monkeypatch, done = True)
 
     backend = VideoBackend()
@@ -13167,7 +12832,7 @@ def test_the_tick_marks_every_step_again_once_the_capture_is_over(fake_runtime, 
 
 
 def test_the_boundary_marker_waits_out_a_busy_capture_lock(fake_runtime, monkeypatch):
-    # hold_off_capture is non-blocking; a refusal may just be the poller, so retry.
+    # hold_off_capture is non-blocking and the poller may hold it, so retry.
     import core.inference.video as video_mod
 
     _patch_events(monkeypatch, done = True)
@@ -13287,7 +12952,6 @@ def _video_install_probe(
     cached = False,
     free_mib = 180_000,
 ):
-    """Record FlashInfer installs and Hub listings, stopping after the hop."""
     import core.inference.video as video_mod
     from core.inference import diffusion_nvfp4_install as inst
     from core.inference.diffusion import DiffusionBackend
@@ -13370,7 +13034,6 @@ def _video_load_to_the_install_gate(repo_id = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
 def test_an_nvfp4_video_checkpoint_the_hub_refuses_installs_no_flashinfer(
     fake_runtime, monkeypatch, error, repo_id, hosted
 ):
-    # Private / gated repo: on-the-fly torchao build, FlashInfer unused.
     import huggingface_hub.errors as hub_errors
 
     installs, listed, _ = _video_install_probe(
@@ -13459,7 +13122,7 @@ def test_a_video_seed_the_plan_declined_installs_no_flashinfer(fake_runtime, mon
 
 
 def test_a_video_seed_the_live_memory_plan_drops_installs_no_flashinfer(fake_runtime, monkeypatch):
-    # Live free memory short: the plan offloads and drops the capacity-settled seed, so no install.
+    # Low live free memory makes the plan offload and drop the capacity-settled seed.
     installs, listed, _ = _video_install_probe(
         monkeypatch, refusal = RuntimeError("no request expected"), free_mib = 4_000
     )
@@ -13486,7 +13149,6 @@ def test_an_offline_nvfp4_video_load_asks_only_the_cache(fake_runtime, monkeypat
 
 
 def _stub_h3_nvfp4_checkpoint(monkeypatch):
-    """Register a fake hosted NVFP4 MiniMax-H3 denoiser; records each lookup's task."""
     import core.inference.diffusion_prequant as prequant_mod
     import core.inference.video as video_mod
 
@@ -13558,7 +13220,6 @@ def test_the_minimax_h3_modular_path_installs_for_a_reachable_checkpoint(fake_ru
 def test_an_explicit_video_scheme_on_amd_runs_weight_only_without_forcing_compile(
     fake_runtime, monkeypatch, scheme
 ):
-    """An explicit int8 / fp8 video DiT engages the native branch on AMD, honouring speed=off."""
     import core.inference.video as video_mod
     from core.inference import diffusion_transformer_quant as tq
 
@@ -13600,7 +13261,6 @@ def test_an_explicit_video_scheme_on_amd_runs_weight_only_without_forcing_compil
 def test_a_video_checkpoint_stored_narrow_is_not_quantised_again(
     fake_runtime, monkeypatch, fallback
 ):
-    """A bf16-widened fp8 checkpoint is declined without calling the quantiser."""
     import core.inference.video as video_mod
     from core.inference import diffusion_transformer_quant as tq
 
@@ -13634,7 +13294,6 @@ def test_a_video_checkpoint_stored_narrow_is_not_quantised_again(
 def test_a_partly_converted_video_denoiser_is_refused_even_with_the_fallback_allowed(
     fake_runtime, monkeypatch, fallback
 ):
-    """A part-converted weight-only DiT is refused even with the precision fallback."""
     import core.inference.video as video_mod
     from core.inference import diffusion_transformer_quant as tq
 
@@ -13883,7 +13542,7 @@ def test_video_auto_quant_still_engages_when_the_budget_is_unknown(fake_runtime,
 
 
 def _guided_ltx_call(monkeypatch, pipe):
-    """Give the fake pipeline the multimodal-guidance kwargs of LTX2Pipeline.__call__ (diffusers main)."""
+    """These are the guidance kwargs of LTX2Pipeline.__call__ on diffusers main."""
     original = type(pipe).__call__
 
     def __call__(
@@ -14040,7 +13699,7 @@ def test_stg_compile_adapter_hands_the_block_a_python_bool():
     other._compiled_call_impl = compiled
     root = torch.nn.ModuleList([block, other])
     assert install_stg_compile_adapter(root) == 1
-    assert install_stg_compile_adapter(root) == 0  # idempotent
+    assert install_stg_compile_adapter(root) == 0
     assert other._compiled_call_impl is compiled  # only LTX-2 blocks
     wrapped = block._compiled_call_impl
     assert wrapped._unsloth_compile_guard == "guard"  # guard_compiled_blocks stays idempotent
@@ -14050,7 +13709,7 @@ def test_stg_compile_adapter_hands_the_block_a_python_bool():
 
 
 def test_stg_compile_adapter_drops_to_eager_past_the_recompile_limit():
-    # Past the recompile limit fullgraph raises FailOnRecompileLimitHit; the adapter routes it to eager, other errors propagate.
+    # Past the recompile limit fullgraph raises; the adapter goes eager, other errors propagate.
     torch = pytest.importorskip("torch")
     limit_hit = getattr(
         getattr(getattr(torch, "_dynamo", None), "exc", None), "FailOnRecompileLimitHit", None
@@ -14083,7 +13742,7 @@ def test_stg_compile_adapter_drops_to_eager_past_the_recompile_limit():
     assert "FailOnRecompileLimitHit" in compile_fallback_error(
         types.SimpleNamespace(transformer = root)
     )
-    assert block._compiled_call_impl is None  # the whole DiT runs eager for the rest of the load
+    assert block._compiled_call_impl is None
     assert block(all_perturbed = False) == "eager"
 
 
@@ -14116,7 +13775,6 @@ def test_ltx2_recompile_limit_reaches_the_render_thread():
 
 
 def test_precision_gate_admits_fp8_only_for_the_ltx23_prequant_file(fake_runtime, monkeypatch):
-    # #742: explicit fp8 on the distilled file is served by the hosted DiT; other single files / schemes are still refused.
     import core.inference.video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -14164,17 +13822,14 @@ def test_ltx23_prequant_source_resolves_the_hosted_fp8_only():
     assert source is not None and source.location == "unsloth/LTX-2.3-FP8"
     from core.inference.diffusion_prequant import candidate_filenames_of
 
-    assert "LTX-2.3-FP8.pt" in candidate_filenames_of(
-        source
-    )  # the artifact the repo actually hosts
+    assert "LTX-2.3-FP8.pt" in candidate_filenames_of(source)
     assert resolve_prequant_source(fam, "int8", base_repo = LTX23_PREQUANT_BASE) is None
-    # LTX-2 (2.0) resolves its own hosted fp8 file, never the 2.3 one.
     ltx2 = resolve_prequant_source(fam, "fp8", base_repo = "Lightricks/LTX-2")
     assert ltx2 is not None and ltx2.location == "unsloth/LTX-2-FP8"
 
 
 def _ltx23_fp8_card(monkeypatch, *, fp8 = True):
-    """The explicit fp8 scheme check on the card the load uses: sm_89+ runs fp8, Ampere (sm_80/86) only int8."""
+    """sm_89+ runs fp8; Ampere (sm_80/86) only int8."""
     from core.inference import video as video_mod
     monkeypatch.setattr(
         video_mod, "_ltx23_prequant_scheme_supported", lambda fam, target, pinned: fp8
@@ -14182,14 +13837,12 @@ def _ltx23_fp8_card(monkeypatch, *, fp8 = True):
 
 
 def _ltx23_official_file(monkeypatch):
-    """Stand-in 1-byte fixtures pass as the official LTX-2.3 distilled file (identity is tested on its own)."""
     from core.inference import video_ltx2
     monkeypatch.setattr(video_ltx2, "ltx23_source_file_verified", lambda path: True)
 
 
 def _ampere_or_hopper(monkeypatch, *, fp8):
-    """A CUDA bf16 card with the dense torchao path, whose explicit fp8 passes only on sm_89+: patched at the smoke
-    probe, under the real scheme selector, so the check under test is the one the normal precision path runs."""
+    """Patched at the smoke probe so the real scheme selector runs."""
     from core.inference import diffusion_transformer_quant as tq, video as video_mod
 
     monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
@@ -14204,7 +13857,7 @@ def _ampere_or_hopper(monkeypatch, *, fp8):
 
 @pytest.mark.parametrize("fp8", [False, True], ids = ["sm80", "sm90"])
 def test_ltx23_hosted_fp8_seed_requires_fp8_on_the_card(fake_runtime, monkeypatch, fp8):
-    # Ampere runs torchao int8 but not fp8: the preflight must refuse before the eviction and 19 GB pull.
+    # Ampere runs torchao int8 but not fp8: refuse before the eviction and the pull.
     from core.inference import video as video_mod
 
     target = _ampere_or_hopper(monkeypatch, fp8 = fp8)
@@ -14244,7 +13897,6 @@ def test_ltx23_hosted_fp8_seed_requires_fp8_on_the_card(fake_runtime, monkeypatc
 
 
 def _ltx23_verdict_store(monkeypatch, tmp_path):
-    """Point the persisted LTX-2.3 identity verdicts at a per-test file and count full hashes."""
     from core.inference import video_ltx2
 
     store = tmp_path / "verdicts" / "ltx23-source-verdicts.json"
@@ -14261,8 +13913,6 @@ def _ltx23_verdict_store(monkeypatch, tmp_path):
 
 
 def _ltx23_synthetic_official(monkeypatch, path):
-    """Write a small safetensors-shaped file at *path* and pin the official identity (size and sha256) to it, so the
-    real check runs against bytes the test controls. Returns (size, the four 1 MiB windows a sampled check read)."""
     import hashlib
 
     from core.inference import video_ltx2
@@ -14290,7 +13940,6 @@ def test_ltx23_local_file_is_substituted_only_when_it_is_the_official_one(tmp_pa
     size, offsets = _ltx23_synthetic_official(monkeypatch, official / name)
     assert video_ltx2.ltx23_prequant_eligible(name, str(official))
     assert video_ltx2.ltx23_prequant_eligible(name, str(official / name))
-    # One tensor byte changed, inside and outside any sampled window: not served.
     outside = offsets[0] - 4096
     assert all(not (off <= outside < off + (1 << 20)) for off in offsets)
     for where in (offsets[1] + 7, outside, 12):
@@ -14329,7 +13978,6 @@ def test_ltx23_local_verdict_is_hashed_once_and_invalidated_by_a_change(tmp_path
     assert not video_ltx2.ltx23_source_file_verified(path)
     assert not video_ltx2.ltx23_source_file_verified(path)
     assert len(hashed) == 2
-    # Planning never hashes.
     other = tmp_path / "other" / name
     other.parent.mkdir()
     other.write_bytes(bytes(blob))
@@ -14369,7 +14017,7 @@ def test_ltx23_hub_pick_is_substituted_only_from_the_official_repo(tmp_path, mon
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *a, **k: [tmp_path])
     good = blobs / video_ltx2.LTX23_PREQUANT_SOURCE_SHA256
     with open(good, "wb") as fh:
-        extend_sparse(fh, video_ltx2.LTX23_PREQUANT_SOURCE_SIZE)  # sparse
+        extend_sparse(fh, video_ltx2.LTX23_PREQUANT_SOURCE_SIZE)
     snap = tmp_path / "snap"
     snap.mkdir()
     (snap / name).symlink_to(good)
@@ -14509,7 +14157,6 @@ def test_ltx23_single_file_fp8_seeds_the_hosted_denoiser(fake_runtime, tmp_path,
 
 
 def test_ltx23_single_file_fp8_without_a_checkpoint_is_refused(fake_runtime, tmp_path, monkeypatch):
-    # Refused before the dense assembly loads the 44 GB bf16 DiT.
     from core.inference import video_ltx2
 
     assembled = []
@@ -14539,7 +14186,6 @@ def test_ltx23_hosted_fp8_fallback_rechecks_unified_memory(fake_runtime, tmp_pat
 
 
 def _ltx23_fp8_plan_at(monkeypatch, fits_mib):
-    """Card where a DiT priced above fits_mib offloads; returns the DiT sizes the plans used."""
     import dataclasses
 
     from core.inference import video as video_mod
@@ -14578,7 +14224,7 @@ def test_ltx23_single_file_fp8_is_planned_at_the_hosted_dit_size(
 def test_ltx23_single_file_fp8_is_priced_at_the_hosted_artifact_not_the_scaled_file(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # Priced at the hosted DiT (~18,175 MiB), not file x fp8 factor (~24,200 MiB): budget between the two.
+    # Priced at the hosted DiT (~18,175 MiB), not file x fp8 factor (~24,200 MiB).
     priced = _ltx23_fp8_plan_at(monkeypatch, fits_mib = 20_000)
     seeded_dit = object()
     source = types.SimpleNamespace(
@@ -14632,7 +14278,6 @@ def test_ltx2_distilled_detection_follows_the_selected_checkpoint():
 
 
 def test_download_plan_stages_the_hosted_fp8_dit_for_the_ltx23_distilled_single_file(monkeypatch):
-    # The hosted DiT's repo is staged by the plan, not pulled inline by the load.
     _plan_api(
         monkeypatch,
         {
@@ -14890,7 +14535,7 @@ def test_wan_load_turns_cudnn_benchmark_back_off(fake_runtime, monkeypatch):
 
 
 def test_cudnn_benchmark_opt_out_families():
-    # Every family on the Wan or HunyuanVideo-1.5 VAE opts out (reproducibility), LTX-2 keeps its re-tune opt-out.
+    # Wan and HunyuanVideo-1.5 VAE families opt out for reproducibility.
     from core.inference.video_families import _FAMILIES
 
     off = {fam.name for fam in _FAMILIES if not fam.cudnn_benchmark}
@@ -14959,7 +14604,6 @@ def test_hunyuanvideo15_load_keeps_cudnn_benchmark_off(fake_runtime, monkeypatch
 def test_ltx23_reads_the_checkpoint_onto_the_card_only_for_a_resident_dit(
     fake_runtime, tmp_path, monkeypatch, plan_fields, filename, direct, te_direct
 ):
-    # Direct read only for resident DiT plans; moving the DiT or GGUF keeps the host load.
     import dataclasses
 
     from core.inference import video as video_mod, video_ltx2
@@ -15006,7 +14650,6 @@ def test_ltx23_reads_the_checkpoint_onto_the_card_only_for_a_resident_dit(
 
 
 def _cuda_wan_load(monkeypatch, *, policy, speed_mode):
-    """Load Wan2.2-TI2V-5B on a stubbed CUDA target with ``apply_memory_plan`` returning ``policy``."""
     torch = sys.modules["torch"]
     monkeypatch.setattr(
         torch,
@@ -15066,7 +14709,6 @@ def test_resident_wan_load_decodes_untiled_when_it_fits(
 
 
 def test_previewer_is_finished_when_the_render_fails_before_its_loop(fake_runtime, monkeypatch):
-    # A raise between creating the previewer thread and the guarded render leaked it.
     import core.inference.diffusion_nvfp4_protect as protect_mod
     import core.inference.diffusion_preview as preview_mod
 
@@ -15103,7 +14745,7 @@ def test_previewer_is_finished_when_the_render_fails_before_its_loop(fake_runtim
 def test_h3_modular_single_file_from_an_untrusted_repo_checks_the_header_first(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # The modular H3 branch returns before the generic single-file check, so it validates the header itself.
+    # The modular H3 branch returns before the generic single-file check, so it validates itself.
     import pickle
 
     bogus = tmp_path / "minimax_h3_fp8.safetensors"
@@ -15133,7 +14775,7 @@ def test_h3_modular_single_file_from_an_untrusted_repo_checks_the_header_first(
 def test_untrusted_a14b_pair_checks_the_partner_files_header_too(
     fake_runtime, tmp_path, monkeypatch
 ):
-    # Both experts come from the untrusted repo, so the partner is validated like the picked file.
+    # Both experts come from the untrusted repo, so the partner is validated too.
     import json
     import pickle
 
@@ -15154,8 +14796,7 @@ def test_untrusted_a14b_pair_checks_the_partner_files_header_too(
 
 
 def test_a_diffusers_without_the_i2v_class_reports_no_first_frame(fake_runtime):
-    # The fake diffusers has WanPipeline but no WanImageToVideoPipeline: the picker must not offer
-    # a start frame, and a request carrying one is refused before it reserves the backend.
+    # The fake diffusers deliberately has no WanImageToVideoPipeline.
     backend = VideoBackend()
     status = backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
     assert status["supports_first_frame"] is False
@@ -15167,8 +14808,6 @@ def test_a_diffusers_without_the_i2v_class_reports_no_first_frame(fake_runtime):
 def test_an_automatic_encoder_pick_that_does_not_engage_loads_dense_without_a_refusal(
     fake_runtime, monkeypatch
 ):
-    """Wan's unset request resolves to the hosted fp8 encoder; if nothing engages, the load stays
-    dense and reports the raw request, but explicit fp8 is still refused."""
     import core.inference.diffusion_precision as precision
     import core.inference.diffusion_te_prequant as tpq
     import core.inference.video as video_mod
@@ -15185,7 +14824,7 @@ def test_an_automatic_encoder_pick_that_does_not_engage_loads_dense_without_a_re
     monkeypatch.setattr(video_mod, "quantize_text_encoders", _quantize)
     backend = VideoBackend()
     status = backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
-    # No hosted file injected: the automatic pick keeps the released encoder instead of casting it at runtime.
+    # The automatic pick keeps the released encoder instead of casting it at runtime.
     assert [precision.normalize_te_quant(m) for m in seen] == [None]
     assert status["resolved"]["text_encoder_quant"]["requested"] in (None, "auto")
     backend.unload()
@@ -15207,14 +14846,14 @@ def test_an_automatic_encoder_pick_that_does_not_engage_loads_dense_without_a_re
             True,
             True,
             True,
-        ),  # the split fell back to a hooked one-card placement: the compile moves below the hooks
-        (True, False, False),  # the split landed resident: nothing to move
+        ),  # The split fell back to hooks: the compile moves below them.
+        (True, False, False),  # The split landed resident.
         (
             False,
             True,
             True,
-        ),  # planned offloaded: the compile still moves below the hooks (no split at them)
-        (False, False, False),  # planned offloaded but nothing landed hooked: nothing to move
+        ),  # Planned offloaded: the compile still moves below the hooks.
+        (False, False, False),  # Planned offloaded, nothing hooked.
     ],
 )
 def test_a_layer_split_fallback_moves_the_compile_below_the_offload_hooks(
@@ -15363,10 +15002,9 @@ def _h3_unified_guard(
         # RTX Spark 64 GB with Windows running: 52 GB free of 62.5.
         ("unified_memory", 52, 62.5, True),
         ("unified_memory", 45, 54, True),
-        # The whole set fits: placement as before.
         ("unified_memory", 100, 128, False),
         ("unified_memory", 85, 96, False),
-        # Not one pool: never read from the file, whatever the size.
+        # Discrete VRAM is not one pool: never read from the file.
         ("discrete_vram", 11, 12, False),
         ("discrete_vram", 31, 32, False),
         ("discrete_vram", 170, 180, False),
@@ -15386,7 +15024,7 @@ def test_h3_unified_refusal_names_what_the_smallest_placement_needs(fake_runtime
     small = DeviceMemory("cuda", "cuda", "unified_memory", 30 * 1024, 62 * 1024)
     with pytest.raises(RuntimeError, match = "unified memory") as exc:
         _h3_unified_guard(monkeypatch, small)
-    # Denoiser 20.3, both VAEs 6.2 and the conditioner's read buffers 3.0, not the 57 GB of the whole set.
+    # Denoiser 20.3 + VAEs 6.2 + conditioner read buffers 3.0 GB.
     needed = int(re.search(r"needs about (\d+) GB", str(exc.value)).group(1))
     assert 28 <= needed <= 31
     # A conditioner that cannot be read by layer still needs the whole set.
@@ -15403,7 +15041,6 @@ def test_h3_unified_refusal_names_what_the_smallest_placement_needs(fake_runtime
 def test_h3_unified_guard_does_not_plan_around_an_encoder_already_in_memory(
     fake_runtime, monkeypatch, te_in_memory
 ):
-    """A hosted denoiser that fell back to bf16 is priced beside the encoder that was already loaded."""
     import core.inference.video as video_mod
 
     fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
@@ -15575,7 +15212,7 @@ def test_h3_unified_load_places_everything_but_the_conditioner(
         )
         assert "read from its file" in json.dumps(state.resolved, default = str)
     else:
-        # Free memory is unreadable here, so this is the rotation an unreadable card has always taken.
+        # Free memory is unreadable here, so the offload rotation is expected.
         assert ("place", device) not in order
         assert manager.offload is not None
 
@@ -15663,7 +15300,7 @@ def test_h3_unified_guard_reruns_before_a_failed_hosted_encoder_goes_dense(
             text_encoder_quant = "int8",
             target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
         )
-    # Seeded weights reduce current free RAM, but both checks price the FULL model against the original pool.
+    # Both checks price the full model against the original pool, not the reduced free RAM.
     assert free_mib < initial_memory.free_mib
     assert snapshots == [initial_memory]
     assert calls == [("fp8", "int8", initial_memory), ("fp8", None, initial_memory)]
@@ -15681,7 +15318,6 @@ def _png_data_url(width = 64, height = 64):
 
 
 def test_h3_render_reuses_the_audio_the_route_already_decoded(monkeypatch):
-    """The readability check's decode is handed to the render only for the same inputs."""
     pytest.importorskip("av")
     import numpy as np
 
@@ -15725,7 +15361,6 @@ def test_h3_render_reuses_the_audio_the_route_already_decoded(monkeypatch):
     assert reused_rate == fresh_rate == 32_000
     assert reused_wave.dtype == fresh_wave.dtype
     assert np.array_equal(reused_wave, fresh_wave)
-    # Different inputs than the check saw: decoded afresh, never the stale waveform.
     other = resolve([second], checked)
     assert len(calls) == 3
     assert other.audios[0][0].shape[0] == 64_000
@@ -15755,7 +15390,7 @@ def test_h3_reference_video_frames_are_rgb_without_an_extra_copy(monkeypatch):
 
 
 def test_h3_staged_reference_frames_match_one_save_per_frame(tmp_path):
-    """Repeated frame objects (24 fps upsampling) and the writer threads leave the files a plain loop writes."""
+    """Repeated frame objects mimic 24 fps upsampling."""
     import hashlib
 
     from PIL import Image
@@ -15805,19 +15440,18 @@ def test_h3_staged_reference_frames_raise_the_first_failure_in_frame_order(tmp_p
 
 
 def test_begin_load_refuses_an_unknown_attention_backend_before_loading(monkeypatch):
-    # Like the image backend: inside the load an unknown name only aborted the speed layer and ran it unoptimised.
     import threading
 
     started, caller, real_thread = [], threading.get_ident(), threading.Thread
 
     def thread(*args, **kwargs):
-        # Background work left by an earlier test may start its own threads meanwhile.
+        # Threads left by earlier tests may start their own threads meanwhile.
         if threading.get_ident() != caller:
             return real_thread(*args, **kwargs)
         started.append(kwargs.get("name") or kwargs.get("target"))
         return types.SimpleNamespace(start = lambda: None)
 
-    # Every begin_load ends with this; it starts a thread when an earlier test still owes an idle collection.
+    # schedule_settle may start a thread if an earlier test still owes an idle collection.
     monkeypatch.setattr(video_module.diffusion_gc_settle, "schedule_settle", lambda: None)
     monkeypatch.setattr(threading, "Thread", thread)
     with pytest.raises(ValueError, match = "Unsupported attention_backend"):
@@ -15879,7 +15513,6 @@ def test_a_reused_discrete_pageable_server_is_refitted_for_a_larger_clip(monkeyp
 
 
 def _h3_pcm_with_pause(gap_samples, packet_samples = 3200):
-    """Ten packets of each polarity with a PTS gap, starting off zero on a millisecond clock."""
     import io
     from fractions import Fraction
 

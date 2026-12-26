@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Skip the frozen bottom layers under gradient checkpointing.
-
-With adapters only on the upper layers (finetune_last_n_layers, layers_to_transform), the embedding output
-is made to require grad so reentrant checkpointing gives the adapters a gradient. That also pulls every
-frozen layer below into the graph: each one is checkpointed, replayed and backpropagated for a gradient
-nothing reads. When every trainable parameter sits at or above layer k of one decoder stack (plus the
-output head), layers 0..k-1 run once without a graph and layer k's input becomes the leaf that requires
-grad instead. Loss and gradients are unchanged. UNSLOTH_FROZEN_PREFIX_SKIP=0 turns it off."""
+"""Skip the autograd graph of frozen bottom layers under gradient checkpointing."""
 
 import os
 import weakref
@@ -18,7 +11,6 @@ import torch.nn as nn
 
 __all__ = ["install_frozen_prefix_skip", "FROZEN_PREFIX_STATS"]
 
-# Engagement counters (tests read them): forwards that skipped a prefix, and prefix layers run without a graph.
 FROZEN_PREFIX_STATS = {"forwards": 0, "layers": 0}
 
 # Modules after the decoder stack whose trainable parameters keep the cut valid.
@@ -38,7 +30,6 @@ def _layer_class():
 
 
 def _decoder_stacks(model):
-    """Every ModuleList made only of transformers checkpointing layers (the text stack, vision towers)."""
     layer_class = _layer_class()
     if layer_class is None:
         return []
@@ -83,10 +74,9 @@ def _plan(model, stacks, heads):
     if any(
         getattr(layer, "_unsloth_pipeline_stand_in", False) for stack in stacks for layer in stack
     ):
-        # Pipeline parallel: off (later stages' first layers pass through; non-last raise).
+        # Pipeline parallel: later stages' first layers pass through, so the skip is off.
         return None
     for stack in stacks:
-        # Per training forward, stacks training layer 0 or nothing skip the full param walk.
         k = _first_trainable(stack)
         if not k:
             continue
@@ -94,7 +84,7 @@ def _plan(model, stacks, heads):
         upper = {id(p) for layer in stack[k:] for p in layer.parameters() if p.requires_grad}
         if not trainable.issubset(upper | heads):
             return None
-        # Only checkpointing makes the frozen layers replay; a layer kept out of it (checkpoint_skip_layers) is fine.
+        # Only checkpointing makes the frozen layers replay; a layer kept out of it is fine.
         if not stack[k].training or not any(
             getattr(layer, "gradient_checkpointing", False) for layer in stack
         ):
@@ -116,7 +106,6 @@ def _detach(value):
 
 
 def _detach_inputs(module, args, kwargs):
-    # Nothing below the cut is trainable, so no input of a frozen prefix layer needs a graph.
     return tuple(_detach(arg) for arg in args), {
         key: _detach(value) for key, value in kwargs.items()
     }
@@ -132,18 +121,16 @@ def _input_leaves(args, kwargs):
 
 
 def _leaf(hidden):
-    """Input requires grad (reentrant checkpointing) but is not a leaf, so inter-layer code
-    (Qwen3-VL DeepStack, transformers 4.57) may write in place; x - zero is exact, no copy."""
+    """Not a leaf, so inter-layer code may write in place (Qwen3-VL DeepStack); x - zero is exact."""
     hidden = hidden.detach()
     zero = torch.zeros((), device = hidden.device, dtype = hidden.dtype, requires_grad = True)
     try:
         return hidden.sub_(zero)
-    except RuntimeError:  # overlapping or otherwise unwritable memory
+    except RuntimeError:
         return hidden.clone().sub_(zero)
 
 
 def install_frozen_prefix_skip(model):
-    """Idempotent. Hooks the outer model; per training forward it decides again from requires_grad."""
     if model is None or not hasattr(model, "register_forward_pre_hook"):
         return model
     if getattr(model, "_unsloth_frozen_prefix", None) is not None:
@@ -191,7 +178,7 @@ def install_frozen_prefix_skip(model):
         if any(
             isinstance(x, torch.Tensor) and x.requires_grad for x in _input_leaves(args, kwargs)
         ):
-            return None  # the caller wants a gradient at an input (inputs_embeds, a mask in a mapping, ...)
+            return None
         outer = model_ref()
         if outer is None:
             return None
@@ -206,7 +193,7 @@ def install_frozen_prefix_skip(model):
         stack, k = plan
         flags, handles = [], []
         for layer in stack[:k]:
-            # A kept layer reads False: save the underlying flag so restoring it does not disable checkpointing.
+            # A kept layer reads False: save the underlying flag so restoring does not disable checkpointing.
             raw = (
                 layer.__dict__.get("_unsloth_gc_flag")
                 if getattr(type(layer), "_unsloth_skip_aware", False)
@@ -229,7 +216,6 @@ def install_frozen_prefix_skip(model):
         if active is None or output is None:
             return None  # also the always_call run after a forward that raised
         if not state["ran"]:
-            # The stack never ran (a vision tower on a text-only batch): nothing was skipped.
             return None
         if not state["cut"]:
             # Layer k would have had an input without grad: its adapters got no gradient this step.

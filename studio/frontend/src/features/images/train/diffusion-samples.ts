@@ -3,7 +3,7 @@
 
 import type { DiffusionSampleImage } from "../api";
 
-/** The backend refuses more than this many sample prompts. */
+/** The backend refuses more than this many. */
 export const MAX_SAMPLE_PROMPTS = 4;
 
 const LINE_BREAK = /\r?\n/;
@@ -21,7 +21,6 @@ export interface SampleRound {
   images: DiffusionSampleImage[];
 }
 
-/** Preview images grouped into rounds by step, oldest first; within a round in prompt order. */
 export function groupSamplesByStep(
   samples: DiffusionSampleImage[] | null | undefined,
 ): SampleRound[] {

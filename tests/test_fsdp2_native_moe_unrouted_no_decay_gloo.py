@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2, 2 gloo ranks, tiny Qwen3-MoE: experts no rank routes keep grad None, so AdamW with weight decay
-leaves them untouched, as in one process. Before the MAX vote they were zero-filled and decayed every step."""
-
 import multiprocessing
 import os
 
@@ -24,7 +21,7 @@ from test_fsdp2_native_moe_unused_experts_gloo import MICRO, REPO, _ids, _model,
 from test_fsdp2_native_units import _build, _load_native  # noqa: E402
 
 STEPS = 2
-# Expert 0 both ranks route, 1 and 2 one rank each, 3 no rank (the tiny model has 4 experts, top 2).
+# Expert 0 is routed by both ranks, 1 and 2 by one each, 3 by none.
 EXPERTS = {0: (0, 1), 1: (0, 2)}
 unused.EXPERTS = EXPERTS
 OPT = dict(lr = 1e-2, weight_decay = 0.1)

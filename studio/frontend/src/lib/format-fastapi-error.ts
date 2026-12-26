@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-/** 422 `detail` arrays would stringify as `[object Object]` (#5409). Falls back through: array
- * detail -> string detail -> message -> null. */
+/** Raw 422 `detail` shows [object Object] (#5409). */
 
 export type FastApiValidationError = {
   loc?: unknown[];
@@ -27,7 +26,6 @@ export function formatFastApiDetail(detail: unknown): string | null {
   return parts.length > 0 ? parts.join("; ") : null;
 }
 
-// Cap recursion for malformed responses.
 const MAX_ERROR_BODY_DEPTH = 4;
 
 function formatErrorBody(body: unknown, depth: number): string | null {
@@ -40,7 +38,7 @@ function formatErrorBody(body: unknown, depth: number): string | null {
   };
   const formatted = formatFastApiDetail(payload.detail);
   if (formatted) return formatted;
-  // The same route may return a flat envelope or nest it inside `detail`.
+  // The envelope may be nested in `detail`.
   if (
     depth < MAX_ERROR_BODY_DEPTH &&
     payload.detail &&

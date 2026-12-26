@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm gfx11xx Linear weight row pitch: arch / env gate, INT8 and other skips, the TunableOp table rule (no GPU)."""
-
 from __future__ import annotations
 
 import ast
@@ -45,7 +43,6 @@ TABLE_ROWS = [
 
 @pytest.fixture
 def gfx(monkeypatch, tmp_path):
-    """CPU tensors stand in for the card; gfx1151 unless a test says otherwise; no table, no local cache."""
     monkeypatch.delenv(wp.PITCH_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE", raising = False)
     monkeypatch.delenv(tunableop.TUNABLEOP_ENV, raising = False)
@@ -166,7 +163,6 @@ def test_table_family_keeps_covered_weights(gfx, monkeypatch):
 
 
 def test_default_keeps_every_covered_shape_for_any_family(gfx, monkeypatch):
-    """Env unset: a GEMM main served from the table keeps its contiguous weight, so the render stays byte-identical."""
     _table_on(monkeypatch)
     dit = Dit()
     assert wp.pad_weights(dit, family = "wan2.2-ti2v-5b") == 1
@@ -175,7 +171,6 @@ def test_default_keeps_every_covered_shape_for_any_family(gfx, monkeypatch):
 
 
 def test_explicit_pitch_uses_the_family_rule(gfx, monkeypatch):
-    """Env set: a family the table was not tuned for pads a shared (N, K) as without a table."""
     _table_on(monkeypatch)
     monkeypatch.setenv(wp.PITCH_ENV, "64")
     dit = Dit()
@@ -188,7 +183,6 @@ def test_explicit_pitch_uses_the_family_rule(gfx, monkeypatch):
 
 
 def _shipped_rows() -> dict:
-    """{(N, K): {M, ...}} of every ``tn_*`` row in the shipped tables."""
     out: dict = {}
     for path in Path(tunableop._TABLE_DIR).glob("*.csv"):
         for line in path.read_text(encoding = "utf-8").splitlines():
@@ -325,7 +319,7 @@ def _user_tunable(
     enabled = True,
     rows = TABLE_ROWS,
 ):
-    """TunableOp enabled outside Studio (PYTORCH_TUNABLEOP_ENABLED=1 + a loaded file): Studio stays inactive."""
+    """TunableOp can be enabled outside Studio, while Studio's own is_active() stays False."""
     monkeypatch.setattr(tunableop, "is_active", lambda: False)
 
     def results():
@@ -451,8 +445,8 @@ def test_hook_stays_armed_under_graph_capture(gfx, monkeypatch):
     monkeypatch.setattr(wp, "_release_old_storage", lambda _t: None)
     dit(torch.randn(2, 3072, dtype = torch.bfloat16))
     assert dit.attn.weight.is_contiguous() and wp.STATS["calls"] == 0
-    assert dit.__dict__[wp._HOOK_ATTR]  # still armed
-    assert wp.pad_weights(dit) == 0  # direct callers are gated too
+    assert dit.__dict__[wp._HOOK_ATTR]
+    assert wp.pad_weights(dit) == 0
     capturing["on"] = False
     dit(torch.randn(2, 3072, dtype = torch.bfloat16))
     assert _padded(dit.attn) and wp.STATS["calls"] == 1
@@ -492,7 +486,7 @@ def test_oom_stops_padding_releases_and_logs(gfx, monkeypatch):
     x = torch.randn(2, 3072, dtype = torch.bfloat16)
     ref = dit(x)
     assert wp.pad_weights(dit, log) == 1
-    assert _padded(dit.attn) and dit.ffn.weight.is_contiguous()  # first padded, second untouched
+    assert _padded(dit.attn) and dit.ffn.weight.is_contiguous()
     assert calls == [1] and wp.STATS["oom"] == 1 and wp.STATS["padded"] == 1
     assert warns and "out of memory" in warns[0][0]
     torch.testing.assert_close(dit(x), ref, rtol = 0, atol = 0)
@@ -507,11 +501,11 @@ def test_other_error_releases_storage_and_hook_logs(gfx, monkeypatch):
     )()
     dit = Dit()
     assert wp.install(dit, log) == 1
-    dit(torch.randn(2, 3072, dtype = torch.bfloat16))  # render goes on
+    dit(torch.randn(2, 3072, dtype = torch.bfloat16))
     assert _padded(dit.attn) and dit.ffn.weight.is_contiguous()
     assert calls == [1] and wp.STATS["padded"] == 1
     assert warns and "skipped" in warns[0][0]
-    assert dit.__dict__[wp._HOOK_ATTR] is False  # a real attempt disarms
+    assert dit.__dict__[wp._HOOK_ATTR] is False
 
 
 def test_arch_accepts_amd_sdk_wheel_without_version_hip(monkeypatch):
@@ -630,7 +624,7 @@ def _rocm_target():
 
 
 def _deferred_unet(monkeypatch):
-    """A tiny SDXL U-Net padded at picture 1 of a deferred load (small widths, so the floor is lowered)."""
+    """Small widths, so the floor is lowered."""
     diffusers = pytest.importorskip("diffusers")
     from core.inference import diffusion_rocm_miopen_db as miopen_db
 
@@ -680,7 +674,7 @@ def test_deferred_unet_pads_the_projections_fused_at_picture_3(gfx, monkeypatch)
     fused = [m for n, m in pipe.unet.named_modules() if n.endswith((".to_qkv", ".to_kv"))]
     assert fused and all(_padded(m) for m in fused)
     after = {n: p.data_ptr() for n, p in pipe.unet.named_parameters()}
-    assert all(after[n] == ptr for n, ptr in kept.items() if n in after)  # nothing stored twice
+    assert all(after[n] == ptr for n, ptr in kept.items() if n in after)
     assert pipe.unet.__dict__[wp._HOOK_ATTR] is False
     for m in fused:
         m.weight.data = m.weight.data.contiguous()

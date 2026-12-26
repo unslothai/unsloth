@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2:
-
-* fsdp2_qlora's FSDP2 checks find FSDP2's private modules on torch 2.4 / 2.5's `_composable.fsdp`
-  layout too (the new layout hidden in sys.modules);
-* a Clef model (DecisionTrainer) is refused at Trainer setup: its `_save` is not collective, and a
-  rank-0-only save that enters a collective hangs (gloo world of 2);
-* Trainer.__init__ does not `.to(device)` a natively sharded model (CPU offload keeps shards on the
-  CPU; everything else is already on the mesh device)."""
-
 import multiprocessing
 import os
 
@@ -48,12 +39,12 @@ def _load_qlora():
 
 def test_qlora_checks_find_fsdp2_on_the_composable_layout(monkeypatch):
     qlora = _load_qlora()
-    assert qlora._missing_fsdp2_anchors() == []  # this torch: the new layout
+    assert qlora._missing_fsdp2_anchors() == []
     real = {
         name: importlib.import_module("torch.distributed.fsdp._fully_shard." + name)
         for name in ("_fsdp_param", "_fsdp_collectives", "_fsdp_param_group", "_fsdp_init")
     }
-    # torch 2.4 / 2.5: no torch.distributed.fsdp._fully_shard; the same modules under _composable.fsdp.
+    # torch 2.4 / 2.5 have these modules under _composable.fsdp, not fsdp._fully_shard.
     monkeypatch.setitem(sys.modules, "torch.distributed.fsdp._fully_shard", None)
     for name, module in real.items():
         monkeypatch.setitem(sys.modules, "torch.distributed.fsdp._fully_shard." + name, None)
@@ -63,8 +54,6 @@ def test_qlora_checks_find_fsdp2_on_the_composable_layout(monkeypatch):
 
 
 class _CollectiveSave:
-    """Stands for DecisionTrainer: `_save` runs a collective (the encoder's gathered save_pretrained)."""
-
     def _save(
         self,
         output_dir = None,

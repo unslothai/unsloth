@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A torchao too new for the installed torch reads as absent instead of failing `import unsloth`.
-
-`pip install unsloth` on torch 2.6 resolves torchao 0.18 (unsloth_zoo pins only `torchao>=0.13`),
-and transformers' quantizer import then dies on `torch.float4_e2m1fn_x2`. The torchao and torch
-versions are simulated, so this runs on any torch, CPU only.
-"""
+"""torch 2.6 resolves torchao 0.18, whose import dies on torch.float4_e2m1fn_x2."""
 
 import functools
 import os
@@ -36,7 +31,6 @@ def _write_fake_torchao(root, quantization_body):
 
 @pytest.fixture
 def isolated(monkeypatch, tmp_path):
-    """Fake torchao on sys.path, real torchao modules and our flag restored afterwards."""
     saved = {n: m for n, m in sys.modules.items() if n == "torchao" or n.startswith("torchao.")}
     for name in saved:
         del sys.modules[name]
@@ -75,7 +69,7 @@ def test_torchao_018_on_torch_26_is_disabled_not_fatal(isolated, capsys):
 
 
 def test_torchao_that_imports_is_left_alone(isolated):
-    """torchao 0.15 / 0.16 / 0.17 do import on torch 2.6 (with the existing shims): never disable them."""
+    """torchao 0.15-0.17 do import on torch 2.6 with the existing shims: never disable them."""
     isolated("2.6.0", "0.18.0", "")
     assert import_fixes.disable_torchao_if_torch_too_old() is False
     assert sys.modules.get("torchao") is not None
@@ -99,7 +93,7 @@ def test_supported_pairs_are_not_even_probed(isolated, torch_version, torchao_ve
 
 
 def test_a_real_torchao_failure_is_not_hidden(isolated):
-    """Only torch's missing-name wording counts; anything else must surface where it did before."""
+    """Only torch's missing-name wording counts; other failures must still surface."""
     isolated("2.6.0", "0.18.0", "raise RuntimeError('broken torchao build')\n")
     assert import_fixes.disable_torchao_if_torch_too_old() is False
     assert "torchao" not in sys.modules or sys.modules["torchao"] is not None

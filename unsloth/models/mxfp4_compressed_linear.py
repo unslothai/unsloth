@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Trains mxfp4-pack-quantized Linears in place; frozen weight dequantized per use, no 16-bit copy."""
 
@@ -51,7 +41,7 @@ try:
 except Exception:
     _zoo_mxfp4_matmul = None
 try:
-    # Self-check only, no sm_80 floor (zoo #1899+): below sm_80 the tile kernel is the low-memory last resort.
+    # Self-check only, no sm_80 floor: below sm_80 the tile kernel is the low-memory last resort.
     from unsloth_zoo.mxfp4_gemm import (
         mxfp4_grouped_gemv_available as _zoo_mxfp4_kernel_verified,
     )
@@ -63,8 +53,7 @@ _FP4_VALUES = (
     -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
 )  # fmt: skip
 _LUT_CACHE = {}
-# torch < 2.12's ldexp forms 2^e in the input dtype: in fp16 2^16 is inf (0 * 2^16 -> NaN, 2^-10 * 2^20 -> inf)
-# and 2^-25 is 0. Decode fp16 in fp32 there, then round once.
+# Before torch 2.12 ldexp forms 2^e in the input dtype, which overflows in fp16: decode in fp32.
 _LDEXP_IN_INPUT_DTYPE = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (
     2,
     12,
@@ -76,8 +65,7 @@ def mxfp4_keep_packed_enabled() -> bool:
 
 
 def _operand_device_guard(tensor):
-    """Make ``tensor``'s GPU current: torch.ldexp (>= 2.11) launches on the current device, so split-model operands
-    decode garbage or fault otherwise. Compiled code gets Inductor's own guard."""
+    """torch.ldexp (>= 2.11) launches on the current device, so make the tensor's GPU current."""
     device = tensor.device
     if device.index is None or device.type not in ("cuda", "xpu") or torch.compiler.is_compiling():
         return contextlib.nullcontext()
@@ -114,8 +102,7 @@ def dequantize_mxfp4_packed(
     dtype = torch.bfloat16,
     out = None,
 ):
-    """Packed ``[out, in / 2]`` + E8M0 scales ``[out, in / 32]`` -> ``[out, in]``; zoo kernel if self-verified, else torch.
-    ``out``: a contiguous ``[out, in]`` buffer to decode into."""
+    """Packed [out, in / 2] and E8M0 scales [out, in / 32] -> [out, in]; ``out`` must be contiguous."""
     out_features, half = packed.shape
     blocks = packed.view(out_features, half // 16, 16)
     if _zoo_mxfp4_dequantize is not None and dtype in (torch.bfloat16, torch.float16):
@@ -127,7 +114,7 @@ def dequantize_mxfp4_packed(
 
 
 def _fused_max_rows():
-    # Rows up to which the fused GEMM (bytes decoded in registers) beats decode + cuBLAS; B200 sweep.
+    # Rows up to which the fused GEMM beats decode + cuBLAS.
     try:
         return int(os.environ.get("UNSLOTH_MXFP4_FUSED_MAX_ROWS", "64"))
     except ValueError:
@@ -151,9 +138,7 @@ def mxfp4_packed_matmul(
     out = None,
     bias = None,
 ):
-    """x @ W^T (+ bias) when transpose is False, else x @ W, for the packed [out, in / 2] weight in
-    x dtype; skinny inputs never build the 16-bit weight on sm_80+, and below sm_80 decode only
-    as memory allows; the rest decode it once for cuBLAS; differentiable in x and bias."""
+    """x @ W^T (+ bias), or x @ W when transpose; W is packed [out, in / 2]; differentiable in x and bias."""
     if torch.is_grad_enabled() and (
         x.requires_grad or (bias is not None and not transpose and bias.requires_grad)
     ):
@@ -171,15 +156,17 @@ def _mxfp4_packed_matmul(x, packed, scale, transpose, out, bias):
     if _zoo_mxfp4_matmul is not None and rows <= _FUSED_MAX_ROWS and x.is_cuda:
         fused = mxfp4_gemm_available(x.device, x.dtype)
         if fused and not transpose:
+            if bias is not None and bias.dim() == 2:
+                return _zoo_mxfp4_matmul(
+                    x, packed, scale, trans = transpose, out = out, bias = None
+                ).add_(bias)
             return _zoo_mxfp4_matmul(x, packed, scale, trans = transpose, out = out, bias = bias)
         if (
             not fused
             and _zoo_mxfp4_kernel_verified is not None
             and _zoo_mxfp4_kernel_verified(x.device, x.dtype)
         ):
-            # Below sm_80 decode + cuBLAS beats the tile kernel, but only the tile kernel never builds the
-            # 16-bit weight: decode in chunks of weight rows when the weight does not fit. dX (the backward of
-            # such a forward) is bounded the same way.
+            # Below sm_80 decode + cuBLAS beats the tile kernel, so decode in row chunks when the weight does not fit.
             if transpose:
                 return _bounded_dense_matmul_t(x, packed, scale, out)
             return _bounded_dense_matmul(x, packed, scale, out, bias)
@@ -198,6 +185,8 @@ class _Mxfp4PackedMatmulFunction(torch.autograd.Function):
     def forward(ctx, x, packed, scale, transpose, bias):
         ctx.save_for_backward(packed, scale)
         ctx.transpose, ctx.x_dtype = transpose, x.dtype
+        ctx.bias_rows = bias is not None and not transpose and bias.dim() == 2
+        ctx.bias_dtype = bias.dtype if bias is not None else None
         return _mxfp4_packed_matmul(x, packed, scale, transpose, None, None if transpose else bias)
 
     @staticmethod
@@ -209,7 +198,13 @@ class _Mxfp4PackedMatmulFunction(torch.autograd.Function):
                 grad_output, packed, scale, not ctx.transpose, None, None
             ).to(ctx.x_dtype)
         if ctx.needs_input_grad[4] and not ctx.transpose:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = (
+                grad_output
+                if ctx.bias_rows
+                else grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            )
+            if ctx.bias_dtype is not None and grad_bias.dtype != ctx.bias_dtype:
+                grad_bias = grad_bias.to(ctx.bias_dtype)
         return grad_x, None, None, None, grad_bias
 
 
@@ -219,8 +214,7 @@ def _linear(x, weight, out, bias):
     return torch.matmul(x, weight.t(), out = out)
 
 
-# Below sm_80 (`_bounded_dense_matmul`): per GPU, the bytes a decoded chunk may take once the whole 16-bit
-# weight failed to allocate, and the calls left before the whole weight is tried again.
+# Per GPU: [bytes a decoded chunk may take after an OOM, calls left before retrying the whole weight].
 _DENSE_BUDGET = {}
 _DENSE_RETRY_CALLS = 1024
 # Fewer decoded rows than this per chunk: the tile kernel (output only) instead.
@@ -228,8 +222,7 @@ _DENSE_MIN_CHUNK_ROWS = 128
 
 
 def _free_bytes(device):
-    """What the caching allocator can still hand out: driver free (capped by a per-process memory fraction)
-    plus its own cached free blocks. Only queried after an allocation failed: the queries cost ~100 us."""
+    """Bytes the caching allocator can still hand out; query only after an OOM, the queries are slow."""
     free, total = torch.cuda.mem_get_info(device)
     reserved = torch.cuda.memory_reserved(device)
     try:
@@ -259,8 +252,7 @@ def _bounded_dense_matmul_eager(
     out = None,
     bias = None,
 ):
-    """x @ W^T (+ bias) without holding more of the 16-bit W than fits: the whole W if it allocates,
-    else row chunks written to y[..., r0:r1] with no cross-chunk sums, else the tile kernel."""
+    """x @ W^T (+ bias): whole W if it allocates, else row chunks, else the tile kernel."""
     N, half = packed.shape
     K = half * 2
     dtype, device = x.dtype, x.device
@@ -273,8 +265,7 @@ def _bounded_dense_matmul_eager(
             _DENSE_BUDGET.pop(key, None)
             state = None
     if state is None or N * row_bytes <= state[0]:
-        # The weight, the decode's scratch, the output and the cuBLAS workspace: any of them may be the one
-        # that does not fit, so the whole attempt is guarded and its tensors are dropped before the retry.
+        # The decode scratch, output or cuBLAS workspace may also fail to allocate, so guard the whole attempt.
         try:
             weight = torch.empty((N, K), dtype = dtype, device = device)
             return _linear(x, dequantize_mxfp4_packed(packed, scale, dtype, out = weight), out, bias)
@@ -300,6 +291,11 @@ def _bounded_dense_matmul_eager(
         if step < _DENSE_MIN_CHUNK_ROWS:
             # Not even a small chunk fits: the tile kernel only needs the output.
             _require_tile_kernel(x)
+            if bias is not None and bias.dim() == 2:
+                out_tile = _zoo_mxfp4_matmul(
+                    x, packed, scale, trans = False, out = y.view(*lead, N), bias = None
+                )
+                return out_tile.view(M, N).add_(bias).view(*lead, N)
             return _zoo_mxfp4_matmul(x, packed, scale, trans = False, out = y, bias = bias)
         try:
             buffer = torch.empty((step, K), dtype = dtype, device = device)
@@ -308,9 +304,10 @@ def _bounded_dense_matmul_eager(
                 weight = dequantize_mxfp4_packed(
                     packed[r0:r1], scale[r0:r1], dtype, out = buffer[: r1 - r0]
                 )
-                y[:, r0:r1] = torch.nn.functional.linear(
-                    x2, weight, None if bias is None else bias[r0:r1]
+                bias_chunk = (
+                    None if bias is None else (bias[:, r0:r1] if bias.dim() == 2 else bias[r0:r1])
                 )
+                y[:, r0:r1] = torch.nn.functional.linear(x2, weight, bias_chunk)
             return y.view(*lead, N)
         except torch.cuda.OutOfMemoryError:
             # Chunks are rewritten whole, so a retry with half the rows restarts cleanly.
@@ -324,8 +321,7 @@ def _bounded_dense_matmul_t_eager(
     scale,
     out = None,
 ):
-    """``x @ W`` (the dX of ``x @ W^T``) under the same budget as ``_bounded_dense_matmul_eager``: the whole W
-    when it allocates, else row chunks of W whose products are summed in fp32, else the tile kernel."""
+    """x @ W (the dX of x @ W^T): whole W if it allocates, else row chunks summed in fp32, else the tile kernel."""
     N, half = packed.shape
     K = half * 2
     dtype, device = x.dtype, x.device
@@ -446,6 +442,8 @@ class _Mxfp4PackedLinearFunction(torch.autograd.Function):
         out = _packed_linear(x, packed, scale, bias, _compute_dtype(x))
         ctx.save_for_backward(packed, scale)
         ctx.x_dtype = x.dtype
+        ctx.bias_rows = bias is not None and bias.dim() == 2
+        ctx.bias_dtype = bias.dtype if bias is not None else None
         return out
 
     @staticmethod
@@ -455,7 +453,13 @@ class _Mxfp4PackedLinearFunction(torch.autograd.Function):
         if ctx.needs_input_grad[0]:
             grad_x = mxfp4_packed_matmul(grad_output, packed, scale, transpose = True).to(ctx.x_dtype)
         if ctx.needs_input_grad[3]:
-            grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            grad_bias = (
+                grad_output
+                if ctx.bias_rows
+                else grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
+            )
+            if ctx.bias_dtype is not None and grad_bias.dtype != ctx.bias_dtype:
+                grad_bias = grad_bias.to(ctx.bias_dtype)
         return grad_x, None, None, grad_bias
 
 
@@ -469,11 +473,36 @@ class Mxfp4PackedLinear(nn.Linear):
             x.requires_grad or (bias is not None and bias.requires_grad)
         ):
             return _Mxfp4PackedLinearFunction.apply(x, self.weight_packed, self.weight_scale, bias)
-        # Inference / frozen input: no autograd node, less per-call overhead on the decode path.
         return _packed_linear(x, self.weight_packed, self.weight_scale, bias, _compute_dtype(x))
 
+    def _unsloth_lora_add(self, x):
+        """For x [M, K]: a function of delta [M, N] that returns delta + this layer's output without its bias, rounded
+        once; None when it cannot or for few rows. unsloth_zoo's PEFT forward (lora_first_forward) passes the LoRA
+        term as delta."""
+        from unsloth.kernels.nvfp4 import LORA_ADD_FEW_ROWS
+
+        packed = self.weight_packed
+        if (
+            self.compute_dtype is not torch.bfloat16
+            or x.dtype is not torch.bfloat16
+            or packed.dim() != 2
+            or packed.device != x.device
+            or x.shape[-1] != self.in_features
+            or x.shape[0] <= LORA_ADD_FEW_ROWS
+            or (
+                x.is_cuda
+                and x.shape[0] <= _FUSED_MAX_ROWS
+                and mxfp4_gemm_available(x.device, x.dtype)
+            )
+        ):
+            return None
+        scale = self.weight_scale
+        if torch.is_grad_enabled():
+            return lambda delta: _Mxfp4PackedLinearFunction.apply(x, packed, scale, delta)
+        return lambda delta: _packed_linear(x, packed, scale, delta, torch.bfloat16)
+
     def mxfp4_quant_state(self):
-        """What kernels.utils passes as the quant state next to ``weight_packed``, so fused LoRA never holds a 16-bit weight."""
+        """Quant state kernels.utils passes next to ``weight_packed``, so fused LoRA never holds a 16-bit weight."""
         state = self.__dict__.get("_unsloth_packed_state")
         packed, scale = self._parameters["weight_packed"], self._parameters["weight_scale"]
         if (
@@ -534,6 +563,7 @@ class Mxfp4PackedState:
     """Quant state for a packed base in Unsloth's LoRA kernels: ``W`` is ``weight_packed`` (or its ``.t()``)."""
 
     _unsloth_packed_weight_state = True
+    _unsloth_fp8_dgrad = True  # the LoRA kernels call lora_first / dgrad / dgrad_accum
 
     def __init__(self, packed, scale, dtype):
         self.packed, self.scale, self.dtype = packed, scale, dtype
@@ -554,6 +584,49 @@ class Mxfp4PackedState:
     ):
         """``X @ D(W).t()`` where D(W) is W's 16-bit value, as matmul_lora computes it."""
         return mxfp4_packed_matmul(X, self.packed, self.scale, transpose = _is_transposed(W), out = out)
+
+    def lora_first(
+        self,
+        X,
+        W,
+        XA,
+        Bt,
+        alpha,
+        out = None,
+    ):
+        from ..kernels.utils import addmm_
+
+        delta = addmm_(X.new_empty((X.shape[0], Bt.shape[1])), XA, Bt, alpha = alpha, beta = 0)
+        result = self._add(delta, X, not _is_transposed(W))
+        return result if out is None else out.copy_(result)
+
+    def _add(self, delta, X, forward):
+        from ..kernels.utils import addmm_
+
+        # A direct gradient through X would keep the 16-bit weight until backward.
+        direct_grad = torch.is_grad_enabled() and X.requires_grad
+        if not direct_grad and not (X.is_cuda and X.shape[0] <= _FUSED_MAX_ROWS):
+            try:
+                weight = dequantize_mxfp4_packed(self.packed, self.scale, X.dtype)
+                return addmm_(delta, X, weight.t() if forward else weight)
+            except torch.cuda.OutOfMemoryError:
+                if torch.compiler.is_compiling():
+                    raise
+                weight = None
+        return delta.add_(mxfp4_packed_matmul(X, self.packed, self.scale, transpose = not forward))
+
+    def dgrad_accum(self, dY, W, delta):
+        return self._add(delta, dY, False)
+
+    def dgrad(
+        self,
+        dY,
+        W = None,
+    ):
+        shape = dY.shape
+        dY = dY.reshape(-1, shape[-1])
+        result = mxfp4_packed_matmul(dY, self.packed, self.scale, transpose = True)
+        return result.view(*shape[:-1], result.shape[-1])
 
 
 def is_mxfp4_scheme(scheme, default_format = None) -> bool:
@@ -647,8 +720,7 @@ def adopt_compressed_mxfp4_modules(
     packed_names = None,
     dtype = None,
 ) -> int:
-    """Adopt every MXFP4 Linear as ``Mxfp4PackedLinear`` and drop the decompress hook; all or nothing (0).
-    Linears not in ``packed_names`` go dense: Kimi-K3 ships its latent MoE projections in bf16."""
+    """Adopt every MXFP4 Linear or none (returns 0); Linears not in ``packed_names`` go dense."""
     if not mxfp4_keep_packed_enabled():
         return 0
     candidates, others, dense = [], 0, []
@@ -700,7 +772,7 @@ def stack_packed_expert_linears(
     block_names,
     dtype = None,
 ) -> list:
-    """Stack adopted per-expert Linears; gate_up is released before down is allocated (one-layer transient)."""
+    """Stack adopted per-expert Linears; gate_up is released before down is allocated."""
     from .compressed_tensors_bnb import _new_stacked_experts, _plain_expert_shape
 
     stacked = []
@@ -751,11 +823,7 @@ def _full_finetuning() -> bool:
 
 
 def _unwrap_offload_after_lazy_decompress(model) -> bool:
-    """A plain transformers load (e.g. reloading a checkpoint Unsloth saved, in the same process) keeps
-    the weights compressed and decompresses them in compressed-tensors' first-forward hook, which also
-    wraps every module's parameters in an OffloadCache. Unsloth's compiled forwards cannot trace that
-    cache ("Unsupported: Data pointer comparison"), so unwrap the same-device ones right after the
-    hook, as Unsloth's own loads do. Real CPU / disk offload is left alone."""
+    """Compiled forwards cannot trace compressed-tensors' same-device OffloadCache: unwrap after decompression."""
     if not hasattr(model, "ct_decompress_hook") or hasattr(model, "_unsloth_ct_unwrap_hook"):
         return False
 
@@ -778,8 +846,7 @@ def _unwrap_offload_after_lazy_decompress(model) -> bool:
 
 
 def install_compressed_tensors_keep_packed() -> bool:
-    """Stock compressed-tensors loader keeps MXFP4 packed (adopt, then stack experts) under the same
-    all-or-nothing plan; declined, full finetuning or explicit dequantize = stock. Idempotent."""
+    """Stock compressed-tensors loader keeps MXFP4 packed, all or nothing; full finetuning or dequantize = stock."""
     try:
         from transformers.quantizers.quantizer_compressed_tensors import (
             CompressedTensorsHfQuantizer,
@@ -938,7 +1005,7 @@ def patch_peft_merge_for_mxfp4_packed_linears() -> bool:
     return True
 
 
-# These inits subtract the adapter from `weight.data`, a throwaway decode on a packed base: silent model change.
+# These inits write to `weight.data`, a throwaway decode on a packed base: the write would be lost.
 _BASE_WEIGHT_INITS = ("pissa_init", "olora_init", "corda_init", "loftq_init", "lora_ga_init")
 
 

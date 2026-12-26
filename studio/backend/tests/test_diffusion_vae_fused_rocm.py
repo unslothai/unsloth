@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""diffusion_vae_fused on ROCm: the gate (arch, VAE class, kill switches), the decoder-only installer on tiny random
-Wan-style VAEs, the counted stock fallback, and the layout-preserving RMS norm kernel itself against the stock module
-(CPU, through the Triton interpreter in a child process)."""
-
 import os
 import subprocess
 import sys
@@ -23,7 +19,6 @@ _REAL_ROCM_TRITON_OK = F._rocm_triton_ok
 
 @pytest.fixture
 def rocm(monkeypatch):
-    """A ROCm build on gfx1151 with a usable Triton, faked on any host."""
     state = {"arch": "gfx1151"}
     try:
         import diffusers
@@ -49,7 +44,7 @@ def rocm(monkeypatch):
 
 def test_rocm_gate_measured_arch_only(rocm, monkeypatch):
     assert F.rocm_runtime_ok()
-    assert not F.runtime_ok()  # the NVIDIA kernels stay off on ROCm
+    assert not F.runtime_ok()
     for arch in ("gfx1201", "gfx1100", "gfx942", ""):
         rocm["arch"] = arch
         assert not F.rocm_runtime_ok(), arch
@@ -132,9 +127,7 @@ def test_install_rocm_skips_offload_hooked_decoder(rocm, monkeypatch):
 def test_rocm_mixed_dtype_or_grad_runs_stock(rocm, monkeypatch):
     vae = _qwen21()
     norm = next(m for m in vae.decoder.modules() if F._is_rms(m))
-    x = torch.randn(
-        1, norm.gamma.shape[0], *(1, 4, 6)[-(norm.gamma.dim() - 1) :]
-    )  # x's rank matches gamma's
+    x = torch.randn(1, norm.gamma.shape[0], *(1, 4, 6)[-(norm.gamma.dim() - 1) :])
     assert F._rms_nchw_shape_ok(x, norm)
     assert not F._rms_nchw_shape_ok(
         x.to(torch.bfloat16), norm
@@ -145,13 +138,10 @@ def test_rocm_mixed_dtype_or_grad_runs_stock(rocm, monkeypatch):
     with torch.no_grad():
         assert F._rms_nchw_fusable(x, norm)
     with torch.enable_grad():
-        assert not F._rms_nchw_fusable(
-            x, norm
-        )  # gamma requires grad: stock keeps the autograd graph
+        assert not F._rms_nchw_fusable(x, norm)
 
 
 def _fake_kernel(monkeypatch):
-    """Stand in for the Triton launch on CPU: the oracle math (fp32, one rounding), counted per call."""
     calls = []
 
     def fake(
@@ -185,11 +175,11 @@ def test_install_rocm_decoder_only_and_uninstall_restores(rocm, monkeypatch, mak
     n = F.install(vae)
     norms = [m for m in vae.decoder.modules() if F._is_rms(m)]
     assert n == len(norms) > 0
-    assert F.install(vae) == n  # idempotent
+    assert F.install(vae) == n
     assert not getattr(
         vae, "_unsloth_vae_fused_installed", 0
     )  # NVIDIA-only consumers see no fused VAE
-    assert not any("forward" in m.__dict__ for m in vae.encoder.modules())  # encoder untouched
+    assert not any("forward" in m.__dict__ for m in vae.encoder.modules())
     folded = [
         m for m in vae.decoder.modules() if isinstance(m, torch.nn.SiLU) and "forward" in m.__dict__
     ]
@@ -226,7 +216,7 @@ def test_install_rocm_skips_other_classes_and_archs(rocm, monkeypatch):
 def test_rocm_nonfusable_input_runs_stock_and_is_counted(rocm):
     vae = _qwen21()
     norm = next(m for m in vae.decoder.modules() if F._is_rms(m))
-    x = torch.randn(1, norm.gamma.shape[0], 1, 6, 10).transpose(3, 4)  # not contiguous (and on CPU)
+    x = torch.randn(1, norm.gamma.shape[0], 1, 6, 10).transpose(3, 4)
     before = F.ENGAGED.get("rocm_rms_stock", 0)
     out = F.rms_norm_act_nchw(x, norm, act = True)
     assert F.ENGAGED.get("rocm_rms_stock", 0) == before + 1
@@ -253,7 +243,7 @@ def test_rocm_fused_planned_keeps_vae_compile_off(monkeypatch):
     monkeypatch.setattr(F, "rocm_will_install", lambda _v: True)
     assert S._rocm_fused_vae_planned(Unet()) is True
     assert S._vae_decode_compile_allowed(Unet(), "default") is False
-    monkeypatch.setenv(S.COMPILE_VAE_ENV, "1")  # forced compile: the ROCm pass is not planned
+    monkeypatch.setenv(S.COMPILE_VAE_ENV, "1")
     assert S._rocm_fused_vae_planned(Unet()) is False
 
 
@@ -316,7 +306,7 @@ def test_rms_nchw_kernel_matches_stock_module_interpreted(tmp_path):
     import numpy
 
     if _version(triton) < (3, 7) and _version(numpy) >= (2, 4):
-        # the interpreter's loop bounds hit NumPy 2.4's array-to-scalar TypeError (triton#9171, fixed in 3.7 by #9172)
+        # Triton < 3.7 interpreter fails on NumPy >= 2.4 (triton#9171, fixed by #9172).
         pytest.skip("Triton interpreter before 3.7 with NumPy >= 2.4")
     script = tmp_path / "child.py"
     script.write_text(_KERNEL_CHILD, encoding = "utf-8")
@@ -341,7 +331,7 @@ def test_install_rocm_skips_diffusers_offload_hooked_decoder(rocm, monkeypatch):
     _fake_kernel(monkeypatch)
     vae = _qwen21()
     norm = next(m for m in vae.decoder.modules() if F._is_rms(m))
-    # diffusers leaf group offload: the hook owns the norm's forward slot (no accelerate `_hf_hook`)
+    # diffusers leaf group offload owns the norm's forward slot without setting `_hf_hook`.
     hooks.HookRegistry.check_if_exists_or_initialize(norm).register_hook(
         hooks.ModelHook(), "group_offloading"
     )
@@ -361,7 +351,7 @@ def test_rocm_trainable_bias_runs_stock(rocm, monkeypatch):
     with torch.no_grad():
         assert F._rms_nchw_fusable(x, norm)
     with torch.enable_grad():
-        assert not F._rms_nchw_fusable(x, norm)  # stock keeps the bias gradient
+        assert not F._rms_nchw_fusable(x, norm)
 
 
 def test_rocm_affine_length_must_match_channels(rocm):
@@ -393,7 +383,7 @@ def test_rocm_strided_affine_runs_stock(rocm):
 def test_rocm_install_skips_whole_model_offload(rocm, monkeypatch):
     _fake_kernel(monkeypatch)
     vae = _qwen21()
-    vae._hf_hook = object()  # cpu_offload_with_hook / enable_model_cpu_offload hook the VAE root
+    vae._hf_hook = object()
     assert not F.rocm_will_install(vae)
     assert F.install(vae) == 0
 
@@ -403,9 +393,7 @@ def test_rocm_install_reads_the_decoders_card(rocm, monkeypatch):
     monkeypatch.setattr(F, "_gfx_arch", lambda _t, index = None: archs[0 if index is None else index])
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     vae = _qwen21()
-    monkeypatch.setattr(
-        F, "_module_card", lambda _m: 1
-    )  # decoder on the gfx1151, another card current
+    monkeypatch.setattr(F, "_module_card", lambda _m: 1)
     assert F.rocm_will_install(vae)
-    archs[0], archs[1] = "gfx1151", "gfx942"  # decoder on the unmeasured card, gfx1151 current
+    archs[0], archs[1] = "gfx1151", "gfx942"
     assert not F.rocm_will_install(vae)

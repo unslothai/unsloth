@@ -14,6 +14,8 @@ __all__ = [
     "match_installed_decay_order",
     "embedding_state_8bit",
     "v_floor",
+    "floors_second_moment",
+    "lift_loaded_zeros",
     "ROUTED",
 ]
 
@@ -28,8 +30,7 @@ ROUTED = {
     "ademamix_32bit": 0,
 }
 FAMILIES = ("adam", "lion", "ademamix")
-# Lion / AdEMAMix launch once per weight: smaller weights are launch bound and keep bitsandbytes' kernel (bit for
-# bit the same result). UNSLOTH_OWN_8BIT_MIN_NUMEL=0 routes every size.
+# Smaller Lion / AdEMAMix weights are launch bound and keep bitsandbytes' kernel; 0 routes every size.
 MIN_PER_WEIGHT_NUMEL = int(os.environ.get("UNSLOTH_OWN_8BIT_MIN_NUMEL", str(1 << 20)))
 _SWITCH = {}
 _DECAY_ENV = "UNSLOTH_BNB_DECAY_AFTER_STEP"
@@ -39,8 +40,7 @@ _LION_DECAY = []
 
 
 def _enabled_families():
-    """UNSLOTH_OWN_8BIT_OPTIM: 1 (default) routes every family, 0 none, or a comma-separated list of
-    families ("adam,lion") routes those. Read per call."""
+    """UNSLOTH_OWN_8BIT_OPTIM: 1 (default) routes every family, 0 none, or a comma-separated list of families."""
     raw = os.environ.get("UNSLOTH_OWN_8BIT_OPTIM", "1")
     families = _SWITCH.get(raw)
     if families is None:
@@ -72,7 +72,7 @@ def _stand_in():
 
 _PLAIN = (torch.Tensor, torch.nn.Parameter)
 _ROCM = [None]  # torch is a ROCm build: per process
-# ROCm archs whose Triton backend compiles the Adam kernels (gfx1030's fails, which would only print a fallback)
+# ROCm archs whose Triton backend compiles the Adam kernels (gfx1030's fails).
 _ROCM_ROUTE_ARCHS = ("gfx11", "gfx12", "gfx90a", "gfx94", "gfx95")
 _ROCM_ARCH_OK = {}
 
@@ -84,8 +84,7 @@ def _rocm():
 
 
 def _rocm_arch_ok(device):
-    """ROCm Adam route for this device: bitsandbytes' ROCm 8-bit Adam launches one slow kernel per weight
-    (0.3 s a step for 17M LoRA weights on a 7900 XTX), Unsloth's multi-tensor launch steps them in one."""
+    """bitsandbytes' ROCm 8-bit Adam launches one slow kernel per weight; Unsloth steps them all in one launch."""
     index = device.index if device.index is not None else torch.cuda.current_device()
     ok = _ROCM_ARCH_OK.get(index)
     if ok is None:
@@ -113,10 +112,7 @@ def _native_32bit():
 
 
 def _installed_decay_order(device):
-    """Which side of the step an installed bitsandbytes' CUDA Adam decays the weight on: "after" (<= 0.50) or
-    "first" (>= 0.51, as torch.optim.AdamW; builds on either side of the change share a version string).
-    One 1-element float32 step on bitsandbytes' own kernel gives 0.375 or 0.25. "retry" while that cannot run now
-    (a CUDA graph capture on that device, out of memory), "unknown" when it cannot run at all."""
+    """ "after" (bitsandbytes <= 0.50) or "first" (>= 0.51); probed, as builds around the change share a version."""
     update = _native_32bit()
     if update is None:
         return "unknown"
@@ -143,7 +139,7 @@ def _installed_decay_order(device):
 
 
 def _tracing():
-    """torch.compile / FakeTensorMode: the probe's tensors would not run, so its result means nothing yet."""
+    """While tracing, the probe's tensors would not run, so its result means nothing."""
     if torch.compiler.is_compiling():
         return True
     try:
@@ -154,9 +150,7 @@ def _tracing():
 
 
 def match_installed_decay_order(device):
-    """True once Unsloth's Adam kernels follow the installed bitsandbytes' decay order (probed once per process; sets
-    UNSLOTH_BNB_DECAY_AFTER_STEP=1 for the old order unless already set). False: keep bitsandbytes' own kernel for
-    this step (order not known yet, or never knowable)."""
+    """False keeps bitsandbytes' kernel for this step: the decay order is not known yet, or not knowable."""
     if not _DECAY_ORDER:
         order = _installed_decay_order(device)
         if order == "retry":
@@ -176,15 +170,12 @@ def match_installed_decay_order(device):
     return _DECAY_ORDER[0] in ("after", "first")
 
 
-# Operands _kernels_for accepted, by id of the first state tensor. Later calls skip the type / device / paging
-# checks; operand identity and addresses are rechecked by the kernel step (launch plan or _check).
+# Accepted operands by id of the first state tensor; the kernel step rechecks identity and addresses.
 _VERDICTS = {}
 
 
 def _installed_lion_decay(device):
-    """How an installed bitsandbytes' 32-bit Lion applies weight decay: "decoupled" (0.50+, p * (1 - lr * wd), as its
-    8-bit kernel and Unsloth's) or "l2" (<= 0.49: wd * p added to the gradient). One 1-element float32 step with a zero
-    gradient gives 0.75 or 0.5. "retry" while that cannot run now, "unknown" when it cannot run at all."""
+    """32-bit Lion decay: "decoupled" (bitsandbytes 0.50+, like Unsloth) or "l2" (<= 0.49: wd * p added to grad)"""
     update = _native_32bit()
     if update is None:
         return "unknown"
@@ -206,7 +197,6 @@ def _installed_lion_decay(device):
 
 
 def _lion_decoupled(device):
-    """True when the installed bitsandbytes' 32-bit Lion decays the weight as Unsloth's kernel does (probed once)."""
     if not _LION_DECAY:
         decay = _installed_lion_decay(device)
         if decay == "retry":
@@ -257,7 +247,7 @@ def _kernels_for(
         return None
     stand_in = _stand_in()
     if _rocm() and (family != "adam" or not _rocm_arch_ok(device)):
-        # ROCm: Adam on the archs above only (Lion / AdEMAMix there are unmeasured)
+        # Lion / AdEMAMix are unmeasured on ROCm.
         return None
     if p.dtype is torch.bfloat16 and not stand_in._bf16_triton_ok(device):
         return None
@@ -307,7 +297,7 @@ def _run_kernel(kernels, fn, args):
 
 
 def _binder(original):
-    """Bind args by name: cheaper than Signature.bind on this per-weight, per-step path."""
+    """Cheaper than Signature.bind on this per-weight, per-step path."""
     parameters = inspect.signature(original).parameters
     names = tuple(parameters)
     n = len(names)
@@ -374,8 +364,7 @@ def _lion_8bit(a):
 
 def _ademamix_8bit(a):
     p, g = a["p"], a["g"]
-    # n % 256 != 0: bitsandbytes' slow-EMA absmax slot overlaps the fast EMA's last block, Unsloth keeps
-    # absmax1[1, b]; stay on bitsandbytes so a weight never mixes layouts. is_compiling first: no shape guard.
+    # With n % 256 != 0, bitsandbytes' absmax layout differs from Unsloth's; a weight must never mix them.
     if (
         a.get("state2") is None
         or torch.compiler.is_compiling()
@@ -445,7 +434,7 @@ def _ademamix_32bit(a):
     )  # fmt: skip
 
 
-# optimizer_name -> (route, ROUTED key). Other names (momentum, rmsprop, adagrad, lamb, lars) stay on bitsandbytes.
+# optimizer_name -> (route, ROUTED key); unlisted names stay on bitsandbytes.
 _ROUTES_8BIT = {
     "adam": (_adam_8bit, "8bit"),
     "lion": (_lion_8bit, "lion_8bit"),
@@ -462,13 +451,12 @@ _EMBEDDING_ENV = "UNSLOTH_OWN_8BIT_EMBEDDING_STATE"
 
 
 def _embedding_8bit_wanted():
-    """UNSLOTH_OWN_8BIT_EMBEDDING_STATE=0 keeps the Trainer's 32-bit embedding state. Read per call."""
+    """UNSLOTH_OWN_8BIT_EMBEDDING_STATE=0 keeps the Trainer's 32-bit embedding state."""
     return os.environ.get(_EMBEDDING_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _trainer_embedding_override(mng, override):
-    """True when override is the {"optim_bits": 32} the Trainer registers on an nn.Embedding weight
-    (bitsandbytes' StableEmbedding and per-parameter override_config calls keep theirs)."""
+    """Matches only the Trainer's override: StableEmbedding and per-parameter override_config calls keep theirs."""
     if type(override) is not dict or override != {"optim_bits": 32}:
         return False
     for module, attr, config in getattr(mng, "module_weight_config_triple", ()):
@@ -481,7 +469,7 @@ def _trainer_embedding_override(mng, override):
     return False
 
 
-# Weights given 8-bit embedding state: id -> weakref. Their second moment keeps a nonzero code while positive.
+# Weights given 8-bit embedding state: id -> weakref.
 _V_FLOOR = {}
 
 
@@ -498,10 +486,16 @@ def _mark_v_floor(p):
     _V_FLOOR[key] = weakref.ref(p, drop)
 
 
+def floors_second_moment():
+    """Positive second moments never encode to zero; UNSLOTH_8BIT_SECOND_MOMENT_FLOOR=0 gives bitsandbytes' encoding."""
+    value = os.environ.get("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "1")
+    return value.strip().lower() not in ("0", "false", "no", "off")
+
+
 def v_floor(p):
-    """True for a weight embedding_state_8bit moved to 8-bit state: its kernels keep a positive second
-    moment off the zero code. A rare token row shares its 256-element block's absmax with frequent rows,
-    so its v can encode to 0 while its m does not, and m / eps then throws the row far off."""
+    """True if p's second moment is floored: a small one sharing a block's absmax can encode to 0 while m does not."""
+    if floors_second_moment():
+        return True
     ref = _V_FLOOR.get(id(p))
     return ref is not None and ref() is p
 
@@ -514,8 +508,7 @@ def _own_kernels_step(device, dtype):
 
 
 def _param_on_own_kernel_device(p):
-    """CUDA, not ROCm, with the Triton kernels loadable for p's dtype: where the floored kernel steps the
-    weight (installed bitsandbytes' own CUDA kernel, the fallback otherwise, has no floor)."""
+    """True on CUDA (not ROCm) when Unsloth's kernel, the one with the v floor, loads for p's dtype."""
     return bool(p.is_cuda) and _own_kernels_step(p.device, p.dtype)
 
 
@@ -530,10 +523,7 @@ def plans_embedding_state_8bit(p, device = None):
 
 
 def embedding_state_8bit(optimizer, gindex, pindex, config):
-    """Under 8-bit Adam / AdamW, give the Trainer's nn.Embedding weights (and a lm_head tied to one) 8-bit
-    blockwise state instead of the 32-bit override when Unsloth's own 8-bit kernel steps them: on a
-    150k-vocabulary model the 32-bit moments are ~1.2 GB of a 0.6B full finetune. config is the merged
-    get_config dict; returned (updated in place)."""
+    """With 8-bit Adam(W), gives nn.Embedding weights 8-bit state if Unsloth's kernel steps them; edits config."""
     if (
         config.get("optim_bits") != 32
         or getattr(getattr(optimizer, "args", None), "optim_bits", 32) != 8
@@ -570,8 +560,7 @@ def _embedding_get_config(original):
     return get_config
 
 
-# id(paged state tensor) -> (weakref to it, its CUDA alias): one alias per buffer, so verdicts and launch plans keyed
-# on the state tensor stay valid from step to step.
+# id(paged state tensor) -> (weakref, CUDA alias); one alias per buffer keeps verdicts and launch plans valid.
 _PAGED_ALIASES = {}
 
 
@@ -585,8 +574,7 @@ _CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL = 9
 
 
 def _pointer_device(ptr):
-    """The device a CUDA pointer was allocated on (managed memory: the device current then), which torch < 2.9
-    imports a __cuda_array_interface__ onto before any .to(device); None if it cannot be queried."""
+    """Device a CUDA pointer was allocated on (managed memory: the one current then); None if it cannot be queried."""
     import ctypes
     import sys
 
@@ -617,14 +605,13 @@ class _ManagedMapping:
 
 
 def _paged_alias(t, device):
-    """A CUDA tensor over paged state `t` (managed memory on a CPU-typed tensor) on `device`, or None."""
+    """A CUDA alias of paged state t (managed memory on a CPU-typed tensor), or None."""
     key = id(t)
     seen = _PAGED_ALIASES.get(key)
     if seen is not None and seen[0]() is t:
         return seen[1]
     alias = None
-    # torch < 2.9 would copy memory of another device with .to(device): import only memory of `device`. The device
-    # is always explicit, so a default device (torch.set_default_device / with torch.device) is never the target.
+    # torch < 2.9 would copy another device's memory with .to(device): import only memory of `device`.
     if (
         t.is_contiguous()
         and t.numel() > 0
@@ -650,13 +637,9 @@ def _paged_alias(t, device):
 
 
 def _paged_on_device(a):
-    """bitsandbytes steps paged state one weight at a time with its own kernel (a weight it steps alone: a
-    sharded FSDP2 / tensor parallel local shard, or a paged step the one-launch route declined). Hand Unsloth's
-    kernel the same managed memory through a CUDA alias on the weight's device, so it steps that weight in
-    place as bitsandbytes' kernel would (same pages, same prefetch and fences around it). Unchanged when the
-    state is not paged or cannot be aliased (then the kernel gate keeps bitsandbytes)."""
+    """Swaps paged state for CUDA aliases so Unsloth's kernel steps it in place; unchanged if it cannot be aliased."""
     if torch.compiler.is_compiling():
-        return a  # before reading is_paged, which would add a guard (and a recompile) to the traced graph
+        return a  # before reading is_paged, which would add a guard and a recompile to the traced graph
     keys = [k for k in ("state1", "state2") if getattr(a.get(k), "is_paged", False)]
     if not keys:
         return a
@@ -684,6 +667,71 @@ def _paged_on_device(a):
     return out
 
 
+def lift_zero_second_moment(state1, state2, qmap1):
+    """The floor for codes stored without it (a checkpoint from before the floor): a zero second moment beside a nonzero
+    first one becomes the smallest code. state1 may hold AdEMAMix's two moments."""
+    if not all(torch.is_tensor(t) for t in (state1, state2, qmap1)) or not floors_second_moment():
+        return
+    if state1.dtype != torch.uint8 or state2.dtype != torch.uint8 or not state2.numel():
+        return
+    with torch.no_grad():
+        zero = (qmap1 == 0).to(torch.uint8).argmax().to(device = state1.device, dtype = torch.uint8)
+        moving = state1 != zero
+        if state1.numel() == 2 * state2.numel():
+            moving = moving.reshape(2, -1).any(0)
+        elif state1.numel() != state2.numel():
+            return
+        moving = moving.reshape(state2.shape).to(state2.device)
+        state2.masked_fill_(moving & (state2 == 0), 1)
+
+
+# id(qmap2) -> weakref, for the tables _no_zero_second_moment changed.
+_NO_ZERO = {}
+
+
+def _no_zero_second_moment(qmap2):
+    """The floor for bitsandbytes' own kernel: code 0 of the state's table reads as the smallest positive value, so no
+    second moment reads as 0. One write per table (all weights of a device share one), nothing per step."""
+    key = id(qmap2)
+    seen = _NO_ZERO.get(key)
+    if (seen is not None and seen() is qmap2) or not floors_second_moment():
+        return
+    if not torch.is_tensor(qmap2) or qmap2.numel() != 256:
+        return
+    with torch.no_grad():
+        qmap2[0] = qmap2[1]
+    _NO_ZERO[key] = weakref.ref(
+        qmap2, lambda ref: _NO_ZERO.pop(key) if _NO_ZERO.get(key) is ref else None
+    )
+
+
+def lift_loaded_zeros(optimizer):
+    if getattr(optimizer, "optimizer_name", None) not in ("adam", "ademamix"):
+        return False
+    if _lift_before_step not in optimizer._optimizer_step_pre_hooks.values():
+        optimizer.register_step_pre_hook(_lift_before_step)
+    optimizer.__dict__[_LIFTED] = False
+    return True
+
+
+_LIFTED = "_unsloth_v_floor_lifted"
+
+
+def _lift_before_step(optimizer, args, kwargs):
+    if optimizer.__dict__.get(_LIFTED) is not False:
+        return
+    optimizer.__dict__[_LIFTED] = True
+    if len(optimizer._optimizer_step_pre_hooks) == 1:
+        # Alone: gone after one use, as the step folds clipping in only without hooks. New dict: torch iterates the old.
+        optimizer._optimizer_step_pre_hooks = type(optimizer._optimizer_step_pre_hooks)()
+    for state in optimizer.state.values():
+        s1, s2, qmap = (
+            getattr(state.get(k), "_local_tensor", state.get(k))
+            for k in ("state1", "state2", "qmap1")
+        )
+        lift_zero_second_moment(s1, s2, qmap)
+
+
 def _route_8bit_blockwise(original):
     bind = _binder(original)
 
@@ -695,6 +743,8 @@ def _route_8bit_blockwise(original):
             if step is not None and step(_paged_on_device(a)):
                 ROUTED[counter] += 1
                 return None
+        if a is not None and a.get("optimizer_name") in ("adam", "ademamix"):
+            _no_zero_second_moment(a.get("qmap2"))
         return original(*args, **kwargs)
 
     optimizer_update_8bit_blockwise.__dict__[_MARK] = True
@@ -717,7 +767,7 @@ def _route_32bit(original):
             a is not None
             and not a.get("skip_zeros", False)
             and (a.get("unorm_vec") is None or not a.get("max_unorm", 0.0) > 0.0)
-            # half-precision grads: unit scale only (bnb rounds clipped ones); tensor scales are never read on host
+            # half-precision grads: unit scale only, as bitsandbytes rounds clipped ones
             and (a["g"].dtype is torch.float32 or _unit_scale(a.get("gnorm_scale", 1.0)))
         ):
             step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))
@@ -731,8 +781,7 @@ def _route_32bit(original):
 
 
 def _fence_paged(optimizer):
-    """bitsandbytes' paged step fences the current device only: also fence the devices its weights stepped on, so the
-    host may read managed state right after step() as on one GPU. Nothing extra when they are the current device."""
+    """Also fences the other devices weights stepped on; bitsandbytes' paged step fences only the current device."""
     if not torch.cuda.is_available():
         return
     current = torch.cuda.current_device()
@@ -747,7 +796,7 @@ def _fence_paged(optimizer):
 
 
 def _flush_pending_clip(optimizer):
-    # a clip_grad_norm_ multiply the stand-in deferred to this step, applied before a route that does not fold it in
+    # Applies a deferred clip_grad_norm_ multiply before a route that does not fold it in.
     if "_unsloth_pending_clip" in optimizer.__dict__:
         _stand_in().flush_pending_clip(optimizer)
 
@@ -755,8 +804,7 @@ def _flush_pending_clip(optimizer):
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
-        # Paged optimizers under torch.compile go straight to bitsandbytes, as before they were routed: the launch
-        # declines while compiling anyway, and the device lookup below would add a graph break.
+        # Under torch.compile the launch declines, and the device lookup below would add a graph break.
         if not own_8bit_enabled() or (
             getattr(self, "is_paged", False) and torch.compiler.is_compiling()
         ):
@@ -774,9 +822,7 @@ def _route_step(base2, base8):
                 self.check_overrides()
                 self.to_gpu()
                 self.initialized = True
-            # the device of the weights the launch would step, for the decay-order probe. Paged: of the weights with
-            # gradients (the fence below needs it). Unpaged: the first CUDA weight's, as before, so a compiled
-            # caller does not guard on gradient presence.
+            # Unpaged: the first CUDA weight, gradient or not, so a compiled caller does not guard on gradient presence.
             paged = getattr(self, "is_paged", False)
             device = next(
                 (
@@ -794,8 +840,7 @@ def _route_step(base2, base8):
                 ROUTED["multi_tensor"] += 1
                 launched = self.__dict__.get("_unsloth_multi_tensor_device")
                 if launched is not None and getattr(self, "is_paged", False):
-                    # as bitsandbytes' paged step: the host may read managed state right after step(). The device
-                    # the launch ran on (weights with gradients), not the first weight's.
+                    # The host may read managed state right after step().
                     torch.cuda.synchronize(launched)
                 return loss
             # bitsandbytes' own step reads the gradients: give them the deferred clip multiply first
@@ -806,10 +851,36 @@ def _route_step(base2, base8):
         return loss
 
     step.__dict__[_MARK] = True
-    # its own code: a functools.wraps decorator copies the marks but not this code (deferred clipping checks it)
+    # functools.wraps copies the marks but not this code, which deferred clipping checks.
     step.__dict__["_unsloth_own_8bit_code"] = step.__code__
     step.__qualname__ = "Optimizer2State.step"
     return step
+
+
+_ZERO_CODE = 127
+
+
+def _lion_init_state(original, fill_paged):
+    """8-bit Lion's state starts at code 127 (0.0): code 0 reads as -0.0, and a -0.0 gradient then moves the weight."""
+
+    @functools.wraps(original)
+    def init_state(self, group, p, gindex, pindex):
+        original(self, group, p, gindex, pindex)
+        state1 = self.state[p].get("state1")
+        if (
+            getattr(self, "optimizer_name", None) == "lion"
+            and torch.is_tensor(state1)
+            and state1.dtype == torch.uint8
+            and floors_second_moment()
+        ):
+            if getattr(state1, "is_paged", False):
+                fill_paged(state1, _ZERO_CODE)
+            else:
+                with torch.no_grad():
+                    state1.fill_(_ZERO_CODE)
+
+    init_state.__dict__[_MARK] = True
+    return init_state
 
 
 def patch_bitsandbytes_optimizers():
@@ -842,5 +913,10 @@ def patch_bitsandbytes_optimizers():
     get_config = base8.__dict__.get("get_config")
     if callable(get_config) and not getattr(get_config, _MARK, False):
         base8.get_config = _embedding_get_config(get_config)
+        patched = True
+    base1 = getattr(bnb_optimizer, "Optimizer1State", None)
+    init_state = base1.__dict__.get("init_state") if base1 is not None else None
+    if callable(init_state) and not getattr(init_state, _MARK, False):
+        base1.init_state = _lion_init_state(init_state, F.fill)
         patched = True
     return patched

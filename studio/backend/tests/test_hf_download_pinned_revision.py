@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The download worker fetches the commit its metadata read resolved: a branch moving in between cannot swap the
-files under the manifest, refs/main still names the snapshot, and huggingface_hub >= 1.x skips its own repo_info."""
-
 from __future__ import annotations
 
 import hashlib
@@ -61,8 +58,6 @@ def _etag(name: str, data: bytes) -> str:
 
 
 class _FakeHub:
-    """A Hub whose ``main`` moves from _OLD to _NEW right after the first metadata read when ``move`` is set."""
-
     def __init__(
         self,
         *,
@@ -70,7 +65,7 @@ class _FakeHub:
         gated: bool = False,
         fail_get: str | None = None,
     ):
-        # down: every request after the next model_info answers 503 (the network dropping right after it).
+        # down: every request after the next model_info answers 503.
         self.down = False
         self.info_served = False
         self.commits = _commits()
@@ -361,7 +356,7 @@ def test_one_listing_per_download_with_no_second_resolution(tmp_path, hub_factor
     assert sum(1 for p in calls if p.split("?")[0] == f"/api/models/{_REPO}") == 1
     assert not [p for p in calls if "/revision/main" in p or "/tree/main" in p], calls
     if _hub_major() >= 1:
-        # huggingface_hub >= 1.x skips repo_info for a sha: model_info + the tree listing only.
+        # huggingface_hub >= 1.x skips repo_info for a sha.
         assert len(calls) == 2, calls
     else:
         assert len(calls) == 2 and f"/revision/{_OLD}" in calls[1], calls
@@ -383,14 +378,12 @@ def test_resume_after_a_dropped_transfer_and_offline_rerun(tmp_path, hub_factory
     hub = hub_factory(fail_get = "model.safetensors")
     first = _run(hub, tmp_path)
     assert first.returncode != 0
-    # An interrupted first download has no successful publication yet.
     assert not (_repo_dir(tmp_path) / "refs" / "main").exists()
     hub.fail_get = None
     hub.move = True  # the branch moves before the resume's metadata read is answered
     second = _run(hub, tmp_path)
     assert second.returncode == 0, second.stderr[-2000:]
     _assert_snapshot(tmp_path, _OLD, _FULL)
-    # Offline: no metadata, so no pin; the cached snapshot refs/main names is verified as before.
     third = _run(hub, tmp_path, offline = True)
     assert third.returncode == 0, third.stderr[-2000:]
     assert hub.requests == []
@@ -407,7 +400,7 @@ def test_network_drop_after_the_metadata_read_keeps_the_older_snapshot_loadable(
     hub.info_served = False
     second = _run(hub, tmp_path)
     assert second.returncode != 0
-    # Nothing of _NEW landed, so refs/main still names the complete older snapshot, as an unpinned download left it.
+    # Nothing of _NEW landed, so refs/main must still name the complete older snapshot.
     repo = _repo_dir(tmp_path)
     assert (repo / "refs" / "main").read_text(encoding = "utf-8") == _OLD
     assert [p.name for p in (repo / "refs").iterdir()] == ["main"]
@@ -473,8 +466,6 @@ def test_failed_pinned_call_preserves_publication_even_when_files_landed(monkeyp
 
         return snapshot_download
 
-    # Neither a failed transfer with no bytes nor one with partial bytes may
-    # replace a successful publication. Both propagate the original failure.
     for behaviour in ("drop", "land"):
         calls.clear()
         with pytest.raises(OSError, match = "network down"):
@@ -484,7 +475,6 @@ def test_failed_pinned_call_preserves_publication_even_when_files_landed(monkeyp
     with pytest.raises(KeyboardInterrupt):
         hf_download._pinned_snapshot_download(fake("interrupt"), "c" * 40, repo_id = _REPO)
     assert calls == ["c" * 40] and ref.read_text() == _OLD
-    # A successful publication repairs the ref, including a repeated no-op SHA.
     for _ in range(2):
         result = hf_download._pinned_snapshot_download(
             fake("peer_rollback"),
@@ -493,12 +483,10 @@ def test_failed_pinned_call_preserves_publication_even_when_files_landed(monkeyp
         )
         assert Path(result).name == "d" * 40
         assert ref.read_text() == "d" * 40
-    # No ref before and no successful download: no ref afterward.
     ref.unlink()
     with pytest.raises(OSError):
         hf_download._pinned_snapshot_download(fake("drop"), "e" * 40, repo_id = _REPO)
     assert not ref.exists()
-    # A failed atomic replacement leaves no temporary branch names behind.
     monkeypatch.setattr(
         hf_download.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError("locked"))
     )

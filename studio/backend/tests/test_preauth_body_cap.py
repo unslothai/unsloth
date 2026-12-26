@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A request body is read before the route's auth dependency runs, so the body cap middleware must
-not buffer a large body (up to the 500 MiB default) for a caller without a credential. Signed-in
-callers, API keys and keyless transports keep the full cap."""
+"""Bodies are read before route auth, so don't buffer large ones for callers without credentials."""
 
 import asyncio
 import sys
@@ -36,7 +34,7 @@ def _no_keyless_and_one_user(monkeypatch):
     real = storage.get_user_and_secret
 
     def fake(subject):
-        subject.encode("utf-8")  # as sqlite3 binding does: a lone surrogate raises
+        subject.encode("utf-8")  # As in sqlite3 binding, a lone surrogate raises.
         if subject == "alice":
             return ("salt", "hash", _SECRET, False)
         return None
@@ -47,7 +45,6 @@ def _no_keyless_and_one_user(monkeypatch):
 
 
 def _wired_middleware(main_module, inner):
-    """MaxBodyMiddleware with the exact arguments main.app registers it with."""
     for entry in main_module.app.user_middleware:
         if entry.cls is main_module.MaxBodyMiddleware:
             return main_module.MaxBodyMiddleware(inner, *entry.args, **entry.kwargs)

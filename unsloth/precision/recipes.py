@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One table entry per low-precision training format: what each GEMM runs in, how it is scaled, which
-layers stay in high precision, which GradScaler it needs, and where it runs.
-
-A recipe is data only. `hardware.check_recipe` turns the gate table into a refusal before the model is
-touched, `selectors.high_precision_layers` applies the HP-layer policy, and `engage` checks that the
-low-precision path really ran. The existing entry points (`float8_training`, `qat_scheme`, `load_in_fp8`) look
-their recipe up here, so the table is the one place that says what is supported.
-
-GEMM names: fwd = y = x W^T, dgrad = dx = dy W, wgrad = dW = dy^T x.
-"""
+"""GEMM names: fwd = y = x W^T, dgrad = dx = dy W, wgrad = dW = dy^T x."""
 
 from __future__ import annotations
 
@@ -76,13 +67,7 @@ class HPLayerPolicy:
 
 @dataclasses.dataclass(frozen = True)
 class Gate:
-    """Status of a recipe on one GPU class.
-
-    status: named   = runs by name (measured faster at equal loss),
-            explicit = runs only with an explicit torchao config (works, not measured faster),
-            refused  = raises with `reason` before the model is touched,
-            unprobed = never run on this class; treated as explicit with a warning.
-    """
+    """named: runs by name; explicit: needs a torchao config; refused: raises; unprobed: explicit plus warning."""
 
     status: str
     reason: str = ""
@@ -139,9 +124,7 @@ _NO_FP8_HW = Gate("refused", "needs fp8 tensor cores (compute capability 8.9+)")
 _NO_MX_HW = Gate("refused", "needs block-scaled tensor cores (compute capability 10.0+ / 12.0)")
 _HP_FP8 = HPLayerPolicy(output_head = True, embeddings = True, routers = True)
 
-# GPU classes: sm75 (T4), sm80 (A100), sm89 (L4 / RTX 40), sm90 (H100), sm100 (B200 / GB200),
-# sm120 (RTX PRO 6000 / RTX 50), rocm, rocm_gfx12 (AMD RDNA4; falls back to rocm when a recipe has no gate for
-# it). Evidence strings name the probe that set the gate.
+# sm75 T4, sm80 A100, sm89 L4, sm90 H100, sm100 B200, sm120 RTX 50; rocm_gfx12 without a gate uses rocm's.
 _PROBE_G4 = "probed on an RTX PRO 6000 (sm120), torch 2.13.0, torchao 0.18.0"
 _PROBE_L4 = "probed on an L4 (sm89), torch 2.13.0, torchao 0.18.0"
 _PROBE_B200 = "probed on a B200 (sm100), torch 2.13, torchao 0.18"

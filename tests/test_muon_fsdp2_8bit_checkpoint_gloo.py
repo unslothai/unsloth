@@ -25,9 +25,7 @@ ROOT = str(Path(__file__).resolve().parents[1])
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_pp_native_gloo import _free_port  # noqa: E402
 
-# Saved after SAVE_AT steps, then one more step: resumed runs must give the uninterrupted weights bit for bit.
 SAVE_AT = 3
-# 8-bit per shard: 256-aligned 2-D rows and expert stacks; float32: (40, 100); AdamW: the vector.
 SHAPES = {
     "a": (48, 256),
     "b": (7, 512),
@@ -113,7 +111,7 @@ def _worker(rank, world, port, out, case):
     try:
         os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
         os.environ["UNSLOTH_MUON_8BIT_MIN_NUMEL"] = "0"
-        # The CPU fallback draws its stochastic rounding per call: round to nearest for a bitwise comparison.
+        # CPU stochastic rounding is per call: round to nearest for bitwise checks.
         os.environ["UNSLOTH_MUON_8BIT_SR"] = "0"
         torch.set_num_threads(1)
         import torch.distributed as dist
@@ -136,7 +134,6 @@ def _worker(rank, world, port, out, case):
                 _step(M, model, opt, step)
             sharded = get_optimizer_state_dict(model, opt)
             dcp.save({"optimizer": sharded}, checkpoint_id = os.path.join(ckpt, "dcp"))
-            # The same state, per rank (accelerate's use_dcp=False) and gathered (FULL_STATE_DICT).
             torch.save(sharded, os.path.join(ckpt, f"rank{rank}.pt"))
             full = get_optimizer_state_dict(
                 model, opt, options = StateDictOptions(full_state_dict = True, cpu_offload = True)
@@ -160,7 +157,6 @@ def _worker(rank, world, port, out, case):
                 state = torch.load(os.path.join(ckpt, f"rank{rank}.pt"), weights_only = False)
                 set_optimizer_state_dict(model, opt, state)
             elif route == "legacy_native":
-                # One GPU's state from before row-blocked absmax (one absmax row per weight), resumed sharded.
                 native = _load_native_with_optimizers()
                 setattr(model, native._NATIVE_FLAG, True)
                 full = _legacy_layout(torch.load(os.path.join(ckpt, "full.pt")))
@@ -182,7 +178,6 @@ def _worker(rank, world, port, out, case):
 
 
 def _legacy_layout(state):
-    # The absmax layout of 2-D weights whose rows are whole 256-value blocks before row-blocked absmax: one row.
     state = dict(state)
     state["state"] = {
         k: (
@@ -227,8 +222,7 @@ def _launch(world, case):
 
 @pytest.fixture(scope = "module")
 def saved():
-    # "e" keeps float32 momentum when sharded but takes 8-bit in one process (its rows are not whole 256-value
-    # blocks), so its state keys differ there: one-process resumes use a checkpoint without it.
+    # "e" is float32 sharded but 8-bit in one process, so one-process resumes need a checkpoint without it.
     out = {}
     with tempfile.TemporaryDirectory() as root:
         for label, names in (("all", list(SHAPES)), ("aligned", [k for k in SHAPES if k != "e"])):
@@ -266,8 +260,6 @@ def test_sharded_8bit_state_resumes_bit_for_bit(saved, world, route, label):
 
 
 def test_one_process_resume_lays_out_legacy_absmax_by_row():
-    # A one-process checkpoint from before row-blocked absmax holds one absmax row per 2-D weight; loading it lays
-    # it out one row per weight row (the layout FSDP2 shards tile), and the next step matches the uninterrupted one.
     os.environ["UNSLOTH_MUON_8BIT_MIN_NUMEL"] = "0"
     os.environ["UNSLOTH_MUON_8BIT_SR"] = "0"
     try:

@@ -1,7 +1,5 @@
-"""The settings-tabs browser smoke expects each composer control that moved between the Chat and
-Appearance tabs under a named section of one home tab. Read that expectation from the driver and
-check it against the tab sources, so a regrouping fails here, in the unit tests, rather than only
-in the Playwright run."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Checks the Playwright smoke's composer control sections against the tab sources."""
 
 import ast
 import re
@@ -27,7 +25,6 @@ def _expected() -> tuple:
 
 
 def _sections_by_label(source: str) -> dict:
-    """Map every t("...") key in chat-tab.tsx to the title key of the SettingsSection it sits in."""
     starts = [(m.start(), m.group(1)) for m in _SECTION.finditer(source)]
     owner: dict = {}
     for m in _LABEL.finditer(source):

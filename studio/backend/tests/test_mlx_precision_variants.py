@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLX repos that keep each precision in its own folder (#13418): listed like GGUF quants, the
-picked folder fetched and loaded alone, and a download of the repo root skipping the others."""
-
 from __future__ import annotations
 
 import asyncio
@@ -353,7 +350,6 @@ def test_model_config_carries_the_folder_and_classifies_it(monkeypatch, tmp_path
 
 
 def _cached_repo(monkeypatch, tmp_path, repo, folder):
-    """``repo`` in a private Hub cache with only ``folder/`` downloaded, as a precision pick leaves it."""
     from utils import hf_cache_settings
 
     hub = tmp_path / "hub"
@@ -473,7 +469,7 @@ def test_a_repo_of_precision_folders_lists_and_loads_as_a_folder(monkeypatch, tm
     )
     (local,) = [r for r in local_inventory._scan_hf_cache(hub) if r.model_format != "gguf"]
     caps = [row["capabilities"], local.capabilities.model_dump()]
-    if cached == "root":  # the older root still lists and loads; a bare id opens it
+    if cached == "root":
         from hub.utils.mlx_variants import bare_root_snapshot, stranded_root
         from routes import inference
 
@@ -485,10 +481,9 @@ def test_a_repo_of_precision_folders_lists_and_loads_as_a_folder(monkeypatch, tm
         for name in (
             "config.json",
             "model.safetensors",
-        ):  # once refs/main holds a root, it loads that
+        ):
             (folder.parent / name).write_bytes(b"{}")
         assert bare_root_snapshot(_REPO) == folder.parent and stranded_root(_REPO) is None
-        # nor does a single-file checkpoint with no config become folder-only
         plain = hub / "models--o--plain" / "snapshots" / sha
         (plain / "fp8").mkdir(parents = True)  # a precision name alone is no MLX folder
         for name in ("model.safetensors", "fp8/model.safetensors"):
@@ -506,7 +501,6 @@ def test_a_repo_of_precision_folders_lists_and_loads_as_a_folder(monkeypatch, tm
         )
         far = local_inventory._scan_hf_cache(hub, active_cache = False)
         assert {scans[0]["load_id"], far[0].load_id} == {str(folder.parent / "mxfp4")}
-        # A folder download cut off after its config lists as a partial folder repo, not an unknown artifact.
         (hub / "models--o--cfg" / "snapshots" / sha / "8-bit").mkdir(parents = True)
         (hub / "models--o--cfg" / "snapshots" / sha / "8-bit" / "config.json").write_text("{}")
         (hub / "models--o--cfg" / "blobs").mkdir()
@@ -565,7 +559,7 @@ def test_a_precision_folder_in_a_previous_cache_loads_offline(
     active = {"config_only": ["config.json"], "missing_shard": list(files)[:3]}.get(active_copy)
     expected = previous
     if active_copy == "complete":
-        # A complete active copy wins; a bigger shard tells its size apart.
+        # The bigger shard tells the active copy apart by size.
         expected = write(hf_cache_settings.get_hf_cache_paths().hub_cache, files)
         (expected / shards[0]).write_bytes(b"z" * 150)
     elif active is not None:
@@ -599,7 +593,6 @@ def test_a_precision_folder_in_a_previous_cache_loads_offline(
 
 
 def test_the_download_manager_plans_a_precision_folder(monkeypatch):
-    # Was: "No GGUF shards matching variant '6-bit'" when the picker staged an uncached folder.
     from hub.workers import hf_download
 
     monkeypatch.setattr(
@@ -745,7 +738,7 @@ def test_a_request_reuses_only_the_resident_precision_folder(
     from routes import inference
 
     calls = []
-    if requested == "bare":  # a bare id resolving to the resident folder is that folder
+    if requested == "bare":
         requested = None
         monkeypatch.setattr(mlx_variants, "bare_load_precision_folder", lambda repo: "6-bit")
 
@@ -894,17 +887,17 @@ def test_a_precision_folder_whose_second_shard_changed_offers_an_update(monkeypa
     commit = {f"6-bit/{name}": sha for name, sha in _WEIGHTS.items()}
     monkeypatch.setattr(gguf_variants, "_snapshot_file_hashes", lambda *a: commit)
     assert rows(_C)["6-bit"] == (True, True)
-    # Under ModelScope a mirror that lags is caught by Hugging Face's own hashes.
+    # Under ModelScope, Hugging Face's own hashes catch a lagging mirror.
     up = lambda name: SimpleNamespace(rfilename = name, size = 8, lfs = {"sha256": _C})  # noqa: E731
     upstream = [up("6-bit/extra.safetensors"), up(f"8-bit/{_SHARDS[1]}")]
     monkeypatch.setattr(gguf_variants, "hf_upstream_siblings", lambda repo: upstream)
-    # Neither a file only upstream has nor another folder's same-named shard is this folder's update.
+    # Upstream-only files and another folder's same-named shard are not this folder's update.
     assert rows(_B)["6-bit"] == (True, False)
     upstream.append(up(f"6-bit/{_SHARDS[1]}"))
     assert rows(_B) == {"6-bit": (True, True), "8-bit": (False, False)}
     _hub_files(monkeypatch, {"8-bit/config.json": _C, "8-bit/model.safetensors": _C})
     dropped = asyncio.run(gguf_variants.get_gguf_variants_answer(_REPO)).response.variants
-    # A cached folder the Hub no longer lists stays downloaded, unflagged even by the upstream hashes above.
+    # A cached folder the Hub no longer lists stays downloaded and unflagged.
     assert {v.quant: (v.downloaded, v.update_available) for v in dropped} == {
         "6-bit": (True, False),
         "8-bit": (False, False),
@@ -918,7 +911,7 @@ def test_a_root_check_reads_commit_hashes_upstream_hashes_and_a_short_cache(monk
 
     snapshot = _cached_repo(monkeypatch, tmp_path, _REPO, "")
     _blob_cached(snapshot, _WEIGHTS)
-    for name in _SHARDS:  # a copy without blob symlinks; every shard is the same size
+    for name in _SHARDS:  # No blob symlinks, and every shard is the same size.
         (snapshot / name).unlink()
         (snapshot / name).write_bytes(b"w" * 8)
     commit, upstream = dict(_WEIGHTS), []
@@ -926,14 +919,14 @@ def test_a_root_check_reads_commit_hashes_upstream_hashes_and_a_short_cache(monk
     monkeypatch.setattr(gguf_variants, "hf_upstream_siblings", lambda repo: upstream)
     _hub_files(monkeypatch, {**_WEIGHTS, _SHARDS[1]: _C})
     check = lambda: root_checkpoint_update_available(_REPO, None)  # noqa: E731
-    assert check() is True  # its commit's hashes, not the equal size
+    assert check() is True
     asked = len(_TOKENS)
     commit[_SHARDS[1]] = _C
     assert check() is False and len(_TOKENS) == asked  # the Hub's answer is reused for a while
     upstream.append(
         SimpleNamespace(rfilename = "model-extra.safetensors", size = 8, lfs = {"sha256": _A})
     )
-    assert check() is False  # a file only upstream has is not an update
+    assert check() is False
     upstream.append(SimpleNamespace(rfilename = _SHARDS[0], size = 8, lfs = {"sha256": _C}))
     assert check() is True
 
@@ -957,17 +950,16 @@ def test_a_far_cache_row_loads_refs_main_over_a_newer_mtime(tmp_path):
     assert row["load_id"] == far() == str((repo / "snapshots" / ("b" * 40)).resolve())
     a = str((repo / "snapshots" / ("a" * 40)).resolve())
     b = repo / "snapshots" / ("b" * 40)
-    (b / "model.safetensors").rename(b / "pytorch_model.bin")  # a refs/main of another format
+    (b / "model.safetensors").rename(b / "pytorch_model.bin")
     (row,) = cache_inventory._scan_cached_models(
         cache_scans = [scan_cache_dir(repo.parent)], active_hub_cache = tmp_path
     )
     assert row["load_id"] == far() == a
-    (b / "pytorch_model.bin").rename(b / "adapter_model.safetensors")  # nor an adapter
+    (b / "pytorch_model.bin").rename(b / "adapter_model.safetensors")
     assert far() == a
-    (b / "adapter_model.safetensors").rename(b / "model-00001-of-00002.safetensors")  # nor torn
+    (b / "adapter_model.safetensors").rename(b / "model-00001-of-00002.safetensors")
     assert far() == a
     (b / "model-00001-of-00002.safetensors").rename(b / "model.safetensors")
-    # Only the newest holds a GGUF quant.
     (repo / "snapshots" / ("a" * 40) / "m-Q4_K_M.gguf").write_bytes(b"GGUF")
     os.utime(
         repo / "snapshots" / ("a" * 40), (2e9, 2e9)
@@ -992,7 +984,7 @@ def test_a_root_checkpoint_update_is_judged_by_the_snapshot_a_load_opens(monkeyp
     with pytest.raises(gguf_variants.HTTPException, match = "did not answer") as unanswered:
         stale({})
     assert unanswered.value.status_code == 503
-    # Counted: a cached drafter, a new shard beside it. Not: a folder without weights, a skipped duplicate.
+    # Counted: a cached drafter and its new shard. Not: a weightless folder or skipped duplicate.
     (snapshot / "dspark").mkdir()
     (snapshot / "dspark" / "d.safetensors").symlink_to(snapshot.parents[1] / "blobs" / _A)
     (snapshot / "mtp").mkdir()
@@ -1018,7 +1010,7 @@ def test_a_root_checkpoint_update_is_judged_by_the_snapshot_a_load_opens(monkeyp
     assert stale(changed, str(tmp_path / "elsewhere")) is False
     monkeypatch.setattr(gguf_variants, "hf_env_offline", lambda: True)
     checked.clear()
-    assert stale(changed, str(snapshot)) is False and checked == []  # offline asks no grant
+    assert stale(changed, str(snapshot)) is False and checked == []
 
 
 @pytest.mark.parametrize("sibling", ["finished", "unfinished"])
@@ -1047,7 +1039,7 @@ def test_a_sibling_folder_outlives_a_later_folder_download(monkeypatch, tmp_path
             metadata_derived = True,
         )
     assert (cached_precision_folder(_REPO, "6-bit") == old) is (sibling == "finished")
-    # An older entry, even one whose copy still verifies, yields to the refs/main copy.
+    # An older ledger entry, even if it still verifies, yields to the refs/main copy.
     (old.parents[1] / ("c" * 40) / "6-bit").mkdir(parents = True)
     (old.parents[1] / ("c" * 40) / "6-bit" / "config.json").write_text("{}")
     ledger = old.parents[3] / ".locks" / old.parents[2].name / "studio-folders.json"
@@ -1062,7 +1054,7 @@ def test_a_sibling_folder_outlives_a_later_folder_download(monkeypatch, tmp_path
         (folder / "model.safetensors").write_text("w")
         return str(folder.parent)
 
-    # With no plan (metadata recovered inside verify) a job records the folders readers admit.
+    # With no plan, a job records the folders readers admit.
     expected = [
         dm.ExpectedFile("8-bit/config.json", 2),
         dm.ExpectedFile("8-bit/model.safetensors", 1),
@@ -1088,18 +1080,17 @@ def test_a_sibling_folder_outlives_a_later_folder_download(monkeypatch, tmp_path
     (old / "._config.json").unlink()  # macOS cleanup must not unrecord the folder
     assert (cached_precision_folder(_REPO, "6-bit") == old) is (sibling == "finished")
     if sibling == "unfinished":
-        # With no plan, a job records only what readers admit: never the vetoed copy.
+        # With no plan, a job must never record the vetoed copy.
         w._pinned_snapshot_download(
             lambda **kwargs: str(old.parent), "a" * 40, repo_id = _REPO, records_folders = True
         )
         assert cached_precision_folder(_REPO, "6-bit") is None
-    # A recorded file the completeness check does not look at still counts.
+    # A recorded file the completeness check ignores still counts.
     (old / "tokenizer.json").unlink()
     assert cached_precision_folder(_REPO, "6-bit") is None
 
 
 def _publish(repo, commit, files, on_publish):
-    """A verified one-job publication of ``files`` (name -> bytes) at ``commit``."""
     import hashlib
 
     from hub.utils import download_manifest as dm
@@ -1143,7 +1134,7 @@ def test_an_update_reclaims_only_the_copies_it_superseded(monkeypatch, tmp_path)
     folder = lambda data: {
         f"6-bit/{n}": d for n, d in {"config.json": b"{}", "model.safetensors": data}.items()
     }
-    # Formats the root job skips, and a folder it no longer fetches; then a renamed shard, a sidecar.
+    # Files the root job skips and an unfetched folder, then a renamed shard and a sidecar.
     skipped = ["m-Q8_0.gguf", "onnx/m.onnx", "model.onnx", "pytorch_model.bin", "lora/a"]
     others = {name: c.encode() for name, c in zip(skipped, "qoxpl")}
     old = {"model-00001-of-00002.safetensors": b"s1", "mtp/w.safetensors": b"m1"}
@@ -1161,13 +1152,12 @@ def test_an_update_reclaims_only_the_copies_it_superseded(monkeypatch, tmp_path)
     new = {"model.safetensors": b"r2", "mtp/w.safetensors": b"m2", "m-Q8_0.gguf": b"q2"}  # q2: torn
     publish("c" * 40, {**root, **new}, w._reclaim_replaced_mlx_root(_REPO))
     a = repo / "snapshots" / ("a" * 40)
-    # The older root went; every file the root job skips, and every precision folder, stayed.
     assert not any((a / name).exists() for name in ("config.json", "model.safetensors", *old))
     assert all((a / name).exists() for name in (*eight, *others))
     assert blobs() == {b"{}", b"e", b"f2", b"r2", b"m2", b"q2", *others.values()}
-    # A repo not named as MLX keeps today's behaviour.
+    # A repo not named as MLX is never reclaimed.
     assert w._reclaim_replaced_mlx_root("o/plain-model") is None
-    # A whole-repo job publishing folders alone supersedes those folders, never the root.
+    # A whole-repo job publishing only folders supersedes those folders, never the root.
     publish(
         "d" * 40,
         {"8-bit/config.json": b"{}", "8-bit/model.safetensors": b"e2"},
@@ -1191,7 +1181,7 @@ def test_an_update_requested_in_lowercase_reclaims_the_folder_it_replaced(monkey
     folder = lambda data: {"BF16/config.json": b"{}", "BF16/model.safetensors": data}
     _publish(repo, "a" * 40, folder(b"old"), None)
     os.utime(repo / "snapshots" / ("a" * 40), (1, 1))
-    # The picker's stored answer names the folder in lowercase; the plan keeps the Hub's spelling.
+    # The stored answer names the folder in lowercase; the plan keeps the Hub's spelling.
     plan = SimpleNamespace(target_filenames = tuple(folder(b"")), main_hashes = frozenset())
     _publish(repo, "b" * 40, folder(b"new"), w._variant_reclaimer(_REPO, "bf16", plan, None))
     assert not (repo / "snapshots" / ("a" * 40) / "BF16" / "model.safetensors").exists()
@@ -1268,7 +1258,7 @@ def test_the_latest_started_folder_job_owns_the_ledger_entry(tmp_path):
         (folder / "model.safetensors").write_text("w")
         locks.append(w._main_ref_owner_lock(lock_dir, commit[:32]))
         sequences[commit] = w._update_main_ref(repo_dir, commit = commit, owner = commit[:32])
-    # An update replaces the folder; an earlier-started job finishing last does not.
+    # An earlier-started job finishing last must not replace the folder.
     for commit, holder in (("a", "a"), ("b", "b"), ("d", "d"), ("c", "d")):
         w._update_main_ref(
             repo_dir,
@@ -1279,7 +1269,6 @@ def test_the_latest_started_folder_job_owns_the_ledger_entry(tmp_path):
             records_folders = True,
         )
         assert read_ledger(repo_dir)["8-bit"]["commit"] == holder * 40
-    # A scoped subset records nothing, nor does a Hub folder short of a shard.
     torn = repo_dir / "snapshots" / ("f" * 40) / "8-bit"
     (torn / "model.safetensors").rename(torn / _SHARDS[0])
     index = {"weight_map": dict(zip("ab", _SHARDS))}

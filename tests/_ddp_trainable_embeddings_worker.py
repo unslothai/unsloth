@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One DDP rank (or the single-process reference): LoRA + trainable embed_tokens / lm_head, reentrant
-checkpointing. Each rank takes half the global batch so averaged gradients equal the reference."""
 
 import importlib.util
 import json
@@ -46,7 +44,6 @@ def main(out_dir):
         modules_to_save = ["embed_tokens", "lm_head"],
     )
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
-    # Reentrant checkpointing needs a grad-requiring input (Unsloth's GPU path does the same).
     model.enable_input_require_grads()
     model.train()
     args = _args()
@@ -54,7 +51,6 @@ def main(out_dir):
     names = [n for n, p in model.named_parameters() if p.requires_grad]
     params = [p for _, p in model.named_parameters() if p.requires_grad]
     if distributed:
-        # As transformers' Trainer builds it: find_unused_parameters from the args, True when None.
         model = torch.nn.parallel.DistributedDataParallel(
             model, find_unused_parameters = True if find_unused is None else find_unused
         )
@@ -82,10 +78,10 @@ def main(out_dir):
         json.dump({"names": names, "losses": losses, "grad_norms": grad_norms}, f)
     print(f"RANK_OK find_unused={find_unused}", flush = True)
     if distributed:
-        # Rank 0 hosts the TCPStore, so no rank leaves before the other is done with it.
+        # Rank 0 hosts the TCPStore, so no rank leaves early.
         dist.barrier()
         dist.destroy_process_group()
-        # Teardown can wedge on a gloo C++ thread past the parent's timeout, so exit with os._exit.
+        # Gloo teardown can wedge, so use os._exit.
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Developer mode's CPU video opt-in (unslothai/unsloth#9458).
-
-Off by default; when on, only a plain CPU-only host (reason ``no_accelerator``) is admitted, as
-experimental. Every other refusal stays one. ``UNSLOTH_VIDEO_ALLOW_CPU`` overrides the persisted
-owner setting both ways. The setting is installation wide: written only by the owner, read from the
-owner's store whoever asks. Hardware probes are mocked, so this runs on any host.
-"""
+"""Developer mode's CPU video opt-in (unslothai/unsloth#9458)."""
 
 from __future__ import annotations
 
@@ -35,7 +29,6 @@ ALICE = AccountContext("a" * 32, "alice")
 
 @pytest.fixture
 def store(monkeypatch):
-    """A fake studio_db keyed by the account that is bound when it is called."""
     per_account: dict[str, dict] = {}
     studio_db = types.ModuleType("storage.studio_db")
 
@@ -73,15 +66,12 @@ def _host(
     monkeypatch.setattr(hw, "current_chat_only_verdict", lambda: (chat_only_reason, None))
     monkeypatch.setattr(hw, "_torch_mps_available", lambda: torch if mps is None else mps)
     monkeypatch.setattr(hw.platform, "system", lambda: system)
-    # Independent of the interpreter running the suite (an x86_64 Python on Apple Silicon is Rosetta).
+    # An x86_64 Python on Apple Silicon is Rosetta, so the probe is stubbed.
     monkeypatch.setattr(hw, "_running_under_rosetta", lambda: False)
 
 
 def _opt_in(store, value):
     store.setdefault(OWNER.account_id, {})[vcs.VIDEO_CPU_SETTING_KEY] = value
-
-
-# -- capability matrix ---------------------------------------------------------------------------
 
 
 def test_cpu_only_host_stays_refused_by_default(monkeypatch, store):
@@ -90,7 +80,6 @@ def test_cpu_only_host_stays_refused_by_default(monkeypatch, store):
     assert cap["video_supported"] is False
     assert cap["video_unsupported_reason"] == "no_accelerator"
     assert cap["video_cpu_experimental"] is False
-    # The host is one the opt-in would admit, so Settings can offer it.
     assert cap["video_cpu_opt_in_applicable"] is True
     assert "Developer mode" in cap["video_unsupported_message"]
 
@@ -141,8 +130,7 @@ def test_disabling_restores_the_gate(monkeypatch, store):
     ],
 )
 def test_every_other_refusal_stays_blocked_with_the_opt_in_on(monkeypatch, store, host, reason):
-    """Only the missing accelerator is waived: a broken probe, a missing or broken torch, an Intel
-    Mac or a GPU torch cannot reach would be silently pushed to the CPU instead of repaired."""
+    """Only a missing accelerator is waived; broken setups must be repaired, not sent to CPU."""
     _host(monkeypatch, **host)
     _opt_in(store, True)
     monkeypatch.setenv(vcs.VIDEO_CPU_ENV, "1")
@@ -183,18 +171,15 @@ def test_an_unreadable_setting_reads_as_off(monkeypatch, store):
     assert cap["video_unsupported_reason"] == "no_accelerator"
 
 
-# -- env / setting precedence --------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "env, setting, expected",
     [
-        (None, None, False),  # default off
+        (None, None, False),
         (None, True, True),
         (None, False, False),
         ("1", None, True),
-        ("true", False, True),  # env on beats setting off
-        ("0", True, False),  # env off beats setting on
+        ("true", False, True),
+        ("0", True, False),
         ("off", True, False),
         ("", True, True),  # empty env is unset
         ("maybe", True, True),  # unrecognised env falls through to the setting
@@ -226,9 +211,6 @@ def test_the_setting_is_read_from_the_owner_store_for_any_account(monkeypatch, s
 def test_setting_rejects_non_booleans(store):
     with pytest.raises(ValueError):
         vcs.set_video_cpu_setting("sometimes")
-
-
-# -- settings route ------------------------------------------------------------------------------
 
 
 def _client(account):
@@ -294,7 +276,7 @@ def test_the_route_reports_the_env_override(monkeypatch, store, multi_user):
     monkeypatch.setenv(vcs.VIDEO_CPU_ENV, "0")
     with _client(OWNER) as client:
         body = client.put("/api/settings/developer-mode", json = {"video_cpu": True}).json()
-    # The setting is saved, but the env decides the effective answer, and says so.
+    # The setting is saved, but the env decides the effective answer.
     assert body["video_cpu_setting"] is True
     assert body["video_cpu"] is False
     assert body["video_cpu_env_override"] is False
@@ -314,12 +296,7 @@ def test_gpu_host_reports_the_opt_in_as_not_applicable(monkeypatch, store, multi
     assert body["video_cpu_applicable"] is False
 
 
-# -- wiring (source) -----------------------------------------------------------------------------
-
-
 def test_health_reports_the_opt_in_only_for_a_no_gpu_verdict():
-    """The sidebar greys the Video row on a measured no_gpu host; health carries the opt-in so the
-    row stays navigable once the owner enabled it. Read only on that host, so no other poll pays."""
     from pathlib import Path
 
     src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding = "utf-8")
@@ -329,7 +306,7 @@ def test_health_reports_the_opt_in_only_for_a_no_gpu_verdict():
 
 
 def test_hardware_endpoints_carry_the_experimental_marker():
-    # Both system endpoints spread video_capability(), so the marker rides on both unchanged.
+    # Both system endpoints spread video_capability(), so the marker rides on both.
     from pathlib import Path
 
     src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding = "utf-8")

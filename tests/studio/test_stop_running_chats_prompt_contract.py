@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The stop-running-chats dialog counts conversations, not generation handles, and says what it does."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,7 +16,7 @@ def _read(rel: str) -> str:
 
 
 def test_the_prompt_counts_conversations_not_generation_handles():
-    # One chat can hold several handles during a tool continuation, so count deduplicated threads.
+    # One chat can hold several handles during a tool continuation.
     src = _read("features/chat/utils/confirm-stop-running-chats.ts")
     assert "entry.thread_id" in src, "the unnamed entries have to be counted separately"
     primary = src.index("running.length + unnamed")
@@ -27,7 +25,6 @@ def test_the_prompt_counts_conversations_not_generation_handles():
 
 
 def test_an_unload_is_not_described_as_a_reload():
-    # Confirming ejectModel unloads and leaves no model loaded, so copy must not promise a reload.
     dialog = _read("features/chat/components/stop-running-chats-dialog.tsx")
     assert "Stop and unload" in dialog and "Stop and reload" in dialog
     assert "leaves no model loaded" in dialog

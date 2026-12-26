@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CI runs tests/tools/refactor_guard.py, which pins tool-call parsing; re-baseline with snapshot."""
-
 import sys
 from pathlib import Path
 
@@ -22,14 +20,12 @@ def corpus():
 
 
 def test_ast_inventory_matches_the_baseline():
-    """A dropped or re-signatured top-level name is an import break for some caller."""
     problems = refactor_guard._ast_problems()
 
     assert not problems, "\n".join(problems[:40])
 
 
 def test_runtime_surface_matches_the_baseline():
-    """Catches re-export aliasing and decorator changes the AST cannot see."""
     problems = refactor_guard._diff(
         "runtime",
         refactor_guard._read("runtime_inventory.json"),
@@ -50,7 +46,6 @@ def test_guarded_functions_produce_the_same_bytes(corpus):
 
 
 def test_no_new_non_idempotent_strip(corpus):
-    """The non-idempotent strip baseline may not grow; each boolean variant is keyed separately."""
     baseline = {
         (entry["module"], entry["function"], entry.get("variant", ""))
         for entry in refactor_guard._read("idempotence_baseline.json")
@@ -65,8 +60,6 @@ def test_no_new_non_idempotent_strip(corpus):
 
 
 def test_every_string_patch_target_still_resolves():
-    """A moved symbol leaves ``patch("mod.NAME")`` pointing at a namespace nobody reads,
-    so the test passes while exercising unpatched code."""
     live = refactor_guard.patch_targets()
     broken = [
         entry
@@ -78,7 +71,7 @@ def test_every_string_patch_target_still_resolves():
 
 
 def test_the_recorded_patch_target_inventory_still_matches():
-    """Recorded patch targets must match live routing, since a repointed patch still resolves."""
+    """A repointed patch still resolves, so recorded targets must match live routing."""
     recorded = {
         target: sorted(tests)
         for target, tests in refactor_guard._read("patch_targets.json").items()
@@ -91,7 +84,6 @@ def test_the_recorded_patch_target_inventory_still_matches():
 
 
 def test_a_deleted_patch_target_is_not_written_off_as_environmental():
-    """A deleted patch attribute must not be excused as environmental; it raises like a missing dep."""
     broken = refactor_guard.unresolvable_patch_targets(
         {
             "core.tool_healing.deleted_name": ["fake_test.py"],
@@ -107,8 +99,7 @@ def test_a_deleted_patch_target_is_not_written_off_as_environmental():
 
 
 def test_no_guarded_function_is_driven_by_a_sentinel():
-    """Each guarded function must be really called, or its golden digest pins nothing."""
-    # The whole corpus: some functions only vary once rarer serializations appear.
+    # The whole corpus: some functions only vary on rarer serializations.
     corpus = refactor_guard.build_corpus()
     undrivable = sorted(
         name
@@ -130,9 +121,6 @@ def test_no_guarded_function_is_driven_by_a_sentinel():
 
 
 def test_a_dropped_lazy_export_is_not_written_off_as_environmental():
-    """``core.inference`` resolves through a PEP 562 ``__getattr__``: a missing optional
-    dependency surfaces as ImportError, a dropped export as AttributeError, and only the
-    first is an environment gap."""
     broken = refactor_guard.unresolvable_patch_targets(
         {"core.inference.no_such_lazy_export": ["fake_test.py"]}
     )
@@ -142,16 +130,13 @@ def test_a_dropped_lazy_export_is_not_written_off_as_environmental():
 
 
 def test_the_scan_order_inside_strip_segment_is_pinned():
-    """Pin strip_segment's arm order: the corpus alone missed a swapped function-XML and GLM arm."""
     from core.inference.tool_call_parser import strip_segment
-
     text = "<function=x><tool_call> txt <arg_key>c</arg_key></function><parameter=p>"
 
     assert strip_segment(text, seg_final = True, enabled_tool_names = {"x"}) == "<parameter=p>"
 
 
 def test_strip_tool_markup_is_pinned_at_both_final_values():
-    """``final = False`` is the streaming path, and it was driven at one value only."""
     from core.inference.tool_call_parser import strip_tool_markup
 
     text = (
@@ -165,7 +150,7 @@ def test_strip_tool_markup_is_pinned_at_both_final_values():
 
 
 def test_an_unrelated_addition_elsewhere_does_not_fail_the_guard():
-    """Additions aren't regressions (or the guard is re-snapshotted blind); a drop must fail."""
+    """Additions must pass, or the guard gets re-snapshotted blind."""
     import copy
 
     base = refactor_guard.ast_inventory()

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The stand-in's probe of an installed bitsandbytes runs once per process, and an "unusable" verdict is reused
-by later processes (on disk, keyed by the install, torch, driver, GPUs and library environment) so they skip
-importing a broken bitsandbytes. Transient errors and missing installs are never remembered. CPU only: a fake
-bitsandbytes package on sys.path, torch.cuda patched to report one GPU, the installer loaded by path."""
-
 import json
 import os
 import shutil
@@ -38,6 +33,7 @@ sys.modules["unsloth.bnb_availability"] = availability
 spec = importlib.util.spec_from_file_location("_unsloth_bnb_shim", {SHIM_INIT!r})
 shim = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shim)
+shim._windows_default = lambda: False  # the probe's own rules, which Windows needs only with an Intel PyTorch
 # The cache key needs a driver identity; UNSLOTH_TEST_DRIVER = "none" models a machine where none is readable,
 # "real" keeps the shim's own reader (the host's driver library / kernel module).
 if os.environ.get("UNSLOTH_TEST_DRIVER") == "none":
@@ -144,7 +140,6 @@ def test_second_process_skips_importing_a_broken_install(tmp_path):
     second = run(tmp_path, INSTALL, site)
     assert second["active"] is True and second["probe"] == "disk"
     assert "remembered" in second["reason"]
-    # The broken bitsandbytes was not imported again.
     assert imports(tmp_path) == 1
 
 
@@ -167,23 +162,19 @@ def test_key_change_probes_again(tmp_path):
     site = fake_install(tmp_path, BROKEN)
     run(tmp_path, INSTALL, site)
     assert imports(tmp_path) == 1
-    # A reinstall rewrites the package files.
     init = os.path.join(site, "bitsandbytes", "__init__.py")
     stat = os.stat(init)
     os.utime(init, ns = (stat.st_atime_ns, stat.st_mtime_ns + 10**9))
     assert run(tmp_path, INSTALL, site)["probe"] == "import"
     assert imports(tmp_path) == 2
-    # Another native library choice.
     assert run(tmp_path, INSTALL, site, BNB_CUDA_VERSION = "124")["probe"] == "import"
     assert imports(tmp_path) == 3
-    # Another GPU.
     body = INSTALL.replace(
         "active = shim.install()",
         "torch.cuda.get_device_capability = lambda index = None: (9, 0)\nactive = shim.install()",
     )
     assert run(tmp_path, body, site)["probe"] == "import"
     assert imports(tmp_path) == 4
-    # Each of those is remembered under its own key.
     assert run(tmp_path, INSTALL, site, BNB_CUDA_VERSION = "124")["probe"] == "disk"
     assert imports(tmp_path) == 4
     assert len(cache_files(tmp_path)) == 4
@@ -202,7 +193,6 @@ def test_transient_errors_are_not_remembered(tmp_path):
             site,
             FAKE_ERROR = kind,
         )
-        # Still treated as unusable for this call, but probed again each time, here and in the next process.
         assert out == {"verdicts": [True, True], "memo": None}, kind
         assert imports(tmp_path) == before + 2, kind
         assert cache_files(tmp_path) == [], kind
@@ -210,7 +200,7 @@ def test_transient_errors_are_not_remembered(tmp_path):
         assert imports(tmp_path) == before + 3, kind
 
 
-# What bitsandbytes >= 0.46 leaves when its library does not load: the import works, `lib` is a stub.
+# bitsandbytes >= 0.46 imports even when its library fails to load, leaving `lib` a stub.
 STUB = """
 import os, sys, types
 with open(os.environ["FAKE_MARKER"], "a") as f:
@@ -237,7 +227,7 @@ def test_a_smart_app_control_refusal_is_not_remembered(tmp_path, code):
     site = fake_install(tmp_path, STUB)
     for count in (1, 2):
         out = run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = REFUSED.format(code))
-        # Windows may allow the file next time, so the next process has to look again.
+        # Windows may allow the file next time, so this verdict must not be cached.
         assert out["active"] is True and out["probe"] != "disk"
         assert imports(tmp_path) == count
         assert cache_files(tmp_path) == []
@@ -250,7 +240,6 @@ def test_a_stub_without_its_library_is_still_remembered(tmp_path):
     assert run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = missing)["probe"] == "disk"
 
 
-# Only the shim sees Windows; its error mode calls are recorded.
 AS_WINDOWS = """
 import ctypes
 shim.os = types.SimpleNamespace(**vars(os))
@@ -266,7 +255,7 @@ print("OUT " + json.dumps({"active": active, "modes": modes}))
 
 def test_an_install_that_keeps_no_error_is_only_remembered_off_windows(tmp_path):
     site = fake_install(tmp_path, STUB)
-    # No box may wait for a click while the probe loads the library, and the mode is put back.
+    # No Windows error box may wait for a click during the probe, and the mode is restored.
     windows = {"active": True, "modes": [0x8000, 0x8001, 0x8000]}
     for count in (1, 2):
         assert run(tmp_path, AS_WINDOWS, site, FAKE_OS = "nt") == windows
@@ -298,7 +287,6 @@ def test_cache_off_and_missing_or_working_installs_write_nothing(tmp_path):
     run(tmp_path, INSTALL, site, UNSLOTH_BNB_SHIM_CACHE = "0")
     run(tmp_path, INSTALL, site, UNSLOTH_BNB_SHIM_CACHE = "0")
     assert imports(tmp_path) == 2 and cache_files(tmp_path) == []
-    # Not installed: find_spec answers, nothing is stored, so a later install is probed.
     missing = run(tmp_path, INSTALL, None)
     assert missing["active"] is True and "not installed" in missing["reason"]
     assert cache_files(tmp_path) == []
@@ -342,15 +330,12 @@ def test_native_kernels_ready_checks_a_module_once():
     assert out.returncode == 0, out.stderr
     (first, again, swapped) = json.loads(out.stdout.split("OUT ")[-1])
     assert first[0] is True and first[1] > 0
-    # Same module and library: answered from the first check.
     assert again == first
-    # A new library object (a reload) is checked again.
     assert swapped[0] is True and swapped[1] == 2 * first[1]
 
 
 def test_no_driver_identity_writes_nothing(tmp_path):
-    # Without a driver version a driver upgrade that fixes the library could not change the key, so no verdict
-    # is stored and every process probes the install itself.
+    # Without a driver version, a driver upgrade could not change the cache key.
     site = fake_install(tmp_path, BROKEN)
     run(tmp_path, INSTALL, site, UNSLOTH_TEST_DRIVER = "none")
     run(tmp_path, INSTALL, site, UNSLOTH_TEST_DRIVER = "none")
@@ -430,8 +415,7 @@ print("OUT " + json.dumps({"identity": identity, "second": second}))
     reason = "needs Linux and a C compiler",
 )
 def test_rocm_identity_reads_the_mapped_hip_runtime(tmp_path):
-    # torch's wheel maps its own libamdhip64.so.7; the soname libamdhip64.so resolves (ld.so.conf) to a system
-    # ROCm. Opening that second copy aborted the process (#21763).
+    # Opening a second HIP runtime (system libamdhip64.so) aborted the process (#21763).
     libs = {}
     for name, version, soname in (
         ("wheel", 71826464, "libamdhip64.so.7"),
@@ -456,7 +440,7 @@ def test_rocm_identity_reads_the_mapped_hip_runtime(tmp_path):
         FAKE_BUILD = str(build),
         LD_LIBRARY_PATH = str(tmp_path / "system"),
     )
-    # A ROCm torch maps its own runtime too; either mapped copy is right, the search-path one never is.
+    # Either mapped copy is right on ROCm torch; the search-path one never is.
     assert identity["second"] is False
     assert (
         identity["identity"].endswith("|6.16.13") and identity["identity"] != "api70253211|6.16.13"

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses CP keeps a compiled decoder layer dynamic in the shard length: two gloo CPU ranks run three batches
-of different lengths through a layer compiled like the block compiler (_mark_seq_dynamic) and the
-layer must compile once. The caller padding lookup keyed by (bsz, total) specialised the length."""
+"""The caller padding lookup keyed by (bsz, total) specialised the compiled length."""
 
 import importlib
 import os

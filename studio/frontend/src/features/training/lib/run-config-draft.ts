@@ -16,8 +16,7 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** Restore resource selections separately from hyperparameters. Never copy run identity,
- * output paths, credentials, or a previous remote-code approval into a new draft. */
+/** Never copy identity, paths, secrets or code approval. */
 export function runConfigDraftSelections(
   config: Record<string, unknown>,
 ): Partial<TrainingConfigState> & { selectedModel: string } {

@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Configurations the fused LoRA kernels cannot run hand the projection back to PEFT's forward.
-
-The fused Functions compute base(X) + S * lora_B(lora_A(dropout(X))) [+ bias] with frozen base weights in
-X's dtype. A PEFT LoRA variant (its own forward), a disabled or merged adapter (base layer only: the
-fused backward has no LoRA weights to use), a trainable base weight (its gradient) and an autocast dtype
-other than X's (the in-place LoRA accumulation is not autocast) used to run fused anyway, training plain
-LoRA, dropping gradients or crashing. Each is checked against PEFT run in float64 (CPU) / float32 (CUDA).
-A disabled or merged adapter with no gradient needed (the DPO / GRPO reference forward) stays fused.
-"""
-
 from __future__ import annotations
 
 import os
@@ -89,7 +79,7 @@ def _assert_falls_back_to_peft(
 
 
 class _DoubledLoRA:
-    # Stand-in variant: PEFT dispatches on `active_adapter in self.lora_variant`, then calls forward.
+    # PEFT dispatches on `active_adapter in self.lora_variant`, then calls forward.
     @staticmethod
     def forward(module, active_adapter, x, result, **kwargs):
         lora_A, lora_B = module.lora_A[active_adapter], module.lora_B[active_adapter]
@@ -187,7 +177,6 @@ def test_autocast_dtype_other_than_input_runs_peft(
 @pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if has_real_cuda() else []))
 @pytest.mark.parametrize("dropout,lora_bias", CONFIGS)
 def test_eligible_configs_still_fuse(monkeypatch, device, dropout, lora_bias):
-    # Frozen base, one enabled adapter, no variant: fused, including under autocast in X's own dtype.
     dtype = torch.bfloat16
     model, block = _peft_block(device, dtype, dropout, lora_bias)
     X = torch.randn(2, 5, H, device = device, dtype = dtype)
@@ -199,7 +188,6 @@ def test_eligible_configs_still_fuse(monkeypatch, device, dropout, lora_bias):
         fast_lora.apply_lora_qkv(block, X)
     assert [name for name, _ in spy.calls] == ["LoRA_W", "LoRA_QKV"] * 2
     if dropout == 0 and not lora_bias:
-        # The default config keeps its pre-existing six-argument call.
         assert len(spy.calls[0][1]) == 6
 
 
@@ -221,7 +209,6 @@ def _disable_or_merge(model, block, state):
 def test_disabled_or_merged_adapter_without_grad_stays_fused(
     monkeypatch, device, dtype, path, state, grad_mode, dropout
 ):
-    # The reference forward: no gradient flows, so the fused base matmul runs and equals PEFT bitwise.
     model, block = _peft_block(device, dtype, dropout)
     _disable_or_merge(model, block, state)
     X = torch.randn(2, 5, H, device = device, dtype = dtype)
@@ -236,12 +223,10 @@ def test_disabled_or_merged_adapter_without_grad_stays_fused(
     if path == "o":
         assert len(args) == 6
     else:
-        # No LoRA weights, no dropout masks, no lora_B biases: the base matmul only.
         assert args[3] is None and args[-4] is None and all(b is None for b in args[-3:])
     with ctx():
         ref = PATHS[path][1](block)(X)
-    # Each projection is PEFT's base_layer(X) bitwise; the MLP's Triton SwiGLU rounds its float32
-    # activation 1 ulp differently from torch's SiLU * up.
+    # The MLP's Triton SwiGLU rounds 1 ulp differently from torch's SiLU * up, so it is not bitwise.
     tol = {} if path == "mlp" else dict(rtol = 0, atol = 0)
     for a, b in zip(
         fused if isinstance(fused, tuple) else (fused,), ref if isinstance(ref, tuple) else (ref,)
@@ -250,7 +235,7 @@ def test_disabled_or_merged_adapter_without_grad_stays_fused(
         torch.testing.assert_close(a, b, **tol)
 
 
-# Two bf16 ulps of the output's largest value: the two GEMMs and the MLP's second projection compound.
+# Two bf16 ulps of the output's largest value.
 _BF16_TOL = 2.0**-6
 
 
@@ -311,13 +296,12 @@ def test_disabled_adapter_without_grad_on_4bit_base_stays_fused(monkeypatch, pat
             base_only = PATHS[path][1](block)(X)
     assert [name for name, _ in spy.calls] == FUSED_NAMES[path]
     outs = [t if isinstance(t, tuple) else (t,) for t in (fused, base_only, ref)]
-    # On ROCm the MLP's SwiGLU and GEMMs need not round like torch's SiLU * up and F.linear (1 ulp seen on gfx1151).
+    # On ROCm the MLP need not round like torch's SiLU * up and F.linear.
     exact = path != "mlp" or torch.version.hip is None
     for a, b, c in zip(*outs):
         torch.testing.assert_close(
             a, b, rtol = 0, atol = 0 if exact else _BF16_TOL * b.abs().max().item()
         )
-        # PEFT's own forward agrees to bf16 rounding (the LoRA term here is over 90x larger).
         torch.testing.assert_close(a, c, rtol = 0, atol = _BF16_TOL * c.abs().max().item())
 
 
@@ -344,7 +328,6 @@ def test_patch_summary_dora_note_follows_fused_dora_switches(monkeypatch, fused,
 
 
 def test_routing_compiles_without_graph_breaks(monkeypatch):
-    # Routing uses only Python attribute and grad/autocast reads; fullgraph traces every route.
     if not fast_lora.TRACE_LORA_FUNCTIONS:
         pytest.skip("fused Functions run Dynamo-disabled before torch 2.11")
     import torch._dynamo
@@ -374,7 +357,7 @@ def test_routing_compiles_without_graph_breaks(monkeypatch):
         for a, b in zip(got[1], want[1]):
             torch.testing.assert_close(a, b)
 
-    model.eval()  # deterministic dropout, so compiled and eager agree
+    model.eval()
     check(X)
     check(X, torch.bfloat16)  # autocast in another dtype: PEFT
     check(X.requires_grad_(), grad = True)
@@ -387,8 +370,8 @@ def test_routing_compiles_without_graph_breaks(monkeypatch):
     check(X)
     block.o_proj.base_layer.weight.requires_grad_(False)
     model.base_model.disable_adapter_layers()
-    check(X.detach(), grad = False)  # fused
-    check(X.detach().requires_grad_(), grad = True)  # PEFT
+    check(X.detach(), grad = False)
+    check(X.detach().requires_grad_(), grad = True)
 
 
 @pytest.mark.parametrize("device,dtype,path", CASES)
@@ -397,9 +380,7 @@ def test_routing_compiles_without_graph_breaks(monkeypatch):
 def test_unloaded_plain_linear_projections_run_the_fused_paths(
     monkeypatch, device, dtype, path, unload, grad_mode
 ):
-    # merge_and_unload() / unload() swap the LoRA layers back to plain nn.Linear while the fused
-    # apply_qkv / apply_o / MLP forwards stay installed on the attention and MLP modules, so the
-    # routing guards must accept a projection with no lora_A / lora_B (forward / generate after merging).
+    # merge_and_unload() / unload() leave fused forwards installed, so guards must accept plain nn.Linear.
     model, _ = _peft_block(device, dtype, 0.0)
     block = getattr(model, unload)()
     assert type(block.o_proj) is torch.nn.Linear
@@ -421,11 +402,10 @@ def test_unloaded_plain_linear_projections_run_the_fused_paths(
 def test_partially_merged_block_with_frozen_input_matches_peft(
     monkeypatch, device, dtype, path, dropout
 ):
-    # Frozen X with training adapters: fused backward fails on merged projections lacking LoRA.
     model, block = _peft_block(device, dtype, dropout)
     block.k_proj.merge()
     block.gate_proj.merge()
-    model.eval()  # dropout off, so the fused and PEFT passes are deterministic
+    model.eval()
     X = torch.randn(2, 5, H, device = device, dtype = dtype)
     spy = _Spy(monkeypatch)
     results = []

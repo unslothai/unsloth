@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""ModelOpt MIXED_PRECISION exports (Qwen4-35B-A3B-NVFP4 layout): NVFP4 W4A4 routed experts plus a per-tensor FP8
-embedding table, everything else 16 bit. The experts load packed, the FP8 table loads as FP8Embedding with its
-scale (not as unscaled e4m3 codes), the 16-bit Linears stay plain, and FP8 Linears (Nemotron-3-Super,
-Nemotron-3.5-Lightning) are decoded to 16 bit with their scale."""
 
 import json
 import os
@@ -46,7 +42,7 @@ def _codes(x):
 
 
 def _nvfp4(w):
-    """ModelOpt NVFP4: value = e2m1 * weight_scale * weight_scale_2; returns tensors + exact dequant."""
+    """ModelOpt NVFP4: value = e2m1 * weight_scale * weight_scale_2."""
     o, i = w.shape
     ws2 = (w.float().abs().amax() / (6 * 448)).float()
     wb = w.float().view(o, i // 16, 16)
@@ -113,8 +109,7 @@ def _quant_config(fp8_targets):
             },
         },
         "quantized_layers": layers,
-        # The real export lists globs; the attention Linears are deliberately NOT listed, so only the
-        # quantized_layers allow-list keeps them 16 bit.
+        # Attention Linears are deliberately unlisted: only the quantized_layers allow-list keeps them 16 bit.
         "ignore": ["lm_head", "model.embed_tokens", "model.layers.*.mlp.gate"],
         "quant_algo": "MIXED_PRECISION",
         "producer": {"name": "modelopt", "version": "0.48.0"},
@@ -178,7 +173,6 @@ def test_mixed_precision_config_is_recognised(ckpt):
     plan = mo.modelopt_nvfp4_plan(config)
     assert plan is not None and plan["format"] == "nvfp4-pack-quantized"
     assert mo.modelopt_fp8_embedding_names(config) == ["model.embed_tokens"]
-    # The allow-list ignore entry skips every module except the NVFP4 ones (and their children).
     import re
 
     allow = [e for e in plan["ignore"] if e.startswith("re:^(?!")][0][3:]
@@ -207,7 +201,7 @@ def test_a_list_of_every_expert_becomes_a_few_names():
     every = [f"{head}.{e}.up_proj" for e in range(300)]
     names = ["model.layers.3.mlp.up_proj", *every]
     assert len(mo._few_names_for_all_experts(names)) == 6
-    # One expert is not listed: it keeps its 16-bit weight, so the list stays as it is.
+    # An unlisted expert keeps its 16-bit weight, so the list stays as it is.
     assert mo._few_names_for_all_experts(every[:7] + every[8:]) == every[:7] + every[8:]
     ignored = re.compile(mo._only_these_linears(names, None)[3:])
     assert [e for e in range(3100) if not ignored.match(f"{head}.{e}.up_proj")] == list(range(300))
@@ -261,10 +255,10 @@ def test_mixed_precision_loads_packed_experts_and_scaled_fp8_table(ckpt):
     ids = torch.arange(V)
     got = emb(ids).float()
     want = ref["model.embed_tokens"]
-    # The bf16 model dtype rounds the fp32 per-tensor scale and the product (2 bf16 ulps), far below the e4m3 step.
+    # bf16 rounds the fp32 scale and product (2 bf16 ulps), far below the e4m3 step.
     assert ((got - want).abs() <= want.abs() * 2**-7 + 1e-6).all()
     unscaled = emb.weight[ids].float()
-    assert (unscaled - want).abs().max() > 1.0  # the e4m3 codes without their scale are far off
+    assert (unscaled - want).abs().max() > 1.0
     out = model(torch.tensor([[1, 2, 3, 4]])).logits
     assert torch.isfinite(out).all()
 
@@ -320,8 +314,6 @@ def test_merged_save_is_refused(ckpt):
 
 
 def _qwen4_checkpoint(path):
-    """Tiny qwen4_moe in the Qwen4-35B-A3B-NVFP4 export layout: per-expert NVFP4 (+ input_scale), the 8-shard
-    n-gram table in FP8 with one fp32 weight_scale, MIXED_PRECISION quantization_config."""
     if not hasattr(transformers, "Qwen4MoeForConditionalGeneration"):
         pytest.skip("transformers without qwen4_moe")
     from safetensors.torch import load_file
@@ -450,8 +442,7 @@ def _qwen4_checkpoint(path):
 
 @pytest.mark.parametrize("table_mode", ["gpu", "ram"])
 def test_qwen4_moe_nvfp4_export_layout(tmp_path, monkeypatch, table_mode):
-    # ram: unsloth_zoo streams the table off the GPU (auto picks it for the real 20 GB table) and decodes the fp8
-    # rows with weight_scale itself; the MIXED_PRECISION hook must leave that module alone.
+    # The RAM store decodes fp8 rows with weight_scale itself; the MIXED_PRECISION hook must skip it.
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", table_mode)
     ref, table_name = _qwen4_checkpoint(str(tmp_path))
     config = transformers.AutoConfig.from_pretrained(str(tmp_path))
@@ -487,7 +478,7 @@ def test_qwen4_moe_nvfp4_export_layout(tmp_path, monkeypatch, table_mode):
 
 
 def test_glob_end_anchor_of_python_3_14(monkeypatch):
-    # Python 3.14's fnmatch.translate ends with \z instead of \Z; both must leave a prefixable body.
+    # Python 3.14's fnmatch.translate ends with \z instead of \Z.
     real = mo.fnmatch.translate
     monkeypatch.setattr(mo.fnmatch, "translate", lambda p: real(p)[: -len("\\Z")] + "\\z")
     import re
@@ -498,7 +489,6 @@ def test_glob_end_anchor_of_python_3_14(monkeypatch):
 
 
 def test_text_only_names_and_saved_record():
-    # text_only drops the VLM prefix: model.language_model.layers.* loads as model.layers.*.
     class Tower(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -511,7 +501,6 @@ def test_text_only_names_and_saved_record():
     name = "model.language_model.layers.0.ngram_embedding"
     assert mo._swap_in_fp8_tables(model, [name]) == 1
     assert type(model.model.layers[0].ngram_embedding).__name__ == "FP8Embedding"
-    # The record is serialized with the config, so reloading the saved base swaps the table in again.
     saved = getattr(model.config, mo.FP8_TABLES_SAVED_ATTR)
     assert saved == ["model.layers.0.ngram_embedding"]
     reloaded = transformers.PretrainedConfig.from_dict(model.config.to_dict())
@@ -561,7 +550,7 @@ def test_a_quantized_saved_base_reloads_the_fp8_table_scaled(
 
 @pytest.mark.parametrize("table_mode", ["gpu", "ram"])
 def test_nvfp4_embedding_table_is_refused(tmp_path, monkeypatch, table_mode):
-    # Some exports list the n-gram table as NVFP4; there is no NVFP4 embedding decode, so refuse it clearly.
+    # There is no NVFP4 embedding decode, so an NVFP4 n-gram table is refused.
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", table_mode)
     _, table_name = _qwen4_checkpoint(str(tmp_path))
     cfg_path = os.path.join(str(tmp_path), "config.json")
@@ -657,10 +646,10 @@ def test_ignore_entries_cover_text_only_names():
 
 def test_mixed_precision_validation_edges():
     quant = _quant_config(["model.embed_tokens"])
-    # hf_quant_config.json style: the block may carry a null group_size; entries hold the real one.
+    # hf_quant_config.json style: group_size may be null here; entries hold the real one.
     quant["quantization"] = {"quant_algo": "MIXED_PRECISION", "group_size": None}
     assert mo.modelopt_nvfp4_plan(type("C", (), {"quantization_config": quant})()) is not None
-    # FP8Embedding applies one scalar scale: block / group FP8 entries are not accepted.
+    # FP8Embedding applies one scalar scale, so block / group FP8 is refused.
     blocked = _quant_config(["model.embed_tokens"])
     blocked["quantized_layers"]["model.embed_tokens"] = {
         "quant_algo": "FP8",

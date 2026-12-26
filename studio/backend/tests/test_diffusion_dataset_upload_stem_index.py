@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The upload's caption-stem check lists the dataset folder once per request, not once per media file."""
-
 from __future__ import annotations
 
 import io
@@ -67,7 +65,7 @@ def test_many_media_files_list_the_folder_once_before_commit(client, ds_root, mo
         (folder / f"old_{i}.png").write_bytes(_png_bytes())
         (folder / f"old_{i}.txt").write_text("cap")
     calls = _count_folder_listings(monkeypatch, folder)
-    # The last name clashes with an existing stem, so the request stops before writing anything.
+    # The clash is last, so the refusal must come before any file is written.
     names = [f"new_{i}.png" for i in range(30)] + ["old_7.jpg"]
     r = _upload(client, names)
     assert r.status_code == 400
@@ -82,7 +80,7 @@ def test_captions_only_batch_does_not_list_the_folder(client, ds_root, monkeypat
     calls = _count_folder_listings(monkeypatch, folder)
     r = _upload(client, ["a.txt", "b.caption"])
     assert r.status_code == 200
-    # The response summary lists the folder; the stem check adds nothing for caption files.
+    # The summary lists the folder; the stem check skips caption files.
     assert len(calls) == 1
 
 
@@ -103,7 +101,7 @@ def test_casefold_equal_existing_name_with_other_stem_case_is_exempt(client, ds_
     folder = ds_root / "styleset"
     folder.mkdir()
     (folder / "Photo.PNG").write_bytes(_png_bytes())
-    # Same name up to case: a replacement, not a sidecar clash, unless the stems match exactly.
+    # Same name up to case: a replacement, unless the stems match exactly.
     r = _upload(client, ["photo.png"])
     assert r.status_code == 200
 

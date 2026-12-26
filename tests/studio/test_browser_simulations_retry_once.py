@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Retries a flaky browser driver once; a driver that fails twice must still fail the leg."""
-
 from __future__ import annotations
 
 import os
@@ -46,7 +44,6 @@ def test_the_step_defines_the_retry_helper():
 
 @pytest.mark.parametrize("driver", DRIVERS)
 def test_every_driver_goes_through_the_helper(driver):
-    """A driver called directly is one that still fails on the first transient."""
     step = _step()
     for line in step.splitlines():
         if driver not in line:
@@ -63,9 +60,7 @@ def test_every_driver_goes_through_the_helper(driver):
 
 @pytest.mark.parametrize("driver", DRIVERS)
 def test_every_driver_is_still_spelled_as_a_python_invocation(driver):
-    """tests/studio/test_playwright_suites_run_in_ci.py reads this text for
-    `python <driver>`, so passing the command through the helper rather than naming it
-    inside is what keeps that guard able to see these three."""
+    """test_playwright_suites_run_in_ci.py reads `python <driver>` in this text, so keep that spelling."""
     assert f"python tests/studio/{driver}" in _step(), (
         f"{driver} is no longer spelled as a python invocation in the workflow, so the "
         f"suites-run-in-CI guard can no longer tell that it runs"
@@ -91,7 +86,6 @@ env() { (while [ "$1" = -u ]; do unset "$2"; shift 2; done; "$@"); }
 @pytest.mark.parametrize("failures", (0, 1, 2))
 @pytest.mark.parametrize("driver", DRIVERS)
 def test_a_second_failure_still_fails_the_leg(tmp_path, driver, failures):
-    """The retry is a second chance, not an amnesty: the step's own script, with stub drivers."""
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", STUBS + _step()],
         cwd = tmp_path,
@@ -110,7 +104,6 @@ def test_a_second_failure_still_fails_the_leg(tmp_path, driver, failures):
     calls = (tmp_path / "calls").read_text(encoding = "utf-8").splitlines()
     assert calls.count("server") == 1
     ran = [line.split() for line in calls if line != "server"]
-    # Every browser runs every driver on the shared server; only the retry boots its own.
     first = sorted(c[:2] for c in ran if "own" not in c)
     browsers = ("chromium", "firefox", "webkit", "chrome", "msedge")
     assert first == sorted([name, browser] for name in DRIVERS for browser in browsers)
@@ -127,7 +120,6 @@ def test_the_drivers_run_one_at_a_time():
 
 
 def test_the_retry_is_bounded_at_one():
-    """A loop here would turn a real regression into a slow green."""
     step = _step()
     helper = step[step.index("run_driver()") : step.index("for browser in")]
     attempts = helper.count('"$@"')
@@ -142,7 +134,6 @@ def test_the_retry_is_bounded_at_one():
 
 
 def test_the_retry_records_the_browser_process():
-    """Only the retry sets DEBUG=pw:browser; its TargetClosedError logs launch, stderr, exit."""
     step = _step()
     helper = step[step.index("run_driver()") : step.index("for browser in")]
     first, second = [line.strip() for line in helper.splitlines() if '"$@"' in line]
@@ -154,7 +145,7 @@ def test_the_retry_records_the_browser_process():
 
 
 def test_a_red_typing_gate_does_not_hide_the_browser_simulations():
-    """A step without a status function in its `if:` is skipped once any earlier step failed."""
+    """A step with no status function in its `if:` is skipped once any earlier step failed."""
     steps = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]["composer"]["steps"]
     names = [step.get("name") for step in steps]
     gate = names.index("Browser gate for long-chat typing cost")

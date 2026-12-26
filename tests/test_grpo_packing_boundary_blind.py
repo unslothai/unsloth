@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO keeps its packed forwards off for models whose layers mix packed rows (packing_boundary_blocker)."""
-
 import ast
 import os
 from pathlib import Path
@@ -22,7 +20,7 @@ FLAGS = (
 
 @pytest.fixture(autouse = True)
 def packing_module(monkeypatch):
-    # The helper imports unsloth.utils.packing; load that file alone (importing unsloth needs a GPU).
+    # Load packing.py alone: importing unsloth needs a GPU.
     import importlib.util
     import sys
     import types
@@ -91,7 +89,6 @@ def test_every_packed_path_is_refused_once(model):
     assert model.__dict__["_unsloth_seq_packing_nograd_ok"] is False
     assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
     assert model.__dict__["_unsloth_prefix_grouper_nograd_disabled"] is True
-    # Decided once per model: a later call does not re-walk it.
     model.__dict__["_unsloth_seq_packing_grad_ok"] = True
     _helper()(trainer, model)
     assert model.__dict__["_unsloth_seq_packing_grad_ok"] is True
@@ -124,8 +121,7 @@ def test_wrapped_gdn_packing_requires_verified_boundaries(leaks, scan_hit, can_p
     assert getattr(model, "_unsloth_seq_packing_grad_ok", True) is can_pack
     assert getattr(model, "_unsloth_seq_packing_nograd_ok", True) is can_pack
 
-    # Gradient checkpointing keeps a verified mixer packed: the boundary stash survives the no-grad
-    # per-row verify forward (tests/utils/test_hybrid_packing_default.py checks the replay itself).
+    # Gradient checkpointing keeps a verified mixer packed: the boundary stash survives the verify forward.
     model = _Model(_qwen35_gdn())
     model._unsloth_varlen_forward_wrapped = model.layer._unsloth_varlen_wrapped = True
     model.layer._unsloth_varlen_conv_hit = True
@@ -133,6 +129,22 @@ def test_wrapped_gdn_packing_requires_verified_boundaries(leaks, scan_hit, can_p
     model.is_gradient_checkpointing = True
     check(trainer, model)
     assert getattr(model, "_unsloth_seq_packing_grad_ok", True) is can_pack
+
+
+def test_an_error_beside_the_probe_votes_and_keeps_a_hybrid_model_unpacked(monkeypatch, capsys):
+    from unsloth import _packed_rows
+
+    votes = []
+    monkeypatch.setattr(_packed_rows, "_on_any_rank", lambda *mine: votes.append(mine) or mine)
+    monkeypatch.setattr(_packed_rows, "_measured_to_keep_rows_apart", lambda model: True)
+    model = _Model(_qwen35_gdn())
+    model._unsloth_varlen_forward_wrapped = model.layer._unsloth_varlen_wrapped = True
+    check = _helper()
+    check.__globals__["_unsloth_grpo_packing_leaks"] = lambda *_: 1 / 0
+    check(_trainer(), model)
+    assert votes == [(True, True)]
+    assert model.__dict__["_unsloth_seq_packing_grad_ok"] is False
+    assert "GRPO does not pack rows for _Model" in capsys.readouterr().out
 
 
 def _conv(
@@ -143,7 +155,7 @@ def _conv(
     seq_idx = None,
     **kwargs,
 ):
-    # Depthwise causal conv that restarts at every seq_idx change; leak = True ignores seq_idx.
+    # Causal conv restarting at each seq_idx change; leak=True ignores seq_idx.
     cuts = [0, x.shape[-1]]
     if seq_idx is not None and not kwargs.get("leak"):
         ids = seq_idx.reshape(-1)
@@ -174,7 +186,6 @@ def _scan(
     cu_seqlens = None,
     **kwargs,
 ):
-    # Decayed running sum, reset at every cu_seqlens start.
     starts = set(cu_seqlens.tolist()[:-1]) if cu_seqlens is not None else {0}
     out, state = [], torch.zeros_like(x[:, 0])
     for t in range(x.shape[1]):
@@ -184,8 +195,6 @@ def _scan(
 
 
 class Qwen3_5GatedDeltaNet(torch.nn.Module):
-    """CPU stand-in with the instance kernels transformers' Qwen3.5 mixer dispatches through."""
-
     def __init__(self, conv = _conv):
         super().__init__()
         self.hidden_size = 8
@@ -231,13 +240,12 @@ class _HybridLM(torch.nn.Module):
 
 @pytest.fixture
 def hybrid_opt_in(monkeypatch):
-    # The boundary shim packs gated-delta mixers by default on CUDA only; opt in for these CPU stand-ins.
+    # The boundary shim packs by default on CUDA only; opt in for these CPU stand-ins.
     monkeypatch.setenv("UNSLOTH_EXPERIMENTAL_HYBRID_PACKING", "1")
     monkeypatch.delenv("UNSLOTH_GRPO_SEQ_PACKING", raising = False)
 
 
 def test_unwrapped_gdn_packs_exactly_through_the_boundary_shim(hybrid_opt_in):
-    """A freshly loaded GDN model: GRPO installs the shim, so whatever packing it allows matches per-row scoring."""
     model = _HybridLM()
     _helper()(_trainer(), model)
     assert model.__dict__.get("_unsloth_seq_packing_grad_ok") is not False
@@ -257,8 +265,7 @@ def test_unwrapped_gdn_packs_exactly_through_the_boundary_shim(hybrid_opt_in):
 
 @pytest.mark.parametrize("env", [{}, {"UNSLOTH_EXPERIMENTAL_HYBRID_PACKING": "0"}])
 def test_gdn_without_exact_boundaries_scores_per_row(hybrid_opt_in, monkeypatch, env):
-    """A kernel that drops seq_idx (the shim's probe rejects it), or the shim switched off: no packed GRPO forward,
-    even though the leak is too small for the 0.7 nat packed self-verify."""
+    """The leak here is too small for the 0.7 nat packed self-verify to catch."""
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     model = _HybridLM(conv = _leaky_conv if not env else _conv)

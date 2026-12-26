@@ -7,7 +7,7 @@ import { DEFAULT_CUSTOMIZATION } from "../src/features/settings/stores/appearanc
 
 import { readSrcAsync, readText } from "./helpers/kit.ts";
 
-// Old records get the backend's defaults, so they must match; read the real constant.
+// Old records get backend defaults.
 test("the backend sidebar nav defaults match the frontend", async () => {
   const source = readText("../../backend/routes/settings.py");
   const block = /SIDEBAR_NAV_ITEM_DEFAULTS = \{([\s\S]*?)^\}/m.exec(source);
@@ -20,7 +20,7 @@ test("the backend sidebar nav defaults match the frontend", async () => {
   assert.deepEqual(backend, DEFAULT_CUSTOMIZATION.sidebarNav);
 });
 
-// PersonalizationCustomization ignores unknown keys, so undeclared fields are lost on save.
+// The backend model ignores unknown keys, dropping undeclared fields.
 test("the backend stores every customization field the frontend sends", () => {
   const source = readText("../../backend/routes/settings.py");
   const model = /class PersonalizationCustomization\(BaseModel\):([\s\S]*?)\nclass /.exec(
@@ -35,14 +35,12 @@ test("the backend stores every customization field the frontend sends", () => {
   for (const key of Object.keys(DEFAULT_CUSTOMIZATION)) {
     assert.ok(fields.has(key), `the backend drops "${key}" on every save`);
   }
-  // Defaults to None so a pre-field record differs from a user-chosen empty list.
   assert.match(
     model[1],
     /sidebarNavAuto: Optional\[list\[SidebarNavItemId\]\] = Field\(\n\s*None,/,
   );
 });
 
-// navRows is keyed by id, so a rename silently un-gates a capability row.
 test("Train and Video are still the capability-gated rows", async () => {
   const source = await readSrcAsync("components/app-sidebar.tsx");
   const rows = /const navRows: Record<SidebarNavItemId, NavRowDef> = \{([\s\S]*?)\n  \};/.exec(
@@ -63,9 +61,7 @@ test("Train and Video are still the capability-gated rows", async () => {
     assert.ok(bodies.has(id), `the backend ships a "${id}" row the sidebar does not define`);
   }
 
-  // Video needs its own disabled state; reusing the chat-only verdict un-gates it on MLX-only Macs.
   for (const [id, disabled] of [
-    // Train stays enabled only to open the full install dialog on an upgradable Chat only install.
     ["train", /disabled: trainBlocked && !fullInstall,/],
     ["video", /disabled: (?!chatOnlyMeasured)\w+,/],
   ] as const) {
@@ -84,16 +80,13 @@ test("Train and Video are still the capability-gated rows", async () => {
   }
 });
 
-// Records saved before an item existed get the backend's defaults, so they must match; read the real constant.
 test("the backend sidebar menu defaults match the frontend", () => {
   const source = readText("../../backend/routes/settings.py");
   const block = /SIDEBAR_MENU_ITEM_DEFAULTS = \{([\s\S]*?)^\}/m.exec(source);
   assert.ok(block, "could not find SIDEBAR_MENU_ITEM_DEFAULTS in settings.py");
-  // Menu ids are camelCase (darkMode, guidedTour), unlike the lowercase nav ids.
   const backend = [...block[1].matchAll(/"([A-Za-z]+)":\s*(True|False)/g)].map((m) => ({
     id: m[1],
     visible: m[2] === "True",
   }));
-  // Order matters: the backend appends missing ids in this order.
   assert.deepEqual(backend, DEFAULT_CUSTOMIZATION.sidebarMenu);
 });

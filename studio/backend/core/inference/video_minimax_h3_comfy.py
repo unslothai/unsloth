@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 ComfyUI denoisers: fused qkv split in thirds, fc1 gate/value swapped by whole rows
-(exact codes/scales), pruned adaLN curve from adaln_t_table, float32 kept, file-name partition."""
+"""ComfyUI files fuse QKV and store fc1's gate and value halves swapped."""
 
 from __future__ import annotations
 
@@ -29,7 +28,7 @@ _RENAMES = (
     ("time_embedder.proj_in.", "time_embedder.linear_1."),
     ("time_embedder.proj_out.", "time_embedder.linear_2."),
 )
-# Kept float32 like the hosted curve-form checkpoints (ComfyUI stores some of them as float16: widening is exact).
+# Kept float32 like the hosted curve-form checkpoints; widening ComfyUI's float16 is exact.
 _FP32_PREFIXES = (
     H3_COMFY_TABLE_KEY,
     "time_embedder.",
@@ -38,19 +37,18 @@ _FP32_PREFIXES = (
     "final_layer.video_out.",
     "final_layer.audio_out.",
 )
-# Only the pruned (curve-form) adaLN projections are float32; a dense file's are bf16 like the block stack.
+# Only a pruned file's adaLN projections are float32; a dense file's are bf16.
 _FP32_PRUNED_PREFIXES = ("final_layer.adaln_proj.",)
 _FP32_BLOCK = re.compile(r"^blocks\.\d+\.adaln_proj\.linear\.")
 
 
 def is_h3_comfy_name(filename: Optional[str]) -> bool:
-    """A ``.safetensors`` name that can only be an H3 denoiser (not the Qwen conditioner or a VAE)."""
     name = os.path.basename(str(filename or "")).lower()
     if not name.endswith(".safetensors") or not re.search(r"minimax[_-]h3", name):
         return False
     if any(token in name for token in ("qwen", "vae", "text_encoder", "controlnet", "lora")):
         return False
-    # Packed W6A8 / W4A8 run as int8 ConvRot (diffusion_grouped_int8); nvfp4 / mxfp / W4A4 files have no H3 runtime.
+    # Packed W6A8 / W4A8 run as int8 ConvRot; nvfp4 / mxfp / W4A4 files have no H3 runtime.
     if any(t in name for t in ("w6a8", "w4a8")):
         return not any(t in name for t in ("nvfp4", "mxfp", "w4a4"))
     return any(t in name for t in ("int8", "fp8", "bf16", "fp16")) and not any(
@@ -63,7 +61,7 @@ def h3_comfy_task(filename: Optional[str]) -> str:
 
 
 def h3_comfy_key_map(key: str, shape: Any) -> list:
-    """``[(diffusers key, rows)]`` for one ComfyUI H3 key (``rows``: None or ``[(first row, n rows), ...]``)."""
+    """Returns [(diffusers key, rows)]; rows is None or [(first row, n rows), ...]."""
     if key in _DROPPED:
         return []
     if key == H3_COMFY_TABLE_KEY:
@@ -96,7 +94,6 @@ def h3_comfy_key_map(key: str, shape: Any) -> list:
 
 
 def h3_comfy_keep_dtype(key: str, pruned: bool = True) -> Optional[Any]:
-    """float32 for the tensors H3 keeps at full precision, else None (compute dtype)."""
     if key.startswith(_FP32_PREFIXES) or (
         pruned and (key.startswith(_FP32_PRUNED_PREFIXES) or _FP32_BLOCK.match(key))
     ):
@@ -106,7 +103,7 @@ def h3_comfy_keep_dtype(key: str, pruned: bool = True) -> Optional[Any]:
 
 
 def h3_comfy_curve_metadata(path: str) -> Optional[dict]:
-    """Curve-form apply_h3_adaln_curve metadata from a pruned file's header; None if dense."""
+    """Returns None for a dense file."""
     from .diffusion_comfy_quant import _read_header
 
     header, _ = _read_header(path)
@@ -126,14 +123,13 @@ def h3_comfy_curve_metadata(path: str) -> Optional[dict]:
         ADALN_FORM_KEY: ADALN_CURVE_FORM,
         CURVE_DIM_KEY: dim,
         CURVE_GRID_KEY: grid,
-        # The pruned modulation feeds the bf16 block stack, as in the hosted checkpoints built from the same file.
+        # The pruned modulation feeds the bf16 block stack.
         ADALN_OUT_DTYPE_KEY: "bfloat16",
     }
 
 
 def comfy_layout(path: str) -> dict:
-    """``diffusion_comfy_quant.original_layout`` hooks for MiniMax-H3: key map, float32 tensors and, for a pruned
-    file, the curve adaLN installed on the freshly built model."""
+    """Hooks for diffusion_comfy_quant.original_layout."""
     from .video_minimax_h3_pdd import h3_pdd_heads_in_file
 
     metadata = h3_comfy_curve_metadata(path)
@@ -150,7 +146,6 @@ def _h3_prepare_model(
     heads: int,
     logger: Any = None,
 ) -> Any:
-    """Curve adaLN for pruned files, PDD heads if with_heads; None when stock already matches."""
     if metadata is None and heads <= 1:
         return None
 
@@ -185,15 +180,14 @@ def load_h3_comfy_transformer(
     fp8_backend: Optional[str],
     target: Any = None,
     logger: Any = None,
-    # fp8 layers no fp8 runtime takes stay 1-byte codes widened per layer (``h3_comfy_backends``); False dequantizes
+    # False dequantizes fp8 layers that no fp8 runtime takes.
     fp8_storage: Optional[bool] = False,
 ) -> Any:
-    """The H3 denoiser of a ComfyUI-quantized file, int8 / fp8 codes kept, curve adaLN installed."""
     from .diffusion_comfy_quant import load_comfy_quant_transformer
     from .video_minimax_h3_pdd import h3_pdd_heads_in_file
 
     metadata = h3_comfy_curve_metadata(path)
-    # Header only, before any tensor is read: a PDD trunk without its head bank is refused here.
+    # A PDD trunk without its head bank is refused here, before any tensor is read.
     heads = h3_pdd_heads_in_file(path)
     prepare, fp32_buffers = _keep_fp32_init_buffers(
         transformer_cls, _h3_prepare_model(metadata, heads, logger = logger)
@@ -225,8 +219,7 @@ def load_h3_comfy_transformer(
 
 
 def _keep_fp32_init_buffers(transformer_cls: Any, prepare: Any) -> tuple:
-    """``prepare_model`` that also snapshots the float32 ``__init__`` buffers of ``_keep_in_fp32_modules``: the loader
-    casts unloaded buffers to the compute dtype, and a bf16 rope ``inv_freq`` drifts the clip off the hosted one's."""
+    """Keeps float32 init buffers: the loader casts unloaded ones, and a bf16 rope inv_freq drifts the clip."""
     keep = getattr(transformer_cls, "_keep_in_fp32_modules", None) or []
     if isinstance(keep, str):
         keep = [keep]

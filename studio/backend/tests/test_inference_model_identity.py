@@ -45,13 +45,12 @@ def test_names(monkeypatch, name, local, split):
 
     monkeypatch.setattr(loading, "route_json", route_json)
     asyncio.run(loading._llm_poll(None, name)())
-    # Only a Hub name has download progress to read.
     assert ("/api/models/download-progress" in asked) is not local
 
 
 @pytest.mark.parametrize("name", ["unsloth/Qwen3-GGUF:Q4_K_M", "/models/a.gguf"])
 def test_the_placement_search_reports_itself_not_the_finished_download(monkeypatch, name):
-    """Fraction 0 read as no progress: a Hub model showed its finished download, a local one nothing."""
+    """Fraction 0 is real progress and must not show the finished download."""
 
     async def route_json(method, path, **kwargs):
         if path == "/api/inference/load-progress":
@@ -156,6 +155,5 @@ def test_route_and_status_keep_their_old_rules():
     # Not vouched for as a path there: a dot-relative or forward-slash drive name.
     for name in ("/m", "~/m", "m\\a", "./m", "C:/m", "o/r"):
         assert route._looks_like_local_path(name) is (name in ("/m", "~/m", "m\\a")), name
-    # Status may spell the resident path differently from the request.
     assert loading._resident_matches({"loaded": True, "repo_id": "/m/foo"}, "/m/Foo")
     assert not loading._resident_matches({"loaded": True, "repo_id": "/m/bar"}, "/m/Foo")

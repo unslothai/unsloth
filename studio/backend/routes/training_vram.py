@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat and STT models stay resident only if free VRAM fits; STT is evicted before chat for training"""
-
 import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -11,29 +9,26 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# keep iff usable_gb >= required_gb * SAFETY_MARGIN + KEEP_FLOOR_GB; headroom covers estimate
-# error and KV growth (KEEP_FLOOR_GB ~= 2 GB load buffer + 2 GB chat).
+# Keep iff usable_gb >= required_gb * SAFETY_MARGIN + KEEP_FLOOR_GB.
 SAFETY_MARGIN = 1.15
 KEEP_FLOOR_GB = 4.0
 
-# Each extra GPU contributes less than its raw free memory (sharding overhead).
+# Extra GPUs contribute less than their free memory (sharding overhead).
 _MULTI_GPU_OVERHEAD = 0.85
 
 
 def _free_vram_by_index(devices: List[Dict[str, Any]]) -> Dict[int, float]:
-    """Map GPU index -> free VRAM (GB) from a get_visible_gpu_utilization() device list."""
+    from utils.hardware import device_free_vram_gb
+
     free_by_index: Dict[int, float] = {}
     for device in devices:
-        total_gb = device.get("vram_total_gb")
-        used_gb = device.get("vram_used_gb")
-        if total_gb is None or used_gb is None:
-            continue
-        free_by_index[device["index"]] = max(total_gb - used_gb, 0.0)
+        free_gb = device_free_vram_gb(device)
+        if free_gb is not None:
+            free_by_index[device["index"]] = free_gb
     return free_by_index
 
 
 def summarize_resident_chat() -> Dict[str, Any]:
-    """Report which chat models hold GPU memory (resident even while loading). Never raises."""
     hf_name: Optional[str] = None
     gguf_name: Optional[str] = None
     loading: bool = False
@@ -56,7 +51,7 @@ def summarize_resident_chat() -> Dict[str, Any]:
     try:
         from routes.inference import get_llama_cpp_backend
         llama = get_llama_cpp_backend()
-        # is_active: a mid-start server already allocates VRAM; a confirmed CPU-only one holds none.
+        # A mid-start server already allocates VRAM; a confirmed CPU-only one holds none.
         if llama.is_active and getattr(llama, "_gpu_offload_active", None) is not False:
             gguf_name = llama.model_identifier or "gguf"
             if not getattr(llama, "is_loaded", False):
@@ -68,7 +63,7 @@ def summarize_resident_chat() -> Dict[str, Any]:
         from core.inference import model_slots
 
         filling_slot = model_slots.loading
-        # A stuck slot's server would not stop, so it may still hold VRAM whatever it reports.
+        # A stuck slot's server would not stop, so it may still hold VRAM.
         stuck = list(model_slots.stuck)
         for slot in [*model_slots.slots, *stuck]:
             pending = next(iter(getattr(slot.orchestrator, "loading_models", ()) or ()), None)
@@ -86,7 +81,7 @@ def summarize_resident_chat() -> Dict[str, Any]:
             )
             if name:
                 gguf_name = gguf_name or name
-                # Only a still-loading slot is unsizable; a loaded one is in the free VRAM can_keep reads.
+                # Only a loading slot is unsizable; a loaded one is already reflected in free VRAM.
                 if pending or filling or (slot.llama.is_active and not slot.llama.is_loaded):
                     loading = True
     except Exception as e:
@@ -102,7 +97,6 @@ def summarize_resident_chat() -> Dict[str, Any]:
 
 
 def summarize_resident_stt() -> Dict[str, Any]:
-    """Report the resident dictation model (either engine). Never raises."""
     try:
         from core.inference.stt_ggml_sidecar import get_ggml_stt_sidecar
         from core.inference.stt_sidecar import get_stt_sidecar
@@ -111,7 +105,7 @@ def summarize_resident_stt() -> Dict[str, Any]:
         model = sidecar.loaded_model
         device = sidecar.device
         loading = sidecar.is_loading()
-        # Both STT engines can be live at once, so always fold in the GGUF sidecar.
+        # Both STT engines can be live at once, so always check the GGUF sidecar.
         ggml = get_ggml_stt_sidecar()
         if not model:
             model = ggml.loaded_model
@@ -165,7 +159,7 @@ def can_keep_chat_during_training(
     optimizer: str,
     gpu_ids: Optional[List[int]],
 ) -> Tuple[bool, Dict[str, Any]]:
-    """Default-deny: a chat model that cannot be sized beside training returns False (unload)."""
+    """Default-deny: a chat model that cannot be sized beside training is unloaded."""
     try:
         from utils.hardware import (
             DeviceType,
@@ -207,7 +201,6 @@ def can_keep_chat_during_training(
 
             free_by_index = _free_vram_by_index(get_visible_gpu_utilization().get("devices", []))
 
-            # A requested GPU missing from the device list contributes 0.
             free_vals = [free_by_index.get(i, 0.0) for i in resolved]
             ranked = sorted(free_vals, reverse = True)
             usable_gb = (
@@ -215,7 +208,7 @@ def can_keep_chat_during_training(
             )
             aggregate_fits = usable_gb >= required_gb * SAFETY_MARGIN + KEEP_FLOOR_GB
 
-            # Activations don't shard: enforce a per-GPU floor, not just the aggregate.
+            # Activations don't shard, so also enforce a per-GPU floor.
             per_gpu_fits = True
             min_free_gb = min(free_vals) if free_vals else 0.0
             if len(resolved) > 1:
@@ -233,7 +226,7 @@ def can_keep_chat_during_training(
                 "min_free_gb": round(min_free_gb, 3),
             }
 
-        # Auto: same call start_training makes later; reuse its sizing metadata.
+        # Same selector call start_training makes later.
         _selected, meta = auto_select_gpu_ids(model_name, **est_kwargs)
         mode = meta.get("selection_mode")
         required_gb = meta.get("required_gb")
@@ -250,7 +243,6 @@ def can_keep_chat_during_training(
             "usable_gb": usable_gb,
         }
     except Exception as e:
-        # Never let a sizing failure keep a chat model loaded into a training OOM.
         logger.warning("Chat-coexistence probe failed; will unload: %s", e)
         return False, {"reason": "probe_error", "error": str(e)}
 
@@ -270,7 +262,7 @@ def can_load_chat_during_training(
     post_handoff_free_gpu_vram_gb: Optional[Dict[int, float]] = None,
     lora_base_precision: Optional[str] = None,
 ) -> Tuple[bool, Dict[str, Any]]:
-    """Default-deny unsizable CUDA/XPU cases so chat loads never OOM training; use effective load_in_4bit."""
+    """Default-deny unsizable CUDA/XPU cases; pass the effective load_in_4bit."""
     try:
         from utils.hardware import (
             DeviceType,
@@ -314,7 +306,6 @@ def can_load_chat_during_training(
                 "needed_gb": needed_gb,
             }
 
-        # HF auto: reuse the loader's selector; fits iff its pick clears the margin.
         if not requested_gpu_ids and not is_gguf:
             _selected, meta = auto_select_gpu_ids(
                 model_name,
@@ -342,7 +333,6 @@ def can_load_chat_during_training(
                 "needed_gb": needed_gb,
             }
 
-        # Explicit GPUs, or GGUF: size directly and check live free VRAM.
         uses_vulkan_memory = vulkan_free_vram_gb is not None
         if is_gguf and uses_vulkan_memory:
             mode = "gguf_vulkan"
@@ -368,19 +358,19 @@ def can_load_chat_during_training(
         elif single_device_gpu is not None:
             token = str(single_device_gpu).strip()
             if not token:
-                # Empty token = CPU-only runner: no GPU VRAM, always loadable.
+                # An empty token means a CPU-only runner.
                 return True, {"mode": "single_device", "reason": "cpu_only"}
             try:
                 selected_gpu = int(token)
                 if selected_gpu < 0:
                     raise ValueError
             except (TypeError, ValueError):
-                # Non-numeric token (UUID/MIG) still drives ONE device: size against the worst visible device.
+                # A UUID/MIG token still drives one device: size against the worst visible one.
                 free_vals = [min(free_by_index.values())] if free_by_index else []
             else:
                 free_vals = [free_by_index.get(selected_gpu, 0.0)]
         elif requested_gpu_ids:
-            # Invalid ids -> load_model 400s first, so don't block; missing id = 0.
+            # load_model 400s on invalid ids first, so don't block.
             try:
                 resolved = resolve_requested_gpu_ids(requested_gpu_ids)
             except ValueError:
@@ -398,7 +388,7 @@ def can_load_chat_during_training(
         needed_gb = required_gb * SAFETY_MARGIN + KEEP_FLOOR_GB
         aggregate_fits = usable_gb >= needed_gb
 
-        # HF placement shards evenly; GGUF pins are candidate pools where only the aggregate matters.
+        # HF placement shards evenly; for GGUF candidate pools only the aggregate matters.
         min_free_gb = min(free_vals)
         per_gpu_fits = True
         per_gpu_needed_gb = None
@@ -418,28 +408,24 @@ def can_load_chat_during_training(
             info["per_gpu_needed_gb"] = round(per_gpu_needed_gb, 3)
         return aggregate_fits and per_gpu_fits, info
     except Exception as e:
-        # Never let a sizing failure load a chat model into a training OOM.
         logger.warning("Chat-load coexistence probe failed; will refuse: %s", e)
         return False, {"reason": "probe_error", "error": str(e)}
 
 
 class ManagedEngineStillRunning(RuntimeError):
-    """A managed engine that did not stop still holds its GPUs, so training must not spawn.
-    ``blocks_training`` lets the core trainer honour it without importing routes."""
+    """A managed engine that did not stop holds its GPUs; blocks_training tells the core trainer not to spawn."""
 
     blocks_training = True
 
 
 def free_chat_models_for_training(reason: str) -> List[str]:
-    """Unload every resident chat model (HF/MLX orchestrator + GGUF server) to free
-    VRAM for training. Each backend isolated. Returns labels of what was freed."""
     freed: List[str] = []
     managed_stop_failed = False
 
     try:
         from core.inference import get_inference_backend
         inf = get_inference_backend()
-        # No CPU exemption here: a mismatched marker means OOM mid-training; a needless free only reloads.
+        # No CPU exemption: a wrong marker means OOM mid-training; a needless free only reloads.
         if (
             inf.active_model_name
             or inf.loading_models
@@ -473,7 +459,7 @@ def free_chat_models_for_training(reason: str) -> List[str]:
     try:
         from routes.inference import get_llama_cpp_backend
         llama = get_llama_cpp_backend()
-        # CPU-only GGUF holds no VRAM, so killing it can't help (see summarize).
+        # CPU-only GGUF holds no VRAM, so killing it can't help.
         if llama.is_active and getattr(llama, "_gpu_offload_active", None) is not False:
             name = llama.model_identifier or "gguf"
             logger.info(
@@ -509,24 +495,22 @@ def free_kept_models_for_training(reason: str) -> List[str]:
 
 
 def _stt_sidecar_holds_no_vram(sidecar) -> bool:
-    """True only when provably on CPU; wrongly skipping a VRAM-holding sidecar would starve the run."""
+    """True only when provably on CPU; wrongly skipping a VRAM holder starves the run."""
     try:
         device = getattr(sidecar, "device", None)
         if isinstance(device, str) and device.strip().lower() == "cpu":
             return True
-        # Prefer mtmd's _gpu_disabled (how the live server started) over _forced_cpu (a preference).
+        # _gpu_disabled reflects how the live server started; _forced_cpu is a preference.
         gpu_disabled = getattr(sidecar, "_gpu_disabled", None)
         if gpu_disabled is not None:
             return gpu_disabled is True
-        # whisper.cpp sets _forced_cpu only with a spawned --no-gpu, so there it is the fact.
+        # whisper.cpp sets _forced_cpu only with a spawned --no-gpu, so there it is fact.
         return getattr(sidecar, "_forced_cpu", False) is True
     except Exception:  # noqa: BLE001 - a probe must never fail the release it precedes
         return False
 
 
 def free_stt_model_for_training(reason: str) -> List[str]:
-    """Unloads the dictation model(s) before training; never raises; the Transformers and GGUF
-    sidecars free under separate exception boundaries so one failure cannot skip the other"""
     freed: List[str] = []
     try:
         from core.inference.stt_sidecar import get_stt_sidecar
@@ -535,7 +519,7 @@ def free_stt_model_for_training(reason: str) -> List[str]:
             logger.info("Cancelling STT model load for training (%s)", reason)
             # The loader may still hold VRAM; wait for it to observe the cancel.
             sidecar.wait_for_load_to_settle()
-            # A load finishing after cancel leaves a resident model; unload it so training gets the memory back.
+            # A load finishing after cancel leaves a resident model, so unload it.
             if sidecar.loaded_model:
                 sidecar.unload()
             freed.append("stt:loading")
@@ -552,7 +536,6 @@ def free_stt_model_for_training(reason: str) -> List[str]:
     except Exception as e:
         logger.warning("Could not unload Transformers STT model: %s", e)
 
-    # Check the GGUF sidecar even after a cancelled or failed Transformers unload; both engines can hold memory at once.
     try:
         from core.inference.stt_ggml_sidecar import get_ggml_stt_sidecar
         ggml = get_ggml_stt_sidecar()
@@ -583,7 +566,7 @@ def free_stt_model_for_training(reason: str) -> List[str]:
         mtmd = get_mtmd_stt_sidecar()
         if mtmd.is_loading() and mtmd.cancel_pending_load():
             logger.info("Cancelling mtmd STT model load for training (%s)", reason)
-            # A starting llama-server is unreachable via unload(), so cancel and reap it, then wait.
+            # A starting llama-server is unreachable via unload(), so cancel and wait first.
             mtmd.wait_for_load_to_settle()
             if mtmd.loaded_model:
                 mtmd.unload()
@@ -608,7 +591,7 @@ def free_stt_model_for_training(reason: str) -> List[str]:
         audiocpp = get_audio_cpp_stt_sidecar()
         if audiocpp.is_loading() and audiocpp.cancel_pending_load():
             logger.info("Cancelling audio.cpp STT model load for training (%s)", reason)
-            # audiocpp_server loads before answering, so a cancelled startup is reaped under the sidecar lock.
+            # audiocpp_server loads before answering; wait for the cancelled startup to be reaped.
             audiocpp.wait_for_load_to_settle()
             if audiocpp.loaded_model:
                 audiocpp.unload()
@@ -634,15 +617,14 @@ def free_stt_model_for_training(reason: str) -> List[str]:
 
 
 def free_prompt_upsampler_for_training(reason: str) -> List[str]:
-    """Stop the FLUX.3 prompt upsampler's llama-server, only if Images ever started it. Never raises."""
     upsampler_module = sys.modules.get("core.inference.flux3_prompt_upsampler")
     if upsampler_module is None:
         return []
     try:
-        # A run still decoding its references has not reached the sidecar: stopped here, it never starts one.
+        # Cancel first: a run still decoding references would otherwise start the sidecar later.
         upsampler_module.cancel_active()
         upsampler = upsampler_module.get_sidecar()
-        # Loaded, not only on the GPU: a -ngl 0 server still holds ~6 GB of host RAM and the CPU through training.
+        # Check loaded, not GPU use: a -ngl 0 server still holds host RAM and CPU.
         if upsampler.loaded or upsampler.is_loading():
             logger.info("Unloading the FLUX.3 prompt upsampler for training (%s)", reason)
             upsampler.unload()
@@ -655,8 +637,7 @@ def free_prompt_upsampler_for_training(reason: str) -> List[str]:
 def coordinate_models_for_training(
     can_keep: Callable[[], Tuple[bool, Dict[str, Any]]],
 ) -> List[str]:
-    """Keep resident models when they fit, evicting STT before chat."""
-    # The upsampler restarts on demand, so it never holds memory through training.
+    # The upsampler restarts on demand, so it is always freed for training.
     freed = free_prompt_upsampler_for_training(reason = "training start")
     return freed + _coordinate_resident_models(can_keep)
 
@@ -710,7 +691,6 @@ def _coordinate_resident_models(can_keep: Callable[[], Tuple[bool, Dict[str, Any
 
     from core.inference import model_slots
 
-    # Models kept alongside go before the one in use.
     if model_slots.slots or model_slots.stuck:
         freed += free_kept_models_for_training(reason = "insufficient training memory")
         keep, _info = can_keep()

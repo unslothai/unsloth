@@ -1,31 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Replays of the external tester's own rounds, on a CPU runner, in a few seconds.
-
-The tester re-runs Studio's diffusion matrix after each batch of merges on an RTX 6000 Ada (sm89, 300 W cap, PCIe 4.0
-x16), an RTX 3090 (sm86, 350 W, PCIe 3.0 x4) and the Ada with simulated 8 / 12 / 16 / 24 GB budgets.
-``fixtures/tester_round_decisions.json`` is distilled from that tester's server logs and result files of rounds r6 to
-r10 (``scripts/tester_smoke/distill_tester_logs.py``): per cell, the card facts and the load-time decisions the server
-logged (INT8 attention, exact start, CUTLASS Linear count, H3 placement, H3-Image plan, deferred-race timing), next to
-the measured s/step, SM clock and power.
-
-Three groups of tests:
-
-1. Log replays: the current resolvers are driven with each logged card's facts and must reach the decision of the
-   rounds that were fast (r6, r8, r10 for H3 video; r9 and r10 for the deferred race; every round for the H3-Image
-   plan), not the one of the round that regressed.
-2. Clock droop: a deterministic power-capped card (``DroopCard``) whose clock lags the power draw, so a kernel that
-   draws more wins a burst and loses when held. The card replaces the CUDA event timer and ``time.perf_counter``, not
-   the race code, so every race consumer times with its own loops: the int8 GEMM CUTLASS race (H3 video and
-   H3-Image shapes), the INT8 attention long race and the cross-request batching race must keep the incumbent.
-3. A structural lint: every module-level table of CUDA capabilities under ``core/inference`` is listed in
-   ``CAPABILITY_TABLES`` with the capabilities it holds and the measurement behind it, so a new per-arch exclusion
-   (#19098's ``H3_INT8_AUTO_OFF_ARCHS = frozenset({(8, 9)})``) or a card dropped from a table fails until reviewed.
-
-No product code is imported at module level, so the file collects on any Studio tree (the root-cause trees were checked
-out and run against it).
-"""
+"""Replays the external tester's logged diffusion rounds on a CPU runner."""
 
 from __future__ import annotations
 
@@ -50,8 +26,7 @@ if str(_BACKEND) not in sys.path:
 FIXTURE = _TESTS / "fixtures" / "tester_round_decisions.json"
 LOG = json.loads(FIXTURE.read_text(encoding = "utf-8"))
 CARDS = LOG["cards"]
-# rounds the tester measured fast per class of decision (HANDOFF series: r7 lost H3 video INT8 attention, r9 lost
-# the Ada H3 video clock to 313 CUTLASS Linears, r8 never ran the deferred image race)
+# Only these rounds were fast for each class of decision.
 H3_GOOD = ("r6", "r8", "r10")
 DEFER_GOOD = ("r9", "r10")
 
@@ -79,7 +54,6 @@ def card_of(c: dict) -> dict:
 
 @pytest.fixture(autouse = True)
 def _clean_env(monkeypatch, tmp_path):
-    """Studio defaults only: no inherited UNSLOTH_* lever, an empty Studio home (no stored race verdicts)."""
     for k in list(os.environ):
         if k.startswith("UNSLOTH_"):
             monkeypatch.delenv(k, raising = False)
@@ -92,8 +66,7 @@ def on_tester_card(
     card: dict,
     free_mib: Optional[int] = None,
 ):
-    """torch reports the logged card (capability, name, total, free VRAM); anything that really touches a device
-    raises, as on a CPU build. Self-contained (older trees have no ``gpu_profiles``)."""
+    """Self-contained because older trees have no gpu_profiles; touching a real device raises."""
     import torch
 
     try:
@@ -143,12 +116,7 @@ def on_tester_card(
     yield card
 
 
-# ------------------------------------------------------------------------------------------------ 1. log replays
-
-
 def _h3_video_default_gate():
-    """H3 video's load-time INT8 attention gate for Studio's default request (``VideoLoadRequest`` defaults, the
-    hosted INT8 ConvRot denoiser Auto loads on CUDA), on the card ``on_tester_card`` reports."""
     import inspect
 
     from core.inference import diffusion_int8_attention as i8
@@ -176,9 +144,6 @@ def _h3_video_default_gate():
 
 @pytest.mark.parametrize("c", cells("h3v.", H3_GOOD), ids = cell_id)
 def test_h3_video_auto_int8_attention_engages_on_every_logged_card(c, monkeypatch):
-    """r6 / r8 / r10 logged ``INT8 attention engaged (policy auto from default, raced)`` on the Ada (every budget) and
-    the 3090; r7 (#19098) logged ``not engaged (... not eligible)`` on the Ada and lost 25%. Today's gate for the
-    default request on that card must race it, with an exact start no longer than the good rounds ran."""
     logged = c["dec"]["int8_attn"]
     assert logged == {
         "engaged": True,
@@ -198,13 +163,11 @@ def test_h3_video_auto_int8_attention_engages_on_every_logged_card(c, monkeypatc
 
 
 def test_r7_round_is_the_one_that_logged_int8_attention_off():
-    """Fixture sanity: the regressed round is the only one whose Ada cells logged INT8 attention off."""
     off = {(x["r"], x["cell"]) for x in cells("h3v.") if not x["dec"]["int8_attn"]["engaged"]}
     assert off and {r for r, _ in off} == {"r7"} and all(".gpu0." in cid for _, cid in off), off
 
 
 def _h3_video_placement(free_bytes: int) -> tuple:
-    """(tier, pinned-set GB) of H3 video's default int8 load at ``free_bytes`` free, sized as the load sizes it."""
     import torch
 
     from core.inference import video as v
@@ -230,27 +193,20 @@ def _h3_video_placement(free_bytes: int) -> tuple:
 
 @pytest.mark.parametrize("c", cells("h3v."), ids = cell_id)
 def test_h3_video_placement_matches_the_logged_line(c):
-    """Every round logged ``video.h3_placement: <free> GB free is under the 56.4 GB a pinned int8 denoiser plus the
-    larger rotating component need, so it streams block by block``: the same free memory resolves to the same tier
-    and the same 56.4 GB today (the streamed tier is the one whose block pinning #15118 / #15796 made fast)."""
     logged = c["dec"]["h3_place"]
     tier, need_gb = _h3_video_placement(int(logged["free_gb"] * 1e9))
     assert tier == logged["tier"] == "stream", (cell_id(c), tier)
     assert abs(need_gb - logged["need_gb"]) < 0.05, (need_gb, logged)
 
 
-# H3-Image plan inputs the load logs: DiT / encoder GB at int8 (``dit=int8 ... te=int8``), two streamed members in flight
+# GB at int8; inflight is the number of streamed members in flight.
 _H3I = dict(dit_gb = 21.9, te_gb = 27.2, inflight = 2)
-# host budget: the tester runs Studio inside a MemoryMax=70G scope
+# The tester runs Studio inside a MemoryMax=70G scope.
 _HOST_GB = 70 * 2**30 / 1e9
 
 
 @pytest.mark.parametrize("c", [c for c in cells("h3i.") if c["dec"].get("h3i_budget")], ids = cell_id)
 def test_h3_image_plan_keeps_the_logged_layout_and_residency(c):
-    """Every round's H3-Image cells on the 8-24 GB Ada budgets and the 3090 (PCIe 3.0 x4) logged a streamed plan
-    with its budget, link speed and resident block count; R5 OOMed at 8 GB and streamed 19 of 50 blocks on the 3090
-    (#18183 / #18284). Replayed with the logged budget and link, today's plan must fit (no refusal), stream, and keep
-    at least the logged resident blocks and the logged parked layout."""
     from core.inference import diffusion_minimax_h3_image as h3i
 
     d = c["dec"]
@@ -268,7 +224,7 @@ def test_h3_image_plan_keeps_the_logged_layout_and_residency(c):
         plan.dit_resident_blocks,
         plan.reasons,
     )
-    # the logged "<layout> layout priced faster"; the 8 GB cell logs no pricing, but R5's OOM was today's layout there
+    # The 8 GB cell logs no pricing, but R5's OOM was today's layout there.
     want = d.get("h3i_layout")
     assert (
         (plan.layout == want)
@@ -283,9 +239,7 @@ def test_h3_image_plan_keeps_the_logged_layout_and_residency(c):
 
 
 def _deferred_race_render(renders: int = 4) -> tuple:
-    """Back-to-back image renders after a fresh load whose CUTLASS race was deferred (R8 logged ``CUTLASS race of N
-    weight shape(s) ... runs after the first image``): the 1-based render whose GEMM calls first see the race's
-    winner (0 = none of ``renders``), and where the race ran."""
+    """Returns the 1-based render that first sees the race winner (0 = none) and where the race ran."""
     import torch
 
     from core.inference import diffusion_int8_cutlass as cut
@@ -319,7 +273,7 @@ def _deferred_race_render(renders: int = 4) -> tuple:
             cut,
             "library",
             lambda: object(),
-        ),  # the prebuilt wheel is installed, as on the tester's cards
+        ),
         (torch.cuda, "device", lambda *a, **k: contextlib.nullcontext()),
         (torch.cuda, "synchronize", lambda *a, **k: None),
         (torch.cuda, "empty_cache", lambda: None),
@@ -353,10 +307,6 @@ def _deferred_race_render(renders: int = 4) -> tuple:
     "c", [c for c in cells("k1.") + cells("h3i.") if c["dec"].get("defer_queued")], ids = cell_id
 )
 def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch):
-    """The tester's client sends the next render 0.00-0.06 s after the last returns. r8 (#19308) logged the race
-    queued and never run in every image cell (the timed renders all ran Triton); r9 / r10 logged
-    ``deferred CUTLASS race done ... `` after render 1 (#19547). Replayed on the logged card with no idle spell
-    ever (a 600 s idle threshold). Default: each render's end races one weight shape (#21047)."""
     d = c["dec"]
     if c["r"] in DEFER_GOOD:
         assert d["defer_done"]["renders_before"] == 1, d
@@ -378,15 +328,9 @@ def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch
     assert where == "deferred" and served == 2, (cell_id(c), where, served)
 
 
-# ------------------------------------------------------------------------------------------------ 2. clock droop
-
-
 @dataclasses.dataclass(frozen = True)
 class Droop:
-    """A power-capped card. ``boost``: SM MHz after idle. ``alone``: MHz a kernel class settles at when it runs by
-    itself at the cap; ``mix``: MHz when the incumbent and a challenger share the card (R9: each alone near the cap,
-    together lower). ``cycles``: work per call relative to the incumbent at equal clock (< 1 = faster). ``tau``: clock
-    response time constant; a burst much shorter than ``tau`` runs at the clock the card had before it."""
+    """Clocks are SM MHz; tau is clock response time; cycles is work relative to incumbent (<1 = faster)."""
 
     boost: float
     alone: dict
@@ -396,12 +340,10 @@ class Droop:
     source: str
 
 
-# ``tau`` = 0.1 s: the slowest clock response the CUTLASS race's sustained window (0.25 s settle + 0.25 s timed per
-# candidate) resolves on these profiles (0.2 s already lets a 4128-row shape through, see the xfail below). The real
-# response is unmeasured at kernel granularity; the L4 settles "in about 1 s" at the 12.6 s H3 step level.
+# 0.1 s is the slowest tau the race's sustained window resolves; the real response is unmeasured.
 TAU_S = 0.1
 DROOP = {
-    # R9 class: CUTLASS wins alone, sustained, and loses beside today's kernel (tester R9: 1240 vs 1035 MHz at 291 W)
+    # R9 class: CUTLASS wins alone, sustained, and loses beside today's kernel.
     "ada_paired": Droop(
         2505.0,
         {"incumbent": 1240.0, "challenger": 1180.0},
@@ -410,7 +352,7 @@ DROOP = {
         TAU_S,
         "tester R9 Ada H3 video: 5.40 s/step @ ~1240 MHz (CUTLASS=0) vs 6.13 s/step @ ~1035 MHz (313 CUTLASS Linears)",
     ),
-    # R5 class: wins a short burst ~23%, loses held (#18105: L4 72 W, 855 vs 1290 MHz)
+    # R5 class: CUTLASS wins a short burst but loses when held (#18105).
     "l4_burst": Droop(
         2040.0,
         {"incumbent": 1290.0, "challenger": 855.0},
@@ -423,9 +365,7 @@ DROOP = {
 
 
 class DroopCard:
-    """Virtual device time. ``run(cls, units)`` executes a kernel of ``units`` incumbent Mcycles of class ``cls``;
-    the clock relaxes with ``tau`` toward the target the recent mix of classes sets (an EWMA of the challenger's busy
-    share over ``tau / 3``: mostly incumbent, mixed, mostly challenger)."""
+    """The clock relaxes with tau toward a target set by the recent mix of kernel classes."""
 
     def __init__(self, d: Droop):
         self.d = d
@@ -465,7 +405,6 @@ def held_s_per_call(
     units: float,
     seconds: float = 2.0,
 ) -> float:
-    """Seconds per round of ``plan`` once the clock has settled (a ``seconds`` warm-up, then ``seconds`` timed)."""
     dc = DroopCard(d)
     while dc.t < seconds:
         for cls in plan:
@@ -480,7 +419,6 @@ def held_s_per_call(
 
 @contextlib.contextmanager
 def droop_timers(monkeypatch, dc: DroopCard):
-    """CUDA events and ``time.perf_counter`` read ``dc``'s virtual time; synchronize is a no-op."""
     import time as _time
 
     import torch
@@ -512,8 +450,6 @@ def droop_timers(monkeypatch, dc: DroopCard):
 
 @pytest.mark.parametrize("key", sorted(DROOP))
 def test_droop_card_wins_a_burst_and_loses_held(key):
-    """Model sanity: from idle a 10 ms burst of the challenger beats the incumbent's; settled it loses (alone on the
-    L4 profile; beside the incumbent on the Ada profile, where it wins alone)."""
     d = DROOP[key]
     burst = {}
     for cls in ("incumbent", "challenger"):
@@ -531,8 +467,7 @@ def test_droop_card_wins_a_burst_and_loses_held(key):
         assert alone < today < beside / 1.05, (alone, today, beside)
 
 
-# H3 weight shapes (N, K, Linears): QKV, out, FFN in / out. H3 video at the tester's 960x544x124 runs 19318 rows per
-# call; H3-Image at 2048^2 ~4100 (its large-row races pair-check, ``PAIRED_ROW_FAMILIES``, #19879).
+# H3 weight shapes as (N, K, Linear count): QKV, out, FFN in / out.
 H3_SHAPES = ((7168, 5376, 150), (5376, 7168, 50), (28672, 5376, 50), (5376, 14336, 50))
 VIDEO_ROWS, IMAGE_ROWS = 19318, 4128
 H3_IMAGE_DIT = "MiniMaxH3ImageTransformer2DModel"
@@ -540,10 +475,7 @@ H3_IMAGE_DIT = "MiniMaxH3ImageTransformer2DModel"
 
 @contextlib.contextmanager
 def cutlass_on_droop(monkeypatch, card: dict, droop: Optional[Droop]):
-    """The REAL ``diffusion_int8_gemm._cutlass_plan`` / ``diffusion_int8_cutlass.race`` on the logged card, timing on
-    ``DroopCard``: the CUTLASS launch bills the challenger class, today's Triton GEMM / cuBLAS the incumbent; work per
-    call is M x N x K (~4 ms per H3 GEMM at 1240 MHz). ``droop=None``: a clock-stable card (the 3090 held 1550-1590 MHz
-    on H3 video in every round)."""
+    """Runs the real CUTLASS race on DroopCard; droop=None means a clock-stable card."""
     import torch
 
     from core.inference import diffusion_int8_cutlass as cut
@@ -615,9 +547,7 @@ def cutlass_on_droop(monkeypatch, card: dict, droop: Optional[Droop]):
         monkeypatch.context() as m,
     ):
         m.setattr(cut, "launch", launch)
-        m.setattr(
-            cut, "library", lambda: object()
-        )  # the prebuilt wheel is installed, as on the tester's cards
+        m.setattr(cut, "library", lambda: object())
         m.setattr(cut, "eligible", lambda *a, **k: True)
         m.setattr(cut, "has_kernel", lambda *a, **k: True)
         m.setattr(cut, "probed_tiles", lambda index: tiles)
@@ -642,7 +572,6 @@ def cutlass_on_droop(monkeypatch, card: dict, droop: Optional[Droop]):
 
 
 def cutlass_rows_served(rows: int, dit: Optional[str] = None) -> int:
-    """H3 Linears whose ``rows``-row calls the race routes to CUTLASS (inside ``cutlass_on_droop``)."""
     import torch
 
     from core.inference import diffusion_int8_cutlass as cut
@@ -666,7 +595,7 @@ def cutlass_rows_served(rows: int, dit: Optional[str] = None) -> int:
 
 
 def _slot(rows: int, entry: dict) -> Optional[int]:
-    """The tile a ``rows``-row call runs: ``cut.slot``; trees before #18105 routed >= 1024 rows to the 4096 race."""
+    """Trees before #18105 routed >= 1024 rows to the 4096 race."""
     from core.inference import diffusion_int8_cutlass as cut
     from core.inference import diffusion_int8_gemm as g8
 
@@ -676,9 +605,6 @@ def _slot(rows: int, entry: dict) -> Optional[int]:
 
 
 def test_h3_video_power_capped_ada_keeps_triton_at_video_rows(monkeypatch):
-    """r8 / r10 logged 52 CUTLASS Linears on the Ada (every budget) at 5.37-5.40 s/step, ~1225 MHz; r9 logged 313 at
-    6.13 s/step, ~1045 MHz, with the GEMM files unchanged (a race outcome; #19807's pair check fixed it). On the
-    R9-class card the race must leave every 19318-row H3 call on today's kernel."""
     good = {x["dec"]["cutlass_linears"] for x in cells("h3v.gpu0.", ("r8", "r10"))}
     bad = {x["dec"]["cutlass_linears"] for x in cells("h3v.gpu0.", ("r9",), ("r9m1",))}
     assert good == {52} and bad == {313}, (good, bad)
@@ -691,8 +617,6 @@ def test_h3_video_power_capped_ada_keeps_triton_at_video_rows(monkeypatch):
 
 
 def test_h3_video_clock_stable_3090_keeps_cutlass(monkeypatch):
-    """Control: the 3090 logged 313 CUTLASS Linears in every round with no clock loss; the Ada fix must not take them
-    from a card whose clock holds."""
     assert {x["dec"]["cutlass_linears"] for x in cells("h3v.gpu1.")} == {313}
     with cutlass_on_droop(monkeypatch, CARDS["gpu1"], None):
         served = cutlass_rows_served(VIDEO_ROWS)
@@ -702,8 +626,6 @@ def test_h3_video_clock_stable_3090_keeps_cutlass(monkeypatch):
 @pytest.mark.parametrize("droop", sorted(DROOP))
 @pytest.mark.parametrize("rows", [VIDEO_ROWS, IMAGE_ROWS], ids = ["h3_video_rows", "h3_image_rows"])
 def test_cutlass_race_keeps_the_incumbent_on_a_drooping_card(droop, rows, monkeypatch):
-    """Both int8 GEMM CUTLASS race consumers the tester times (H3 video at 19318 rows, H3-Image at 2048^2) keep
-    today's kernel when the tile wins a burst but loses held (L4 profile) or beside today's kernel (Ada profile)."""
     with cutlass_on_droop(monkeypatch, CARDS["gpu0"], DROOP[droop]) as dc:
         served = cutlass_rows_served(rows, H3_IMAGE_DIT if rows == IMAGE_ROWS else None)
         assert dc.calls["challenger"] > 0, "the race never timed the tile"
@@ -726,9 +648,7 @@ def test_cutlass_race_with_a_one_second_clock_settle(rows, monkeypatch):
 
 @contextlib.contextmanager
 def int8_attention_on_droop(monkeypatch, dc: DroopCard, heads: int, head_dim: int):
-    """The REAL ``diffusion_int8_attention_dispatch.long_verdict`` (H3 video's Auto race) timing on ``dc``: the INT8
-    kernel bills the challenger, the incumbent attention the incumbent; work per call 4 S^2 H D (~20 ms at 16384
-    tokens on the Ada). Yields the incumbent callable and the per-call work for ``tokens``."""
+    """Work per attention call is 4 S^2 H D."""
     import torch
 
     from core.inference import diffusion_int8_attention as i8
@@ -782,7 +702,6 @@ def int8_attention_on_droop(monkeypatch, dc: DroopCard, heads: int, head_dim: in
     "lost 25% with it off), so nothing regressed; the race has no held stage like the CUTLASS one (#18105).",
 )
 def test_int8_attention_long_race_keeps_the_incumbent_on_a_drooping_card(monkeypatch):
-    """H3 video's Auto INT8 attention race on the L4 profile: INT8 wins a burst ~23% and runs ~16% slower held."""
     import torch
 
     from core.inference import diffusion_int8_attention as i8
@@ -806,8 +725,6 @@ def test_int8_attention_long_race_keeps_the_incumbent_on_a_drooping_card(monkeyp
 
 
 def test_int8_attention_long_race_engages_where_it_wins_held(monkeypatch):
-    """Control for the xfail above: on the Ada profile INT8 attention wins held, and the race engages it at the
-    floor the tester's r10 Ada log printed (``long race min_tokens=6144``)."""
     import torch
 
     from core.inference import diffusion_int8_attention as i8
@@ -824,9 +741,6 @@ def test_int8_attention_long_race_engages_where_it_wins_held(monkeypatch):
 
 @pytest.mark.parametrize("tau", [TAU_S, 0.33])
 def test_batching_race_keeps_serial_on_a_drooping_card(tau, monkeypatch):
-    """Cross-request batching race (``diffusion_batch_race.run_race``, injectable clock): the batched call of k
-    requests needs 0.77x the cycles of k solo renders but settles at the L4 challenger clock, so held it loses ~16%;
-    the race times whole renders and must not promote it (also with the slow 0.33 s clock response)."""
     from core.inference import diffusion_batch_race as br
 
     d = dataclasses.replace(DROOP["l4_burst"], tau = tau)
@@ -846,7 +760,7 @@ def test_batching_race_keeps_serial_on_a_drooping_card(tau, monkeypatch):
         else:
             for _ in range(10):
                 dc.run("challenger", 1.2e3 * rows / 10)
-        dc.idle(0.002)  # back to back, as the tester's client
+        dc.idle(0.002)
         return {"images": [object()] * rows}
 
     state = types.SimpleNamespace(cuda_graphs = (), speed_optims = (), speed_deferred = False)
@@ -868,13 +782,7 @@ def test_batching_race_keeps_serial_on_a_drooping_card(tau, monkeypatch):
     assert dc.calls["challenger"] > 0 and verdict.get("promoted") is False, verdict
 
 
-# ------------------------------------------------------------------------------------------------ 3. structural lint
-
-
-# Every module-level table of CUDA capabilities under core/inference (a set / frozenset / tuple / list of (major, minor)
-# tuples, a dict keyed by them, or such tables summed): what it holds and the measurement it came from. An Auto lever's
-# per-arch on / off list lives in one of these; a new one, or a card added to / dropped from one, fails until it is
-# listed here with its measurement.
+# Every per-arch CUDA table is listed with its measurement; a new table or changed card fails.
 CAPABILITY_TABLES = {
     "diffusion_convrot_hosted.py:_DEFAULT_CAPABILITIES": (
         [(12, 1)],
@@ -931,6 +839,10 @@ CAPABILITY_TABLES = {
     "diffusion_cuda_graph.py:FP8_ROWWISE_STREAMK_CAPS": (
         [(8, 9)],
         "correctness: torch < 2.12 sm89 row-wise fp8 stream-K memsets outside capture, replay hangs (pytorch/pytorch#177573)",
+    ),
+    "diffusion_dense_short_sums.py:_CAPS": (
+        [(8, 9)],
+        "bf16 products with fp16 sums, RTX 4090 at 1024x1024, s per picture: FLUX.2 klein 4B 1.00 -> 0.81, FLUX.3 klein 4.17 -> 3.27; other cards not measured, so they keep cuBLAS (#26945)",
     ),
     "diffusion_families.py:_REDUCTION_RACE_ARCHS": (
         [(8, 0), (8, 6), (8, 9), (12, 0)],
@@ -1043,7 +955,7 @@ CAPABILITY_TABLES = {
         "Auto streamed uncompiled native INT8 on L4, 1024x1024 (#21455): FLUX.3 klein 1.32x, LPIPS 0.017 mean; Qwen-Image-2.1 1.44x, LPIPS 0.045 mean; other cards keep bf16 until timed",
     ),
 }
-# Tables that may legitimately be empty on a tree (deny-lists): listed with their measurement, must stay a known name.
+# Deny-lists may be empty on a tree, but must stay known names.
 EMPTY_OK = {
     "video_minimax_h3_attn.py:H3_INT8_AUTO_OFF_ARCHS": "H3 video Auto INT8 attention deny-list: empty since #19344 (#19098's (8, 9) entry cost the Ada 25% in R7)",
 }
@@ -1060,8 +972,6 @@ def _is_cap(node: ast.AST) -> bool:
 
 
 def _members(v: ast.AST, depth: int = 0) -> list:
-    """(major, minor) tuples that are members of a collection literal: elements, dict keys, pair elements, through
-    frozenset() / set() / tuple() calls, comprehensions over them and ``+`` / ``|`` of tables."""
     out: list = []
     if (
         isinstance(v, ast.Call)
@@ -1086,8 +996,6 @@ def _members(v: ast.AST, depth: int = 0) -> list:
 
 
 def capability_tables(root: Path) -> dict:
-    """{"<module path>:<NAME>": sorted capabilities} for every module-level capability table under ``root``. A table
-    built from other tables (``A + ((10, 0),)``) also holds what its named parts hold."""
     found: dict = {}
     for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(root).as_posix()
@@ -1123,10 +1031,6 @@ def capability_tables(root: Path) -> dict:
 
 
 def test_every_cuda_capability_table_is_listed_with_its_measurement():
-    """A per-arch table that turns an Auto lever on or off must be reviewed: #19098 added
-    ``H3_INT8_AUTO_OFF_ARCHS = frozenset({(8, 9)})`` and the tester's Ada H3 video cell lost 25% (R7); R1's ConvRot
-    tables had no sm86 entry and the 3090 lost 22%. New tables, and cards added to or dropped from a listed one, fail
-    here until ``CAPABILITY_TABLES`` names the measurement."""
     got = capability_tables(_BACKEND / "core" / "inference")
     want = {k: sorted(tuple(c) for c in v[0]) for k, v in CAPABILITY_TABLES.items()}
     problems = []
@@ -1154,8 +1058,6 @@ def test_every_cuda_capability_table_is_listed_with_its_measurement():
 
 
 def test_the_lint_sees_a_19098_style_exclusion(tmp_path):
-    """The lint bites: a new module-level deny-list of one capability, a card added to a listed table and a table
-    built from another are all found."""
     (tmp_path / "x.py").write_text(
         "A_ARCHS = frozenset({(8, 9)})\nB = {(8, 0): 1, (8, 6): 2}\nC = B_PART + ((10, 0),)\nB_PART = ((8, 9),)\n"
         "NOT_CUDA = (3, 2)\nVALUES = {'L': (1, 0)}\nEMPTY_ARCHS = frozenset()\n",

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Scanned-PDF OCR fallback: a PDF page with no text layer is rendered and transcribed
-by the vision model during ingestion, so image-only PDFs become searchable. The vision
-call is stubbed, so no model is needed."""
+"""Scanned-PDF OCR fallback at ingestion; the vision call is stubbed."""
 
 import pymupdf
 import pytest

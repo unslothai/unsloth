@@ -353,8 +353,7 @@ def test_renamed_gpt_oss_gets_template_markers():
 
 
 class _FakeTokenizerWrapper:
-    """mlx-lm TokenizerWrapper semantics: plain reads delegate to the wrapped
-    tokenizer, underscore attrs do not (so preset markers are hidden)."""
+    """Like mlx-lm's TokenizerWrapper, underscore attributes are not delegated."""
 
     def __init__(self, tokenizer):
         object.__setattr__(self, "_tokenizer", tokenizer)
@@ -662,10 +661,7 @@ _CUT_AT_A_TYPED_TURN = [
 
 
 def test_gemma4_correction_never_empties_a_row(monkeypatch):
-    # The guard under test: Studio's relabel would leave this cut row with no trained token, so it
-    # keeps the masker's labels instead. That only arises when the masker reads the typed
-    # "<|turn>model" as a real turn, as unsloth_zoo did before its own typed-marker rule (2026.12.5).
-    # Pin that masker so this tests Studio's guard, not which unsloth_zoo is installed.
+    # Pin a masker without unsloth_zoo's typed-marker rule, to test Studio's guard.
     zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
     monkeypatch.setattr(
         zoo, "_forged_marker_rule", lambda *args, **kwargs: ((), frozenset(), None), raising = False
@@ -678,8 +674,7 @@ def test_gemma4_correction_never_empties_a_row(monkeypatch):
 
 
 def test_gemma4_typed_turn_in_a_cut_row_trains_nothing_on_a_marker_aware_masker():
-    # unsloth_zoo 2026.12.5+ masks a typed turn marker itself, so this row reaches Studio fully
-    # masked and the trainer path drops it; Studio must not bring the fake reply back.
+    # unsloth_zoo 2026.12.5+ masks typed turn markers; Studio must not restore the reply.
     zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
     if not hasattr(zoo, "_forged_marker_rule"):
         pytest.skip(reason = "this unsloth_zoo predates its typed-marker rule (added in 2026.12.5)")

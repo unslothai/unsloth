@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA+ (loraplus_lr_ratio) and embedding_learning_rate under pipeline parallel (UNSLOTH_PP_SIZE=2, gloo CPU).
-
-Each stage builds its optimizer from the parameters it holds, so its groups differ by stage: a stage with no LoRA B
-(adapters on the last layer only) or no embedding table must still train, and UnslothTrainer, which only adds those
-groups to SFTTrainer, runs like SFTTrainer. The pipeline's trained weights must match one process exactly as far as
-fp32 reduction order allows, so every parameter got its requested rate. Whole-model misconfigurations (LoRA+ with no
-LoRA B anywhere) are refused on every rank before the split, as one process refuses them."""
+"""Optimizer groups differ by stage, yet every parameter must train at its requested rate."""
 
 from __future__ import annotations
 
@@ -332,7 +326,7 @@ _SAVE_PROBE = (
 
 
 def test_pp_checkpoint_scheduler_covers_every_stage(tmp_path):
-    # Regression: scheduler.pt was stage 0's (frozen, base-rate groups), so a 1-GPU resume ran LoRA B at 1x.
+    # scheduler.pt must cover every stage's groups, or a 1-GPU resume runs LoRA B at 1x.
     import torch
 
     if not _pp_ok():

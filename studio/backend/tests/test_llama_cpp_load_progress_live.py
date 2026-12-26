@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Uses real subprocesses and /proc, not mocks, so kernel /proc layout drift is caught; Linux only."""
-
 from __future__ import annotations
 
 import os
@@ -73,8 +71,6 @@ def _make_backend(
 
 
 def test_live_mapped_pages_count_and_allocations_do_not(tmp_path):
-    """Spawn a real child that pages in a mapped file and fills an allocation: ``bytes_loaded``
-    follows the mapped pages, not the allocation (a pinned upload buffer is one)."""
     data = tmp_path / "weights.bin"
     data.write_bytes(b"\1" * (100 * 1024 * 1024))
     script = tmp_path / "burn.py"
@@ -110,7 +106,7 @@ def test_live_mapped_pages_count_and_allocations_do_not(tmp_path):
         assert out is not None, "load_progress returned None for live pid"
         assert out["phase"] == "mmap"
         assert out["bytes_total"] == 400 * 1024 * 1024
-        # The 100 MB mapping plus the interpreter's own files; the 200 MB allocation is left out.
+        # The 100 MB mapping plus interpreter files count; the 200 MB allocation does not.
         assert (
             out["bytes_loaded"] >= 90 * 1024 * 1024
         ), f"bytes_loaded unexpectedly low: {out['bytes_loaded']}"
@@ -136,12 +132,11 @@ def test_live_ready_phase_when_healthy(tmp_path):
     assert out is not None
     assert out["phase"] == "ready"
     assert out["bytes_total"] == 1 * 1024 * 1024
-    # Self-pid RSS is well above 1 MiB for CPython; fraction caps at 1.
     assert out["fraction"] == 1.0
 
 
 def test_live_dead_pid_returns_none(tmp_path):
-    """Dead pids can linger in /proc, so use a clearly invalid id that reliably fails."""
+    """Dead pids can linger in /proc, so use a clearly invalid id."""
     gguf = tmp_path / "m.gguf"
     gguf.touch()
 
@@ -151,7 +146,6 @@ def test_live_dead_pid_returns_none(tmp_path):
 
 
 def test_live_shard_aggregation_counts_real_files(tmp_path):
-    """4 real sibling shards on disk: ``bytes_total`` equals their summed size to the byte."""
     shard_size = 7 * 1024 * 1024
     for i in range(1, 5):
         f = tmp_path / f"model-{i:05d}-of-00004.gguf"
@@ -171,7 +165,6 @@ def test_live_shard_aggregation_counts_real_files(tmp_path):
 
 
 def test_live_repeated_polling_stays_sane(tmp_path):
-    """Repeated sampling must not raise or give non-numeric output despite kernel RSS jitter."""
     gguf = tmp_path / "m.gguf"
     with open(gguf, "wb") as f:
         extend_sparse(f, 500 * 1024 * 1024)

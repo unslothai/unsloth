@@ -100,18 +100,20 @@ export function ExecutionsView({
     }
     return hiddenDatasetColumnsByExecution[selectedExecutionIdSafe] ?? [];
   }, [hiddenDatasetColumnsByExecution, selectedExecutionIdSafe]);
+  // Not the whole record: a new log line must not rebuild the cells, which would remount them.
+  const selectedDataset = selectedExecution?.dataset;
   const datasetColumnNames = useMemo(() => {
-    if (!selectedExecution) {
+    if (!selectedDataset) {
       return [];
     }
     const names = new Set<string>();
-    for (const row of selectedExecution.dataset) {
+    for (const row of selectedDataset) {
       for (const key of Object.keys(row)) {
         names.add(key);
       }
     }
     return Array.from(names);
-  }, [selectedExecution]);
+  }, [selectedDataset]);
 
   const visibleDatasetColumnNames = useMemo(
     () =>
@@ -123,10 +125,10 @@ export function ExecutionsView({
 
   const wideColumns = useMemo(() => {
     const result = new Set<string>();
-    if (!selectedExecution) {
+    if (!selectedDataset) {
       return result;
     }
-    for (const row of selectedExecution.dataset) {
+    for (const row of selectedDataset) {
       for (const name of visibleDatasetColumnNames) {
         if (result.has(name)) {
           continue;
@@ -144,10 +146,10 @@ export function ExecutionsView({
       }
     }
     return result;
-  }, [selectedExecution, visibleDatasetColumnNames]);
+  }, [selectedDataset, visibleDatasetColumnNames]);
 
   const tableColumns = useMemo<ColumnDef<Record<string, unknown>>[]>(() => {
-    if (!selectedExecution) {
+    if (!selectedDataset) {
       return [];
     }
     return visibleDatasetColumnNames.map((name) => ({
@@ -189,7 +191,7 @@ export function ExecutionsView({
         );
       },
     }));
-  }, [selectedExecution, visibleDatasetColumnNames, wideColumns]);
+  }, [selectedDataset, visibleDatasetColumnNames, wideColumns]);
 
   const analysisColumns = useMemo(
     () => parseAnalysisColumns(selectedExecution?.analysis ?? null),

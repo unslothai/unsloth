@@ -1,27 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`optim = "adamw_flash"`: FlashAdamW from databricks/flashoptim (arXiv 2602.23349).
-
-bf16 / fp16 parameters keep a 16 bit error correction term in the optimizer state, so
-the effective master weight is fp32. The momentum is stored in the parameter dtype and the
-bf16 variance in fp32 (a bf16 variance cannot decay at beta2 = 0.999): about 12 bytes per
-parameter (with bf16 grads) instead of 16 for bf16 weights plus fp32 master plus fp32
-moments. This default tracked fp32 master AdamW on a real Qwen2.5-0.5B full finetune.
-optim_args = "quantize=True" stores the moments in 8 bits (about 8 bytes per parameter;
-with "master_weight_bits=24", flashoptim's own default, about 7), but its loss curve moved
-measurably away from AdamW there.
-fp32 parameters (LoRA adapters) have no correction term; for them only quantize=True
-saves memory. Trainable fp16 parameters need quantize=True: unquantized fp16 moments
-underflow, so the optimizer refuses them.
-
-transformers validates `optim` against OptimizerNames, so the config stores
-`adamw_torch` and marks itself with `_unsloth_flash_adamw` plus a token in `optim_args`
-(a dataclass field, so `dataclasses.replace` keeps it); the patched
-`Trainer.get_optimizer_cls_and_kwargs` reads either mark. Because the placeholder is a real
-optim name, `dataclasses.replace(args, optim = "adamw_torch")` still selects FlashAdamW;
-switch back with `optim_args = None` (or `unmark_flash_adamw(args)`).
-"""
+"""FlashAdamW from databricks/flashoptim (arXiv 2602.23349)."""
 
 __all__ = [
     "FLASH_ADAMW_NAME",
@@ -131,17 +111,14 @@ def _get_flash_adamw_class():
                 else group
                 for group in params
             ]
-            # flashoptim seeds every group's initial_lr with the constructor lr, and the LR
-            # scheduler then uses it as the group's base lr (setdefault keeps it), which would
-            # drop embedding_learning_rate and loraplus_lr_ratio, and skew decouple_lr decay.
+            # flashoptim seeds initial_lr with the constructor lr, which would drop per-group learning rates.
             params = [
                 {**group, "initial_lr": group.get("initial_lr", group["lr"])}
                 if isinstance(group, dict) and "lr" in group
                 else group
                 for group in params
             ]
-            # flashoptim raises when every parameter is fp32 and master_weight_bits is set,
-            # which is the normal LoRA case: there only the 8 bit moments apply.
+            # flashoptim raises when every parameter is fp32 and master_weight_bits is set (the normal LoRA case).
             tensors = [
                 p
                 for group in params
@@ -149,8 +126,7 @@ def _get_flash_adamw_class():
             ]
             if tensors and all(p.dtype == torch.float32 for p in tensors):
                 master_weight_bits = None
-            # flashoptim's load_state_dict re-quantizes uncompressed moments with one
-            # optimizer wide bf16 check, which corrupts the other dtype's scales on resume.
+            # flashoptim re-quantizes uncompressed moments with one optimizer-wide bf16 check, corrupting mixed dtypes.
             if (
                 kwargs.get("quantize", True)
                 and not kwargs.get("compress_state_dict", True)
@@ -163,9 +139,7 @@ def _get_flash_adamw_class():
                 )
             super().__init__(params, *args, master_weight_bits = master_weight_bits, **kwargs)
 
-        # Unquantized fp16 variance underflows to 0 for small grads; quantize=True stores it as sqrt
-        # with per-group scales; checked per group after flashoptim fills its defaults, including
-        # add_param_group groups.
+        # Unquantized fp16 variance underflows to 0 for small grads; quantize=True stores it as sqrt with scales.
         def _group_quantizes(self, group):
             # A group without `quantize` takes the optimizer-wide setting, like flashoptim.
             return group.get("quantize", getattr(self, "_quantize", True))
@@ -181,8 +155,7 @@ def _get_flash_adamw_class():
                 self.__dict__.pop("quantized_state_spec", None)
                 _refuse_unquantized_fp16()
 
-        # A bf16 variance cannot move at beta2 = 0.999 (a step is under half an ulp), so it never
-        # decays and stalls near grad**2 / 3: the unquantized bf16 variance is kept in fp32.
+        # A bf16 variance cannot decay at beta2 = 0.999 (a step is under half an ulp), so it is kept in fp32.
         def _ensure_state_initialized(self, p, hparams):
             super()._ensure_state_initialized(p, hparams)
             _widen_variance(self.state[p].get("exp_avg_sq"))
@@ -231,12 +204,7 @@ def _get_flash_adamw_class():
             param_state["exp_avg_sq"]._data = new_var
             return out
 
-        # Every update goes through step_param: step() loops over it and gradient release calls
-        # it per parameter. Checked there against the group's current quantize (load_state_dict
-        # can restore an older group's quantize=False), so a frozen fp16 param unfrozen later is
-        # refused before it gets moments. A param frozen after backward keeps its .grad, but
-        # flashoptim skips it (requires_grad False), so it is not refused. Only fp16 params pay
-        # for the group lookup.
+        # Checked per update: load_state_dict can restore quantize=False and a frozen fp16 param can be unfrozen.
         def step_param(
             self,
             p,
@@ -265,8 +233,7 @@ def _on_param_device(p):
 
 def _variance_update(var, grad, beta2):
     """fp32 `var * beta2 + grad**2 * (1 - beta2)`, as flashoptim's fused kernel computes it."""
-    # `tl` is a module global: Triton < 3.4 (torch 2.6 / 2.7) resolves kernel names from the module
-    # globals only, so a function-local `tl` fails to compile with NameError('tl is not defined').
+    # `tl` must be a module global: Triton < 3.4 resolves kernel names from the module globals only.
     global _VARIANCE_UPDATE_KERNEL, tl
     import triton
 
@@ -315,7 +282,7 @@ def _refuse_unquantized_fp16():
 
 
 def _materialize_params(params):
-    # A one-shot iterable (model.parameters()) would be exhausted by the dtype scan below.
+    # A one-shot iterable (model.parameters()) would be exhausted by the dtype scan.
     return [params] if isinstance(params, torch.Tensor) else list(params)
 
 
@@ -477,7 +444,6 @@ def is_flash_adamw_marked(training_args):
 
 
 def unmark_flash_adamw(training_args):
-    """A config that selected adamw_flash and was then rebuilt with another optim."""
     if getattr(training_args, "_unsloth_flash_adamw", False):
         training_args._unsloth_flash_adamw = False
     if _has_marker_token(training_args):
@@ -486,8 +452,7 @@ def unmark_flash_adamw(training_args):
 
 
 def _patch_hf_argument_parser():
-    # HfArgumentParser turns `optim: OptimizerNames | str` into an OptimizerNames choice list,
-    # so `--optim adamw_flash` is rejected before an Unsloth config can translate it.
+    # HfArgumentParser builds a choice list from OptimizerNames, which would reject `--optim adamw_flash`.
     try:
         from transformers import HfArgumentParser
     except ImportError:
@@ -519,7 +484,7 @@ _patch_hf_argument_parser()
 
 
 def mark_flash_adamw(training_args):
-    """Called after TrainingArguments.__init__ ran with the placeholder optim."""
+    """Call after TrainingArguments.__init__ ran with the placeholder optim."""
     training_args._unsloth_flash_adamw = True
     if not _is_marked_in_optim_args(training_args):
         optim_args = getattr(training_args, "optim_args", None)

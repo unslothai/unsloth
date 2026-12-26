@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unloading a model does not free its file-mapped weights twice: ``MemAvailable`` already counts them."""
-
 import types
 
 import pytest
@@ -30,7 +28,7 @@ def test_mapped_weights_of_the_outgoing_model_are_not_credited_twice(tmp_path):
 
 
 def test_idle_staging_memory_of_the_outgoing_model_is_credited(monkeypatch):
-    """Blocks that stream unpinned leave torch's pinned pool full (2.7 GB on a 16 GB PC); the unload empties it."""
+    """Unpinned streaming leaves torch's pinned pool full; the unload empties it."""
     held = torch.nn.Linear(1, 1, bias = False)
     held.weight = torch.nn.Parameter(torch.ones(8 << 20, dtype = torch.uint8), requires_grad = False)
     pipe = types.SimpleNamespace(components = {"transformer": held})

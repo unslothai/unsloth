@@ -66,7 +66,6 @@ class _Model(torch.nn.Module):
 
 
 def _split_model(skip_keys):
-    """What accelerate's dispatch_model leaves behind: a hook on each module except the ModuleList containers."""
     model = _Model().train()
     for module in model.layers.modules():
         if isinstance(module, torch.nn.ModuleList):
@@ -133,7 +132,7 @@ def test_the_hooks_keep_their_own_keys(frames):
     shared = ["past_key_values"]
     model = _split_model(shared)
     _install(model)
-    _install(model)  # a second call adds nothing twice
+    _install(model)
     keys = model.layers[0].self_attn._hf_hook.skip_keys
     assert keys == ["past_key_values", "max_length_q", "max_length_k"]
     assert shared == ["past_key_values"]

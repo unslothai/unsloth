@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Key and guard correctness of the QAT frozen weight cache (unsloth/models/_qat_weight_memo.py).
-
-- A weight built under torch.inference_mode (an inference tensor, e.g. shared with vLLM) has no version
-  counter: the cache must skip it, not raise.
-- A static scale quantizer reads its own scale / zero point: changing them must change the output.
-- A cached CUDA tensor carries no event: another stream must not be served it before it is written.
-"""
-
 import os
 
 import pytest
@@ -127,11 +119,11 @@ def test_cached_weight_not_served_to_another_stream(monkeypatch):
     quantizer(w)  # remembered, so the optimizer step budgets this device
     _arm()
     hits = memo.qat_weight_memo_stats()["hits"]
-    for _ in range(3):  # default stream: store, then hit
+    for _ in range(3):
         assert torch.equal(quantizer(w), ref)
     assert memo.qat_weight_memo_stats()["hits"] > hits
     memo.clear_qat_weight_memo(model)
-    quantizer(w)  # remembered on the default stream
+    quantizer(w)
     producer, consumer = torch.cuda.Stream(), torch.cuda.Stream()
     torch.cuda.synchronize()
     with torch.cuda.stream(producer):

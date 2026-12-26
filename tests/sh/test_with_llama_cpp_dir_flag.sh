@@ -1,6 +1,5 @@
 #!/bin/bash
-# Static wiring check: --with-llama-cpp-dir must be handled consistently by install.sh,
-# install.ps1, studio/setup.sh and studio/setup.ps1 via UNSLOTH_LOCAL_LLAMA_CPP_DIR.
+# SPDX-License-Identifier: AGPL-3.0-only
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -44,7 +43,6 @@ assert_contains \
 assert_contains \
     "install.sh: validates the path exists before forwarding" \
     "$INSTALL_SH" 'if [ ! -d "$_WITH_LLAMA_CPP_DIR" ]; then'
-# Forwarded on both the local and non-local setup invocations.
 assert_min_count \
     "install.sh: forwards $ENV_VAR on both setup invocations" \
     "$INSTALL_SH" "$ENV_VAR=\"\\\$_WITH_LLAMA_CPP_DIR\"" 2

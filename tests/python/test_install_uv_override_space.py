@@ -1,4 +1,5 @@
-"""Runs the install.sh UV_OVERRIDE space-safety test under pytest; the shell CI job's list omits it."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Not in the shell CI job's list."""
 
 from __future__ import annotations
 

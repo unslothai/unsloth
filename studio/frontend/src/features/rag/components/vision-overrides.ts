@@ -7,7 +7,6 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
 
-// authFetch sets no AbortSignal, so bound hydration and fall back to the local values.
 const HYDRATION_WAIT_MS = 8_000;
 
 function wait(ms: number): Promise<void> {
@@ -19,7 +18,6 @@ function hasLocal(key: string): boolean {
   try {
     return window.localStorage.getItem(key) !== null;
   } catch {
-    // Storage can be blocked (sandboxed context); fall back to backend defaults.
     return false;
   }
 }
@@ -28,7 +26,7 @@ export async function resolveVisionOverrides(): Promise<{
   ocr: boolean | undefined;
   caption: boolean | undefined;
 }> {
-  // Wait for mirrored settings: an ingest cannot be undone once its vision passes have run.
+  // An ingest's vision passes cannot be undone.
   await Promise.race([
     useChatRuntimeStore.getState().hydratePersistedSettings(),
     wait(HYDRATION_WAIT_MS),

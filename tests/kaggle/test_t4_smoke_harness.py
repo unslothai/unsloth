@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU-only tests for the Kaggle T4 smoke harness; the training payload itself needs a T4."""
-
 from __future__ import annotations
 
 import json
@@ -52,14 +50,12 @@ sys.path.insert(0, str(CI_DIR))
 
 @pytest.fixture(autouse = True)
 def _keep_the_process_default_socket_timeout():
-    """gate.main() sets one process-wide; the rest of the suite must not get it."""
     previous = socket.getdefaulttimeout()
     yield
     socket.setdefaulttimeout(previous)
 
 
 def test_canary_dataset_targets_the_canary_and_nothing_else():
-    """A row whose answer drifted would make the exact-match check vacuous."""
     rows = [
         json.loads(line)
         for line in (SMOKE_DIR / "canary_dataset.jsonl").read_text(encoding = "utf-8").splitlines()
@@ -79,12 +75,10 @@ def test_repeating_sequential_sampler_order_is_a_function_of_the_step():
     )
     assert list(sampler) == [0, 0, 1, 1, 2, 2, 0, 0]
     assert len(sampler) == 8
-    # A generator consuming shared state would silently reorder the second epoch.
     assert list(sampler) == list(sampler)
 
 
 def test_compare_metrics_treats_matching_nan_as_equal():
-    """fp16 skipped steps log NaN, and NaN != NaN would fail identical runs."""
     from determinism import compare_metrics
 
     nan = float("nan")
@@ -130,7 +124,6 @@ def test_sampling_rate_is_close_to_the_requested_percent():
 
 
 def test_sampling_is_stable_for_a_given_run_id():
-    """A re-run must not reroll, or 10% becomes a floor rather than a rate."""
     from gate import sampled_in
     assert sampled_in("123456", 10) == sampled_in("123456", 10)
 
@@ -152,8 +145,6 @@ class _FakeStatus:
 
 
 class _FakeApi:
-    """Fake client recording status-checked kernels, so a test can see where the walk stopped."""
-
     def __init__(
         self,
         kernels,
@@ -198,7 +189,6 @@ def _ago(hours):
 
 
 def test_survey_finds_a_running_kernel_hidden_behind_newer_finished_ones():
-    """A running kernel older than many newer finished ones must still be found: scan by time, not count."""
     from gate import concurrency_verdict, survey_kernels
 
     kernels = [_FakeKernel(f"u/done{i}", _ago(0.5 + i * 0.01)) for i in range(40)]
@@ -213,7 +203,6 @@ def test_survey_finds_a_running_kernel_hidden_behind_newer_finished_ones():
 
 
 def test_survey_stops_at_the_session_ceiling_rather_than_walking_the_account():
-    """Nothing older than a session can last is looked at, and the walk ends."""
     from gate import LOOKBACK_HOURS, survey_kernels
 
     kernels = [
@@ -280,7 +269,6 @@ def test_statuses_that_all_come_back_unreadable_are_not_read_as_idle():
 
 
 def test_deleted_kernels_do_not_block_a_readable_idle_account():
-    """A 404 from a deleted kernel means the slot is free, so it must not block an idle account."""
     from gate import concurrency_verdict, survey_kernels
 
     api = _FakeApi(
@@ -292,7 +280,6 @@ def test_deleted_kernels_do_not_block_a_readable_idle_account():
 
 
 def test_one_unreadable_status_stands_the_job_down():
-    """One unreadable in-window kernel stands the job down, since it may be a human's session."""
     from gate import concurrency_verdict, survey_kernels
 
     api = _FakeApi(
@@ -306,7 +293,6 @@ def test_one_unreadable_status_stands_the_job_down():
 
 
 def _busy(*refs) -> dict:
-    """A survey with the given refs in flight, split the way the gate does."""
     from gate import OWN_KERNEL_PREFIX
 
     busy = [f"{ref} (RUNNING)" for ref in refs]
@@ -323,7 +309,6 @@ def _busy(*refs) -> dict:
 
 
 def test_the_gate_knows_its_own_kernels_from_a_strangers():
-    """The whole refinement rests on this classification being right."""
     from gate import survey_kernels
 
     api = _FakeApi(
@@ -342,15 +327,12 @@ def test_the_gate_knows_its_own_kernels_from_a_strangers():
 
 
 def test_the_prefix_the_gate_looks_for_is_the_one_the_launcher_pushes():
-    """The gate's own-kernel prefix must match what the launcher pushes, or the job stands down forever."""
     import launch
     from gate import OWN_KERNEL_PREFIX
-
     assert launch._slugify("unsloth t4 ci")[:32] + "-" == OWN_KERNEL_PREFIX
 
 
 def test_a_single_foreign_kernel_stands_the_job_down():
-    """CI yields to human use: one foreign kernel stands it down; ALLOWED_IN_FLIGHT_FOREIGN_KERNELS is 0."""
     from gate import ALLOWED_IN_FLIGHT_FOREIGN_KERNELS, concurrency_verdict
 
     assert ALLOWED_IN_FLIGHT_FOREIGN_KERNELS == 0
@@ -360,15 +342,12 @@ def test_a_single_foreign_kernel_stands_the_job_down():
 
 
 def test_a_foreign_kernel_blocks_even_when_a_slot_is_free():
-    """A foreign kernel blocks even when a slot is free; policy overrides the arithmetic."""
     from gate import concurrency_verdict
-
     clear, why = concurrency_verdict(_busy("danielhanchen/somebody-else"), kernels_needed = 1)
     assert clear is False and "not this workflow's" in why
 
 
 def test_this_workflows_own_leftovers_still_occupy_slots():
-    """A leftover kernel from this workflow still occupies a slot, counted the same as a stranger's."""
     from gate import concurrency_verdict
 
     leftover = "danielhanchen/unsloth-t4-ci-abc"
@@ -379,7 +358,7 @@ def test_this_workflows_own_leftovers_still_occupy_slots():
 
 
 def test_an_idle_account_clears_the_kernel_this_workflow_pushes():
-    """Four legs share one kernel, so this takes one slot and the other is left for the studio workflow."""
+    """Four legs share one kernel; the other slot is left for the studio workflow."""
     from gate import KERNELS_PER_INVOCATION, concurrency_verdict
 
     assert KERNELS_PER_INVOCATION == 1
@@ -401,14 +380,11 @@ def test_an_idle_account_clears_the_kernel_this_workflow_pushes():
 
 
 def test_a_survey_that_ran_out_of_time_is_not_read_as_an_idle_account():
-    """A survey cut short by its wall-clock budget is an incomplete survey, not an idle account."""
     from gate import concurrency_verdict, survey_kernels
 
     ticks = {"t": 0.0}
 
     class _SlowApi(_FakeApi):
-        """Every status call answers, and takes 100s about it."""
-
         def kernels_status(self, ref):
             ticks["t"] += 100.0
             return super().kernels_status(ref)
@@ -417,7 +393,6 @@ def test_a_survey_that_ran_out_of_time_is_not_read_as_an_idle_account():
     survey = survey_kernels(api, now = _now(), budget_sec = 180, clock = lambda: ticks["t"])
     assert survey["out_of_budget"] is True
     assert survey["complete"] is False
-    # The budget ran out before the other kernels, so this must not read as an idle account.
     assert survey["surveyed"] == 2 and len(api.checked) == 2
     clear, why = concurrency_verdict(survey)
     assert clear is False
@@ -425,7 +400,6 @@ def test_a_survey_that_ran_out_of_time_is_not_read_as_an_idle_account():
 
 
 def test_the_survey_budget_does_not_fire_on_a_normal_walk():
-    """The bound above must not stand the gate down on an account it can read."""
     from gate import concurrency_verdict, survey_kernels
 
     api = _FakeApi([_FakeKernel(f"u/k{i}", _ago(1)) for i in range(5)])
@@ -440,9 +414,6 @@ def test_an_account_with_no_kernels_at_all_is_clear():
     survey = survey_kernels(_FakeApi([]), now = _now())
     assert survey["complete"] is True
     assert concurrency_verdict(survey) == (True, "")
-
-
-# Every negative gate answer exits 0: not spending quota is the normal outcome.
 
 
 def _run_gate(monkeypatch, tmp_path, *extra):
@@ -476,7 +447,6 @@ def _run_gate(monkeypatch, tmp_path, *extra):
 
 
 def test_a_missing_token_is_a_skip_not_a_failure(monkeypatch, tmp_path):
-    """What a fork pull request gets: no secret, and nothing red."""
     monkeypatch.delenv("KAGGLE_API_TOKEN", raising = False)
     code, outputs = _run_gate(monkeypatch, tmp_path, "--force", "true")
     assert code == 0
@@ -485,7 +455,6 @@ def test_a_missing_token_is_a_skip_not_a_failure(monkeypatch, tmp_path):
 
 
 def test_a_gate_error_is_a_skip_not_a_failure(monkeypatch, tmp_path):
-    """An unreachable Kaggle API says nothing about the code under test."""
     import gate
 
     monkeypatch.setenv("KAGGLE_API_TOKEN", "not-a-real-token")
@@ -500,7 +469,6 @@ def test_a_gate_error_is_a_skip_not_a_failure(monkeypatch, tmp_path):
 
 
 def test_the_gate_bounds_its_network_calls_before_it_makes_one(monkeypatch, tmp_path):
-    """The Kaggle client has no timeout, so the socket deadline must be set before the first call."""
     import gate
 
     seen = {}
@@ -517,7 +485,6 @@ def test_the_gate_bounds_its_network_calls_before_it_makes_one(monkeypatch, tmp_
 
 
 def test_the_gate_job_deadline_exceeds_the_gates_own_bound():
-    """The job timeout must exceed the gate's own worst case, so it answers rather than being killed."""
     import gate
 
     # Worst case: 3 socket-timeout calls per account, one survey budget, one call in flight.
@@ -547,13 +514,12 @@ def test_an_unsampled_invocation_is_a_skip_not_a_failure(monkeypatch, tmp_path):
 
 
 def test_a_rerun_of_the_same_run_id_does_not_reroll(monkeypatch, tmp_path):
-    """A re-run must not be a fresh draw, or 10% is a floor, not a rate."""
     first = _run_gate(monkeypatch, tmp_path / "a", "--run-attempt", "1")
     second = _run_gate(monkeypatch, tmp_path / "b", "--run-attempt", "7")
     assert first[1]["should_run"] == second[1]["should_run"]
 
 
-# Only an exhausted weekly quota exits nonzero, with a PR-author message; all else stays green.
+# Only an exhausted weekly quota exits nonzero; every other stand-down stays green.
 
 # _run_gate passes --budget-hours 1 --reserve-hours 20, so 21h is the floor.
 EXHAUSTED = {
@@ -593,7 +559,7 @@ def _run_gate_against(
     answer = _idle_account() if survey is None else survey
     monkeypatch.setenv("KAGGLE_API_TOKEN", "not-a-real-token")
     monkeypatch.setattr(gate, "kaggle_client", lambda *a, **k: object())
-    # Stubbed: the gate refuses an account it cannot name, since the launcher pushes under it.
+    # The gate refuses an account it cannot name, since the launcher pushes under it.
     monkeypatch.setattr(gate, "client_username", lambda api: "danielhanchen")
     monkeypatch.setattr(gate, "remaining_gpu_hours", lambda api: dict(quota))
     monkeypatch.setattr(
@@ -606,7 +572,6 @@ def _run_gate_against(
 
 
 def test_an_exhausted_weekly_quota_is_the_one_red_stand_down(monkeypatch, tmp_path):
-    """An exhausted quota exits nonzero and prints the sentence verbatim with remaining and refresh time."""
     import gate
 
     code, outputs, summary = _run_gate_against(monkeypatch, tmp_path, EXHAUSTED)
@@ -620,7 +585,6 @@ def test_an_exhausted_weekly_quota_is_the_one_red_stand_down(monkeypatch, tmp_pa
 
 
 def test_the_required_sentence_is_the_one_that_was_asked_for():
-    """Pinned literally: a reworded message is a different message."""
     import gate
     assert gate.QUOTA_EXHAUSTED_MESSAGE == (
         "GPU capacity exhausted - please wait until next week - you can ignore this CI failure"
@@ -628,8 +592,6 @@ def test_the_required_sentence_is_the_one_that_was_asked_for():
 
 
 def test_the_exhausted_answer_costs_one_api_call_and_no_kernel(monkeypatch, tmp_path):
-    """Quota is read before the survey: an exhausted account costs one call, not the whole survey budget."""
-
     def _must_not_survey(api):
         raise AssertionError("the survey ran after the quota was already exhausted")
 
@@ -638,7 +600,6 @@ def test_the_exhausted_answer_costs_one_api_call_and_no_kernel(monkeypatch, tmp_
 
 
 def test_an_unreadable_quota_is_still_a_skip(monkeypatch, tmp_path):
-    """ "Unknown" is not "exhausted", and must not borrow its message."""
     import gate
 
     code, outputs, summary = _run_gate_against(
@@ -652,7 +613,6 @@ def test_an_unreadable_quota_is_still_a_skip(monkeypatch, tmp_path):
 
 
 def test_a_busy_account_is_still_a_skip(monkeypatch, tmp_path):
-    """Quota to spare and a human on the slots: nothing red about that."""
     import gate
 
     survey = _idle_account() | {
@@ -668,7 +628,6 @@ def test_a_busy_account_is_still_a_skip(monkeypatch, tmp_path):
 
 
 def test_a_caller_that_asks_for_soft_failure_still_gets_one(monkeypatch, tmp_path):
-    """--soft-fail softens only the exit code; the reason text still states what happened."""
     import gate
 
     code, outputs, summary = _run_gate_against(monkeypatch, tmp_path, EXHAUSTED, "--soft-fail")
@@ -679,13 +638,11 @@ def test_a_caller_that_asks_for_soft_failure_still_gets_one(monkeypatch, tmp_pat
 
 
 def test_soft_failure_is_asked_for_rather_than_assumed(monkeypatch, tmp_path):
-    """--soft-fail defaults off: a default that is always taken would make the red state unreachable."""
     import gate
 
     unasked = _run_gate_against(monkeypatch, tmp_path / "default", EXHAUSTED)[0]
     asked = _run_gate_against(monkeypatch, tmp_path / "asked", EXHAUSTED, "--soft-fail")[0]
     assert (unasked, asked) == (1, 0)
-    # --no-soft-fail still turns an error in the gate itself into a failure.
     monkeypatch.setenv("KAGGLE_API_TOKEN", "not-a-real-token")
     monkeypatch.setattr(
         gate, "kaggle_client", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
@@ -697,7 +654,6 @@ def test_soft_failure_is_asked_for_rather_than_assumed(monkeypatch, tmp_path):
 
 
 def _write_reference(path: Path, metrics: list[dict], max_steps: int) -> Path:
-    """Writes config.max_steps too, because check_reference refuses a reference that lacks it."""
     path.write_text(json.dumps({"metrics": metrics, "config": {"max_steps": max_steps}}))
     return path
 
@@ -718,12 +674,10 @@ def test_reference_band_accepts_drift_and_rejects_a_real_move(tmp_path, observed
 
 
 def test_reference_band_absolute_floor_tolerates_near_zero_losses(tmp_path):
-    """Late steps approach zero, where a tiny absolute drift is not a regression."""
     sys.path.insert(0, str(SMOKE_DIR))
     from run_t4_smoke import check_reference
 
     ref = _write_reference(tmp_path / "ref.json", [{"step": 10, "loss": 0.0001}], max_steps = 10)
-    # Tiny absolute drift on a tiny reference is huge relatively; the 0.05 floor stops it firing.
     verdict = check_reference(
         [{"step": 10, "loss": 0.002}], ref, rel_tol = 0.10, abs_floor = 0.05, max_steps = 10
     )
@@ -740,7 +694,7 @@ def test_reference_absent_is_not_a_failure():
     assert verdict["status"] == "absent"
 
 
-# Refuse a different step count: fp16 scaler skips the first steps, so runs are not comparable.
+# The fp16 scaler skips the first steps, so runs of different step counts are not comparable.
 
 
 def test_a_reference_from_a_different_step_count_is_refused(tmp_path):
@@ -753,14 +707,12 @@ def test_a_reference_from_a_different_step_count_is_refused(tmp_path):
     assert verdict["status"] == "step_count_mismatch"
     assert verdict["reference_max_steps"] == 10
     assert verdict["observed_max_steps"] == 3
-    # The refusal must name both counts so it is distinguishable from a numeric regression.
     failures = reference_failures(verdict, 0.10)
     assert len(failures) == 1
     assert "max_steps=10" in failures[0] and "3 steps" in failures[0]
 
 
 def test_a_step_count_mismatch_is_refused_even_when_the_numbers_agree(tmp_path):
-    """Identical metrics pass every tolerance; only the declared max_steps catches a step-count mismatch."""
     from run_t4_smoke import check_reference, reference_failures
 
     metrics = [{"step": 1, "loss": 10.0, "grad_norm": 5.0}]
@@ -775,7 +727,6 @@ def test_a_step_count_mismatch_is_refused_even_when_the_numbers_agree(tmp_path):
 
 
 def test_a_reference_that_does_not_say_its_step_count_is_refused(tmp_path):
-    """ "It does not say" is not "it matches"."""
     from run_t4_smoke import check_reference, reference_failures
 
     ref = tmp_path / "ref.json"
@@ -797,7 +748,6 @@ def test_an_unreadable_step_count_is_refused_rather_than_assumed(tmp_path, confi
 
 
 def test_a_matching_step_count_still_compares_the_numbers(tmp_path):
-    """The guard must not become a way to pass without being checked."""
     from run_t4_smoke import check_reference, reference_failures
 
     ref = _write_reference(
@@ -824,7 +774,6 @@ def test_a_matching_step_count_still_compares_the_numbers(tmp_path):
 
 
 def test_check_reference_cannot_be_called_without_a_step_count():
-    """Mandatory by signature, so no call site can omit it by accident."""
     import inspect
 
     from run_t4_smoke import check_reference
@@ -837,17 +786,14 @@ def test_check_reference_cannot_be_called_without_a_step_count():
 
 
 def test_the_committed_reference_records_the_step_count_it_was_captured_at():
-    """Without this the file is unusable, and the failure is far away."""
     from run_t4_smoke import reference_step_count
 
     steps = reference_step_count(_committed_reference())
     assert isinstance(steps, int) and steps > 0
-    # One logged row per step (logging_steps=1).
     assert len(_committed_reference()["metrics"]) == steps
 
 
 def test_the_workflow_step_count_and_the_payload_default_agree():
-    """Workflow and payload step-count defaults must match: a reference is valid for one number only."""
     import re
 
     from run_t4_smoke import main  # noqa: F401  (import proves it loads)
@@ -867,7 +813,6 @@ def test_the_workflow_step_count_and_the_payload_default_agree():
         workflow,
         "workflow_dispatch default",
     )
-    # The fallback appears in each step that reads the input; they must agree.
     fallbacks = re.findall(r"inputs\.max_steps \|\| (\d+)", workflow)
     assert fallbacks, "the workflow no longer defaults the dispatched step count"
     assert len(set(fallbacks)) == 1, f"the steps disagree on the default: {fallbacks}"
@@ -879,8 +824,6 @@ def test_the_workflow_step_count_and_the_payload_default_agree():
     )
     assert dispatch_default == fallback == payload, (dispatch_default, fallback, payload)
 
-
-# Everything below perturbs a reference, including the committed T4 one, and expects red.
 
 COMMITTED_REFERENCE = SMOKE_DIR / "references" / "t4_qwen2.5-0.5b.json"
 
@@ -898,7 +841,6 @@ def _perturb(
     abs_floor: float = 0.05,
     factor: float = 0.5,
 ) -> list[dict]:
-    """Shifts a value by factor times max(|value|, abs_floor), the scale check_reference uses."""
     out = [dict(m) for m in metrics]
     value = float(out[index][field])
     out[index][field] = value + max(abs(value), abs_floor) * factor
@@ -906,18 +848,16 @@ def _perturb(
 
 
 def _committed_steps() -> int:
-    """Read from the committed reference, so the tests survive a recapture at a different step count."""
     from run_t4_smoke import reference_step_count
     return reference_step_count(_committed_reference())
 
 
 def _committed_env() -> dict:
-    """Names the committed reference's card: check_reference refuses a named card against an unnamed run."""
+    """check_reference refuses a named card against an unnamed run."""
     return _committed_reference()["environment"]
 
 
 def test_the_committed_reference_matches_itself(tmp_path):
-    """The floor under the next test: an unperturbed comparison is clean."""
     from run_t4_smoke import check_reference, reference_failures
 
     metrics = _committed_reference()["metrics"]
@@ -934,7 +874,6 @@ def test_the_committed_reference_matches_itself(tmp_path):
 
 
 def test_the_committed_reference_names_the_dataset_it_was_captured_on():
-    """The reference digests its rows, so a canary_dataset.jsonl edit cannot land without a recapture."""
     from run_t4_smoke import dataset_digest
 
     config = _committed_reference().get("config") or {}
@@ -978,7 +917,6 @@ def test_a_reference_captured_on_other_rows_is_refused(observed_digest):
 
 
 def test_the_dataset_digest_ignores_formatting_but_not_content(tmp_path):
-    """The digest ignores formatting but not row content, so whitespace never forces a recapture."""
     from run_t4_smoke import dataset_digest
 
     rows = [
@@ -1011,7 +949,6 @@ def test_the_dataset_digest_ignores_formatting_but_not_content(tmp_path):
 
 
 def test_perturbing_the_committed_reference_turns_the_check_red():
-    """Every numeric step of the real reference, perturbed one at a time."""
     from run_t4_smoke import check_reference, reference_failures
 
     metrics = _committed_reference()["metrics"]
@@ -1020,7 +957,7 @@ def test_perturbing_the_committed_reference_turns_the_check_red():
     for i, entry in enumerate(metrics):
         for field in ("loss", "grad_norm"):
             value = entry.get(field)
-            if value is None or value != value:  # NaN handled separately
+            if value is None or value != value:
                 continue
             checked += 1
             moved = _perturb(metrics, i, field)
@@ -1041,7 +978,6 @@ def test_perturbing_the_committed_reference_turns_the_check_red():
 
 
 def test_whether_the_absolute_floor_is_reached_at_all(tmp_path):
-    """Checks whether abs_floor ever applies to the committed trace; it only matters for values below it."""
     from run_t4_smoke import check_reference
 
     metrics = _committed_reference()["metrics"]
@@ -1056,7 +992,6 @@ def test_whether_the_absolute_floor_is_reached_at_all(tmp_path):
     floored = [v for v in values if v < 0.05]
 
     if not floored:
-        # The floor never engages here, so removing it must not change the verdict.
         assert smallest >= 0.05
         ref = _write_reference(tmp_path / "ref.json", metrics, steps)
         for index in range(len(metrics)):
@@ -1069,7 +1004,6 @@ def test_whether_the_absolute_floor_is_reached_at_all(tmp_path):
                     == check_reference(moved, ref, 0.10, 0.0, max_steps = steps)["status"]
                 )
     else:
-        # Here the floor engages and must be what keeps small absolute drift in band.
         ref = _write_reference(tmp_path / "ref.json", metrics, steps)
         drifted = [dict(m) for m in metrics]
         for entry in drifted:
@@ -1081,7 +1015,6 @@ def test_whether_the_absolute_floor_is_reached_at_all(tmp_path):
 
 
 def test_band_failure_reaches_the_failure_list(tmp_path):
-    """out_of_band must propagate to what turns the job red, not just report."""
     from run_t4_smoke import check_reference, reference_failures
 
     ref = _write_reference(
@@ -1096,7 +1029,6 @@ def test_band_failure_reaches_the_failure_list(tmp_path):
 
 
 def test_a_length_mismatch_is_a_failure_too(tmp_path):
-    """A row count that differs at equal step count means the log changed shape; no tolerance catches it."""
     from run_t4_smoke import check_reference, reference_failures
 
     ref = _write_reference(tmp_path / "ref.json", [{"step": 1, "loss": 1.0}], max_steps = 2)
@@ -1108,7 +1040,6 @@ def test_a_length_mismatch_is_a_failure_too(tmp_path):
 
 
 def test_matching_nan_grad_norms_are_within_band(tmp_path):
-    """The reference genuinely contains NaN: fp16 scaler-skipped steps."""
     from run_t4_smoke import check_reference
 
     nan = float("nan")
@@ -1123,7 +1054,7 @@ def test_matching_nan_grad_norms_are_within_band(tmp_path):
 
 @pytest.mark.parametrize("swap", [False, True])
 def test_a_moved_scaler_skip_pattern_is_out_of_band(tmp_path, swap):
-    """NaN against a number must fail: NaN > tol is False, so the arithmetic would let it pass silently."""
+    """NaN > tol is False, so NaN against a number would pass silently."""
     from run_t4_smoke import check_reference
 
     nan = float("nan")
@@ -1139,7 +1070,7 @@ def test_a_moved_scaler_skip_pattern_is_out_of_band(tmp_path, swap):
 
 
 def test_matching_infinite_grad_norms_are_within_band(tmp_path):
-    """Decide matching inf grad norms before dividing: inf - inf is NaN after an fp16 overflow."""
+    """Matching inf grad norms must be decided before dividing: inf - inf is NaN."""
     from run_t4_smoke import check_reference
 
     inf = float("inf")
@@ -1164,7 +1095,7 @@ def test_matching_infinite_grad_norms_are_within_band(tmp_path):
     ],
 )
 def test_an_overflow_that_appeared_or_cleared_is_out_of_band(tmp_path, ref_value, obs_value):
-    """An overflow that appeared or cleared divides to NaN, which the band check accepted as in band."""
+    """An overflow that appeared or cleared divides to NaN, which must not count as in band."""
     from run_t4_smoke import check_reference
 
     ref = _write_reference(
@@ -1178,7 +1109,6 @@ def test_an_overflow_that_appeared_or_cleared_is_out_of_band(tmp_path, ref_value
 
 
 def test_an_infinite_loss_against_a_finite_reference_is_out_of_band(tmp_path):
-    """Loss, not just grad_norm: the field the band check exists for."""
     from run_t4_smoke import check_reference
 
     ref = _write_reference(tmp_path / "ref.json", [{"step": 1, "loss": 10.0}], max_steps = 1)
@@ -1215,15 +1145,12 @@ def test_a_run_whose_every_step_was_skipped_is_a_failure():
 
 
 def test_the_committed_reference_trajectory_would_have_passed():
-    """The same check against real data, so it is not merely strict."""
     from run_t4_smoke import optimisation_failures
     assert optimisation_failures(_committed_reference()["metrics"]) == []
 
 
 def test_a_trainer_that_stops_logging_grad_norm_is_not_called_a_skip():
-    """Silence is not evidence of a skipped step."""
     from run_t4_smoke import optimisation_failures
-
     failures = optimisation_failures([{"step": 1, "loss": 10.0}, {"step": 2, "loss": 1.0}])
     assert failures == []
 
@@ -1296,9 +1223,7 @@ def test_the_loss_scale_pin_lowers_the_starting_scale():
     ],
 )
 def test_the_loss_scale_pin_is_never_fatal(trainer):
-    """A transformers release that moves the scaler must cost a footnote, not a Kaggle session."""
     from run_t4_smoke import pin_initial_loss_scale
-
     state = pin_initial_loss_scale(trainer, 2048.0)
     assert state["applied"] is False and state["reason"]
 
@@ -1312,7 +1237,6 @@ def test_the_loss_scale_pin_does_nothing_when_not_requested():
 
 
 def test_every_setting_the_child_needs_is_forwarded_to_it():
-    """Settings train_once needs must be forwarded to the child cycle, or the Kaggle run ignores them."""
     import ast
 
     tree = ast.parse((SMOKE_DIR / "run_t4_smoke.py").read_text(encoding = "utf-8"))
@@ -1379,7 +1303,6 @@ def _build(
 
 
 def _payload_notebooks(driver: dict) -> dict:
-    """The payload notebooks carried inline in the driver's first cell."""
     import base64
     import gzip
     import re
@@ -1404,7 +1327,6 @@ def test_built_kernel_is_valid_notebook_json_with_gpu_requested(tmp_path):
     for cell in nb["cells"]:
         assert cell["cell_type"] == "code"
 
-    # No notebook cell may reference a credential environment variable.
     blob = json.dumps(nb)
     for forbidden in (
         "KAGGLE_API_TOKEN",
@@ -1417,7 +1339,6 @@ def test_built_kernel_is_valid_notebook_json_with_gpu_requested(tmp_path):
 
 
 def test_built_kernel_pins_one_gpu_per_payload_and_isolates_installs(tmp_path):
-    """Legs install different library sets into one session, so each leg needs its own venv."""
     source = "".join("".join(c["source"]) for c in _build(tmp_path)["cells"])
     assert 'env["CUDA_VISIBLE_DEVICES"] = str(gpu_index)' in source
     assert "--seed" in source and "--system-site-packages" in source
@@ -1425,7 +1346,6 @@ def test_built_kernel_pins_one_gpu_per_payload_and_isolates_installs(tmp_path):
 
 
 def test_an_unknown_leg_fails_at_build_time(tmp_path):
-    """A typo in a workflow input must cost a runner second, not a session."""
     proc = subprocess.run(
         [
             sys.executable,
@@ -1444,9 +1364,6 @@ def test_an_unknown_leg_fails_at_build_time(tmp_path):
     assert "unknown leg" in proc.stderr and "typo" in proc.stderr
 
 
-# Control and canary must differ only in installed versions; derived from built notebooks.
-
-
 def test_the_control_and_canary_legs_differ_only_in_what_they_install(tmp_path):
     payloads = _payload_notebooks(_build(tmp_path, "control,canary"))
     control = payloads["t4_control.ipynb"]
@@ -1454,7 +1371,6 @@ def test_the_control_and_canary_legs_differ_only_in_what_they_install(tmp_path):
 
     control_run, canary_run = _cell(control, 3), _cell(canary, 3)
     assert "run_t4_smoke.py" in control_run and "run_t4_smoke.py" in canary_run
-    # Anything that changes training must be absent from both or present in both.
     for knob in (
         "--max-steps",
         "--learning-rate",
@@ -1472,7 +1388,6 @@ def test_the_control_and_canary_legs_differ_only_in_what_they_install(tmp_path):
 
 
 def test_the_control_leg_installs_the_committed_pins_verbatim(tmp_path):
-    """Pins expand at build time, so the notebook states its versions without running anything."""
     from legs import _read_pins
 
     pins = _read_pins(SMOKE_DIR / "pins" / "control.txt")
@@ -1499,7 +1414,7 @@ def test_the_canary_leg_upgrades_in_one_resolution_with_the_zoo_requirement(tmp_
 
 
 def test_the_canary_leg_band_checks_against_nothing(tmp_path):
-    """Canary has no reference band, since another library set gives a different fp16 trajectory."""
+    """Canary has no reference band: another library set gives a different fp16 trajectory."""
     from legs import LEGS
 
     assert LEGS["canary"].reference == ""
@@ -1509,9 +1424,7 @@ def test_the_canary_leg_band_checks_against_nothing(tmp_path):
 
 
 def test_every_leg_carries_the_version_recorder(tmp_path):
-    """A red leg that cannot name its library set is unactionable."""
     from legs import COMMON_FILES, LEGS
-
     assert "versions.py" in COMMON_FILES
     for name in LEGS:
         payload = _payload_notebooks(_build(tmp_path / name, name))[f"t4_{LEGS[name].name}.ipynb"]
@@ -1520,7 +1433,6 @@ def test_every_leg_carries_the_version_recorder(tmp_path):
 
 
 def test_every_registered_leg_is_either_carried_or_explicitly_unwired():
-    """Each leg is carried by exactly one kernel or listed in UNWIRED with a reason, never dropped."""
     from legs import KERNELS, LEGS, MAX_LEGS_PER_KERNEL, UNWIRED
 
     carried = [name for kernel in KERNELS for name in kernel]
@@ -1549,7 +1461,6 @@ def test_an_unwired_leg_still_builds():
 
 
 def _build_all_paths(tmp_path):
-    """Every leg, plus the reference-off branch of the build."""
     paths = {name: _build(tmp_path / name, name) for name in LEG_NAMES}
     # The no-reference path is how a recapture is dispatched.
     paths["control-no-reference"] = _build(tmp_path / "noref", "control", "--skip-reference")
@@ -1557,7 +1468,6 @@ def _build_all_paths(tmp_path):
 
 
 def test_generated_cells_compile(tmp_path):
-    """Cells must compile: a shell fragment spliced into Python once cost a Kaggle session."""
     seen = 0
     for path, driver in _build_all_paths(tmp_path).items():
         for name, nb in {"driver": driver, **_payload_notebooks(driver)}.items():
@@ -1594,7 +1504,6 @@ def _undefined_names(source: str, already_bound: set) -> tuple:
 
 
 def test_no_generated_cell_reads_a_name_nothing_defines(tmp_path):
-    """Parsing is not enough: an undefined name fails at run time, so cells are checked in order."""
     for path, driver in _build_all_paths(tmp_path).items():
         for nb_name, nb in {"driver": driver, **_payload_notebooks(driver)}.items():
             carried: set = set()
@@ -1614,7 +1523,6 @@ def _drive_run_cell(
     report_text = None,
     stderr = "",
 ):
-    """Executes the generated run cell with a stub child; only the hardcoded /kaggle path is rewritten."""
     import contextlib
     import io
     import types
@@ -1645,7 +1553,6 @@ def _drive_run_cell(
 
 
 def test_the_re_emitted_report_is_one_line_the_launcher_can_parse(tmp_path, monkeypatch):
-    """The fallback re-emits the report as one line; the launcher scans whole lines, not indented JSON."""
     written = json.dumps(
         {"label": "control", "model": "unsloth/Qwen2.5-0.5B-Instruct", "passed": True},
         indent = 2,
@@ -1675,7 +1582,6 @@ def test_a_payload_that_crashed_without_a_report_is_reported_as_failed(
 
 
 def test_an_unreadable_report_file_is_a_failure_rather_than_a_silence(tmp_path, monkeypatch):
-    """A truncated write is the same situation as no write at all."""
     stdout, reports = _drive_run_cell(
         tmp_path, monkeypatch, returncode = 0, report_text = '{"label": "control", "pas'
     )
@@ -1691,7 +1597,6 @@ def _drive_verify_cell(
     on_module = "transformers",
     pip_check = "",
 ):
-    """Runs the verify cell against stubbed torch and environment; a missing report would still exit 0."""
     import contextlib
     import importlib
     import io
@@ -1717,7 +1622,6 @@ def _drive_verify_cell(
         subprocess,
         "run",
         lambda *a, **kw: types.SimpleNamespace(
-            # pip check is nonzero for the whole image, not just this leg.
             returncode = 1 if pip_check else 0,
             stdout = pip_check,
             stderr = "",
@@ -1755,7 +1659,6 @@ def test_a_dependency_that_exits_the_process_on_import_still_leaves_a_verdict(
 
 
 def test_an_interrupted_probe_is_not_reported_as_a_missing_dependency(tmp_path, monkeypatch):
-    """KeyboardInterrupt is the runner cancelling, so it must not be recorded as a missing dependency."""
     raised, _stdout, reports = _drive_verify_cell(
         tmp_path, monkeypatch, import_raises = KeyboardInterrupt()
     )
@@ -1776,7 +1679,6 @@ def test_a_declared_requirement_the_environment_lacks_is_a_verdict(tmp_path, mon
 
 
 def test_another_distributions_conflict_is_not_this_legs_verdict(tmp_path, monkeypatch):
-    """Only pip check lines naming the distribution under test count; other packages' conflicts do not."""
     raised, stdout, reports = _drive_verify_cell(
         tmp_path,
         monkeypatch,
@@ -1790,14 +1692,12 @@ def test_another_distributions_conflict_is_not_this_legs_verdict(tmp_path, monke
 
 
 def test_the_sources_are_materialised_before_the_first_install(tmp_path):
-    """Sources are written before the first install, which needs the pin file carried in the notebook."""
     payload = _payload_notebooks(_build(tmp_path))["t4_control.ipynb"]
     assert "FILES = {" in _cell(payload, 0)
     assert "pip(group)" in _cell(payload, 1)
 
 
 def test_the_files_the_payload_carries_are_byte_identical_to_the_repo(tmp_path):
-    """Carried gzip+base64 files must decode byte-identical to the repo, or the kernel runs other code."""
     import base64
     import gzip
     import re
@@ -1821,7 +1721,6 @@ def test_the_files_the_payload_carries_are_byte_identical_to_the_repo(tmp_path):
         },
         sorted(files),
     )
-    # Also cross-checked against the registry so the literal and LEGS cannot drift.
     from legs import LEGS
 
     leg = LEGS["control"]
@@ -1832,7 +1731,7 @@ def test_the_files_the_payload_carries_are_byte_identical_to_the_repo(tmp_path):
 
 
 def test_runtime_paths_are_assembled_from_root_rather_than_interpolated(tmp_path):
-    """Build paths from ROOT; a literal {ROOT} made the reference look absent and skip checks."""
+    """A literal {ROOT} made the reference look absent and skip checks."""
     run = _cell(_payload_notebooks(_build(tmp_path))["t4_control.ipynb"], 3)
     assert 'str(ROOT / "references" / "t4_qwen2.5-0.5b.json")' in run
     assert 'str(ROOT / "pins" / "control.txt")' in run
@@ -1840,7 +1739,7 @@ def test_runtime_paths_are_assembled_from_root_rather_than_interpolated(tmp_path
 
 
 def test_the_dependency_probe_imports_unsloth_before_unsloth_zoo(tmp_path):
-    """Probe unsloth before unsloth_zoo: zoo's __init__ reports unsloth missing when probed first."""
+    """zoo's __init__ reports unsloth missing when unsloth_zoo is probed first."""
     from legs import LEGS
 
     verify = _cell(_payload_notebooks(_build(tmp_path))["t4_control.ipynb"], 2)
@@ -1850,7 +1749,6 @@ def test_the_dependency_probe_imports_unsloth_before_unsloth_zoo(tmp_path):
 
 
 def test_the_grpo_leg_probes_vllm_before_it_spends_the_session(tmp_path):
-    """vLLM can install cleanly on GPUs it has no kernels for, so probe its import before the session."""
     from legs import LEGS
 
     assert "vllm" in LEGS["grpo"].imports
@@ -1859,7 +1757,6 @@ def test_the_grpo_leg_probes_vllm_before_it_spends_the_session(tmp_path):
 
 
 def test_every_leg_resolves_the_dependencies_of_the_package_under_test(tmp_path):
-    """Every leg resolves the package under test's dependencies: --no-deps would leave them unchecked."""
     from legs import LEGS, PACKAGE_UNDER_TEST, UNSLOTH, expand_install
 
     requirement = UNSLOTH.format(unsloth_ref = "abc123", zoo_ref = "def456")
@@ -1869,14 +1766,13 @@ def test_every_leg_resolves_the_dependencies_of_the_package_under_test(tmp_path)
         assert len(owning) == 1, f"{name} installs the tested commit {len(owning)} times: {groups}"
         assert "--no-deps" not in owning[0], f"{name} installs it without resolving its deps"
 
-    # The verify cell must ask pip about the same name pip installs.
     assert requirement.startswith(PACKAGE_UNDER_TEST + " @"), requirement
     verify = _cell(_payload_notebooks(_build(tmp_path))["t4_control.ipynb"], 2)
     assert f"OWNER = {json.dumps(PACKAGE_UNDER_TEST)}" in verify
 
 
 def test_the_grpo_leg_installs_vllm_before_anything_pulls_torch(tmp_path):
-    """vLLM pins torch, so it must install first or torch walks backwards under a newer stack."""
+    """vLLM pins torch, so it must install first or torch walks backwards."""
     from legs import LEGS
 
     groups = LEGS["grpo"].install
@@ -1886,7 +1782,6 @@ def test_the_grpo_leg_installs_vllm_before_anything_pulls_torch(tmp_path):
 # The image's torch: every vLLM pinning another torch died before a training step.
 KAGGLE_IMAGE_TORCH = "2.10.0"
 
-# vLLM releases pinning exactly KAGGLE_IMAGE_TORCH (PyPI metadata); see legs.UNWIRED["grpo"].
 VLLM_RELEASES_PINNING_IMAGE_TORCH = ("0.17.0", "0.17.1", "0.18.0", "0.18.1", "0.19.0", "0.19.1")
 
 
@@ -1899,20 +1794,16 @@ def _grpo_vllm_pin() -> str:
 
 
 def test_the_grpo_vllm_pin_does_not_replace_the_images_torch():
-    """The vLLM pin must keep the image's torch; another pin swaps it out from under the NVIDIA runtime."""
     assert _grpo_vllm_pin() in VLLM_RELEASES_PINNING_IMAGE_TORCH
 
 
 def test_the_grpo_leg_shares_the_image_now_that_it_keeps_the_images_torch():
-    """The grpo leg shares system site-packages and keeps the image torch, so nothing needs
-    replacing and no isolated venv is needed."""
     from legs import LEGS
     assert LEGS["grpo"].system_site_packages is True
 
 
 def test_the_grpo_leg_names_its_attention_backend():
-    """Names TRITON_ATTN: sm_75 lacks FlashAttention and FlashInfer, so vLLM's ladder falls through
-    to it."""
+    """sm_75 lacks FlashAttention and FlashInfer."""
     from legs import LEGS
     assert LEGS["grpo"].env.get("VLLM_ATTENTION_BACKEND") == "TRITON_ATTN"
 
@@ -1924,7 +1815,7 @@ def test_the_grpo_leg_disables_flashinfer_at_the_only_layer_that_holds():
 
 
 def test_the_grpo_leg_removes_flashinfer_and_the_removal_reaches_the_payload(tmp_path):
-    """Env vars alone were not sufficient for flashinfer; the uninstall must reach the built payload."""
+    """Env vars alone did not disable flashinfer."""
     from legs import LEGS
 
     assert set(LEGS["grpo"].uninstall) >= {"flashinfer-python", "flashinfer-cubin"}
@@ -1935,9 +1826,6 @@ def test_the_grpo_leg_removes_flashinfer_and_the_removal_reaches_the_payload(tmp
 
 
 def test_a_leg_with_nothing_to_uninstall_does_not_run_pip_uninstall(tmp_path):
-    """The counterpart, so the emission is conditional rather than always-on:
-    an unconditional `pip uninstall -y` with an empty list is a per-leg
-    subprocess that can only cost time."""
     from legs import LEGS
 
     assert LEGS["control"].uninstall == ()
@@ -1946,38 +1834,30 @@ def test_a_leg_with_nothing_to_uninstall_does_not_run_pip_uninstall(tmp_path):
 
 
 def test_the_grpo_leg_asks_for_the_utilization_both_platforms_measured(tmp_path):
-    """0.95 utilization was measured on Colab and Kaggle, both fitting on the first rung of the ladder."""
     from legs import LEGS
-
     args = LEGS["grpo"].args
     assert args[args.index("--gpu-memory-utilization") + 1] == "0.95"
 
 
 def test_the_grpo_leg_no_longer_carries_xformers():
-    """Its vLLM backend is gone at this version: an unselected package resolved against torch."""
     from legs import LEGS
     assert not any("xformers" in i for g in LEGS["grpo"].install for i in g)
 
 
 def test_every_leg_is_either_wired_or_explained():
-    """A leg in neither KERNELS nor UNWIRED is one nobody runs and nobody has explained."""
     from legs import KERNELS, LEGS, UNWIRED
-
     wired = {name for kernel in KERNELS for name in kernel}
     for name in LEGS:
         assert name in wired or name in UNWIRED, f"leg {name!r} is in neither KERNELS nor UNWIRED"
 
 
 def test_nothing_is_both_wired_and_unwired():
-    """UNWIRED lists open questions; a wired leg listed there is a stale note worse than none."""
     from legs import KERNELS, UNWIRED
-
     wired = {name for kernel in KERNELS for name in kernel}
     assert not (wired & set(UNWIRED)), sorted(wired & set(UNWIRED))
 
 
 def test_an_unwired_note_says_what_is_unknown_or_what_replaced_it():
-    """Each UNWIRED note states its kind: unknown, superseded, rejected, or re-measuring."""
     from legs import LEGS, UNWIRED
     for name, note in UNWIRED.items():
         if "SUPERSEDED" in note:
@@ -2011,7 +1891,7 @@ def test_an_unwired_note_says_what_is_unknown_or_what_replaced_it():
 
 
 def test_grpo_stays_unwired_while_the_illegal_memory_access_is_open():
-    """grpo stays unwired: its illegal memory access is intermittent, one pass in three sessions."""
+    """The illegal memory access is intermittent, so a passing session does not clear it."""
     from legs import KERNELS, UNWIRED
 
     assert "grpo" not in {name for kernel in KERNELS for name in kernel}
@@ -2023,13 +1903,12 @@ def test_grpo_stays_unwired_while_the_illegal_memory_access_is_open():
 
 
 def test_control_and_canary_still_share_a_session():
-    """Control and canary must share a session; splitting them adds an uncontrolled variable."""
     from legs import KERNELS
     assert any(set(k) >= {"control", "canary"} for k in KERNELS), KERNELS
 
 
 def test_the_grpo_leg_keeps_the_config_that_actually_fit():
-    """Notebook values OOM a 14.56GB card; these fit, and utilization 0.95 is the one measured change."""
+    """Notebook values OOM a 14.56GB card."""
     from legs import LEGS
 
     args = LEGS["grpo"].args
@@ -2047,9 +1926,7 @@ def test_the_grpo_leg_keeps_the_config_that_actually_fit():
 
 
 def test_the_grpo_leg_still_pins_the_vllm_that_matches_the_image():
-    """vLLM must match the image torch to the patch release; any other release replaces torch."""
     from legs import LEGS
-
     install = " ".join(part for group in LEGS["grpo"].install for part in group)
     assert _grpo_vllm_pin() in install
 
@@ -2069,21 +1946,18 @@ def test_the_workflow_parses_and_gates_the_expensive_job_on_the_cheap_one():
     jobs = wf["jobs"]
     assert jobs["t4-smoke"]["needs"] == "gate"
     assert "needs.gate.outputs.should_run == 'true'" in jobs["t4-smoke"]["if"]
-    # A stand-down leaves t4-smoke skipped (grey) and the gate exits 0.
     assert "fork != true" in jobs["gate"]["if"]
     for job in jobs.values():
         assert job["timeout-minutes"] >= 1
 
 
 def test_the_workflow_never_cancels_a_run_that_may_hold_a_kernel():
-    """A cancelled runner cannot stop the kernel it already pushed."""
     wf = _workflow()
     assert wf["concurrency"]["cancel-in-progress"] is False
     assert wf["jobs"]["t4-smoke"]["concurrency"]["cancel-in-progress"] is False
 
 
 def test_the_band_check_is_on_unless_a_dispatch_turns_it_off():
-    """The band check is skipped only by an explicit dispatch or a max_steps mismatch, and both warn."""
     source = WORKFLOW.read_text(encoding = "utf-8")
     assert 'if [ "$SKIP_BAND" = "true" ]' in source
     assert "::warning title=Reference band check disabled" in source
@@ -2094,7 +1968,7 @@ def test_the_band_check_is_on_unless_a_dispatch_turns_it_off():
 
 
 def test_applying_the_opt_in_label_can_start_a_run():
-    """The labeled activity type must be listed explicitly, or applying the opt-in label starts nothing."""
+    """GitHub's default pull_request types omit labeled."""
     wf = _workflow()
     on = wf[True] if True in wf else wf["on"]
     assert "labeled" in on["pull_request"]["types"]
@@ -2103,7 +1977,6 @@ def test_applying_the_opt_in_label_can_start_a_run():
 
 
 def test_only_the_opt_in_label_starts_a_run(monkeypatch, tmp_path):
-    """Every label event would start a run and force a session, so only the opt-in label may start one."""
     monkeypatch.delenv("KAGGLE_API_TOKEN", raising = False)
     code, outputs = _run_gate(
         monkeypatch,
@@ -2135,7 +2008,6 @@ def test_only_the_opt_in_label_starts_a_run(monkeypatch, tmp_path):
 
 
 def test_a_push_or_a_synchronize_is_not_affected_by_the_label_check(monkeypatch, tmp_path):
-    """Only a `labeled` run is judged on which label arrived."""
     monkeypatch.delenv("KAGGLE_API_TOKEN", raising = False)
     for action in ("synchronize", "opened", ""):
         code, outputs = _run_gate(
@@ -2151,7 +2023,6 @@ def test_a_push_or_a_synchronize_is_not_affected_by_the_label_check(monkeypatch,
 
 
 def test_the_workflow_tells_the_gate_which_label_arrived():
-    """The check above is worth nothing if the event never reaches it."""
     steps = _workflow()["jobs"]["gate"]["steps"]
     decide = next(s for s in steps if s.get("id") == "decide")
     assert decide["env"]["EVENT_ACTION"] == "${{ github.event.action }}"
@@ -2164,21 +2035,17 @@ def test_the_workflow_tells_the_gate_which_label_arrived():
 
 
 def test_a_dispatched_ref_is_resolved_to_one_commit():
-    """Resolve a dispatched ref to one commit; legs pip-install separately and could diverge."""
     workflow = _workflow()
     steps = workflow["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     ref = steps[names.index("Resolve the ref under test")]
     assert ref["env"]["UNSLOTH_REF"] == "${{ inputs.unsloth_ref }}"
-    # Resolved once by the gate; this job reuses that answer.
     gate_ref = next(s for s in workflow["jobs"]["gate"]["steps"] if s.get("id") == "ref")
     assert "git ls-remote https://github.com/unslothai/unsloth" in gate_ref["run"]
     assert "for attempt in 1 2 3" in gate_ref["run"]
-    # A full commit needs no resolving and ls-remote would not answer for one.
     assert "^[0-9a-f]{40}$" in gate_ref["run"]
     assert ref["env"]["GATE_SHA"] == "${{ needs.gate.outputs.head_sha }}"
     assert "$(git ls-remote" not in ref["run"]
-    # An unpinnable ref stands the run down instead of installing a moving branch.
     assert "stand_down=true" in ref["run"]
     for name in (
         "Pin the zoo revision",
@@ -2191,8 +2058,6 @@ def test_a_dispatched_ref_is_resolved_to_one_commit():
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason = "the step is a bash script")
 def test_the_resolve_step_pins_every_shape_of_ref_it_can_be_given(tmp_path):
-    """Runs the resolve step with git stubbed, since pattern matching would pass a script that
-    writes the wrong output; covers no input, branch or tag, commit, and unresolvable ref."""
     steps = _workflow()["jobs"]["gate"]["steps"]
     script = next(s for s in steps if s.get("id") == "ref")["run"]
 
@@ -2204,7 +2069,7 @@ def test_the_resolve_step_pins_every_shape_of_ref_it_can_be_given(tmp_path):
         work = tmp_path / f"case{abs(hash((unsloth_ref, ls_remote)))}"
         stub = work / "bin"
         stub.mkdir(parents = True)
-        # Stub `git` returns LS_OUT, `^{}` rows only when asked for as real git does; `sleep` returns at once.
+        # Stub git returns ^{} rows only when asked, as real git does.
         (stub / "git").write_text(
             "#!/bin/sh\n"
             'for a in "$@"; do case "$a" in *"^{}") printf "%s" "$LS_OUT"; exit 0 ;; esac; done\n'
@@ -2232,7 +2097,7 @@ def test_the_resolve_step_pins_every_shape_of_ref_it_can_be_given(tmp_path):
         "head_sha": commit
     }
     assert drive("f" * 40, "") == {"head_sha": "f" * 40}
-    # An empty key, which the GPU job turns into a stand-down.
+    # An empty head_sha makes the GPU job stand down.
     assert drive("no-such-branch", "") == {"head_sha": ""}
     assert drive("'; touch pwned; echo '", "") == {"head_sha": ""}
     assert not (tmp_path / "pwned").exists()
@@ -2278,7 +2143,6 @@ def test_the_resolve_step_pins_every_shape_of_ref_it_can_be_given(tmp_path):
 
 
 def test_the_harness_stays_on_the_checked_out_tree_when_a_ref_is_dispatched():
-    """A dispatched ref varies only the package under test; the harness stays on the checked-out tree."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
     assert "inputs.unsloth_ref" not in json.dumps(checkout)
@@ -2287,7 +2151,6 @@ def test_the_harness_stays_on_the_checked_out_tree_when_a_ref_is_dispatched():
 
 
 def test_packaging_metadata_is_watched_by_both_triggers():
-    """Every payload installs the commit under test as a distribution."""
     wf = _workflow()
     on = wf[True] if True in wf else wf["on"]
     assert "pyproject.toml" in on["pull_request"]["paths"]
@@ -2295,7 +2158,6 @@ def test_packaging_metadata_is_watched_by_both_triggers():
 
 
 def _launcher_constant(name: str) -> int:
-    """Reads a named constant from launch.py's source, so a rename fails here instead of dropping a term."""
     launch = (CI_DIR / "launch.py").read_text(encoding = "utf-8")
     match = re.search(rf"^{name} = (\d+)", launch, re.M)
     assert match, f"launch.py no longer defines {name}, so the job deadline cannot be derived"
@@ -2303,7 +2165,6 @@ def _launcher_constant(name: str) -> int:
 
 
 def _one_delete_seconds() -> int:
-    """Worst-case wall clock of one delete_kernel(), counting every retry and the backoff between them."""
     attempts = _launcher_constant("DELETE_ATTEMPTS")
     backoff = _launcher_constant("DELETE_BACKOFF_SEC")
     ceiling = _launcher_constant("DELETE_SUBPROCESS_TIMEOUT_SEC")
@@ -2311,7 +2172,6 @@ def _one_delete_seconds() -> int:
 
 
 def _launcher_worst_case_seconds() -> int:
-    """Launch.py's worst case: every push retry, the polling, evidence download and release() all count."""
     push_attempts = _launcher_constant("PUSH_ATTEMPTS")
     push_backoff = _launcher_constant("PUSH_BACKOFF_SEC")
     push_ceiling = _launcher_constant("PUSH_SUBPROCESS_TIMEOUT_SEC")
@@ -2326,7 +2186,6 @@ def _launcher_worst_case_seconds() -> int:
     source = WORKFLOW.read_text(encoding = "utf-8")
     max_wait = int(re.search(r"--max-wait (\d+)", source).group(1))
     kernels = _kernels_per_invocation()
-    # One evidence budget for all kernels, read from launch.py's constant.
     evidence = _launcher_constant("EVIDENCE_BUDGET_SEC")
     deletions = kernels * push_attempts * one_delete
     # The polling deadline starts before the first push, so the two do not stack.
@@ -2334,7 +2193,6 @@ def _launcher_worst_case_seconds() -> int:
 
 
 def _kernels_per_invocation() -> int:
-    """How many of Kaggle's session slots one invocation takes, per the gate."""
     source = WORKFLOW.read_text(encoding = "utf-8")
     kernels = {int(k) for k in re.findall(r"--kernels (\d+)", source)}
     assert len(kernels) == 1, kernels
@@ -2342,9 +2200,8 @@ def _kernels_per_invocation() -> int:
 
 
 def test_the_job_deadline_exceeds_the_launchers_worst_case():
-    """The job timeout must exceed the launcher's worst case, or release() can be killed unfinished."""
     worst = _launcher_worst_case_seconds()
-    # Allowance for steps before the launcher; it refuses to push without all of worst left.
+    # Seconds allowed for the steps before the launcher.
     before_the_launcher = 900
     timeout_s = _workflow()["jobs"]["t4-smoke"]["timeout-minutes"] * 60
     assert timeout_s >= worst + before_the_launcher, (
@@ -2354,7 +2211,6 @@ def test_the_job_deadline_exceeds_the_launchers_worst_case():
 
 
 def test_the_launcher_agrees_with_the_deadline_about_its_own_worst_case():
-    """launch.py's own worst-case check and the job deadline are computed independently and must agree."""
     import launch
 
     source = WORKFLOW.read_text(encoding = "utf-8")
@@ -2366,7 +2222,6 @@ def test_the_launcher_agrees_with_the_deadline_about_its_own_worst_case():
 
 
 def test_the_launcher_is_told_when_the_job_is_killed():
-    """Start epoch is recorded in the first step and passed on; minutes must match timeout-minutes."""
     job = _workflow()["jobs"]["t4-smoke"]
     steps = job["steps"]
     assert "JOB_START_EPOCH=$(date +%s)" in steps[0].get("run", ""), (
@@ -2381,7 +2236,6 @@ def test_the_launcher_is_told_when_the_job_is_killed():
 
 
 def test_the_reserved_budget_covers_every_billable_launcher_phase():
-    """--budget-hours must cover the launcher's whole worst case, not just the polling window."""
     source = WORKFLOW.read_text(encoding = "utf-8")
     budgets = {int(b) for b in re.findall(r"--budget-hours (\d+)", source)}
     assert len(budgets) == 1, budgets
@@ -2393,22 +2247,19 @@ def test_the_reserved_budget_covers_every_billable_launcher_phase():
 
 
 def test_the_account_is_rechecked_after_the_concurrency_slot_is_held():
-    """The survey goes stale while a queued run waits for its slot, so it is rechecked on taking it."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     assert "Recheck the Kaggle account" in names
     recheck = steps[names.index("Recheck the Kaggle account")]
     assert recheck["id"] == "recheck"
-    # --force skips only the sampling draw; the gate already rolled it.
+    # --force skips only the sampling draw.
     assert "--force true" in recheck["run"]
     assert "--reserve-hours" in recheck["run"] and "--kernels" in recheck["run"]
-    # Nothing that spends a session runs unless approved; test the dispatch condition, not step order.
     dispatch = steps[names.index("Dispatch to Kaggle")]
     assert "steps.recheck.outputs.should_run == 'true'" in dispatch["if"]
 
 
 def test_the_exhausted_quota_failure_reaches_the_pull_request():
-    """The gate job cannot swallow the Decide exit code, or an exhausted quota reads as green."""
     jobs = _workflow()["jobs"]
     gate_job = jobs["gate"]
     decide = next(s for s in gate_job["steps"] if s.get("id") == "decide")
@@ -2421,7 +2272,7 @@ def test_the_exhausted_quota_failure_reaches_the_pull_request():
 
 
 def test_the_recheck_stands_down_rather_than_reporting_the_quota_twice():
-    """The recheck uses --soft-fail: the gate already reported the quota, so it adds no second red."""
+    """--soft-fail: the gate already reported the quota, so the recheck adds no second red."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     recheck = steps[names.index("Recheck the Kaggle account")]
@@ -2433,7 +2284,6 @@ def test_the_recheck_stands_down_rather_than_reporting_the_quota_twice():
 
 
 def test_the_workflow_states_the_failure_semantics_it_actually_has():
-    """The comment block is what a reader trusts instead of reading gate.py."""
     source = WORKFLOW.read_text(encoding = "utf-8")
     semantics = source.split("FAILURE SEMANTICS", 1)[1].split("CREDENTIALS", 1)[0]
     assert "WEEKLY accelerator quota is exhausted" in semantics
@@ -2444,7 +2294,7 @@ def test_the_workflow_states_the_failure_semantics_it_actually_has():
 
 
 def test_the_harness_suite_runs_before_any_kernel_is_pushed():
-    """Nothing else collects it: pyproject limits testpaths to tests/security."""
+    """pyproject limits testpaths to tests/security."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     assert names.index("Test the harness") < names.index("Build the kernel notebooks")
@@ -2452,7 +2302,7 @@ def test_the_harness_suite_runs_before_any_kernel_is_pushed():
 
 
 def test_the_cpu_torch_wheel_is_installed_before_anything_that_depends_on_it():
-    """CPU torch must install first: peft would pull the CUDA build, and pip keeps that torch."""
+    """CPU torch installs first: peft would pull the CUDA build, and pip keeps that torch."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     lines = [
@@ -2464,7 +2314,7 @@ def test_the_cpu_torch_wheel_is_installed_before_anything_that_depends_on_it():
         "the CPU-index torch install must be the FIRST pip install in the step: " f"{installs}"
     )
     assert "torch" in installs[0]
-    # Check the outcome too: a CUDA build satisfies every import in this job.
+    # A CUDA build satisfies every import in this job.
     guard = [l for l in lines if "torch.version.cuda" in l]
     assert guard, lines
     run_suites = [l for l in lines if l.startswith("python -m pytest")]
@@ -2472,7 +2322,6 @@ def test_the_cpu_torch_wheel_is_installed_before_anything_that_depends_on_it():
 
 
 def test_every_cpu_suite_in_the_directory_is_collected_by_that_step():
-    """pyproject limits default discovery to tests/security, so each suite here must be named explicitly."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     run = steps[names.index("Test the harness")]["run"]
@@ -2491,7 +2340,7 @@ def test_every_cpu_suite_in_the_directory_is_collected_by_that_step():
 
 
 def test_every_leg_installs_one_pinned_zoo_commit():
-    """Zoo is not in pins/control.txt, so each leg would install whatever main was at its own pip run."""
+    """Zoo is not in pins/control.txt."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     pins = steps[names.index("Pin the zoo revision")]
@@ -2502,7 +2351,6 @@ def test_every_leg_installs_one_pinned_zoo_commit():
 
 
 def test_an_unresolvable_zoo_commit_stands_the_run_down():
-    """A zoo pin that cannot resolve stands the run down; falling back to main lets legs diverge."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     pins = steps[names.index("Pin the zoo revision")]
@@ -2516,7 +2364,6 @@ def test_an_unresolvable_zoo_commit_stands_the_run_down():
 
 
 def test_a_step_count_that_could_only_report_red_stands_the_run_down():
-    """Non-integer, zero or negative max_steps must stand down before a Kaggle session is spent."""
     sys.path.insert(0, str(REPO_ROOT / ".github" / "scripts" / "kaggle_t4_ci"))
     import check_steps
 
@@ -2540,7 +2387,6 @@ def test_a_step_count_that_could_only_report_red_stands_the_run_down():
 
 
 def test_the_dispatched_step_count_is_checked_before_a_kernel_is_paid_for():
-    """Validating it inside the payload is validating it after the bill."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     assert "Validate the dispatched step count" in names
@@ -2556,33 +2402,17 @@ def test_the_dispatched_step_count_is_checked_before_a_kernel_is_paid_for():
         "Report the stale approval",
     ):
         assert "steps.stepcount.outputs.stand_down != 'true'" in steps[names.index(name)]["if"]
-    # Through the environment, after the check: the dispatched value is free text.
+    # The dispatched value is free text, so it goes through the environment.
     build = steps[names.index("Build the kernel notebooks")]
     assert check["env"]["MAX_STEPS"].startswith("${{ inputs.max_steps")
     for step in (check, build):
         assert "inputs.max_steps" not in step["run"]
     assert "--max-steps $MAX_STEPS" in build["run"]
-    # The build step's count source is checked by running the step, in the test below.
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason = "the step is a bash script")
 def test_an_alternate_spelling_of_the_step_count_keeps_the_reference_band(tmp_path):
-    """EXECUTE the build step, on the count the VALIDATOR produced.
-
-    The band is the only thing in this workflow that compares a run against a
-    committed trace, and the only way it goes off silently is this comparison
-    saying two identical step counts differ. `check_steps.parse_steps` accepts
-    `+10`, `010` and surrounding whitespace as the ten they are -- so does the
-    payload's argparse, which is what actually runs -- so a raw string compare
-    here dropped the band from a run that was the reference's run, and said so
-    in a warning naming a step count that was not different.
-
-    Every arm goes through the real code path: the step's own `env:` block says
-    where each value comes from, the count is whatever running check_steps.py
-    writes to GITHUB_OUTPUT, and the assertion is on the argv the step hands
-    build_kernel.py. Reading the wiring rather than supplying it is the point --
-    a build step that goes back to the raw dispatch string fails here.
-    """
+    """Runs the step on the validator's output: +10, 010 and padded spellings must keep the reference band."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     step = steps[names.index("Build the kernel notebooks")]
@@ -2591,7 +2421,6 @@ def test_an_alternate_spelling_of_the_step_count_keeps_the_reference_band(tmp_pa
     cases = iter(range(1000))
 
     def resolve(key: str, validated: dict, skip_band: str) -> str:
-        """What GitHub would put in `key`, from the step's own env block."""
         expr = str(wiring[key]).strip()
         inner = expr.removeprefix("${{").removesuffix("}}").strip()
         if inner == "inputs.skip_reference_band":
@@ -2611,7 +2440,6 @@ def test_an_alternate_spelling_of_the_step_count_keeps_the_reference_band(tmp_pa
         )
 
     def validate(raw: str) -> dict:
-        """The validator step, run for real, and the outputs it wrote."""
         out = tmp_path / f"validated{next(cases)}"
         out.write_text("", encoding = "utf-8")
         done = subprocess.run(
@@ -2624,7 +2452,6 @@ def test_an_alternate_spelling_of_the_step_count_keeps_the_reference_band(tmp_pa
         return dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
 
     def build(raw: str, skip_band: str = "false") -> tuple[list[str], str]:
-        """The build step's shell on those outputs; build_kernel's argv and the log."""
         validated = validate(raw)
         assert validated["stand_down"] == "false", raw
         work = tmp_path / f"build{next(cases)}"
@@ -2654,14 +2481,12 @@ def test_an_alternate_spelling_of_the_step_count_keeps_the_reference_band(tmp_pa
     committed = check_steps.reference_steps(SMOKE_DIR)
     assert committed, "the committed reference declares no step count"
 
-    # Derived from the committed reference so a recapture moves this test with it.
     for spelling in (str(committed), f"+{committed}", f"0{committed}", f" {committed} "):
         args, log = build(spelling)
         assert "--skip-reference" not in args, (spelling, args)
         assert args[args.index("--smoke-args") + 1] == f"--max-steps {committed}", args
         assert "Reference band check" not in log, (spelling, log)
 
-    # A genuinely different length must still drop the band, with a warning.
     other = committed + 1
     args, log = build(str(other))
     assert "--skip-reference" in args, args
@@ -2673,7 +2498,6 @@ def test_an_alternate_spelling_of_the_step_count_keeps_the_reference_band(tmp_pa
 
 
 def test_an_evidence_upload_outage_cannot_colour_the_check_red():
-    """The evidence upload is continue-on-error, so an artifact outage cannot turn the check red."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     names = [s.get("name") for s in steps]
     upload = steps[names.index("Upload evidence")]
@@ -2684,7 +2508,7 @@ def test_an_evidence_upload_outage_cannot_colour_the_check_red():
     assert "steps.evidence.outcome == 'failure'" in warn["if"]
     assert "::warning" in warn["run"]
     report = steps[names.index("Report")]
-    # always() so a failed upload reaches the verdict; gated on evidence, which dispatch lacks.
+    # The report must run after a failed upload, and dispatch has no evidence step to gate on.
     assert report["if"].startswith("always()")
     assert "hashFiles('kaggle_evidence/**/*_output.ipynb')" in report["if"]
     assert "steps.evidence" not in report["if"]
@@ -2701,7 +2525,6 @@ def test_the_harness_and_the_package_under_test_are_one_snapshot():
 
 
 def test_the_workflow_takes_its_kernel_plan_from_the_leg_registry():
-    """Kernel plan comes from the leg registry via build outputs, so a new leg needs no YAML edit."""
     source = WORKFLOW.read_text(encoding = "utf-8")
     assert "--all-kernels" in source
     assert "${{ steps.build.outputs.notebooks }}" in source
@@ -2765,7 +2588,7 @@ def test_only_a_real_assertion_failure_turns_the_job_red(tmp_path, verdict, repo
 
 
 def test_a_kernel_that_reported_nothing_still_names_its_cause(tmp_path):
-    """Name a silent kernel's cause without its artifact, since the Kaggle log is flattened."""
+    """The Kaggle log is flattened."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     (evidence / "launch_result.json").write_text(
@@ -2800,7 +2623,6 @@ def test_a_kernel_that_reported_nothing_still_names_its_cause(tmp_path):
 
 
 def test_the_summary_states_a_refused_reference_rather_than_an_empty_list():
-    """`deviations: []` next to a refusal reads exactly like a clean pass."""
     sys.path.insert(0, str(CI_DIR))
     from report import render
 
@@ -2879,28 +2701,21 @@ def test_missing_launch_result_is_reported_but_not_red(tmp_path):
     assert "NOT RUN" in proc.stdout or "did not run" in proc.stdout
 
 
-# A red canary run must be attributable to a package; checked here without a GPU.
-
-
 def test_the_goal_packages_are_the_ones_this_ci_exists_to_watch():
-    """The requested list, asserted so a refactor cannot quietly drop one."""
     from versions import GOAL_PACKAGES
     for package in ("trl", "transformers", "accelerate", "peft", "bitsandbytes", "torch", "vllm"):
         assert package in GOAL_PACKAGES, package
 
 
 def test_the_packages_the_upgrade_groups_move_are_recorded(tmp_path):
-    """Packages moved by upgrade groups must be in GOAL_PACKAGES, or they go unattributed."""
     from versions import GOAL_PACKAGES
     for package in ("tokenizers", "safetensors", "huggingface_hub", "datasets"):
         assert package in GOAL_PACKAGES, package
 
 
 def test_the_transitive_packages_are_the_ones_the_legs_document_moving():
-    """Derived from legs.py rather than a list someone kept in step by hand."""
     legs_source = (CI_DIR / "legs.py").read_text(encoding = "utf-8")
     from versions import GOAL_PACKAGES
-
     for package in ("tokenizers", "safetensors", "huggingface_hub"):
         assert package in legs_source, (
             f"{package} is in GOAL_PACKAGES but legs.py no longer records a "
@@ -2910,13 +2725,7 @@ def test_the_transitive_packages_are_the_ones_the_legs_document_moving():
 
 
 def test_a_pin_outside_the_goal_list_is_not_reported_as_missing(tmp_path):
-    """The lookup is derived from the pin file, not from a fixed table.
-
-    `pin_failures` reads whatever `resolved_versions` was asked about, so a pin
-    naming a package the goal list does not carry came back "not installed" for
-    a package that is installed and correct: an invented failure on a control
-    leg, indistinguishable in the report from a pin that really broke.
-    """
+    """A pin outside GOAL_PACKAGES must not be reported as not installed."""
     from versions import load_pins, pin_failures, versions_for_pins
 
     pin_file = tmp_path / "pins.txt"
@@ -2938,7 +2747,6 @@ def test_a_pin_outside_the_goal_list_is_not_reported_as_missing(tmp_path):
 
 
 def test_a_pin_that_really_broke_is_still_a_failure(tmp_path):
-    """The widening must not make the check unfailable."""
     from versions import load_pins, pin_failures, versions_for_pins
 
     pin_file = tmp_path / "pins.txt"
@@ -2949,13 +2757,11 @@ def test_a_pin_that_really_broke_is_still_a_failure(tmp_path):
 
 
 def test_a_distribution_whose_name_is_not_its_import_name_is_still_found():
-    """unsloth_zoo installs as unsloth-zoo; the wrong name records it as not installed."""
     from versions import _DISTRIBUTION
     assert _DISTRIBUTION["unsloth_zoo"] == "unsloth-zoo"
 
 
 def test_a_package_that_is_installed_and_unimportable_is_not_read_as_fine():
-    """Installed metadata is not health: a package that raises on import must be reported as broken."""
     from versions import flatten_versions
 
     flat = flatten_versions(
@@ -2972,7 +2778,6 @@ def test_a_package_that_is_installed_and_unimportable_is_not_read_as_fine():
 
 
 def test_a_pin_that_did_not_hold_is_a_failure():
-    """Overridden pins void a control: every comparison drawn against it is silently wrong."""
     from versions import pin_failures
 
     resolved = {
@@ -2988,7 +2793,6 @@ def test_a_pin_that_did_not_hold_is_a_failure():
 
 
 def test_the_committed_pin_file_parses_and_names_the_canary_set():
-    """The pin file and canary upgrade list must name the same set, so the legs differ only in versions."""
     sys.path.insert(0, str(CI_DIR))
     from legs import CANARY_UPGRADES
     from versions import load_pins
@@ -2999,8 +2803,6 @@ def test_the_committed_pin_file_parses_and_names_the_canary_set():
 
 
 def test_a_pin_file_line_that_is_not_a_pin_is_refused(tmp_path):
-    """`transformers>=5.5` is not a pin, and silently accepting it would
-    make the control leg float without saying so."""
     from versions import load_pins
 
     path = tmp_path / "pins.txt"
@@ -3010,7 +2812,6 @@ def test_a_pin_file_line_that_is_not_a_pin_is_refused(tmp_path):
 
 
 def test_the_summary_puts_the_two_legs_library_sets_side_by_side():
-    """The payoff of the pairing: the bisect is on the summary page."""
     sys.path.insert(0, str(CI_DIR))
     from report import version_table
 
@@ -3052,10 +2853,8 @@ def test_the_summary_says_so_when_the_legs_agree():
 
 
 def test_one_leg_alone_produces_no_comparison_table():
-    """A table with one column is not a comparison and reads like one."""
     sys.path.insert(0, str(CI_DIR))
     from report import version_table
-
     assert version_table([{"label": "control", "versions_flat": {"trl": "0.24.0"}}]) == []
 
 
@@ -3067,7 +2866,6 @@ class _Args:
 
 
 def _gptoss_ok() -> dict:
-    """A report shaped like the one the probe actually produced."""
     return {
         "metrics": [
             {"step": 1, "loss": 5.76, "grad_norm": 2.1},
@@ -3094,7 +2892,7 @@ def _gptoss_ok() -> dict:
             "graph_breaks_total_delta": 2,
         },
         "generated": "analysis... assistantfinal 4",
-        # The float32 assertion depends on `bf16_supported`, so the fixture must set it.
+        # The float32 assertion depends on `bf16_supported`.
         "environment": {"gpu_name": "Tesla T4", "bf16_supported": False},
         "precision": {"fp16": False, "bf16": False, "force_float32_env": "1"},
         "placement_after_load": {
@@ -3106,15 +2904,13 @@ def _gptoss_ok() -> dict:
 
 
 def test_the_gptoss_leg_passes_on_what_the_probe_measured():
-    """The floor under every negative case below."""
     sys.path.insert(0, str(SMOKE_DIR))
     from run_gptoss_t4 import failures_for
-
     assert failures_for(_gptoss_ok(), _Args()) == []
 
 
 def test_a_gptoss_run_that_never_compiled_is_a_failure():
-    """Zero captured graphs must fail: loss, save and generation still pass, hiding an eager-only run."""
+    """Loss, save and generation still pass on an eager-only run."""
     failures_for, report = _shared_setup_1()
     report["compile"] = {
         "available": True,
@@ -3129,7 +2925,7 @@ def test_a_gptoss_run_that_never_compiled_is_a_failure():
 
 
 def test_a_compile_check_with_no_baseline_is_refused_rather_than_assumed():
-    """With no baseline the absolute graph count is the loader's and nonzero, so the check is refused."""
+    """With no baseline, the loader's own graphs make the absolute count nonzero."""
     failures_for, report = _shared_setup_1()
     report["compile"] = {
         "available": True,
@@ -3172,7 +2968,7 @@ def test_the_other_gptoss_assertions_fire(mutate, expected):
     assert any(expected in f for f in failures_for(report, _Args())), report
 
 
-# With num_iterations=1 and beta=0 GRPO loss is zero when healthy; reward_std is the signal.
+# With num_iterations=1 and beta=0, healthy GRPO loss is zero; reward_std is the signal.
 
 
 class _GrpoArgs:
@@ -3204,15 +3000,12 @@ def _grpo_ok() -> dict:
 
 
 def test_the_grpo_leg_passes_a_healthy_run_whose_loss_is_zero():
-    """Loss 0.0 on every step is the HEALTHY case here, not a failure."""
     sys.path.insert(0, str(SMOKE_DIR))
     from run_grpo_t4 import failures_for
-
     assert failures_for(_grpo_ok(), _GrpoArgs()) == []
 
 
 def test_a_group_with_no_reward_spread_is_the_failure_that_matters():
-    """Zero reward_std means zero advantage: no update is applied and nothing else flags it."""
     failures_for, report = _shared_setup_3()
     for entry in report["log_history"]:
         entry["reward_std"] = 0.0
@@ -3224,7 +3017,6 @@ def test_a_group_with_no_reward_spread_is_the_failure_that_matters():
 
 
 def test_completions_that_are_all_empty_are_caught_even_when_rewards_agree():
-    """Empty strings score alike, so rewards alone would pass an engine that produced nothing."""
     failures_for, report = _shared_setup_3()
     report["completions"] = [["", "", "", ""]]
     assert any(
@@ -3248,7 +3040,6 @@ def test_the_other_grpo_assertions_fire(mutate, expected):
 
 
 def test_probe_mode_reports_rather_than_judges():
-    """--probe moves failures into observed_failures; a probe that hid them would be worse than none."""
     import ast
     for name in ("run_gptoss_t4.py", "run_grpo_t4.py"):
         tree = ast.parse((SMOKE_DIR / name).read_text(encoding = "utf-8"))
@@ -3261,19 +3052,17 @@ def test_probe_mode_reports_rather_than_judges():
 
 
 def test_the_launcher_takes_one_notebook_per_kernel():
-    """Pushes precede waits: waiting between pushes serialises sessions Kaggle runs in parallel."""
     import inspect
 
     import launch
 
     source = inspect.getsource(launch.main)
     assert 'action = "append"' in source
-    # Push all first, then wait; the reverse doubles wall clock silently.
+    # Push all kernels before waiting, or the sessions run serially.
     assert source.index("pushed = push(") < source.index('entry["state"] = wait(')
 
 
 def test_the_reports_of_every_kernel_are_gathered(tmp_path):
-    """Each kernel gets its own directory so kernel.log files cannot overwrite each other."""
     import launch
 
     (tmp_path / "k1").mkdir()
@@ -3289,7 +3078,7 @@ def test_the_reports_of_every_kernel_are_gathered(tmp_path):
 
 
 def test_the_log_fallback_reads_kaggles_own_json_record_shape(tmp_path):
-    """kernels/output returns log as a JSON array of records, so it must be flattened before matching."""
+    """kernels/output returns the log as a JSON array of records."""
     import launch
 
     records = [
@@ -3310,7 +3099,7 @@ def test_the_log_fallback_reads_kaggles_own_json_record_shape(tmp_path):
 
 
 def test_a_report_split_across_log_records_is_still_read(tmp_path):
-    """Kaggle chunks stdout per write, so flattening must join records before splitting lines."""
+    """Kaggle chunks stdout per write, so records are joined before splitting lines."""
     import launch
 
     records = [
@@ -3323,7 +3112,6 @@ def test_a_report_split_across_log_records_is_still_read(tmp_path):
 
 
 def test_a_kernel_that_could_not_be_pushed_does_not_lose_the_other(tmp_path):
-    """Half a run is a warning, not a failure, since half a comparison is not evidence of a regression."""
     sys.path.insert(0, str(CI_DIR))
     evidence = tmp_path / "evidence"
     evidence.mkdir()
@@ -3354,7 +3142,7 @@ def test_a_kernel_that_could_not_be_pushed_does_not_lose_the_other(tmp_path):
     assert "at_capacity" in proc.stdout
 
 
-# flashinfer JIT links -lcuda, but the image has only libcuda.so.1; a shim fixes all JIT ops.
+# flashinfer JIT links -lcuda, but the image has only libcuda.so.1.
 
 
 def _grpo_module():
@@ -3369,7 +3157,6 @@ def _grpo_module():
 
 
 def test_the_shim_does_nothing_when_the_stub_is_already_there(monkeypatch):
-    """Most images ship the stub; touching LIBRARY_PATH anyway is a change with no reason."""
     grpo = _grpo_module()
     monkeypatch.setattr(grpo.os.path, "exists", lambda p: "lib64" in str(p))
     monkeypatch.delenv("LIBRARY_PATH", raising = False)
@@ -3379,7 +3166,6 @@ def test_the_shim_does_nothing_when_the_stub_is_already_there(monkeypatch):
 
 
 def test_the_shim_builds_a_link_when_the_stub_is_missing(monkeypatch, tmp_path):
-    """The measured Kaggle case."""
     grpo = _grpo_module()
     driver = tmp_path / "libcuda.so.1"
     driver.write_bytes(b"")
@@ -3412,7 +3198,6 @@ def test_the_shim_builds_a_link_when_the_stub_is_missing(monkeypatch, tmp_path):
 
 
 def test_the_shim_keeps_an_existing_library_path(monkeypatch, tmp_path):
-    """Clobbering it would break whatever set it."""
     grpo = _grpo_module()
     driver = tmp_path / "libcuda.so.1"
     driver.write_bytes(b"")
@@ -3437,7 +3222,6 @@ def test_the_shim_keeps_an_existing_library_path(monkeypatch, tmp_path):
 
 
 def test_the_shim_reports_rather_than_raises_when_there_is_no_driver(monkeypatch, tmp_path):
-    """No driver: the shim reports rather than raises, so the payload still reports on GRPO."""
     grpo = _grpo_module()
     monkeypatch.setattr(grpo.os.path, "exists", lambda p: False)
     monkeypatch.setenv("TMPDIR", str(tmp_path))
@@ -3456,7 +3240,7 @@ def test_the_shim_reports_rather_than_raises_when_there_is_no_driver(monkeypatch
 
 
 def test_the_payload_applies_the_shim_before_it_touches_vllm():
-    """The shim must come first: flashinfer JITs on first use, inside the engine build."""
+    """flashinfer JITs on first use, inside the engine build."""
     source = (SMOKE_DIR / "run_grpo_t4.py").read_text(encoding = "utf-8")
     applied = source.index("make_libcuda_linkable()")
     built = source.index('report["vllm"] = vllm_facts()')
@@ -3464,29 +3248,26 @@ def test_the_payload_applies_the_shim_before_it_touches_vllm():
 
 
 def test_what_the_shim_did_reaches_the_report():
-    """Otherwise a green run cannot be told from one that never needed the shim."""
     source = (SMOKE_DIR / "run_grpo_t4.py").read_text(encoding = "utf-8")
     assert 'report["libcuda_shim"] = libcuda' in source
 
 
 def test_the_traceback_keeps_its_head_as_well_as_its_tail():
-    """The last probe's 6000-char tail was entirely ninja's own output, so the
-    Python frames naming the caller were exactly what got dropped."""
     source = (SMOKE_DIR / "run_grpo_t4.py").read_text(encoding = "utf-8")
     assert "middle elided" in source
 
 
 def test_a_libcuda_the_linker_will_not_search_for_does_not_count(monkeypatch, tmp_path):
-    """A libcuda outside flashinfer's -L directories must not count: compat passed, then the link failed."""
+    """A libcuda outside flashinfer's -L directories does not satisfy the link."""
     grpo = _grpo_module()
     real_exists = grpo.os.path.exists
 
     def exists(path):
         path = str(path)
         if "compat" in path:
-            return True  # present, and useless as a -L target
+            return True
         if "lib64" in path:
-            return False  # the dirs that ARE searched have nothing
+            return False
         return real_exists(path)
 
     monkeypatch.setattr(grpo.os.path, "exists", exists)
@@ -3509,13 +3290,13 @@ def test_a_libcuda_the_linker_will_not_search_for_does_not_count(monkeypatch, tm
 
 
 def test_the_searched_directories_are_the_ones_flashinfer_passes():
-    """Pinned, since widening this list broke the check; these are the failing ninja -L dirs."""
+    """These are the -L dirs of the failing ninja link; do not widen."""
     source = (SMOKE_DIR / "run_grpo_t4.py").read_text(encoding = "utf-8")
     assert '"/usr/local/cuda/lib64", "/usr/local/cuda/lib64/stubs"' in source
 
 
 def test_the_grpo_payload_gives_a_base_model_a_chat_template():
-    """Base models ship no chat template and TRL raises without one, so the payload sets one."""
+    """Base models ship no chat template and TRL raises without one."""
     source = (SMOKE_DIR / "run_grpo_t4.py").read_text(encoding = "utf-8")
     assert "tokenizer.chat_template = (" in source
     assert 'if not getattr(tokenizer, "chat_template", None):' in source
@@ -3523,7 +3304,6 @@ def test_the_grpo_payload_gives_a_base_model_a_chat_template():
 
 
 def test_the_chat_template_the_payload_installs_actually_renders():
-    """A template that does not render gives the same step-1 failure with a longer traceback."""
     import re
 
     jinja2 = pytest.importorskip("jinja2")
@@ -3539,15 +3319,14 @@ def test_the_chat_template_the_payload_installs_actually_renders():
     )
     assert rendered.startswith("<|im_start|>system\nS<|im_end|>")
     assert rendered.endswith("<|im_start|>assistant\n")
-    # A template dropping the user turn would train on prompts the model never saw.
     assert "<|im_start|>user\nU<|im_end|>" in rendered
 
 
-# unsloth_zoo caps hold transformers and trl back; only the frontier leg sees new regressions.
+# unsloth_zoo caps hold transformers and trl back.
 
 
 def test_the_frontier_leg_resolves_dependencies_rather_than_skipping_them():
-    """--no-deps with a blanket tokenizers upgrade overshot transformers' ceiling; let pip resolve it."""
+    """--no-deps with a blanket tokenizers upgrade overshot transformers' ceiling."""
     sys.path.insert(0, str(CI_DIR))
     import legs
 
@@ -3568,7 +3347,7 @@ def test_the_frontier_leg_resolves_dependencies_rather_than_skipping_them():
 
 
 def test_the_frontier_leg_does_not_carry_the_zoo_requirement():
-    """Naming unsloth_zoo in frontier's resolution reimposes the cap that frontier measures past."""
+    """Naming unsloth_zoo in frontier's resolution reimposes its version caps."""
     sys.path.insert(0, str(CI_DIR))
     import legs
 
@@ -3583,7 +3362,6 @@ def test_the_frontier_leg_does_not_carry_the_zoo_requirement():
 
 
 def test_frontier_is_retired_in_favour_of_the_leg_that_supersedes_it():
-    """Frontier is retired on purpose, superseded by vision_fla_compile; a silent drop must fail."""
     from legs import KERNELS, UNWIRED
 
     assert "frontier" not in {name for kernel in KERNELS for name in kernel}, (
@@ -3604,7 +3382,7 @@ def test_frontier_is_retired_in_favour_of_the_leg_that_supersedes_it():
 
 
 def test_the_pinned_kaggle_client_carries_the_calls_this_workflow_makes():
-    """Kaggle client is pinned: older releases refuse KAGGLE_API_TOKEN and lack delete and quota_view."""
+    """Older kaggle clients refuse KAGGLE_API_TOKEN and lack delete and quota_view."""
     packaging_version = pytest.importorskip("packaging.version")
     text = WORKFLOW.read_text(encoding = "utf-8")
     pins = re.findall(r"pip install [^\n]*'kaggle==([0-9][^']*)'", text)
@@ -3615,18 +3393,7 @@ def test_the_pinned_kaggle_client_carries_the_calls_this_workflow_makes():
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason = "the step is a bash script")
 def test_a_dispatched_commit_is_proven_to_exist_before_the_quota_is_spent(tmp_path):
-    """A 40-character SHA was accepted on shape alone.
-
-    Nothing asked whether unslothai/unsloth HAS that commit, so a mistyped (or
-    force-pushed away, or fork-only) SHA pushed the paid kernels, every
-    payload's `pip install git+...` failed on it, and the import probes reported
-    the pull request RED for a commit that never existed, which is the outcome
-    stand_down exists for, quota and all.
-
-    `git ls-remote` cannot answer it, matching refs and exiting 0 with empty
-    output for any SHA, so the check is a `git fetch` of the object, the same
-    reachability pip needs to install it.
-    """
+    """`git ls-remote` exits 0 with no output for any SHA, so existence needs a `git fetch`."""
     steps = _workflow()["jobs"]["t4-smoke"]["steps"]
     script = next(s for s in steps if s.get("id") == "ref")["run"]
 

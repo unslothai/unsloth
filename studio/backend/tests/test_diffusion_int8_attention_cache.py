@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 attention kernel's compiled-image cache: one compile per architecture per process, kept on disk for the
-next process. CPU only: NVRTC and the driver are stand-ins, except where a test says it needs NVRTC."""
-
 from __future__ import annotations
 
 import contextlib
@@ -22,8 +19,6 @@ IDENTITY = {"nvrtc": [13, 0], "nvrtc_file": ["libnvrtc.so.13", 1, 2], "driver": 
 
 
 class _Toolchain:
-    """Counts what would have run NVRTC and the module loads."""
-
     def __init__(self):
         self.ptx = []
         self.cubin = []
@@ -76,7 +71,7 @@ def test_a_miss_compiles_once_and_the_next_process_reads_the_disk(chain, tmp_pat
         and image.startswith(b"\x7fELF")
         and chain.cubin == [("sm_89", DEFINES, None)]
     )
-    assert not chain.ptx  # one NVRTC run; the driver has nothing to compile at load
+    assert not chain.ptx
     files = list(_version_dir(tmp_path).iterdir())
     assert [f.suffix for f in files] == [".cubin"] and K.CACHE_STATS["disk_write"] == 1
     assert K.binary((8, 9), SOURCE, DEFINES) == (kind, image) and K.CACHE_STATS["memory_hit"] == 1
@@ -91,14 +86,12 @@ def test_the_register_cap_goes_to_the_machine_code_compile(chain):
 
 
 def test_an_nvrtc_without_machine_code_keeps_the_ptx(chain, tmp_path, monkeypatch):
-    """No nvrtcGetCUBIN or no --ptxas-options: the capped PTX, as before the cache (the driver compiles it)."""
-
     def fails(*a, **k):
         raise RuntimeError("this NVRTC has no nvrtcGetCUBIN")
 
     monkeypatch.setattr(K, "compile_cubin", fails)
     kind, image = K.binary((8, 9), SOURCE, DEFINES, 168)
-    # NVRTC's PTX for the virtual architecture: the same PTX as for sm_89, without NVRTC's own machine-code pass
+    # NVRTC's compute_XY PTX matches sm_XY's, without NVRTC's own machine-code pass.
     assert kind == "ptx" and chain.ptx[0][0] == "compute_89"
     assert image == K.cap_registers(chain.compile_ptx(SOURCE, "compute_89", DEFINES), 168)
     assert [p.suffix for p in _version_dir(tmp_path).iterdir()] == [".ptx"]
@@ -114,7 +107,7 @@ def test_an_nvrtc_without_machine_code_keeps_the_ptx(chain, tmp_path, monkeypatc
     ids = ["same", "older_driver", "no_driver", "newer_minor", "newer_major"],
 )
 def test_a_driver_newer_than_nvrtc_keeps_compiling_the_ptx(chain, monkeypatch, driver, kind):
-    """NVRTC's machine code only where it is what a PTX load would run: NVRTC at least as new as the driver."""
+    """NVRTC's machine code is used only if NVRTC is at least as new as the driver."""
     monkeypatch.setattr(K, "toolchain_identity", lambda: {**IDENTITY, "driver": driver})
     assert K.binary((8, 9), SOURCE, DEFINES, 168)[0] == kind
     assert len(chain.cubin) == (kind == "cubin") and len(chain.ptx) == (kind == "ptx")
@@ -143,7 +136,6 @@ def test_the_key_names_everything_that_went_into_the_image(chain, monkeypatch):
         monkeypatch.setattr(K, "toolchain_identity", lambda c = change: {**IDENTITY, **c})
         others.add(K.cache_key("cubin", SOURCE, "sm_89", DEFINES, None))
     assert base not in others and len(others) == 8
-    # a new kernel source or cache format is a new version directory
     name = K.version_dir_name()
     monkeypatch.setattr(K, "CACHE_FORMAT", K.CACHE_FORMAT + 1)
     assert K.version_dir_name() != name and K._VERSION_DIR.match(K.version_dir_name())
@@ -152,11 +144,11 @@ def test_the_key_names_everything_that_went_into_the_image(chain, monkeypatch):
 @pytest.mark.parametrize(
     "damage",
     [
-        lambda b: b[:-3],  # torn write
-        lambda b: b[:20] + bytes([b[20] ^ 1]) + b[21:],  # a flipped bit in the checksum
-        lambda b: b[:-1] + bytes([b[-1] ^ 1]),  # a flipped bit in the image
-        lambda b: b"",  # empty
-        lambda b: b"junk",  # not ours
+        lambda b: b[:-3],
+        lambda b: b[:20] + bytes([b[20] ^ 1]) + b[21:],
+        lambda b: b[:-1] + bytes([b[-1] ^ 1]),
+        lambda b: b"",
+        lambda b: b"junk",
     ],
     ids = ["torn", "checksum", "image", "empty", "junk"],
 )
@@ -183,7 +175,7 @@ def test_an_unreadable_or_unwritable_cache_only_costs_a_compile(chain, tmp_path,
 
 
 def test_a_rename_refused_by_another_process_leaves_no_temporary_file(chain, tmp_path, monkeypatch):
-    """Windows refuses to replace a file another process holds open: that process's copy is the same image."""
+    """Windows refuses to replace a file another process holds open."""
 
     def refuse(src, dst):
         raise PermissionError(13, "in use")
@@ -204,8 +196,7 @@ def test_paths_with_spaces_and_non_ascii_names(chain, tmp_path, monkeypatch):
 
 def test_old_versions_and_extra_images_are_pruned(chain, tmp_path, monkeypatch):
     cache = tmp_path / "cache"
-    # private as the module makes it: under a group-writable umask (002, as on the gfx1151 Linux runners) a root
-    # made by mkdir's default mode is refused, rightly, and nothing is written or pruned
+    # A root made with mkdir's default mode under umask 002 is group-writable, so it is refused.
     cache.mkdir(mode = 0o700)
     os.chmod(cache, 0o700)
     for i in range(6):
@@ -258,7 +249,6 @@ class _Driver:
 
 @pytest.fixture
 def cards(chain, monkeypatch):
-    """Two (or more) fake cards: module loads are recorded per device."""
     drv = _Driver()
     current = []
 
@@ -291,7 +281,7 @@ def test_two_cards_of_one_architecture_compile_once(cards):
     assert (
         K.load_module(1, (8, 9), SOURCE, names, DEFINES, 168) is second and len(cards.loaded) == 2
     )
-    K.load_module(2, (8, 6), SOURCE, names, DEFINES, 168)  # another architecture is another image
+    K.load_module(2, (8, 6), SOURCE, names, DEFINES, 168)
     assert [arch for arch, _, _ in cards.cubin] == ["sm_89", "sm_86"]
 
 
@@ -307,7 +297,6 @@ def test_machine_code_the_driver_will_not_load_falls_back_to_the_ptx(cards, tmp_
     monkeypatch.setattr(K, "_load_image", load_image)
     K.load_module(0, (8, 0), SOURCE, (K.KERNEL_NAME,), DEFINES)
     assert K.CACHE_STATS["load_fallback"] == 1 and loaded[-1].startswith(b"PTX compute_80")
-    # the cubin dropped from disk for the PTX and its marker, and the other cards of the process load the PTX at once
     assert sorted(p.suffix for p in _version_dir(tmp_path).iterdir()) == [".ptx", ".ptx-only"]
     K.load_module(1, (8, 0), SOURCE, (K.KERNEL_NAME,), DEFINES)
     assert (
@@ -325,7 +314,6 @@ def test_machine_code_the_driver_will_not_load_falls_back_to_the_ptx(cards, tmp_
 
 
 def _writer(root: str, rounds: int, out) -> None:
-    """One process of the concurrency test: compiles (a slow stand-in) and reads the image many times."""
     import time
 
     from core.inference import diffusion_int8_attention_cuda as cuda
@@ -363,7 +351,7 @@ def test_two_processes_share_the_cache_without_torn_reads(tmp_path):
         p.join(timeout = 60)
     assert all(p.exitcode == 0 for p in procs)
     sizes = {size for found, _ in results for size in found}
-    assert len(sizes) == 3  # one image per define set, never a partial one
+    assert len(sizes) == 3
     assert all(stats["disk_bad"] == 0 for _, stats in results)
     assert sum(stats["disk_hit"] for _, stats in results) > 0
     folder = os.path.join(root, os.listdir(root)[0])
@@ -395,7 +383,6 @@ def _supported(arch: int) -> bool:
 @pytest.mark.skipif(not _nvrtc_ok(), reason = "NVRTC ships with the CUDA builds of torch")
 @pytest.mark.parametrize("capability", sorted(I.KERNEL_CONFIGS), ids = lambda c: f"sm{c[0]}{c[1]}")
 def test_nvrtc_makes_the_images_from_the_same_ptx(capability):
-    """Fallback PTX equals NVRTC's sm_XY PTX; the register cap changes only the machine code."""
     arch = 10 * capability[0] + capability[1]
     if not _supported(arch):
         pytest.skip(f"NVRTC {K.nvrtc_version()} cannot target sm_{arch}")
@@ -450,7 +437,6 @@ def _new_process():
     "rc", [2, 3, 201], ids = ["out_of_memory", "not_initialized", "invalid_context"]
 )
 def test_a_transient_load_failure_is_raised_and_keeps_the_cubin(cards, tmp_path, monkeypatch, rc):
-    """Nothing about the image: no PTX fallback, nothing removed, the next try loads the same cubin."""
     loaded = _failing_cubin_loads(monkeypatch, rc)
     with pytest.raises(K.CudaError) as raised:
         K.load_module(0, (8, 9), SOURCE, (K.KERNEL_NAME,), DEFINES)
@@ -477,10 +463,8 @@ def test_a_cubin_this_host_cannot_load_is_remembered_as_ptx_only(cards, tmp_path
     _new_process()
     del loaded[:]
     K.load_module(0, (8, 9), SOURCE, (K.KERNEL_NAME,), DEFINES, 168)
-    # straight to the PTX on disk: no cubin compile, read or load
     assert loaded == [ptx] and len(cards.cubin) == 1 and len(cards.ptx) == 1
     assert K.CACHE_STATS["disk_hit"] == 1 and K.CACHE_STATS["load_fallback"] == 1
-    # the PTX pruned but the marker kept: the PTX is compiled again, never the cubin
     next(_version_dir(tmp_path).glob("*.ptx")).unlink()
     _new_process()
     K.load_module(0, (8, 9), SOURCE, (K.KERNEL_NAME,), DEFINES, 168)
@@ -507,7 +491,6 @@ def test_a_directory_others_can_write_is_not_read(chain, tmp_path, monkeypatch, 
     assert K.binary((8, 9), SOURCE, DEFINES) == good  # compiled in memory
     assert len(chain.cubin) == 2 and K.CACHE_STATS["disk_hit"] == 0
     assert K.CACHE_STATS["disk_refused"] == 1
-    # nothing written there either
     assert image.read_bytes() == planted and K.CACHE_STATS["disk_write"] == 1
     K._BINARIES.clear()  # checked once per process per directory
     K.binary((8, 9), SOURCE, {**DEFINES, "BN": 64})
@@ -524,7 +507,7 @@ def test_a_file_others_can_write_is_not_read(chain, tmp_path, mode):
     assert K.binary((8, 9), SOURCE, DEFINES) == good
     assert len(chain.cubin) == 2 and K.CACHE_STATS["disk_hit"] == 0
     assert K.CACHE_STATS["disk_refused"] == 1
-    assert image.stat().st_mode & 0o777 == 0o600  # replaced by this process's own private file
+    assert image.stat().st_mode & 0o777 == 0o600
 
 
 @posix_only

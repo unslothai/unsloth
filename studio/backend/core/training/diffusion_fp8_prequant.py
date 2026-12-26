@@ -17,7 +17,7 @@ _SCALE = "._weight_scale"
 _ROOT = "unsloth_root::"
 _DISABLE_ENV = "UNSLOTH_DIFFUSION_TRAIN_FP8_PREQUANT"
 _MAX_HEADER = 64 << 20
-# Attribute a placeholder nn.Linear carries until _apply_fp8_training converts or dequantizes it.
+# Set on a placeholder nn.Linear until _apply_fp8_training converts or dequantizes it.
 PREQUANT_ATTR = "_studio_fp8_prequant"
 
 
@@ -41,7 +41,7 @@ def _local_header(path: str) -> dict:
 
 
 def _remote_header(repo_id: str, filename: str, token: Optional[str]) -> dict:
-    """Range reads (~40 KB), so a checkpoint baked from another base is refused before its multi-GB download."""
+    """Range reads, so a checkpoint baked from another base is refused before its download."""
     from huggingface_hub import HfFileSystem
     with HfFileSystem(token = token).open(f"{repo_id}/{filename}", "rb", block_size = 1 << 16) as fh:
         (n,) = struct.unpack("<Q", fh.read(8))
@@ -51,7 +51,6 @@ def _remote_header(repo_id: str, filename: str, token: Optional[str]) -> dict:
 
 
 def checkpoint_problem(header: dict, base_model: str) -> Optional[str]:
-    """Why this safetensors header cannot seed fp8 training of ``base_model``, or None when it can."""
     meta = header.get("__metadata__") or {}
     if meta.get("unsloth_format") != _FORMAT:
         return f"format {meta.get('unsloth_format')!r} is not {_FORMAT}"
@@ -105,7 +104,6 @@ def resolve_fp8_checkpoint(
     hf_token: Optional[str] = None,
     logger: Any = None,
 ) -> Optional[str]:
-    """Validated fp8 denoiser path for base_model (downloaded if absent); None; never raises."""
     if _disabled() or not family or not base_model:
         return None
     try:
@@ -153,7 +151,7 @@ def resolve_fp8_checkpoint(
                 path = _download_checkpoint_name(
                     src, name, hf_token, cache_dir, propagate_missing = False
                 )
-            # The downloaded header is the one we load, so recheck it (a republish between the reads).
+            # Recheck the downloaded header: the repo may be republished between the reads.
             problem = checkpoint_problem(_local_header(path), base_model)
             if problem:
                 if logger is not None:
@@ -183,7 +181,6 @@ def load_fp8_transformer(
     device,
     hf_token = None,
 ):
-    """Build ``transformer_cls`` from ``config_repo``'s transformer config and the fp8 checkpoint at ``path``. Raises on any key / shape mismatch."""
     import torch
     import torch.nn as nn
     from accelerate import init_empty_weights
@@ -227,13 +224,11 @@ def load_fp8_transformer(
     leftover = [n for n, p in model.named_parameters() if p.device.type == "meta"]
     if leftover:
         raise ValueError(f"parameters left unloaded: {leftover[:5]}")
-    # from_pretrained hands back an eval-mode module; match it (the trainer calls train() itself).
     return model.to(device).eval()
 
 
 def dequantize_placeholders(model) -> int:
-    """Give every still-pending fp8 Linear a real bf16 weight (q * scale): the layers fp8 training leaves bf16
-    (outside the compiled blocks, excluded tokens, a failed conversion, a bf16 fallback). Returns how many."""
+    """Gives every still-pending fp8 Linear a real bf16 weight; returns how many."""
     import torch
     import torch.nn as nn
 

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA set attached at load keeps the base build's measured rows and adds its own forward; CPU only.
-
-Regression: on two T4s a FLUX.2 klein LoRA load keyed ``model:unknown``, skipped the learned peak and lost the CFG
-replica (63.7 vs 35 s/img)."""
-
 from __future__ import annotations
 
 import sys
@@ -34,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_diffusion_auto_placement import Card, Host, _Pipe  # noqa: E402
 from test_diffusion_dense_tier_activation import ENVS, KLEIN_FLAT, _flat_plan  # noqa: E402
 
-# FLUX.2 klein-base 4B, int8 DiT + dense Qwen3 encoder, as loaded on a Kaggle T4 (MiB)
+# Loaded sizes in MiB: FLUX.2 klein-base 4B, int8 DiT and dense Qwen3 encoder.
 F2KB_LOADED = {
     "transformer": (3890, "dit"),
     "text_encoder": (5940, "text_encoder"),
@@ -120,7 +115,6 @@ def two_t4(monkeypatch, tmp_path):
 
 
 def _load_rule_source() -> str:
-    """diffusion.py's load statements from ``_peak_model_identity(...)`` to the next ``try:``."""
     import textwrap
 
     lines = Path(diffusion.__file__).read_text(encoding = "utf-8").splitlines()
@@ -144,7 +138,6 @@ class _Target:
 
 
 def _load_model(pipe) -> str:
-    """Run the tree's own load rule on ``pipe`` (base: any adapter names no build; head: unpriceable sets only)."""
     scope = {
         "pipe": pipe,
         "fam": _Fam(),
@@ -224,7 +217,6 @@ def test_unpriceable_sets_keep_the_unknown_build(monkeypatch):
 
 @pytest.mark.parametrize("adapter_dtype", [torch.float16, torch.float32])
 def test_lora_load_builds_the_key_the_plain_render_recorded(two_t4, adapter_dtype):
-    """A LoRA load reads the plain build's learned-peak key (named model, adapter-free quant digest)."""
     plain = _pipe(adapters = 0)
     lora = _pipe()
     for layer in (lora.transformer.wide, lora.transformer.narrow):
@@ -268,14 +260,16 @@ def test_lora_load_reads_the_measured_row_and_frees_the_replica_card(two_t4):
         refined_plain.resident_text_encoder_mib or 0
     )
     assert refined.resident_transformer_mib == F2KB_LOADED["transformer"][0]
-    assert refined.resident_text_encoder_mib is None
-    assert dm._resident_dit_fits(
-        refined.device_memory,
-        F2KB_LOADED["transformer"][0],
+    reserve = (
         refined.estimates["measured_runtime_headroom_mib"]
-        + refined.estimates["lora_activation_mib"],
-        F2KB_LOADED["vae"][0],
+        + refined.estimates["lora_activation_mib"]
     )
+    dit, vae = (F2KB_LOADED[name][0] for name in ("transformer", "vae"))
+    # the encoder gets what the transformer, the peak, the adapters and the slack leave
+    assert refined.resident_text_encoder_mib == dm._resident_te_room_mib(
+        refined.device_memory, F2KB_LOADED["text_encoder"][0], dit, reserve, vae
+    )
+    assert dm._resident_dit_fits(refined.device_memory, dit, reserve, vae)
 
 
 def test_unpriced_lora_load_is_unchanged(two_t4):
@@ -316,7 +310,6 @@ def test_request_guard_keeps_the_measured_sizing_for_a_priced_set():
     pipe = _reserved(_pipe(), 6400)
     lm.price_attached_loras(pipe, cfg = True, compute_bytes = 2)
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == expected
-    # a 2048^2 request needs its LoRA forward past the 1024^2 reservation on top of the plain build's figure
     big_plain = dm.measured_request_extra_mib(plain, width = 2048, height = 2048)
     big = dm.measured_request_extra_mib(pipe, width = 2048, height = 2048)
     assert big - big_plain == lm.request_extra_mib(pipe, width = 2048, height = 2048) > 0

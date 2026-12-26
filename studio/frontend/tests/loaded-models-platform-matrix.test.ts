@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Covers payloads each OS x accelerator produces: ROCm reports cuda, Apple mps, Intel XPU
-// reports cpu for STT, and sd.cpp omits model_kind with dtype gguf.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -82,7 +79,6 @@ test("Apple Silicon MLX is labelled MLX, and only there", () => {
     chat({ active_model: "mlx-community/Qwen3-4B-4bit", is_mlx: true }),
   );
   assert.equal(mlx[0].detail, "MLX");
-  // An Intel Mac, or an unusable MLX stack, reports is_mlx false and must read as Transformers.
   const intelMac = describeInferenceStatus(
     chat({ active_model: "unsloth/Qwen3-4B", is_mlx: false }),
   );

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""STT model capabilities, answered offline (cache, else name); never raises."""
-
 from __future__ import annotations
 
 import re
@@ -35,7 +33,6 @@ _ENGINE_ALIASES = {
 
 
 def label_speakers(ids) -> list[dict]:
-    """``[{id, label}]`` with labels "Speaker 1", "Speaker 2"… in the order the ids first speak."""
     unique = list(dict.fromkeys(str(i) for i in ids or () if str(i).strip()))
     return [{"id": sid, "label": f"Speaker {n}"} for n, sid in enumerate(unique, start = 1)]
 
@@ -47,7 +44,6 @@ def _is_mtmd(model: str) -> bool:
 
 
 def _engine_for(model: str, engine: Optional[str]) -> Optional[str]:
-    """The engine that would serve ``model``: the one asked for, else the one its id requires."""
     # The llama.cpp Qwen3-ASR repos are not audio.cpp models, whatever engine was named.
     if model and _is_mtmd(model):
         return "mtmd"
@@ -67,7 +63,6 @@ def _engine_for(model: str, engine: Optional[str]) -> Optional[str]:
 
 
 def _audio_cpp_family(model: str) -> Optional[str]:
-    """The family of a downloaded audio.cpp ASR model, else the one its name suggests."""
     from core.inference.audio_cpp_models import (
         family_from_names,
         family_policy,
@@ -90,7 +85,7 @@ def _audio_cpp_family(model: str) -> Optional[str]:
 
 
 def max_seconds_for(engine: Optional[str]) -> int:
-    """The longest audio Transcribe takes on ``engine``; None is a connection, which gets one upload."""
+    """None is a connection, which gets one upload."""
     if engine is not None:
         from core.inference import audio_inputs
         return audio_inputs.transcribe_max_seconds()
@@ -119,13 +114,12 @@ def takes_accent_hint(engine: Optional[str]) -> bool:
 
 
 def connection_takes_accent_hint(model: Optional[str]) -> bool:
-    # whisper-1 has Whisper's prompt; OpenAI: "prompt ... is not supported when using gpt-4o-transcribe-diarize".
+    # OpenAI: prompt "is not supported" with gpt-4o-transcribe-diarize; whisper-1 has Whisper's prompt.
     model = str(model or "").lower()
     return "diarize" not in model and "whisper" not in model
 
 
 def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
-    """``timestamps``: "on_request" | "always" | "unsupported"; ``aligner`` only for "on_request"."""
     model = str(model or "").strip()
     result = {
         "engine": None,

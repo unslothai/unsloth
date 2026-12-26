@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Each send moves a thread's modelId to the model it ran on; the offer never loads a model on its
-// own, stays quiet when it cannot be honoured, and switches without asking to one still loaded
-// alongside.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -100,8 +96,7 @@ function testThread(id: string, patch: Partial<ThreadRecord> = {}): ThreadRecord
   };
 }
 
-// Source assertions: the notice reaches external-providers, which does not resolve in a
-// bare node test. The sibling thread-scoped suites do the same for the same reason.
+// Source assertions: the notice reaches external-providers, which a bare node test cannot resolve.
 
 test("an explicit pick is written to the open chat before any send", () => {
   const picker = slice(
@@ -236,7 +231,7 @@ test("a first send's model correction writes a pick made after queueing", async 
     thread,
     /const pickedSinceQueued =\s*runSettingsAtQueueStart\.modelIntent === undefined\s*\? null\s*: persistChatModelSelection\.supersededBy\(\s*remoteId,\s*runSettingsAtQueueStart\.modelIntent,\s*\);\s*const correction = pickedSinceQueued \?\? \{/,
   );
-  // No row yet: the pick's own save finds nothing, so the correction is what writes it.
+  // No row yet, so the pick's save finds nothing and the correction writes it.
   const persist = createChatModelSelectionPersistence(
     () => Promise.resolve(undefined),
     () => Promise.resolve(),
@@ -257,7 +252,7 @@ test("adopting a connected model takes the chat's saved Thinking", () => {
   );
   assert.match(
     page,
-    /const adoptedThinking = meta\?\.adoptOnly\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? store\.reasoningEnabled\)\s*: store\.reasoningEnabled;/,
+    /const adoptedThinking = meta\?\.adoptOnly\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? liveThinking\)\s*: liveThinking;/,
   );
   assert.equal(page.match(/: adoptedThinking\s*: true\s*: adoptedThinking,/g)?.length, 2);
 });
@@ -284,9 +279,8 @@ test("a model pick does not overwrite compare or a known variant with an unknown
 });
 
 test("the notice never loads a model on its own", () => {
-  // Opening a chat must not evict what is resident: a local load is multi-gigabyte.
+  // Opening a chat must not evict what is resident.
   assert.doesNotMatch(notice, /loadModel|setCheckpoint/);
-  // A model that is not loaded is only ever switched to from the button.
   assert.match(notice, /onClick=\{\(\) => onSwitch\(switchTarget\)\}/);
   const body = notice.slice(notice.indexOf("export function ChatModelNotice"));
   assert.match(body, /chatModelAutoSwitchTarget\(\s*createdModel,\s*loadedModels,\s*selectableModelIds,?\s*\)/);
@@ -308,12 +302,10 @@ test("a chat goes back to its model when that model is still loaded", () => {
     ),
     { modelId: "unsloth/Model-A-GGUF", ggufVariant: "Q4_K_M" },
   );
-  // A local model is loaded by its path, so the slot's checkpoint is what gets selected.
   assert.deepEqual(
     chatModelLoadedTarget({ modelId: "/models/Model-B", ggufVariant: null }, slots),
     { modelId: "/models/Model-B", ggufVariant: null },
   );
-  // A chat saved without a variant takes the quant the slot is serving.
   assert.deepEqual(
     chatModelLoadedTarget({ modelId: "unsloth/Model-A-GGUF" }, slots),
     { modelId: "unsloth/Model-A-GGUF", ggufVariant: "Q4_K_M" },
@@ -345,7 +337,6 @@ test("a chat is not switched to a loaded slot that would need another load", () 
   const slots = [
     { id: "unsloth/Model-A-GGUF", quant: "Q4_K_M", checkpoint: "unsloth/Model-A-GGUF" },
   ];
-  // Another quant of the same repo is a different load.
   assert.equal(
     chatModelLoadedTarget(
       { modelId: "unsloth/Model-A-GGUF", ggufVariant: "Q8_0" },
@@ -353,7 +344,6 @@ test("a chat is not switched to a loaded slot that would need another load", () 
     ),
     null,
   );
-  // A slot whose quant is not known yet cannot vouch for the saved variant.
   assert.equal(
     chatModelLoadedTarget(
       { modelId: "unsloth/Model-A-GGUF", ggufVariant: "Q4_K_M" },
@@ -361,7 +351,7 @@ test("a chat is not switched to a loaded slot that would need another load", () 
     ),
     null,
   );
-  // Nor a chat saved without a variant: the slot may serve another quant until its lookup lands.
+  // The slot may serve another quant until its lookup lands.
   assert.equal(
     chatModelLoadedTarget(
       { modelId: "unsloth/Model-A-GGUF" },
@@ -386,17 +376,14 @@ test("the automatic switch runs once per chat open", () => {
     loadedTarget: modelA as typeof modelA | null,
     modelLoading: false,
   });
-  // Opening chat A while Model B is selected switches to A's loaded slot, once.
   let step = stepChatModelAutoSwitch({ settled: false }, open("a"));
   assert.deepEqual(step.switchTo, modelA);
   step = stepChatModelAutoSwitch(step.state, open("a"));
   assert.equal(step.switchTo, null);
-  // Going to chat B and back to A switches again.
   step = stepChatModelAutoSwitch(step.state, { ...open("b"), loadedTarget: null });
   step = stepChatModelAutoSwitch(step.state, open("a"));
   assert.deepEqual(step.switchTo, modelA);
 
-  // Opened already on its model: a pick made afterwards inside the chat is not undone.
   step = stepChatModelAutoSwitch({ settled: false }, {
     ...open("a"),
     resident: true,
@@ -405,7 +392,7 @@ test("the automatic switch runs once per chat open", () => {
   step = stepChatModelAutoSwitch(step.state, open("a"));
   assert.equal(step.switchTo, null);
 
-  // A pending picker write can still change the saved model, so residence is not final yet.
+  // A pending picker write can still change the saved model.
   step = stepChatModelAutoSwitch({ settled: false }, {
     ...open("a"),
     resident: true,
@@ -420,25 +407,21 @@ test("the automatic switch runs once per chat open", () => {
   });
   assert.equal(step.state.settled, true);
 
-  // Waits for the saved model and the loaded slots to be known, then switches.
   step = stepChatModelAutoSwitch({ settled: false }, { ...open("a"), loadedTarget: null });
   assert.equal(step.state.settled, false);
   step = stepChatModelAutoSwitch(step.state, open("a"));
   assert.deepEqual(step.switchTo, modelA);
 
-  // A load already in flight wins, and is not undone when it lands.
   step = stepChatModelAutoSwitch({ settled: false }, { ...open("a"), modelLoading: true });
   assert.equal(step.switchTo, null);
   step = stepChatModelAutoSwitch(step.state, open("a"));
   assert.equal(step.switchTo, null);
 
-  // Leaving the chat route and coming back to the same chat is a new open, so it switches again.
   step = stepChatModelAutoSwitch({ settled: false }, open("a"));
   step = stepChatModelAutoSwitch(step.state, { ...open("a"), active: false });
   step = stepChatModelAutoSwitch(step.state, open("a"));
   assert.deepEqual(step.switchTo, modelA);
 
-  // Off the chat route, or on an unsent New Chat, nothing happens.
   assert.equal(
     stepChatModelAutoSwitch({ settled: false }, { ...open("a"), active: false }).switchTo,
     null,
@@ -450,23 +433,21 @@ test("the automatic switch runs once per chat open", () => {
     body,
     /onAutoSwitch\(\s*switchTo,\s*\(\) => autoSwitchRef\.current === state && createdKeyRef\.current === key,\s*\);/,
   );
-  // Any loaded slot counts, Keep models loaded on or off: the switch only ever adopts it.
+  // Any loaded slot counts, Keep models loaded on or off: the switch only adopts it.
   assert.match(body, /createdModel && !resident\s*\?\s*chatModelAutoSwitchTarget/);
   assert.doesNotMatch(body, /keepModelsLoaded/);
-  // A cross-tab revision carries no thread, so the saved model is re-read; only plain Events
-  // re-read (streamed chunks are CustomEvents), and a slower read never lands over a newer one.
+  // Only plain Events re-read (streamed chunks are CustomEvents); a slower read never wins.
   assert.match(notice, /if \(event instanceof CustomEvent\) return;\s*reader\.invalidate\(\);\s*const generation = \+\+readGeneration;/);
   assert.match(notice, /if \(updatedThread\.id === threadId\) readGeneration \+= 1;/);
   assert.match(
     notice,
     /getStoredChatThread\(threadId\)\s*\.then\(\(thread\) => \{\s*if \(thread && generation === readGeneration\) reader\.applyUpdate\(thread\);/,
   );
-  // Leaving a chat drops its read: a change made while unsubscribed must not settle the next open.
+  // A change made while unsubscribed must not settle the next open.
   assert.match(
     notice,
     /window\.removeEventListener\(CHAT_HISTORY_UPDATED_EVENT, onHistoryUpdated\);\s*(\/\/[^\n]*\n\s*)?setRead\(null\);/,
   );
-  // Unmounting ends the open, so a pending switch's check turns false.
   assert.match(body, /useEffect\(\s*\(\) => \(\) => \{\s*autoSwitchRef\.current = \{ settled: false \};\s*\},\s*\[\],\s*\);/);
   assert.match(
     page,
@@ -476,7 +457,6 @@ test("the automatic switch runs once per chat open", () => {
 
 test("adopting a chat's connected Kimi model keeps its restored Search and Thinking pills", () => {
   assert.match(page, /const isKimi =\s*!meta\?\.adoptOnly &&\s*kimiSearchExcludesThinking\(/);
-  // Any external switch sets or clears it, and only the matching checkpoint consumes it.
   assert.match(page, /adoptedExternalCheckpointRef\.current = meta\?\.adoptOnly \? value : null;/);
   assert.match(
     page,
@@ -488,7 +468,6 @@ test("adopting a chat's connected Kimi model keeps its restored Search and Think
 test("the automatic switch only adopts a slot, it never reaches /load", () => {
   const auto = slice(page, "const handleAutoSwitchToChatModel", "\n  );\n");
   assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,/);
-  // Any pick of the user's after dispatch, staged or no-op, cancels the pending adoption.
   assert.match(
     auto,
     /if \(openThreadId && persistChatModelSelection\.isPending\(openThreadId\)\) \{\s*return persistChatModelSelection\.whenSettled\(openThreadId\);\s*\}\s*handleCheckpointChange\(/,
@@ -523,14 +502,12 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   );
   assert.match(page, /pinned: pinnedEffort,\s*restore: meta\?\.adoptOnly === true,/);
   assert.match(page, /pinned: pinnedEffort,\s*restore: pinnedEffort === null,/);
-  // Bails after the adopt check and before the lease that every /load holds.
   const select = slice(runtimeHook, "const selectModel = useCallback", "let lifecycleLease");
   const adopted = select.lastIndexOf("void refreshContextUsage({ afterModelLoad: true });");
   const bail = select.indexOf("if (adoptOnly) {");
   assert.ok(adopted !== -1 && bail > adopted, "adoptOnly bails after the adopt path");
   assert.match(select.slice(bail), /restorePreviousConfig\(\);[\s\S]*?return;/);
-  // Never displaces a load (before taking an intent, and in the replacement loop that would cancel it),
-  // and never lands on a chat that is no longer open.
+  // adoptOnly never displaces a load or lands on a chat that is no longer open.
   const guard = /if \(adoptOnly && \(loadInFlight\(\) \|\| !stillWanted\(\)\)\) \{\s*restorePreviousConfig\(\);\s*return;/g;
   assert.equal(select.match(guard)?.length, 2);
   assert.ok(
@@ -555,7 +532,6 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
 
 test("the notice stays quiet when it has nothing to offer", () => {
   const body = notice.slice(notice.indexOf("export function ChatModelNotice"));
-  // no stamp, already on the pick (including snapshot vs repo id), or a model that has since gone away
   assert.match(body, /if \(!createdModel \|\| resident\) return null;/);
   assert.match(
     body,
@@ -568,7 +544,6 @@ test("the notice stays quiet when it has nothing to offer", () => {
 });
 
 test("switching chats does not show the outgoing chat's model", () => {
-  // The answer is keyed by chat id so a stale async value can never render for another chat.
   const hook = notice.slice(
     notice.indexOf("export function useChatCreatedModel"),
     notice.indexOf("type ChatModelNoticeProps"),
@@ -619,7 +594,6 @@ test("a thread update wins over an older initial model read", () => {
 });
 
 test("the notice is wired to the picker's own handler, not a private path", () => {
-  // The switch back must reuse handleCheckpointChange so confirmations and checks do not drift.
   assert.match(page, /onSwitch=\{handleSwitchBackToChatModel\}/);
   const wrapper = slice(
     page,
@@ -724,23 +698,20 @@ test("a snapshot-path chat is labelled by its repo name, not the revision sha", 
 
 test("the original-model control sits in the chat header", () => {
   const header = slice(page, "chat-header-fade", "{/* One provider shared");
-  // The composer's chip is the chat's model picker; the header keeps only the notice.
   assert.doesNotMatch(header, /<ModelSelector\b/);
   assert.match(
     header,
     /\{view\.mode === "single" && \(\s*<ChatModelNotice\s+active=\{active\}/,
   );
-  // Hide the portaled UI after the hook runs, keeping the saved model and subscription off-route.
+  // Hiding after the hook runs keeps the saved model and subscription off-route.
   assert.match(
     notice,
     /const createdModel = useChatCreatedModel\(threadId\);[\s\S]*?if \(!active\) return null;/,
   );
-  // A chat change must dismiss a portaled popover along with its old model details.
   assert.match(notice, /<Popover key=\{threadId\}>/);
 });
 
 test("the conversation and research panel reserve only the chat header", () => {
-  // The original-model control lives inside the header, so it needs no extra row.
   for (const source of [page, notice, thread, researchPanel]) {
     assert.doesNotMatch(source, /--studio-chat-notice-height/);
   }
@@ -765,7 +736,7 @@ test("the conversation and research panel reserve only the chat header", () => {
 });
 
 test("a chat started as New Chat gets the notice once its row exists", () => {
-  // No thread id in ?new=<nonce>; the store's id is this chat's only after the blank, hence the latch.
+  // ?new= has no thread id; the store's id is this chat's only after the blank.
   const gate = slice(
     page,
     "const newChatBlankedRef",
@@ -808,7 +779,6 @@ test("a chat thread keeps the GGUF variant it started on", () => {
 });
 
 test("a send records the model and GGUF variant it ran on", () => {
-  // Taken before run()'s first await, or at queue time for a queued turn.
   assert.match(
     adapter,
     /async \*run\(\{[\s\S]{0,200}\}\) \{\s*(\/\/[^\n]*\n\s*)?const runModelIntentAtStart = persistChatModelSelection\.intent\(\);/,
@@ -835,8 +805,6 @@ test("a send records the model and GGUF variant it ran on", () => {
     adapter,
     /queuedEmptyModelRuntime !== null[\s\S]{0,100}queuedEmptyModelRuntime\.activeGgufVariant[\s\S]{0,80}liveRuntime\.activeGgufVariant/,
   );
-  // Chat, audio and research runs record it once past the gates that refuse a send, and never
-  // hold the send up waiting on it.
   assert.doesNotMatch(adapter, /await persistRunModel\(/);
   assert.equal(
     adapter.match(
@@ -857,9 +825,7 @@ test("a send records the model and GGUF variant it ran on", () => {
 });
 
 test("a chat remembers the model it last sent to", () => {
-  // A queued send on a row written without a model fills it in.
   assert.equal(shouldPersistRunModel({ modelId: "" }, "unsloth/Qwen3-8B", null), true);
-  // Switching models mid-chat moves the chat to the new one.
   assert.equal(shouldPersistRunModel({ modelId: "unsloth/Qwen3-8B" }, "unsloth/gemma-3-4b-it", null), true);
   assert.equal(
     shouldPersistRunModel(
@@ -869,7 +835,6 @@ test("a chat remembers the model it last sent to", () => {
     ),
     true,
   );
-  // Same model again writes nothing, so repeated sends are a no-op.
   assert.equal(shouldPersistRunModel({ modelId: "unsloth/Qwen3-8B" }, "unsloth/Qwen3-8B", null), false);
   assert.equal(
     shouldPersistRunModel(
@@ -879,7 +844,6 @@ test("a chat remembers the model it last sent to", () => {
     ),
     false,
   );
-  // An unknown variant never clears the saved one for the same model.
   assert.equal(
     shouldPersistRunModel(
       { modelId: "unsloth/Qwen3-8B-GGUF", modelGgufVariant: "Q4_K_M" },
@@ -902,7 +866,7 @@ test("model comparisons remember independent replacements but adapter comparison
   assert.equal(shouldPersistRunModel({ ...pair, modelType: "lora" }, "replacement", null), false);
 });
 
-// Switch back must carry the picker's metadata, or a local GGUF loads down the transformers path.
+// Without the picker's metadata, a local GGUF loads down the transformers path.
 
 test("switching back to a single-file local GGUF still loads as a GGUF", () => {
   const meta = chatModelSwitchMeta({ modelId: "/models/qwen3-4b-q4.gguf" }, [
@@ -1231,9 +1195,7 @@ test("another tab's change leaves no model until a fresh read lands", () => {
   const reader = createChatModelHistoryReader("t1", (model) => seen.push(model));
   reader.applyInitial({ id: "t1", modelId: "unsloth/A" } as never);
   reader.invalidate();
-  // The opening read that was still in flight no longer answers.
   reader.applyInitial({ id: "t1", modelId: "unsloth/A" } as never);
-  // The fresh read lands even when it names the same model.
   reader.applyUpdate({ id: "t1", modelId: "unsloth/A" } as never);
   assert.deepEqual(
     seen.map((m) => (m as { modelId?: string } | null)?.modelId ?? null),

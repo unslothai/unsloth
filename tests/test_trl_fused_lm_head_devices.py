@@ -1,20 +1,7 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""CPU checks for patch_trl_fused_lm_head_devices (loaded from rl.py source, TRL's utils replaced by a fake)."""
+"""TRL's utils are replaced by a fake; the patch is loaded from rl.py source."""
 
 from __future__ import annotations
 
@@ -42,8 +29,6 @@ NAMES = (
 
 
 class _Outputs(OrderedDict):
-    """ModelOutput stand-in: a dict whose items TRL reads by attribute."""
-
     __getattr__ = OrderedDict.__getitem__
 
 
@@ -72,7 +57,7 @@ class _Model(torch.nn.Module):
 
 
 def _fake_add_fused_lm_head(model, *args, **kwargs):
-    # Like TRL: the head output lives on the head's device (CPU here), whatever device the inputs came on.
+    # Like TRL, the head output lives on the head's device.
     def _fused_forward(
         self,
         *f_args,
@@ -154,7 +139,7 @@ def test_split_model_returns_outputs_on_input_device(fake_trl):
     _load()["patch_trl_fused_lm_head_devices"]()
     model = _Model({"model.embed_tokens": 0, "model.layers.0": 1, "lm_head": 1})
     utils.add_fused_lm_head(model)
-    # meta stands in for the input card: the fake head answers on the CPU, like a head on another card.
+    # meta stands in for the input card; the fake head answers on the CPU.
     input_ids = torch.empty(2, 5, dtype = torch.long, device = "meta")
     labels = torch.zeros(2, 5, dtype = torch.long)
     out = model(input_ids = input_ids, labels = labels, fused_lm_head = True)

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""When the Images or Video page opens, read the weight files the last load of that page read into the file cache.
-The first load after a PC start then finds them in RAM. One reader at the lowest priority, once per server start;
-standard library only (the page opens before anything heavy is imported)."""
+"""Read-ahead for the last Images/Video load; standard library only, as the page opens before heavy imports."""
 
 from __future__ import annotations
 
@@ -26,12 +24,10 @@ _CHECK_BYTES = 256 << 20
 _MIN_BYTES = 256 << 20
 # Free RAM the reading leaves alone, whatever half of it would allow.
 _KEEP_FREE_MIB = 8192
-# Where the system does not say what is cached (Windows): a file whose first part comes faster than a drive delivers to
-# one reader is in RAM already, and the rest of it is left out. A Samsung 990 PRO gave 2.4 to 2.6 GiB/s, RAM 7.4 to 9.1.
+# Where cache state is unknown (Windows): a first part read faster than a drive can deliver is already in RAM.
 _PROBE_BYTES = 512 << 20
 _RAM_BYTES_PER_S = 6 << 30
-# After a load started: how long the reader waits to hear whether that load wants the same files (not Linux, where the
-# load reads ahead itself).
+# How long the reader waits to hear whether a started load wants the same files (not on Linux).
 _SAME_FILES_WAIT_S = 60.0
 # Any "fuse.*" counts too (sshfs, rclone, s3fs ...).
 _NETWORK_FILESYSTEMS = frozenset(
@@ -40,7 +36,7 @@ _NETWORK_FILESYSTEMS = frozenset(
 
 
 class _Load:
-    """One load's list. Its thread carries it: a stopped load that still runs cannot add to the next one's."""
+    """One load's file list, carried by its thread so a stopped load still running can't add to the next one's."""
 
     def __init__(self, kind: str, account: str) -> None:
         self.kind = kind
@@ -79,7 +75,6 @@ def may_start() -> bool:
 
 
 def load_started(kind: str) -> None:
-    """A media load begins on this thread: it needs the disk itself, and starts a new list for its account."""
     global _latest
     load = _Load(kind, _account_here())
     _mine.set(load)
@@ -91,14 +86,12 @@ def load_started(kind: str) -> None:
 
 
 def speed_chosen(mode: Optional[str]) -> None:
-    """The Speed setting of the load on this thread (None: Auto)."""
     load = _mine.get()
     if load is not None:
         load.speed_off = str(mode or "").strip().lower() == "off"
 
 
 def last_speed_off(account: Optional[str] = None) -> bool:
-    """Whether this account's last image or video load had Speed off by hand."""
     account = _account_here() if account is None else account
     for kind in ("images", "video"):
         with contextlib.suppress(Exception):
@@ -108,7 +101,6 @@ def last_speed_off(account: Optional[str] = None) -> bool:
 
 
 def note(paths: Iterable[Any]) -> None:
-    """Weight files the load on this thread reads, in its order."""
     try:
         load = _mine.get()
         if load is None:
@@ -129,7 +121,6 @@ def note(paths: Iterable[Any]) -> None:
 
 
 def loaded(kind: str) -> None:
-    """The load succeeded: its list is what the next page opening reads."""
     load = _mine.get()
     if load is None or load.kind != kind:
         return
@@ -138,14 +129,12 @@ def loaded(kind: str) -> None:
 
 
 def forget(account: str) -> None:
-    """The account is deleted: its lists name its files."""
     for kind in ("images", "video"):
         with contextlib.suppress(OSError):
             _record_path(kind, account).unlink()
 
 
 def _stamp(path: str) -> list:
-    """Size and modification time; of the file behind a link, as the names in ``_files`` are resolved."""
     found = os.stat(path)
     return [found.st_size, found.st_mtime_ns]
 
@@ -173,7 +162,6 @@ def _save(load: _Load) -> None:
 
 
 def recorded_files(kind: str, account: Optional[str] = None) -> list[str]:
-    """The files of this account's last load whose size and modification time are still the same."""
     try:
         target = _record_path(kind, _account_here() if account is None else account)
         data = json.loads(target.read_text(encoding = "utf-8"))
@@ -199,7 +187,6 @@ def _on_battery() -> bool:
 
 
 def _linux_mount(path: str) -> tuple[str, str]:
-    """Source and type of the file system ``path`` is on."""
     best, source, kind = "", "", ""
     with open("/proc/self/mounts", encoding = "utf-8", errors = "replace") as mounts:
         for line in mounts:
@@ -225,7 +212,6 @@ def _linux_drive_is_fast(path: str) -> bool:
 
 
 def _windows_drive_is_fast(path: str) -> bool:
-    """A fixed local drive whose driver says that seeking costs nothing. No answer counts as no."""
     import ctypes
     from ctypes import wintypes
 
@@ -273,7 +259,7 @@ def _windows_drive_is_fast(path: str) -> bool:
 
 
 def _drive_is_fast(path: str) -> bool:
-    """False for a hard disk or a network drive: reading ahead there slows down everything else."""
+    """Reading ahead on a hard disk or network drive slows down everything else."""
     try:
         if sys.platform == "win32":
             return _windows_drive_is_fast(path)
@@ -283,7 +269,6 @@ def _drive_is_fast(path: str) -> bool:
 
 
 def _lowest_priority() -> None:
-    """This thread only: last in line for the disk and the processor."""
     with contextlib.suppress(Exception):
         import ctypes
 
@@ -305,7 +290,7 @@ def _lowest_priority() -> None:
 
 
 def _chat_needs_the_pc() -> bool:
-    """A chat model loads, or chat answers. Like the training question: only asks modules that are in already."""
+    """Only asks modules that are already imported."""
     try:
         llama = sys.modules.get("core.inference.llama_cpp")
         if llama is not None and llama.chat_load_active():
@@ -341,7 +326,7 @@ def _busy() -> str:
 
 
 def _open_shared(path: str) -> Any:
-    """Unbuffered; on Windows the file can still be deleted while it is open (not replaced)."""
+    """On Windows the file can still be deleted while it is open (not replaced)."""
     if sys.platform != "win32":
         return open(path, "rb", buffering = 0)
     import ctypes
@@ -367,8 +352,7 @@ def _open_shared(path: str) -> Any:
 
 
 def _room_bytes() -> int:
-    """Bytes the reading may take in all: at most half of the free RAM, and ``_KEEP_FREE_MIB`` stays free. The file
-    cache counts as free, so what this reader has read does not lower it."""
+    """The file cache counts as free, so what this reader has read does not lower it."""
     from utils.host_memory import usable_host_ram_mib
 
     free = usable_host_ram_mib()
@@ -392,8 +376,7 @@ class _Reader:
         self.thread = threading.Thread(target = self._run, name = "media-page-read-ahead", daemon = True)
 
     def make_way(self, account: str) -> None:
-        """A load begins. On Linux it reads ahead itself and skips what is cached; elsewhere this reader goes on while
-        the same account's load announces only files of this list."""
+        """On Linux the load reads ahead itself and skips what is cached."""
         if sys.platform.startswith("linux") or account != self.account:
             self._stop.set()
             self._wanted.set()
@@ -409,7 +392,6 @@ class _Reader:
         self._wanted.set()
 
     def _blocked(self) -> str:
-        """Why the reading has to end, or ''."""
         if self._hold.is_set() and not self._wanted.is_set() and not self._stop.is_set():
             self._wanted.wait(_SAME_FILES_WAIT_S)
             if not self._wanted.is_set():
@@ -501,7 +483,7 @@ def page_opened(
     logger: Any = None,
     account: Optional[str] = None,
 ) -> bool:
-    """Start the reader for ``kind`` ("images" or "video"); once per server start, never beside or after a load."""
+    """Once per server start; never beside or after a load."""
     global _reader
     if not may_start():
         return False

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Original chat document files keyed by SHA-256; sweep removes unreferenced ones older than an
-hour, so a just-uploaded file is never removed."""
-
 from __future__ import annotations
 
 import contextvars
@@ -22,7 +19,7 @@ from utils.paths.storage_roots import account_path, ensure_account_dir
 logger = get_logger(__name__)
 
 MAX_BYTES = 50 * 1024 * 1024
-# Only the python tool can open these, so they get the larger cap its data files need.
+# Only the python tool can open these, so they get the larger cap.
 TOOL_ONLY_EXTENSIONS = frozenset(
     ".parquet .feather .arrow .orc .dta .sas7bdat .xpt .mat .npy .npz .safetensors .sqlite .sqlite3"
     " .db .gpkg .mbtiles .duckdb .zip .jar .whl .apk .tar .gz .tgz .bz2 .tbz2 .tbz .xz .txz .lzma"
@@ -35,9 +32,9 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SWEEP_GRACE_SECONDS = 3600
 _SWEEP_INTERVAL_SECONDS = 600
 _sweep_lock = threading.Lock()
-# Held across save-publish and sweep check-and-remove, so a sweep never removes a just-refreshed file.
+# Held over save-publish and sweep check-and-remove, so a just-refreshed file survives.
 _file_lock = threading.Lock()
-# Per originals folder: each account has its own, and one account's sweep must not delay another's.
+# Per originals folder, so one account's sweep does not delay another's.
 _last_sweep: dict[Path, float] = {}
 _due: dict[Path, tuple[float, contextvars.Context]] = {}
 _due_changed = threading.Condition()
@@ -81,7 +78,6 @@ def max_bytes(filename: str) -> int:
 
 
 def save(chunks: Iterable[bytes], limit: int = MAX_BYTES) -> tuple[str, int]:
-    """Store streamed bytes under their hash: (sha256, size). Raises TooLarge past ``limit``."""
     directory = ensure_account_dir(originals_dir())
     tmp_path = directory / f".{uuid.uuid4().hex}.tmp"
     digest = hashlib.sha256()
@@ -107,7 +103,6 @@ def save(chunks: Iterable[bytes], limit: int = MAX_BYTES) -> tuple[str, int]:
 
 
 def sweep(force: bool = False) -> int:
-    """Remove unreferenced originals past the grace period, at most every few minutes unless ``force``."""
     from storage.studio_db import chat_original_unreferenced, referenced_chat_original_hashes
 
     now = time.time()
@@ -146,7 +141,7 @@ def sweep(force: bool = False) -> int:
                     if not is_original:
                         os.unlink(entry.path)
                     else:
-                        # The scan may be stale (fork/import); recheck, blocking new references until removed.
+                        # The scan may be stale (fork/import); recheck while blocking new references.
                         with chat_original_unreferenced(entry.name) as unreferenced:
                             if not unreferenced:
                                 continue
@@ -161,7 +156,6 @@ def sweep(force: bool = False) -> int:
 
 
 def _schedule(directory: Path) -> None:
-    """Sweep ``directory`` again once the grace period has passed, in this account's context."""
     global _worker
     with _due_changed:
         if directory in _due:
@@ -174,7 +168,6 @@ def _schedule(directory: Path) -> None:
 
 
 def _run_due() -> None:
-    """Runs each due sweep, sleeping until the next; ends once none is left."""
     global _worker
     while True:
         with _due_changed:

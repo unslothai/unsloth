@@ -10,7 +10,6 @@ export function chatViewOf(settings: { view?: ChatView } | undefined): ChatView 
   return settings?.view ?? "chat";
 }
 
-/** Switches a chat between the plain chat, stage view and visual novel view; remembered per chat. */
 export function setChatView(threadId: string, view: ChatView): void {
   void useCharactersStore
     .getState()

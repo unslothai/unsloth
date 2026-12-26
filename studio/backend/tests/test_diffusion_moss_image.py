@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS-Image: the in-tree port against the official ``pipeline_moss_image.py`` (kept as test data), bit for bit on
-a tiny random model, plus the scheduler, noise, family row and availability gate. CPU only; the model tests skip
-without diffusers (or a diffusers without the FLUX.2 VAE)."""
+"""Model tests skip without diffusers or its FLUX.2 VAE."""
 
 from __future__ import annotations
 

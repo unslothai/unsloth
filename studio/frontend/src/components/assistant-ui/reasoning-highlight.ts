@@ -19,7 +19,6 @@ export type ReasoningHighlightCommand =
 
 export type ReasoningHighlightReady = { ready: true };
 
-/** A client sends its complete source once, then only newly appended bytes. */
 export function reasoningHighlightSource(
   previous: string,
   source: ReasoningHighlightRequest["source"],
@@ -52,7 +51,7 @@ export const orderHighlightRequests = <T extends { speculative?: boolean }>(
   ...requests.filter((request) => request.speculative),
 ];
 
-/* Equal styles share one object so the clone keeps them shared; grammar state is not sent. */
+/* Equal styles share one object so the clone keeps them shared. */
 export function transferableResult(result: HighlightResult): HighlightResult {
   const styles = new Map<string, Record<string, string>>();
   const shared = (style: Record<string, string>): Record<string, string> => {
@@ -75,7 +74,6 @@ export function transferableResult(result: HighlightResult): HighlightResult {
   return transferred;
 }
 
-/** Transfer only requested lines; the worker keeps the complete grammar context. */
 export function reasoningHighlightReply(
   request: ReasoningHighlightRequest,
   result: HighlightResult | null,

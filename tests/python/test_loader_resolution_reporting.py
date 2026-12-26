@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Exercise the loader's actual resolution blocks without loading GPU weights."""
 
 import ast
 import os
@@ -14,7 +13,7 @@ LOADER = ROOT / "unsloth/models/loader.py"
 
 
 def _mapper_function(name):
-    """A plain function from mapper.py, run for real (importing unsloth would pull in torch)."""
+    """Runs mapper.py's function for real; importing unsloth would pull in torch."""
     path = ROOT / "unsloth/models/mapper.py"
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
@@ -23,7 +22,6 @@ def _mapper_function(name):
     return scope[name]
 
 
-# The -bf16 repo check moved into mapper.py in #18061; the blocks below call it.
 bf16_repo_loads_16bit = _mapper_function("bf16_repo_loads_16bit")
 
 
@@ -78,8 +76,7 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
         _prefer_legacy_lowercase_cache = lambda name, *a: name,
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
-        # #22579: the mapper block reports a swapped FP8 checkpoint. Its wording is tested in
-        # tests/test_fp8_checkpoint_remap_warning.py; here only the call, and these names are not FP8.
+        # #22579: only the FP8 remap warning call is checked here; these names are not FP8.
         warn_fp8_checkpoint_remapped = lambda old, new, fp8: fp8_remaps.append((old, fp8)) and False,
         os = os,
         kwargs = {},
@@ -98,7 +95,6 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
     assert reports == [expected]
     assert scope["model_name"] == expected
     assert mapping_calls == ([] if exact else ["org/requested"])
-    # Wherever the mapper runs, the FP8 remap check sees the requested name and the caller's load_in_fp8.
     assert fp8_remaps == ([] if exact else [("org/requested", False)])
 
 

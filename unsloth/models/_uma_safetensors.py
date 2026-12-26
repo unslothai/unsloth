@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Direct safe_open(device=cuda) on CUDA/HIP UMA GPUs: read tensors into private CPU memory before moving (pread
-on safetensors >= 0.8, else an mmap view cloned; bit-identical); CPU opens are _windows_safetensors' (pread on CUDA
-UMA), XPU keeps the stock path."""
+"""On CUDA/HIP UMA GPUs, read tensors into private CPU memory before moving them to the device."""
 
 import os
 import functools
@@ -18,12 +16,10 @@ __all__ = [
 
 
 def _is_rocm_torch(torch):
-    # Inlined, not imported: tests load this file standalone. The +rocm version tag backs up a build that leaves
-    # torch.version.hip unset (the AMD SDK gfx1151 wheels checked so far set it).
+    # Inlined, not imported: tests load this file standalone.
     if getattr(torch.version, "hip", None):
         return True
-    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph. A plain str
-    # there (set by a caller or test) wins, else the plain-str torch.version.__version__.
+    # Never str() a TorchVersion: Dynamo cannot trace it under fullgraph.
     version = getattr(torch, "__version__", None)
     if type(version) is not str:
         version = getattr(getattr(torch, "version", None), "__version__", None)
@@ -34,11 +30,7 @@ def _is_rocm_torch(torch):
 
 @functools.lru_cache(maxsize = None)
 def is_integrated_unified_memory_gpu():
-    """True only when EVERY visible CUDA/HIP device is integrated (UMA).
-
-    Discrete and mixed discrete+iGPU boxes return False (pinned-DMA already
-    works there). Test override: ``UNSLOTH_FORCE_UMA=1`` / ``=0``.
-    """
+    """True only when every visible CUDA/HIP device is integrated; UNSLOTH_FORCE_UMA=1 / =0 overrides."""
     _force = os.environ.get("UNSLOTH_FORCE_UMA")
     if _force == "1":
         return True
@@ -60,7 +52,6 @@ def is_integrated_unified_memory_gpu():
 
 
 def _is_cuda_target(device):
-    """Does a ``safe_open`` ``device=`` arg name a CUDA/HIP device?"""
     if isinstance(device, bool):
         return False
     if isinstance(device, int):
@@ -74,18 +65,7 @@ def _is_cuda_target(device):
 
 
 def patch_unified_memory_safetensors_load():
-    """Wrap ``transformers.modeling_utils.safe_open`` so CUDA-target shard loads
-    open on CPU (pread when safetensors has it, else an mmap view cloned) then
-    ``.to(device)``, restoring the UMA fast path.
-
-    Gated to integrated GPUs (no-op on discrete/CPU/XPU/MLX), ``framework="pt"``
-    CUDA targets only, idempotent. Opt out: ``UNSLOTH_DISABLE_UMA_CLONE_LOAD=1``.
-
-    The gate runs lazily inside the wrapper, never here: probing device
-    properties at install would init CUDA during ``import unsloth`` -- breaking
-    fork multiprocessing and preempting ``patch_dgx_spark_memory_config``'s
-    allocator config. Returns ``True`` if the wrapper was installed.
-    """
+    """The gate runs lazily in the wrapper: probing devices here would init CUDA during `import unsloth`."""
     if os.environ.get("UNSLOTH_DISABLE_UMA_CLONE_LOAD") == "1":
         return False
     try:
@@ -103,7 +83,7 @@ def patch_unified_memory_safetensors_load():
         device,
         private = False,
     ):
-        # A pread tensor already owns regular CPU memory; an mmap view is cloned into one to restore fast DMA.
+        # A pread tensor already owns regular CPU memory; an mmap view is cloned to restore fast DMA.
         if private:
             return tensor.to(device, non_blocking = False)
         try:
@@ -141,8 +121,6 @@ def patch_unified_memory_safetensors_load():
         return handle, True
 
     class _ClonedSlice:
-        """Proxy over a safetensors ``PySafeSlice`` that clones+moves on read."""
-
         __slots__ = ("_real", "_device", "_private")
 
         def __init__(self, real, device, private):
@@ -159,13 +137,10 @@ def patch_unified_memory_safetensors_load():
             return _clone_move(self._real[key], self._device, self._private)
 
     class _ClonedSafeOpen:
-        """Safetensors-handle proxy: load on CPU, clone+move tensors to CUDA."""
-
         __slots__ = ("_real", "_device", "_private")
 
         def __init__(self, args, kwargs):
             self._device = kwargs.get("device", args[2] if len(args) > 2 else "cpu")
-            # Open on CPU; move ourselves.
             if len(args) > 2:
                 args = args[:2] + ("cpu",) + tuple(args[3:])
             else:

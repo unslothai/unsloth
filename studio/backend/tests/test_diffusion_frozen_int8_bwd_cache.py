@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the W8A8 int8 backward weight cache: grad_x is bit-identical with and without it, entries are one
-per module and never outlive the weight they copied, the budget holds, and a budget change does not recompile."""
-
 from __future__ import annotations
 
 import pytest
@@ -71,7 +68,6 @@ def test_a_replaced_weight_refreshes_its_one_entry():
     CACHE.plan(GIB)
     _grad_x(model)
     (layer,) = model
-    # A new weight tensor (as a reload or a device move would install): the stale copy must not be served.
     new = torch.randint(-127, 128, layer.weight.shape, dtype = torch.int8)
     layer._buffers["weight"] = new
     layer._own_weight()
@@ -155,15 +151,14 @@ def test_compiled_budget_change_does_not_recompile():
         x = torch.randn(2, 48, 64, dtype = torch.bfloat16, requires_grad = True)
         compiled(x).float().pow(2).mean().backward()
         out.append(x.grad.clone())
-    # The compiled forward may round differently from eager; with and without the cache it must not differ.
+    # Compiled may round unlike eager; cache on and off must still match.
     assert all(torch.equal(out[0], g) for g in out[1:])
     assert counters["stats"]["unique_graphs"] == 1
     assert CACHE.hits >= 3
 
 
 def test_the_grad_input_op_annotations_are_runtime_types():
-    """torch 2.4's custom_op infer_schema rejects postponed 'torch.Tensor' strings: the registration raised, was
-    swallowed, and every backward took the inline copy (cache never engaged). The op's signature must hold types."""
+    """torch 2.4 infer_schema rejects string annotations; the cache then never engages."""
     import __future__
     import inspect
 

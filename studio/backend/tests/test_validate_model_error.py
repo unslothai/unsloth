@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Only RuntimeError/ValueError text reaches the client; other exceptions stay generic."""
-
 from __future__ import annotations
 
 import asyncio
@@ -38,8 +36,6 @@ def _provoke(
     *,
     native: bool = False,
 ) -> HTTPException:
-    """Drive validate_model so from_identifier raises ``exc``; return the
-    HTTPException it converts that into."""
     monkeypatch.setattr(
         inf,
         "_resolve_model_identifier_for_request",
@@ -76,7 +72,6 @@ def test_value_error_not_supported_is_wrapped(monkeypatch):
 
 
 def test_unexpected_exception_stays_generic(monkeypatch):
-    # A non-user-facing exception type must NOT have its message surfaced.
     http = _provoke(monkeypatch, KeyError("secret-internal-detail"))
     assert http.status_code == 400
     assert http.detail == "Invalid model"
@@ -90,7 +85,6 @@ def test_empty_runtime_error_falls_back_to_generic(monkeypatch):
 
 
 def _drive_validate(monkeypatch, *, is_gguf: bool):
-    """Run validate_model with both security helpers forced True; return the response."""
     from types import SimpleNamespace
 
     import utils.models.model_config as mc
@@ -148,7 +142,6 @@ def test_resolve_loaded_trc_prefers_stored_value():
 
 
 def test_resolve_loaded_trc_uses_runtime_and_yaml():
-    # No stored value: the trust_remote_code the load used, then the YAML default.
     assert (
         inf._resolve_loaded_trust_remote_code("org/m", {}, {}, trust_remote_code_used = True) is True
     )
@@ -201,8 +194,6 @@ def test_requires_trc_checks_bicodec_load_subdirectory(
 
 
 def _drive_validate_lora(monkeypatch, *, adapter_needs_trc, base_needs_trc):
-    """Run validate_model for a LoRA adapter whose base resolves, with per-target
-    trust_remote_code answers; return the response."""
     from types import SimpleNamespace
 
     import utils.models.model_config as mc

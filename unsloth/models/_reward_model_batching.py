@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Length-sorted scoring for GRPO / RLOO / OnlineDPO model-based rewards.
-
-TRL scores every completion of a generation batch with one right-padded forward of the reward model
-(``reward_func(**reward_inputs).logits[:, 0]`` under ``torch.inference_mode``), so a batch padded to its longest
-prompt + completion spends most of the forward on padding. The wrapper sorts the rows by length and runs them in
-micro-batches of at most ``UNSLOTH_REWARD_MODEL_BATCH_TOKENS`` padded tokens (default 8192; 0 turns it off), each
-trimmed to its own longest row, then puts the scores back in the original order. Right padding means the trimmed
-columns are padding only. Unpadded batches split only under an explicit budget, and a row over it runs alone.
-"""
+"""Scores reward model rows in length-sorted micro-batches; UNSLOTH_REWARD_MODEL_BATCH_TOKENS=0 turns it off."""
 
 import functools
 import inspect
@@ -21,7 +13,6 @@ __all__ = ["wrap_reward_models", "length_sorted_forward"]
 
 _WRAPPED_ATTR = "_unsloth_length_sorted_forward"
 _DEFAULT_BUDGET = 8192
-# Scored batches and micro-batches, for tests and logs.
 COUNTS = {"batches": 0, "chunks": 0}
 
 
@@ -52,9 +43,7 @@ def _right_padded_lengths(attention_mask):
 
 
 def _forwards_are_collective(module):
-    # FSDP / ZeRO-3 / expert / tensor parallel forwards run collectives, and each rank picks its micro-batches
-    # from its own lengths, so ranks would run different numbers of forwards and hang. Read live per call: ZeRO-3
-    # can go live after the trainer is built. Distributed with no way to tell: assume collective.
+    # Collective forwards would hang when ranks run different counts; read live, as ZeRO-3 can start late.
     import torch.distributed as dist
 
     if (
@@ -74,7 +63,7 @@ def _forwards_are_collective(module):
 
 
 def _chunks(lengths, budget):
-    # Greedy over rows sorted longest first: a chunk's padded size is its row count times its first row's length.
+    # A chunk's padded size is its row count times its first (longest) row's length.
     order = sorted(range(len(lengths)), key = lambda i: -lengths[i])
     chunk = []
     for i in order:
@@ -124,7 +113,7 @@ def length_sorted_forward(
         ):
             return forward(*args, **kwargs)
         batch, width = input_ids.shape
-        # Every other argument must be a [batch, width] tensor sliced alongside (token_type_ids), else pass through.
+        # Every other argument must be a [batch, width] tensor to slice alongside, else pass through.
         for key, value in kwargs.items():
             if key in ("input_ids", "attention_mask"):
                 continue

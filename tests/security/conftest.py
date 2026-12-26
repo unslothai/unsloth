@@ -1,4 +1,4 @@
-"""Security suite fixtures: an autouse network blocker refuses non-loopback socket.connect() so a regression reaching the internet fails loudly."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -32,8 +32,6 @@ def _is_loopback(host: str | bytes) -> bool:
 
 
 class _BlockedSocket(socket.socket):
-    """Socket subclass that refuses any non-loopback connect()."""
-
     def connect(self, address):  # type: ignore[override]
         host = None
         if isinstance(address, tuple) and address:
@@ -60,7 +58,6 @@ class _BlockedSocket(socket.socket):
 
 @pytest.fixture(autouse = True)
 def network_blocker():
-    """Per test, not per session: a session-scoped patch outlived tests/security and broke later suites."""
     original = socket.socket
     socket.socket = _BlockedSocket  # type: ignore[assignment]
     try:
@@ -79,13 +76,11 @@ def fixtures_dir() -> Path:
     return Path(__file__).resolve().parent / "fixtures"
 
 
-# Fixtures embed the IOC on purpose, so committed copies trip AV; _build.py is deterministic.
 _GENERATED_ARCHIVES = ("malicious_wheel.whl", "clean_wheel.whl", "malicious_sdist.tar.gz")
 
 
 @pytest.fixture(scope = "session", autouse = True)
 def _build_archive_fixtures() -> None:
-    """Autouse and session-scoped because many tests read fixtures/ paths directly; it patches nothing."""
     fixtures = Path(__file__).resolve().parent / "fixtures"
     if str(fixtures) not in sys.path:
         sys.path.insert(0, str(fixtures))

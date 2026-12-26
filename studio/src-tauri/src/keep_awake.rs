@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! "Keep computer awake": holds the OS's idle-sleep block while the app runs. The OS drops it
-//! when the process exits.
-
 use log::{info, warn};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -238,8 +235,7 @@ mod platform {
     const CALL_TIMEOUT_MS: i32 = 5_000;
     const APP_NAME: &str = "Unsloth";
 
-    /// Not the xdg portal's Inhibit: on Plasma 6 its inhibitions outlive `Request.Close` and
-    /// the caller's exit.
+    /// Not the xdg portal: on Plasma 6 its inhibitions outlive the caller's exit.
     pub struct SessionService {
         bus_name: &'static str,
         path: &'static str,

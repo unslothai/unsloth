@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native Windows background pins pack into power-of-two slabs instead of one rounded torch pin per tensor (CPU)."""
-
 import os
 import sys
 import types
@@ -20,8 +18,6 @@ def _pow2(n):
 
 
 class _Pins:
-    """Counts host bytes the pinned allocator would hand out: per-tensor pins round up, slabs are powers of two."""
-
     def __init__(self, monkeypatch):
         self.per_tensor = 0
         self.per_tensor_calls = 0
@@ -47,7 +43,6 @@ class _Pins:
 
 
 def _groups(n_groups = 4):
-    # Wan-like block shapes: 3 x (3072 x 3072) + 2 x (3072 x 1000) bf16 + a bias; per-tensor pow2 wastes ~60%
     torch.manual_seed(0)
     groups, params = [], []
     for _ in range(n_groups):
@@ -95,7 +90,7 @@ def test_windows_background_pin_takes_about_the_weight_bytes(monkeypatch):
     pins, groups, params, before, pinner = _pin(monkeypatch, "win32")
     payload = _payload(params)
     assert pins.per_tensor_calls == 0
-    # slabs: the tail shrinks to the largest power of two under what is left, so waste stays a few percent
+    # The tail slab shrinks to the largest power of two that fits, so waste stays small.
     assert pins.total <= payload * 1.05, (pins.total, payload)
     assert pinner.pinned == payload
 
@@ -151,7 +146,7 @@ def test_a_tensor_subclass_keeps_its_own_pin(monkeypatch):
 
 
 def _tied_net():
-    # 3 x 18 MiB linears plus an embedding tied into two submodules (UMT5's shared / embed_tokens): 6 + 2 x 16 MiB
+    # An embedding is tied into two submodules, like UMT5's shared / embed_tokens.
     net = torch.nn.Module()
     net.lins = torch.nn.ModuleList(torch.nn.Linear(3072, 3072, bias = False) for _ in range(3))
     net.shared = torch.nn.Embedding(4096, 2048)
@@ -197,7 +192,7 @@ def test_a_gguf_weight_is_priced_at_its_own_power_of_two_pin(monkeypatch):
 
 
 def test_the_video_pin_plan_reads_the_slab_price_on_windows(monkeypatch):
-    # 7000 + 8000 MiB priced per tensor misses a 13000 MiB budget; packed (4400 + 5000) every module pins
+    # 7000 + 8000 MiB priced per tensor misses a 13000 MiB budget; packed, every module pins.
     tests_dir = os.path.dirname(os.path.abspath(__file__))
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)

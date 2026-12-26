@@ -25,7 +25,6 @@ def _finder_patterns(field):
 
 
 def _exclude_package_data():
-    """The [tool.setuptools.exclude-package-data] table, as {package: patterns}."""
     text = (REPO_ROOT / "pyproject.toml").read_text(encoding = "utf-8")
     section = text.split("[tool.setuptools.exclude-package-data]", 1)
     assert len(section) == 2, "no exclude-package-data table in pyproject.toml"
@@ -37,14 +36,12 @@ def _exclude_package_data():
         body,
         re.MULTILINE | re.DOTALL,
     ):
-        # "*" is setuptools' pyproject spelling of the all-packages key.
         key = "" if entry.group(1) == "*" else entry.group(1)
         table[key] = re.findall(r'["\']([^"\']+)["\']', entry.group(2))
     return table
 
 
 def _discovered_packages():
-    """Packages under studio/, resolved the way setuptools' PackageFinder does."""
     include = _finder_patterns("include")
     exclude = _finder_patterns("exclude")
     packages = set()
@@ -77,7 +74,6 @@ def _tracked_files():
 
 
 def _wheel_payload():
-    """Files build_py stages, minus exclude-package-data's veto of include-package-data ancestor leaks."""
     package_dirs = {name.replace(".", "/"): name for name in _discovered_packages()}
     excluded = _exclude_package_data()
     shipped = []
@@ -112,7 +108,6 @@ def test_backend_test_suites_stay_out_of_the_wheel():
 
 
 def test_frontend_source_tree_stays_out_of_the_wheel():
-    # Vite copies public/ into dist, and src/ is compiled .tsx: 35MB of an 82MB wheel in 2026.9.2.
     shipped = _wheel_payload()
     leaked = [
         path
@@ -132,7 +127,7 @@ def test_desktop_crate_sources_stay_out_of_the_wheel():
 
 
 def test_installer_icons_survive_the_src_tauri_exclusion():
-    # install.sh copies icons out of site-packages/studio/src-tauri/icons, so keep that dir.
+    # install.sh copies icons from site-packages/studio/src-tauri/icons.
     shipped = set(_wheel_payload())
     for path in (
         "studio/src-tauri/icons/icon.icns",
@@ -142,7 +137,6 @@ def test_installer_icons_survive_the_src_tauri_exclusion():
 
 
 def test_built_wheel_has_no_frontend_source():
-    """Artifact-level check, run when a wheel has already been built."""
     wheels = sorted((REPO_ROOT / "dist").glob("unsloth-*.whl"))
     if not wheels:
         pytest.skip("no built wheel in dist/, run `python -m build --wheel` first")
@@ -156,7 +150,6 @@ def test_built_wheel_has_no_frontend_source():
 
 
 def test_manifest_prunes_match_exclude_package_data():
-    """exclude-package-data (wheel) and MANIFEST prunes (sdist) must name the same paths."""
     manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding = "utf-8")
     for path in (
         "studio/frontend/public",
@@ -176,7 +169,6 @@ def test_backend_runtime_still_ships():
 
 
 def test_built_wheel_has_no_backend_tests():
-    """Artifact-level check, run when a wheel has already been built."""
     wheels = sorted((REPO_ROOT / "dist").glob("unsloth-*.whl"))
     if not wheels:
         pytest.skip("no built wheel in dist/, run `python -m build --wheel` first")

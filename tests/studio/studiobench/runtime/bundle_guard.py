@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""React dev builds inflate render cost, so the gate refuses them by two independent checks."""
-
 from __future__ import annotations
 
 import re
@@ -11,10 +9,9 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Optional
 
-# Small: the marker pair sits within a few hundred bytes in every React build.
 _WINDOW = 4000
 
-# Accept backticks: the minified production bundle rewrites short strings as template literals.
+# The minified bundle rewrites short strings as backtick literals.
 _RENDERER_RE = re.compile(r'rendererPackageName\s*:\s*["\'`]react-dom["\'`]')
 _BUNDLETYPE_RE = re.compile(r"bundleType\s*:\s*([01])")
 
@@ -38,7 +35,7 @@ class BundleVerdict:
             "entry_url": self.entry_url,
             "entry_bytes": self.entry_bytes,
             "checked": self.checked,
-            # Attempted flag: bundle_type None and 0 are opposite findings.
+            # bundle_type None and 0 are opposite findings.
             "bundle_type_attempted": self.entry_url is not None,
             "vite_probe_attempted": self.vite_client_status is not None,
         }
@@ -56,7 +53,7 @@ def _get(url: str, timeout: float = 20.0) -> tuple[int, bytes, str]:
 
 
 def _is_vite_client(status: int, body: bytes, content_type: str) -> bool:
-    """A 200 alone proves nothing: the SPA serves index.html for any path, so the body must be script."""
+    """The SPA serves index.html for any path, so a 200 alone proves nothing."""
     if status != 200 or not body:
         return False
     head = body[:512].lstrip().lower()
@@ -72,12 +69,11 @@ def _is_vite_client(status: int, body: bytes, content_type: str) -> bool:
 
 
 def _entry_urls(base_url: str, html: str) -> list[str]:
-    """Every script the index document loads, most-likely-entry first."""
     out: list[str] = []
     for src in re.findall(r'<script[^>]+src=["\']([^"\']+)["\']', html):
         url = src if src.startswith("http") else base_url.rstrip("/") + "/" + src.lstrip("/")
         out.append(url)
-    # Vite names the real entry chunk via modulepreload when the script tag is a loader shim.
+    # Vite's modulepreload names the real entry behind a loader shim.
     for href in re.findall(
         r'<link[^>]+rel=["\']modulepreload["\'][^>]+href=["\']([^"\']+)["\']', html
     ):
@@ -143,7 +139,7 @@ def check_bundle(base_url: str) -> BundleVerdict:
         if match is None:
             checked.append(f"{url}: no rendererPackageName marker, {len(raw)} bytes")
             continue
-        # Search near the marker in the same chunk; other packages also carry bundleType.
+        # Other packages also carry bundleType, so search near the marker.
         lo = max(0, match.start() - _WINDOW)
         hi = min(len(text), match.end() + _WINDOW)
         found = _BUNDLETYPE_RE.search(text, lo, hi)

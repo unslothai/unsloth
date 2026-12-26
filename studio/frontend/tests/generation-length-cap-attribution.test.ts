@@ -47,7 +47,6 @@ test("a cap the prompt left room for is the limit that was hit", () => {
 });
 
 test("hitting the cap and the context wall together is context-bound", () => {
-  // At equality both limits are hit on the same token, so Context Length is the remedy.
   assert.equal(
     maxTokensIsTheLimit({ cap: 1096, contextLength: 4096, promptTokens: 3000 }),
     false,
@@ -245,7 +244,6 @@ test("a Gemini length stop is always the output limit", () => {
 test("Studio timings that rated the answer alone report the answer's token count", () => {
   const answerOnly = { source: "studio", predicted_n: 227 };
   assert.equal(studioAnswerTokens(answerOnly, 6307), 227);
-  // The whole reply was rated, or the timings are an engine's own.
   assert.equal(studioAnswerTokens({ source: "studio", predicted_n: 324 }, 324), null);
   assert.equal(studioAnswerTokens({ predicted_n: 227 }, 6307), null);
   assert.equal(studioAnswerTokens(answerOnly, undefined), null);

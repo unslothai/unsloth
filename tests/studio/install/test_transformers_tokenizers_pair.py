@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pin transformers with tokenizers; a mismatch fails every transformers import on Apple Silicon"""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +25,7 @@ EXTRAS_NO_DEPS = REQ_ROOT / "extras-no-deps.txt"
 CONSTRAINTS = SINGLE_ENV / "constraints.txt"
 DARWIN_OVERRIDES = SINGLE_ENV / "overrides-darwin-arm64.txt"
 
-# uv never installs FROM these, so they are exempt; overrides can still silently widen the pair.
+# uv never installs from these, but overrides can still silently widen the pair.
 NON_INSTALLING = {
     "constraints.txt",
     "overrides-darwin-arm64.txt",
@@ -39,7 +37,7 @@ NON_INSTALLING = {
 DECLARED_TOKENIZERS_WINDOW = {
     "5.5.4": ">=0.22.0,<=0.23.0",
     "4.57.6": ">=0.22.0,<=0.23.0",
-    # Sidecar-only releases (.venv_t5_*): installed --no-deps, they import the main env's tokenizers.
+    # Sidecar-only releases install --no-deps and import the main env's tokenizers.
     "5.3.0": ">=0.22.0,<=0.23.0",
     "5.15.1": ">=0.22.0,<=0.23.0",
 }
@@ -49,7 +47,6 @@ STRANDED_TOKENIZERS = "0.23.2"
 
 
 def _requirements(path: pathlib.Path) -> list[Requirement]:
-    """Parsed requirement lines; comments, flags and unparseable lines dropped."""
     out: list[Requirement] = []
     for line in path.read_text(encoding = "utf-8").splitlines():
         text = line.split("#", 1)[0].strip()
@@ -63,7 +60,6 @@ def _requirements(path: pathlib.Path) -> list[Requirement]:
 
 
 def _named(reqs: list[Requirement], name: str) -> list[Requirement]:
-    """Canonicalized match, so sentence-transformers never counts as transformers."""
     return [req for req in reqs if canonicalize_name(req.name) == canonicalize_name(name)]
 
 
@@ -85,9 +81,6 @@ def _installing_files() -> list[pathlib.Path]:
 
 
 def test_every_installing_file_that_pins_transformers_also_bounds_tokenizers():
-    """The pair has to be named in the same file, because the file is the unit that gets
-    installed. extras-no-deps.txt is installed with --no-deps, so nothing else in the run
-    will supply the other half."""
     offenders = []
     for path in _installing_files():
         reqs = _requirements(path)
@@ -144,7 +137,6 @@ def _sidecar_transformers_pins() -> dict[str, str]:
 
 
 def test_every_sidecar_release_accepts_the_main_env_tokenizers():
-    """Sidecars install --no-deps and import main env's tokenizers, each enforcing its window."""
     pins = _sidecar_transformers_pins()
     assert {
         "TRANSFORMERS_530_VERSION",
@@ -154,7 +146,7 @@ def test_every_sidecar_release_accepts_the_main_env_tokenizers():
     main_window = _named(_requirements(EXTRAS_NO_DEPS), "tokenizers")[0].specifier
     for name, version in pins.items():
         if version.startswith("4."):
-            continue  # .venv_t4_457 carries its own huggingface_hub; its window is the 4.57.6 entry above
+            continue  # .venv_t4_457 has its own huggingface_hub.
         assert (
             version in DECLARED_TOKENIZERS_WINDOW
         ), f"{name} = {version!r} is not in DECLARED_TOKENIZERS_WINDOW; add the window it declares"
@@ -165,7 +157,6 @@ def test_every_sidecar_release_accepts_the_main_env_tokenizers():
 
 
 def test_the_tokenizers_line_covers_both_python_branches():
-    """Transformers pins split on python_version; tokenizers must follow unless windows match."""
     for path in _installing_files():
         reqs = _requirements(path)
         if not _pinned_versions(reqs, "transformers"):
@@ -179,7 +170,6 @@ def test_the_tokenizers_line_covers_both_python_branches():
 
 
 def test_no_requirements_file_admits_a_tokenizers_outside_the_window():
-    """Constraints and overrides admitting 0.23.1+ let a resolve walk tokenizers past the pin."""
     offenders = {}
     for path in sorted(REQ_ROOT.rglob("*.txt")):
         if path.name.startswith("."):
@@ -194,7 +184,6 @@ def test_no_requirements_file_admits_a_tokenizers_outside_the_window():
 
 
 def test_the_darwin_override_admits_only_the_pinned_transformers():
-    """The darwin override replaces pyproject's cap too, so it may admit only the constraints.txt pin."""
     pinned = {
         str(req.marker): version
         for req in _named(_requirements(CONSTRAINTS), "transformers")
@@ -227,8 +216,6 @@ def test_the_darwin_override_admits_only_the_pinned_transformers():
 
 
 def test_the_checker_rejects_the_pair_that_broke_apple_silicon():
-    """Negative control. Every assertion above is a "nothing found" shape, which is also
-    what a checker that has quietly stopped checking reports."""
     window = SpecifierSet(DECLARED_TOKENIZERS_WINDOW["5.5.4"])
     assert STRANDED_TOKENIZERS not in window
     assert "0.22.2" in window
@@ -241,20 +228,16 @@ def _uv() -> str:
     return uv
 
 
-# Fail closed on uv's resolver verdict, skip on network errors.
 _RESOLVER_VERDICT_MARKERS = (
     "no solution found",
     "unsatisfiable",
     "because",
     "conflict",
 )
-# Long enough for cold caches on a loaded runner; no hung index may hold CI for ten minutes.
 _COMPILE_TIMEOUT_S = 180
 
 
 def _compile(args: list[str], stdin: str | None = None) -> dict[str, str]:
-    """Resolved name -> version for one `uv pip compile`, or skip when the index rather
-    than the requirements is what failed."""
     try:
         proc = subprocess.run(
             [_uv(), "pip", "compile", *args],
@@ -285,8 +268,6 @@ def _compile(args: list[str], stdin: str | None = None) -> dict[str, str]:
 
 
 def _declared_window(version: str) -> SpecifierSet:
-    """transformers' own tokenizers requirement, read from PyPI rather than this file's
-    table, so the check keeps being true after a pin moves."""
     url = f"https://pypi.org/pypi/transformers/{version}/json"
     try:
         with urllib.request.urlopen(url, timeout = 30) as response:
@@ -304,7 +285,7 @@ def _declared_window(version: str) -> SpecifierSet:
 
 
 def test_a_fresh_macos_arm64_install_ends_with_a_consistent_pair():
-    """Model the installer's order: a single compile can find a pair the installer never produces."""
+    """Follow the installer's order: a single compile can find a pair it never produces."""
     platform_args = [
         "--python-platform",
         "aarch64-apple-darwin",
@@ -318,7 +299,7 @@ def test_a_fresh_macos_arm64_install_ends_with_a_consistent_pair():
     overlay = _compile([str(EXTRAS_NO_DEPS), "--no-deps", *platform_args])
 
     final = dict(core)
-    final.update(overlay)  # --no-deps: only the named packages move
+    final.update(overlay)
     transformers, tokenizers = final.get("transformers"), final.get("tokenizers")
     assert transformers and tokenizers, f"resolve produced neither half of the pair: {final}"
 

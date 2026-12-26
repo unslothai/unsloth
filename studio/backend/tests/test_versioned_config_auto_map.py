@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""transformers follows config.json's configuration_files list to a config.<version>.json and takes
-auto_map from there. The remote-code scan, the consent gate and dictation's own-code check must read
-that file too, or its code (here from another Hub repo) runs unseen."""
+"""The scan and consent gates must read config.<version>.json auto_map too."""
 
 import json
 

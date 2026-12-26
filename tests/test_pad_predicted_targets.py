@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A causal target predicted from a pad position is never trained.
-
-With left or interior padding the last pad before a real token predicts it. That pad has no real
-key to attend to, so eager, SDPA and FlashAttention-2 each give it a different hidden state, and
-the loss term (plus every gradient behind it, up to embed_tokens) depends on the attention backend.
-The trainer masks those targets before counting num_items_in_batch."""
+"""A pad predicting a real token has no real key, so its hidden state depends on the attention backend."""
 
 from types import SimpleNamespace
 
@@ -44,7 +39,6 @@ def test_targets_after_a_pad_are_ignored(mask):
     hit = _pad_predicted(mask)
     assert hit.any()
     assert (out[hit] == -100).all()
-    # Nothing else moves.
     assert torch.equal(out[~hit], before[~hit])
 
 
@@ -66,7 +60,7 @@ def test_labels_sharing_storage_with_input_ids_do_not_corrupt_inputs():
     "batch",
     [
         [{"input_ids": torch.ones(2, 3)}],  # GRPO hands a list of dicts
-        {"labels": torch.ones(2, 3, dtype = torch.long)},  # no attention mask
+        {"labels": torch.ones(2, 3, dtype = torch.long)},
         {
             "labels": torch.ones(2, dtype = torch.long),
             "attention_mask": torch.ones(2, dtype = torch.long),
@@ -217,7 +211,6 @@ def test_flash_attention_padded_rows_train_like_eager(padding):
     ref, ref_embeds = grads("eager", torch.float32)
     flash, flash_embeds = grads("flash_attention_2", torch.bfloat16)
     pads = batch["attention_mask"].cuda() == 0
-    # No loss term reads a pad position, so nothing flows back into one.
     assert flash_embeds[pads].abs().max() == 0
     assert ref_embeds[pads].abs().max() == 0
     assert float((flash - ref).norm() / ref.norm()) < 0.05

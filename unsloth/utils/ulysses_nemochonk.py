@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism for NemoChonk.
-
-Its sparse attention has one key and value head and no positions, so every rank keeps its own queries and gets the
-keys and values of the tokens before its shard. Its linear attention scans the whole sequence on head shards, like
-the Gated DeltaNet of ulysses_hybrid.py. The residual streams, the MLPs and the experts work token by token."""
+"""Sparse attention gathers earlier keys / values per rank; linear attention scans head shards."""
 
 import functools
 

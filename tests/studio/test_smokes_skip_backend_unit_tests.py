@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Studio smokes that boot the app skip edits confined to studio/backend/tests/**.
-
-That is only safe while nothing the smokes run reads that tree: the running backend must not
-import from it, and the smoke workflows (and the repo scripts they call) must not open it.
-"""
+"""Skipping studio/backend/tests/** in smokes is safe only while nothing they run reads that tree."""
 
 import ast
 import re

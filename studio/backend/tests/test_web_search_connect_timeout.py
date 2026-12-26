@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ddgs engines get a short connect timeout and keep the whole budget to answer (unslothai/unsloth#15143)."""
+"""unslothai/unsloth#15143"""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from core.inference import tools
 
 @pytest.fixture
 def fresh_install(monkeypatch):
-    """Undo the install after each test, so no test sees another's wrapped clients."""
     from ddgs import ddgs as ddgs_module, http_client, http_client2
 
     monkeypatch.setattr(ddgs_module, "wait", ddgs_module.wait)
@@ -61,7 +60,7 @@ def test_installing_twice_wraps_once(fresh_install):
 
 
 def test_a_primp_without_connect_timeout_still_builds_its_client():
-    """primp 0.15 (the ddgs 9.8.0 pin) takes no connect_timeout; the search must still run."""
+    """primp 0.15 (the ddgs 9.8.0 pin) takes no connect_timeout."""
     built = []
 
     def Client(**kwargs):
@@ -102,8 +101,7 @@ def test_a_connected_engine_that_answers_too_late_keeps_the_budget_message():
 
 
 def test_an_engine_failing_fast_does_not_drop_a_slower_engines_answer(fresh_install, monkeypatch):
-    """ddgs's batch wait returned on the first failure and dropped the still running engine, so a
-    blocked engine hitting its connect cap threw away a slow engine's answer."""
+    """ddgs's batch wait returned on first failure, dropping the running engine."""
     import time
 
     from ddgs.ddgs import DDGS
@@ -134,7 +132,6 @@ def test_an_engine_failing_fast_does_not_drop_a_slower_engines_answer(fresh_inst
 
 
 def test_ddgs_still_moves_on_at_the_first_failure(fresh_install):
-    """The late-answer fix only records what was pending; ddgs keeps refilling a failed slot at once."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -156,7 +153,7 @@ def test_ddgs_still_moves_on_at_the_first_failure(fresh_install):
 
 @pytest.mark.parametrize(("platform", "resolver"), [("win32", "system"), ("linux", None)])
 def test_windows_looks_names_up_itself(monkeypatch, platform, resolver):
-    """primp's own lookup opens a socket for the whole network: Windows Firewall then asks the user."""
+    """primp's own lookup makes Windows Firewall prompt the user."""
     monkeypatch.setattr(tools.sys, "platform", platform)
     seen = []
     primp = SimpleNamespace(Client = lambda **kwargs: seen.append(kwargs))
@@ -167,7 +164,6 @@ def test_windows_looks_names_up_itself(monkeypatch, platform, resolver):
 
 
 def test_a_primp_without_dns_resolver_keeps_its_connect_timeout(monkeypatch):
-    """primp 1.2.3, the oldest ddgs 9.14.4 takes, has connect_timeout but no dns_resolver."""
     monkeypatch.setattr(tools.sys, "platform", "win32")
 
     def Client(*, timeout, connect_timeout = None):
@@ -177,7 +173,7 @@ def test_a_primp_without_dns_resolver_keeps_its_connect_timeout(monkeypatch):
 
 
 def test_the_installed_primp_leaves_the_lookup_to_the_system(monkeypatch):
-    """primp takes any string as dns_resolver, so look a name up: only its own lookup says "DNS error:"."""
+    """primp accepts any dns_resolver string; only its own lookup says "DNS error:"."""
     primp = pytest.importorskip("primp")
     try:
         primp.Client(dns_resolver = "system")

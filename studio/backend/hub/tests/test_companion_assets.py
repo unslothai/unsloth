@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Companion-asset reuse, preflight and deletion when several GGUF quants share one cached base."""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +16,6 @@ from hub.utils import companion_assets
 
 GGUF_REPO = "unsloth/FLUX.2-klein-4B-GGUF"
 BASE_REPO = "black-forest-labs/FLUX.2-klein-4B"
-# Real byte counts measured from a cache holding this pair.
 Q2_K_BYTES = 1_827_807_808
 Q4_K_M_BYTES = 2_604_311_104
 COMPANION_BYTES = 8_229_021_460
@@ -89,7 +86,6 @@ def _install(monkeypatch, *repos):
 
 
 def test_two_quants_of_one_family_resolve_to_a_single_companion_base():
-    """Both quants derive the same base id, so the cache holds one copy, not two."""
     scans = [SimpleNamespace(repos = [_gguf_repo(("Q2_K", Q2_K_BYTES), ("Q4_K_M", Q4_K_M_BYTES))])]
     required = companion_assets.required_companion_bases(scans)
     assert BASE_REPO.lower() in required
@@ -126,7 +122,6 @@ def test_whole_repo_delete_reclaims_every_quant(monkeypatch):
 
 
 def test_shared_base_cannot_be_deleted_while_a_quant_is_installed(monkeypatch):
-    """A base cannot be deleted while its quants are installed, or both are left unloadable."""
     _install(monkeypatch, _gguf_repo(("Q2_K", Q2_K_BYTES), ("Q4_K_M", Q4_K_M_BYTES)), _base_repo())
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(deletion.delete_cached_model_response(BASE_REPO))
@@ -143,7 +138,7 @@ def test_shared_base_delete_is_still_blocked_by_a_single_remaining_quant(monkeyp
 
 
 def test_shared_base_delete_is_blocked_through_the_ungated_mirror_identity(monkeypatch):
-    """The same logical base has two ids. Deleting either must be refused while a quant needs it."""
+    """Mirror and upstream ids name one base, so either delete must be refused."""
     gguf = _repo("unsloth/FLUX.1-schnell-GGUF", [("flux1-schnell-Q4_K_M.gguf", Q4_K_M_BYTES)])
     _install(
         monkeypatch,
@@ -158,7 +153,6 @@ def test_shared_base_delete_is_blocked_through_the_ungated_mirror_identity(monke
 
 
 def test_a_base_reached_only_through_a_card_tag_is_still_protected(monkeypatch):
-    """A GGUF caches no model card, so family alone gives the default base; the link confirms it."""
     gguf = _repo("unsloth/FLUX.2-klein-9B-GGUF", [("flux-2-klein-9b-Q4_K_M.gguf", Q4_K_M_BYTES)])
     other_base = "black-forest-labs/FLUX.2-klein-9B"
     _install(monkeypatch, gguf, _base_repo(other_base))
@@ -171,15 +165,12 @@ def test_a_base_reached_only_through_a_card_tag_is_still_protected(monkeypatch):
 
 
 def test_a_link_for_an_uninstalled_checkpoint_does_not_protect_anything(monkeypatch):
-    """Links are filtered by what is installed, so a stale one cannot strand assets forever."""
     companion_assets.record_companion_link(GGUF_REPO, BASE_REPO)
     _install(monkeypatch, _base_repo())
     assert companion_cleanup.companion_dependents(BASE_REPO) == []
 
 
 def test_delete_of_a_companion_base_fails_closed_when_the_cache_cannot_be_read(monkeypatch):
-    """Unable to enumerate dependants is not the same as having none."""
-
     def _boom():
         raise OSError("cache unreadable")
 
@@ -191,11 +182,7 @@ def test_delete_of_a_companion_base_fails_closed_when_the_cache_cannot_be_read(m
 
 
 def test_the_guard_leaves_ordinary_repos_alone(monkeypatch):
-    """Only a known companion base takes the extra check, so a chat GGUF is untouched by it.
-
-    A chat GGUF sd.cpp borrows as a text encoder (unsloth/Qwen3-8B-GGUF for FLUX.2-klein 9B, like
-    unsloth/Qwen2.5-VL-7B-Instruct-GGUF for Qwen-Image) does take it, so an installed image
-    checkpoint that reads it keeps it; one nobody borrows does not."""
+    """Chat GGUFs that image checkpoints borrow as encoders count as companion bases."""
     assert not companion_assets.is_companion_base("unsloth/Qwen3-14B-GGUF")
     assert companion_assets.is_companion_base(BASE_REPO)
     for borrowed in ("unsloth/Qwen2.5-VL-7B-Instruct-GGUF", "unsloth/Qwen3-8B-GGUF"):
@@ -220,7 +207,6 @@ def test_orphan_listing_reports_the_stranded_companions_once_the_quants_are_gone
 
 
 def test_orphan_listing_never_offers_a_repo_that_holds_a_checkpoint(monkeypatch):
-    """A base the user picked as a full pipeline, or one that also holds a GGUF, is a model."""
     base = _base_repo()
     base.revisions[0].files.append(
         _file("flux-2-klein-4b-Q4_K_M.gguf", Q4_K_M_BYTES, snapshot = base.revisions[0].snapshot_path)
@@ -230,7 +216,6 @@ def test_orphan_listing_never_offers_a_repo_that_holds_a_checkpoint(monkeypatch)
 
 
 def test_orphan_listing_never_offers_an_unrecognised_repo(monkeypatch):
-    """Only curated family bases are candidates, so a mis-recorded link cannot promote a repo."""
     stranger = _repo("someone/private-weights", [("model.safetensors", 1_000)])
     companion_assets.record_companion_link(GGUF_REPO, "someone/private-weights")
     _install(monkeypatch, stranger)
@@ -238,8 +223,6 @@ def test_orphan_listing_never_offers_an_unrecognised_repo(monkeypatch):
 
 
 def test_a_repo_is_never_recorded_as_its_own_companion(monkeypatch):
-    """A full pipeline is its own base. Recording that would make it a dependent of itself and
-    block its own deletion forever, with no other model to delete to unblock it."""
     assert companion_assets.record_companion_link(BASE_REPO, BASE_REPO) is False
     assert companion_assets.record_companion_link(BASE_REPO, BASE_REPO.upper()) is False
     assert companion_assets.read_companion_links() == {}
@@ -252,8 +235,7 @@ def test_a_repo_is_never_recorded_as_its_own_companion(monkeypatch):
 
 
 def test_orphan_listing_never_offers_a_base_installed_as_a_full_pipeline(monkeypatch):
-    """Several curated bases run on their own. A companion fetch skips the denoiser folder and
-    a pipeline pick takes it, so the denoiser's presence says which one put it on disk."""
+    """A companion fetch skips the denoiser folder; a full pipeline pick includes it."""
     base = _base_repo()
     base.revisions[0].files.append(
         _file(
@@ -267,8 +249,6 @@ def test_orphan_listing_never_offers_a_base_installed_as_a_full_pipeline(monkeyp
 
 
 def test_recording_a_link_keeps_the_ones_already_there():
-    """Every write is a read-modify-write of one shared file, so a second checkpoint's link must
-    not erase the first: the erased one would look orphaned and be offered for removal."""
     assert companion_assets.record_companion_link(GGUF_REPO, BASE_REPO) is True
     assert (
         companion_assets.record_companion_link(
@@ -284,7 +264,6 @@ def test_recording_a_link_keeps_the_ones_already_there():
 
 
 def test_orphan_listing_reports_one_row_per_cache(monkeypatch):
-    """Copies in two caches stay separate rows, since a delete is scoped to one cache."""
     first = _base_repo()
     second = _repo(
         BASE_REPO,
@@ -302,8 +281,6 @@ def test_orphan_listing_reports_one_row_per_cache(monkeypatch):
 
 
 def test_a_cached_mirror_and_its_upstream_do_not_pin_each_other(monkeypatch):
-    """Both identities of one base resolve their own family back to the upstream id. Treating
-    that as a dependency would make a cache holding both unable to delete either, forever."""
     _install(
         monkeypatch,
         _base_repo("unsloth/FLUX.1-schnell"),
@@ -337,8 +314,6 @@ def test_the_link_trim_keeps_the_newest_not_the_alphabetically_last(monkeypatch)
 
 
 def test_recording_a_second_base_refreshes_the_checkpoints_recency(monkeypatch):
-    """Recording is the only recency signal there is, so a checkpoint that just resolved must
-    move to the newest end rather than keep the position it was first written at."""
     monkeypatch.setattr(companion_assets, "_MAX_LINKS", 2)
     assert companion_assets.record_companion_link("unsloth/first-GGUF", BASE_REPO) is True
     assert companion_assets.record_companion_link("unsloth/second-GGUF", BASE_REPO) is True
@@ -361,7 +336,6 @@ def test_recording_a_second_base_refreshes_the_checkpoints_recency(monkeypatch):
 
 
 def test_freeable_companions_only_names_bases_free_up_space_can_offer(monkeypatch):
-    """Delete preview only names bases Free up space can offer; link-only bases must not appear there."""
     link_only = "some-vendor/private-encoder"
     companion_assets.record_companion_link(GGUF_REPO, link_only)
     _install(
@@ -377,7 +351,6 @@ def test_freeable_companions_only_names_bases_free_up_space_can_offer(monkeypatc
 
 
 def test_reusing_an_existing_link_still_refreshes_its_recency(monkeypatch):
-    """Re-recording an existing link refreshes its recency so the link cap never evicts a link in use."""
     monkeypatch.setattr(companion_assets, "_MAX_LINKS", 2)
     assert companion_assets.record_companion_link("unsloth/old-GGUF", BASE_REPO) is True
     assert companion_assets.record_companion_link("unsloth/new-GGUF", BASE_REPO) is True
@@ -391,7 +364,6 @@ def test_reusing_an_existing_link_still_refreshes_its_recency(monkeypatch):
 
 
 def test_a_cached_community_repack_is_a_companion_identity_too(monkeypatch):
-    """A cached legacy repack must count as a companion id, or deleting it strands the GGUF."""
     from core.inference.diffusion_families import legacy_source_repo
 
     repack, mirror = _synthetic_legacy_row(monkeypatch)
@@ -409,7 +381,6 @@ def test_a_cached_community_repack_is_a_companion_identity_too(monkeypatch):
 
 
 def test_a_native_component_repo_is_offered_once_nothing_needs_it(monkeypatch):
-    """Native sd.cpp VAE and text encoder repos are companions, so they must stay offerable for cleanup."""
     from core.inference.diffusion_families import sd_cpp_companion_only_repo_ids
 
     component = next(iter(sorted(sd_cpp_companion_only_repo_ids())))
@@ -420,7 +391,6 @@ def test_a_native_component_repo_is_offered_once_nothing_needs_it(monkeypatch):
 
 
 def test_a_chat_model_borrowed_as_an_encoder_is_never_offered(monkeypatch):
-    """Offering it as unused would take away a chat model the user chose; a held GGUF keeps it out."""
     borrowed = "unsloth/Qwen2.5-VL-7B-Instruct-GGUF"
     _install(monkeypatch, _repo(borrowed, [("Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf", 4_000_000)]))
     offered = asyncio.run(companion_cleanup.orphan_companions_response())["companions"]
@@ -428,7 +398,6 @@ def test_a_chat_model_borrowed_as_an_encoder_is_never_offered(monkeypatch):
 
 
 def test_a_family_named_only_by_the_cached_filename_still_pins_its_base(monkeypatch):
-    """Family is read from the filename too, so a repo whose name says nothing must still pin its base."""
     _install(
         monkeypatch,
         _repo("some-owner/custom", [("FLUX.2-klein-4B-Q4_K_M.gguf", 2_000_000)]),
@@ -441,7 +410,6 @@ def test_a_family_named_only_by_the_cached_filename_still_pins_its_base(monkeypa
 
 
 def test_one_full_copy_does_not_hide_an_orphaned_copy_in_another_cache(monkeypatch):
-    """The denoiser test runs per cache root; a full copy in one must not hide an orphan copy elsewhere."""
     full = _repo(
         BASE_REPO,
         [("transformer/diffusion_pytorch_model.safetensors", 5_000_000)],
@@ -456,7 +424,7 @@ def test_one_full_copy_does_not_hide_an_orphaned_copy_in_another_cache(monkeypat
 
 
 def test_a_preexisting_native_gguf_still_protects_its_encoder(monkeypatch):
-    """No recorded link: the derived fallback must still name a native GGUF's encoder or it looks unused."""
+    """No link is recorded, so the derived fallback alone must protect the encoder."""
     from core.inference.diffusion_families import (
         detect_family_for_pick,
         sd_cpp_text_encoders_for,
@@ -485,7 +453,6 @@ def test_a_preexisting_native_gguf_still_protects_its_encoder(monkeypatch):
 
 
 def test_deleting_the_companion_quant_itself_runs_the_guard(monkeypatch):
-    """Deleting the companion quant itself must run the guard: its fixed filename has no substitute."""
     from hub.services.models import deletion
 
     encoder_repo = "unsloth/Qwen2.5-VL-7B-Instruct-GGUF"
@@ -509,9 +476,7 @@ def test_deleting_the_companion_quant_itself_runs_the_guard(monkeypatch):
 
 
 def test_a_gguf_in_a_subdirectory_still_pins_its_base(monkeypatch):
-    """``CachedFileInfo.file_name`` is the basename alone. A repo whose id says nothing and whose
-    GGUF sits in a subdirectory carries its family only in the directory part, so a basename-only
-    scan detected no family and Free up space would offer the base out from under it."""
+    """CachedFileInfo.file_name is the basename only; the family is in the directory part."""
     _install(
         monkeypatch,
         _repo("some-owner/custom", [("FLUX.2-klein-4B/model-Q4_K_M.gguf", 2_000_000)]),
@@ -532,15 +497,12 @@ def _synthetic_legacy_row(
     mirror = "unsloth/example-repack-mirror",
     repack = "some-org/example-repack",
 ):
-    """(repack, mirror) after adding a made-up mirror -> community repack row to the legacy table."""
     from core.inference import diffusion_families
-
     monkeypatch.setitem(diffusion_families._SD_CPP_LEGACY_SOURCES, mirror.lower(), repack)
     return repack, mirror
 
 
 def _synthetic_flux2_dev_components(monkeypatch):
-    """Points flux.2-dev's VAE and encoder at synthetic repos whose ids carry the family keyword."""
     import dataclasses
 
     from core.inference import diffusion_families
@@ -561,7 +523,6 @@ def _synthetic_flux2_dev_components(monkeypatch):
 
 
 def test_orphaned_native_components_do_not_hold_each_other_on_disk(monkeypatch):
-    """Component repos are companions, not checkpoints: orphaned encoder and VAE must not pin each other."""
     _synthetic_flux2_dev_components(monkeypatch)
     encoder, vae = _EXAMPLE_ENCODER, _EXAMPLE_VAE
     _install(
@@ -578,7 +539,6 @@ def test_orphaned_native_components_do_not_hold_each_other_on_disk(monkeypatch):
 
 
 def test_a_component_repo_holding_a_checkpoint_is_still_a_checkpoint(monkeypatch):
-    """Denoiser-gated exclusion: a curated id with an installed GGUF still pins what it needs."""
     _synthetic_flux2_dev_components(monkeypatch)
     encoder, vae = _EXAMPLE_ENCODER, _EXAMPLE_VAE
     _install(
@@ -610,7 +570,6 @@ def test_a_vae_only_prequant_fetch_is_not_a_dependent(monkeypatch):
     "denoiser", ["Qwen-Image-2.1-FP8.safetensors", "Qwen-Image-2.1-INT8-ConvRot.safetensors"]
 )
 def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypatch, denoiser):
-    """The base stays out of Free up space, yet its own delete is not refused by the hosted repo."""
     prequant = "unsloth/Qwen-Image-2.1-FP8"
     base = "Qwen/Qwen-Image-2.1"
     _install(
@@ -645,7 +604,6 @@ def test_an_unknown_weight_in_a_hosted_repo_still_pins_the_base(monkeypatch):
 
 
 def test_repos_that_need_each_other_are_deletable_together(monkeypatch):
-    """Neither can go first alone, so the preview lists the other and the guard accepts the pair."""
     prequant = "unsloth/Qwen-Image-2.1-FP8"
     base = "unsloth/Qwen-Image-2.1"
     _install(
@@ -674,7 +632,6 @@ def test_repos_that_need_each_other_are_deletable_together(monkeypatch):
 
 
 def test_delete_with_lists_only_installed_copies(monkeypatch):
-    """A copy in another cache that holds only shared files blocks nothing, so it is kept."""
     shared_only = _repo(GGUF_REPO, [("vae/diffusion_pytorch_model.safetensors", 5)], cache = "/old")
     _install(
         monkeypatch,
@@ -722,7 +679,7 @@ def test_a_base_stored_as_its_artifact_mirror_does_not_block_itself(monkeypatch)
 
 
 def test_the_hosted_table_names_every_denoiser_the_loader_requests(monkeypatch):
-    """A name the table misses reads as a user's checkpoint. Switches off: a cached file outlives its switch."""
+    """Switched-off names still matter: a file cached while on outlives its switch."""
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
 
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
@@ -756,7 +713,7 @@ def test_the_hosted_table_names_every_denoiser_the_loader_requests(monkeypatch):
 
 
 def test_a_pre_cast_encoder_fetch_is_not_a_dependent(monkeypatch):
-    """Qwen-Image-2.1 defaults to the pre-cast fp8 encoder, fetched to the prequant repo's root."""
+    """The default pre-cast fp8 encoder is fetched to the prequant repo root."""
     prequant = "unsloth/Qwen-Image-2.1-FP8"
     base = "Qwen/Qwen-Image-2.1"
     _install(
@@ -791,7 +748,6 @@ def test_a_hosted_checkpoint_and_encoder_are_freed_with_the_last_dependent(monke
 
 
 def test_a_borrowed_chat_repo_is_never_advertised_as_freeable(monkeypatch):
-    """A delete preview must name only rows Free up space shows; a borrowed chat GGUF is never listed."""
     borrowed = "unsloth/Qwen2.5-VL-7B-Instruct-GGUF"
     checkpoint = "some-owner/qwen-image"
     _install(
@@ -809,14 +765,13 @@ def test_a_borrowed_chat_repo_is_never_advertised_as_freeable(monkeypatch):
 
 
 def test_an_sdxl_single_file_install_is_never_offered_as_a_leftover(monkeypatch):
-    """single_file_is_pipeline checkpoints are one top-level file; an installed SDXL is not an orphan."""
     sdxl = "stabilityai/stable-diffusion-xl-base-1.0"
     _install(monkeypatch, _repo(sdxl, [("sd_xl_base_1.0.safetensors", 6_900_000_000)]))
     assert asyncio.run(companion_cleanup.orphan_companions_response())["companions"] == []
 
 
 def test_a_variant_named_by_an_alias_spelling_still_pins_its_base(monkeypatch):
-    """Punctuation is folded so flux1-dev and FLUX.1-dev match; a dot apart left the base offerable."""
+    """Filename spells FLUX.1 as flux1; punctuation folding must still match it."""
     dev = "black-forest-labs/FLUX.1-dev"
     _install(
         monkeypatch,
@@ -828,8 +783,7 @@ def test_a_variant_named_by_an_alias_spelling_still_pins_its_base(monkeypatch):
 
 
 def test_a_turbo_gguf_pins_the_turbo_index_without_a_recorded_link(monkeypatch):
-    """A native Turbo load reads Qwen/Qwen-Image-2.1-Turbo's model_index.json for its sampling grid,
-    so that cached index has a dependent while the GGUF is installed, link or no link."""
+    """A native Turbo load reads the Turbo repo's model_index.json for its sampling grid."""
     turbo = "Qwen/Qwen-Image-2.1-Turbo"
     _install(
         monkeypatch,
@@ -843,8 +797,7 @@ def test_a_turbo_gguf_pins_the_turbo_index_without_a_recorded_link(monkeypatch):
 
 
 def test_every_cached_gguf_in_one_repo_pins_its_own_base(monkeypatch):
-    """One generic repo can hold checkpoints of two families in separate subdirectories, and the
-    loader selects either by file name. Probing only the first left the other's base orphaned."""
+    """Probe every GGUF in the repo: probing only the first orphaned the other family's base."""
     klein = "black-forest-labs/FLUX.2-klein-4B"
     dev = "black-forest-labs/FLUX.2-dev"
     _install(
@@ -861,8 +814,7 @@ def test_every_cached_gguf_in_one_repo_pins_its_own_base(monkeypatch):
 
 
 def test_copies_in_two_cache_roots_are_probed_together(monkeypatch):
-    """A remembered second cache holds its own copy of the same repo id. The probe kept the first
-    copy's names and skipped the rest, so a family only the second copy names lost its base."""
+    """Probe every cache root's copy: keeping only the first copy's names lost a base."""
     klein = "black-forest-labs/FLUX.2-klein-4B"
     qwen = "Qwen/Qwen-Image"
     scans = [
@@ -890,7 +842,6 @@ def test_copies_in_two_cache_roots_are_probed_together(monkeypatch):
 
 
 def test_a_single_file_safetensors_pick_pins_its_base(monkeypatch):
-    """Single-file .safetensors picks get a family like GGUFs, so their base must be pinned too."""
     dev = "black-forest-labs/FLUX.2-dev"
     _install(
         monkeypatch,
@@ -902,7 +853,7 @@ def test_a_single_file_safetensors_pick_pins_its_base(monkeypatch):
 
 
 def test_a_legacy_component_repack_is_not_read_as_a_checkpoint(monkeypatch):
-    """Upgraded installs hold components under the repack id, so the exclusion must expand mirror ids."""
+    """Upgraded installs hold components under the legacy repack id."""
     _synthetic_flux2_dev_components(monkeypatch)
     legacy, _mirror = _synthetic_legacy_row(monkeypatch, _EXAMPLE_ENCODER, _EXAMPLE_REPACK)
     vae = _EXAMPLE_VAE
@@ -920,7 +871,6 @@ def test_a_legacy_component_repack_is_not_read_as_a_checkpoint(monkeypatch):
 
 
 def test_free_up_space_refuses_a_row_that_became_an_installed_model(monkeypatch):
-    """Free up space must refuse a row that became an installed model after the listing was taken."""
     from hub.services.models import deletion
 
     base = BASE_REPO
@@ -932,10 +882,7 @@ def test_free_up_space_refuses_a_row_that_became_an_installed_model(monkeypatch)
 
 
 def test_the_orphan_precondition_lets_a_real_orphan_through(monkeypatch):
-    """The precondition only refuses; a row that is still companion-only reaches the delete, and
-    it must not become a second way for an ordinary delete to fail."""
     from hub.services.models import deletion
-
     _install(monkeypatch, _repo(BASE_REPO, [("model_index.json", 460)]))
     try:
         deletion._delete_cached_model_blocking(BASE_REPO, None, None, only_if_orphan = True)
@@ -944,7 +891,6 @@ def test_the_orphan_precondition_lets_a_real_orphan_through(monkeypatch):
 
 
 def test_a_transformer_only_single_file_in_its_own_base_repo_is_a_checkpoint(monkeypatch):
-    """Transformer-only single_file picks of a base repo cache a root weight, so they are checkpoints."""
     from hub.services.models import deletion
 
     dev = "black-forest-labs/FLUX.2-dev"
@@ -956,7 +902,6 @@ def test_a_transformer_only_single_file_in_its_own_base_repo_is_a_checkpoint(mon
 
 
 def test_the_orphan_precondition_is_scoped_to_the_cache_being_deleted(monkeypatch):
-    """A full copy in another cache must not veto deleting the listed companion-only row, or it 409s."""
     from hub.services.models import deletion
 
     dev = "black-forest-labs/FLUX.2-dev"
@@ -978,8 +923,6 @@ def test_the_orphan_precondition_is_scoped_to_the_cache_being_deleted(monkeypatc
 
 
 def test_one_checkpoints_recorded_bases_are_bounded(monkeypatch):
-    """_MAX_LINKS counts checkpoints, not bases; a checkpoint resolved against a new base each load
-    grew the state file, so the bases of one checkpoint are capped separately"""
     for i in range(companion_assets._MAX_BASES_PER_CHECKPOINT + 5):
         companion_assets.record_companion_link(GGUF_REPO, f"some-vendor/base-{i}")
     bases = companion_assets.read_companion_links()[GGUF_REPO.lower()]
@@ -989,7 +932,6 @@ def test_one_checkpoints_recorded_bases_are_bounded(monkeypatch):
 
 
 def test_re_resolving_a_base_refreshes_its_place_in_the_list(monkeypatch):
-    """Eviction is by recency, so re-resolving a base refreshes its place in the cap."""
     companion_assets.record_companion_link(GGUF_REPO, "some-vendor/a")
     companion_assets.record_companion_link(GGUF_REPO, "some-vendor/b")
     companion_assets.record_companion_link(GGUF_REPO, "some-vendor/a")
@@ -1000,7 +942,6 @@ def test_re_resolving_a_base_refreshes_its_place_in_the_list(monkeypatch):
 
 
 def test_the_orphan_precondition_refuses_when_the_target_root_is_not_in_the_scan(monkeypatch):
-    """An empty scoped match means the root was never scanned; refuse rather than call it an orphan."""
     from hub.services.models import deletion
 
     dev = "black-forest-labs/FLUX.2-dev"
@@ -1013,8 +954,7 @@ def test_the_orphan_precondition_refuses_when_the_target_root_is_not_in_the_scan
 
 
 def test_the_preview_reads_a_path_qualified_variant(monkeypatch):
-    """Rows are keyed by gguf_variant_key; for a checkpoint in its own directory that is not the
-    bare quant label, or the preview reports 0 B reclaimed"""
+    """Rows key on gguf_variant_key, which keeps the directory, not the bare quant."""
     repo = "unsloth/LTX-2.3-22B-GGUF"
     variant = "distilled/ltx-2.3-22b-distilled-Q6_K"
     _install(
@@ -1026,7 +966,6 @@ def test_the_preview_reads_a_path_qualified_variant(monkeypatch):
 
 
 def test_the_curated_bases_carry_the_whole_mirror_table():
-    """Curated base ids must cover both sides of every mirror pair, gated or not, for companion guards."""
     from core.inference.diffusion_families import _MIRROR_PAIRS
 
     curated = companion_assets._curated_base_ids()
@@ -1034,14 +973,8 @@ def test_the_curated_bases_carry_the_whole_mirror_table():
     assert missing == []
 
 
-# --------------------------------------------------------------------------------------------
-# Mirror targets that are also a model's own GGUF repo (unsloth/Z-Image-GGUF holds the official Tongyi-MAI/Z-Image
-# diffusers folders beside its quants).
-
-
 def test_a_turbo_checkpoint_does_not_depend_on_the_base_whose_name_it_contains():
-    """ "zimage" is inside "zimageturbo": a substring match made a Turbo GGUF depend on Tongyi-MAI/Z-Image too, whose
-    mirror is now the Z-Image GGUF repo, so deleting that unrelated repo was refused while Turbo was installed."""
+    """Family match must not be a substring: zimage is inside zimageturbo."""
     scans = [
         SimpleNamespace(
             repos = [_repo("unsloth/Z-Image-Turbo-GGUF", [("z-image-turbo-Q4_K_M.gguf", 5_000)])]
@@ -1068,8 +1001,6 @@ def test_a_turbo_checkpoint_does_not_depend_on_the_base_whose_name_it_contains()
 
 
 def test_an_artifact_mirror_checkpoint_still_protects_its_cached_upstream_base():
-    """The GGUF repo canonicalises to its upstream now, but it is a checkpoint in its own right: a cached upstream
-    base it loads from must keep it as a dependent, not be folded into the GGUF's own identity."""
     scans = [
         SimpleNamespace(
             repos = [
@@ -1088,7 +1019,6 @@ def test_an_artifact_mirror_checkpoint_still_protects_its_cached_upstream_base()
 def test_a_retired_comfy_companion_left_by_a_released_build_is_offered_for_cleanup(
     monkeypatch, retired
 ):
-    """Retired ComfyUI repacks stay companion ids, hidden from pickers and offered by Free up space."""
     from core.inference.diffusion_families import sd_cpp_companion_only_repo_ids
 
     assert retired.lower() in sd_cpp_companion_only_repo_ids()
@@ -1099,7 +1029,6 @@ def test_a_retired_comfy_companion_left_by_a_released_build_is_offered_for_clean
 
 
 def test_a_link_to_a_retired_sd_cli_repack_no_longer_pins_it(monkeypatch):
-    """Stale sd-cli repack links must not pin their repos; the next write drops them from the file."""
     gguf = "unsloth/Z-Image-Turbo-GGUF"
     retired = "unsloth/Z-Image-Turbo-ComfyUI"
     repack = "Comfy-Org/z_image_turbo"
@@ -1144,7 +1073,7 @@ def test_h3_orphan_sidecars_are_offered_with_actual_blob_bytes(monkeypatch):
 
 @pytest.mark.parametrize("base", [H3_BASE, "MiniMaxAI/MiniMax-H3"])
 def test_h3_speed_loaded_pipeline_protects_hosted_components_without_links(monkeypatch, base):
-    # Speed load: only VAEs land in the pipeline repo; DiT and TE live in the FP8 repo.
+    # Speed load: the pipeline repo holds only VAEs; DiT and TE live in the FP8 repo.
     _install(
         monkeypatch,
         _repo(base, [("vae/diffusion_pytorch_model.safetensors", 11_100_000_000)]),
@@ -1217,7 +1146,7 @@ def test_h3_legacy_conditioner_copy_is_also_a_companion(monkeypatch):
     )
 
 
-# (hosted repo, its cached files, reading install, its files, a second install sharing a file in the repo)
+# Tuple fields: hosted repo, cached files, reading install and files, second install sharing a file.
 _VAE = [("vae/diffusion_pytorch_model.safetensors", 300_000)]
 HOSTED_CASES = {
     "image-prequant": (
@@ -1328,7 +1257,7 @@ def test_a_hosted_repo_with_an_unknown_weight_is_preserved(monkeypatch, case, ex
 
 
 def test_a_shared_repo_is_pinned_only_by_the_families_whose_files_are_cached(monkeypatch):
-    """unsloth/Qwen-Image-FP8 serves HunyuanImage-2.1 its encoder, but only Qwen-Image's DiT is cached there."""
+    """Qwen-Image-FP8 also serves HunyuanImage-2.1's encoder; only Qwen-Image's DiT is cached."""
     hosted = "unsloth/Qwen-Image-FP8"
     gguf = "unsloth/HunyuanImage-2.1-GGUF"
     dit = [("Qwen-Image-FP8.safetensors", 20_000_000)]
@@ -1346,7 +1275,6 @@ def test_a_shared_repo_is_pinned_only_by_the_families_whose_files_are_cached(mon
 
 
 def test_a_gguf_install_does_not_pin_a_hosted_denoiser(monkeypatch):
-    """A GGUF pick brings its own denoiser; only a speed load beside the base reads the hosted one."""
     hosted = "unsloth/Z-Image-Turbo-FP8"
     _install(
         monkeypatch,
@@ -1358,7 +1286,7 @@ def test_a_gguf_install_does_not_pin_a_hosted_denoiser(monkeypatch):
 
 
 def test_a_speed_loaded_image_base_is_never_offered_as_unused(monkeypatch):
-    """The base minus its denoiser plus the hosted DiT is the install: neither half is an unused leftover."""
+    """Base without its denoiser plus the hosted DiT is one install, not leftovers."""
     base = "Tongyi-MAI/Z-Image-Turbo"
     _install(
         monkeypatch,
@@ -1416,7 +1344,7 @@ _CONFIG_ONLY_21 = [
 
 
 def test_a_fully_hosted_speed_load_is_an_install(monkeypatch):
-    """Hosted DiT, encoder and VAE: the base keeps only configs and the tokenizer, and still loads."""
+    """Base keeps only configs and tokenizer; the hosted DiT, encoder and VAE supply the rest."""
     base = "Qwen/Qwen-Image-2.1"
     _install(monkeypatch, _repo(base, _CONFIG_ONLY_21), _repo(_HOSTED_21, _HOSTED_21_FILES))
     assert companion_cleanup.companion_dependents(_HOSTED_21) == [base]
@@ -1437,7 +1365,6 @@ def test_a_config_only_base_with_no_hosted_weights_stays_an_orphan(monkeypatch):
 
 
 def test_a_config_only_base_missing_a_hosted_component_is_kept(monkeypatch):
-    """No hosted VAE cached: the next load refetches the dense vae/, so the speed load is still an install."""
     base = "Qwen/Qwen-Image-2.1"
     _install(monkeypatch, _repo(base, _CONFIG_ONLY_21), _repo(_HOSTED_21, _HOSTED_21_FILES[:2]))
     assert _offered() == {}
@@ -1478,7 +1405,7 @@ def _sd_cpp_repos(repo_id: str, gguf: str) -> list:
 
 
 def _shape(name):
-    """Every cached repo one install reads, by install shape: nothing here may be offered while it is cached."""
+    """Repos one install reads, by install shape; none may be offered while cached."""
     base_files = [("model_index.json", 400), *_VAE, ("text_encoder/model.safetensors", 800_000)]
     klein_te = (
         "unsloth/FLUX.2-klein-4B-FP8",
@@ -1592,7 +1519,6 @@ def test_each_cache_root_contributes_its_own_nested_video_pick(monkeypatch):
 
 
 def _split_roots(repos: list) -> list:
-    """Each repo's files split across two cache roots (a repo with one file goes whole to the second root)."""
     out = []
     for repo in repos:
         revision = repo.revisions[0]
@@ -1611,7 +1537,7 @@ def _split_roots(repos: list) -> list:
 def test_nothing_an_install_reads_is_offered_across_two_roots(monkeypatch, shape):
     repos = _split_roots(_shape(shape))
     _install(monkeypatch, *repos)
-    # A curated base copy with no denoiser in its own root stays a per-root orphan row, as before; hosted files never.
+    # A base copy with no denoiser in its root stays an orphan; hosted repos never are.
     hosted = companion_assets._hosted_component_table()
     assert not {r.lower() for r in _offered()} & set(hosted)
     for repo in repos:
@@ -1848,7 +1774,6 @@ def test_the_whole_group_stays_reserved_until_the_last_delete(monkeypatch, pair_
 
 @pytest.mark.parametrize("event", ["failure", "load", "download"])
 def test_a_base_survives_whatever_happens_between_two_deletes(monkeypatch, pair_cache, event):
-    """The dependents go first, so a group that stops midway never strands an installed model."""
     delete = deletion._delete_cached_model_blocking
     after = []
 
@@ -1877,7 +1802,7 @@ def test_a_base_survives_whatever_happens_between_two_deletes(monkeypatch, pair_
 
 
 def test_a_base_stored_as_its_artifact_mirror_goes_with_its_dependent(pair_cache):
-    """The page names the upstream id; the files sit in the mirror's folder, which is the same copy."""
+    """The page names the upstream id, but the files sit under the mirror's folder."""
     before = _cached(pair_cache)
     _hf_snapshot(
         pair_cache,
@@ -1897,7 +1822,7 @@ def test_a_base_stored_as_its_artifact_mirror_goes_with_its_dependent(pair_cache
 
 
 def test_a_dependent_loaded_under_its_upstream_id_refuses_the_group(monkeypatch, pair_cache):
-    """A pipeline reports the id it was picked by, not the mirror its files are stored under."""
+    """A pipeline reports the id it was picked by, not the mirror holding its files."""
     before = _cached(pair_cache)
     monkeypatch.setattr(
         deletion,

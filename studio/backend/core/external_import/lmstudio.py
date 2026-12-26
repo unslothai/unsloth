@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LM Studio: ``<home>/conversations/**/<ms>.conversation.json``. The format is undocumented (read from
-real files), so unknown parts are skipped rather than trusted. Chats outside a folder land in Recents."""
+"""The format is undocumented, so unknown parts are skipped."""
 
 from __future__ import annotations
 

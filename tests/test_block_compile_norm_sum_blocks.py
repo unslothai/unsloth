@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Another block size is another order of the same float32 sum, so a norm of our regions gets one size, untimed, in every
-pass. Inductor offers a second one for widths above 2048 (Gemma 4 E4B: 2560) and, as half the block, where a norm needs
-many registers (E2B: 1536)."""
-
 import contextlib
 import importlib.util
 import inspect
@@ -25,7 +21,6 @@ _PATH = os.path.join(
 )
 PASSES = [(adapter, grad) for adapter in (True, False) for grad in (True, False)]
 WIDTHS = [1536, 2560]
-# An RTX 3090 and an RTX 50 card, whose default block is smaller.
 CARDS = [dict(cc = 86, major = 8), dict(cc = 120, major = 12)]
 
 
@@ -42,8 +37,6 @@ class _Generated(BaseException):
 
 
 class _Layer(torch.nn.Module):
-    """A post-attention norm, a residual add and (`norms` = 2) the next norm, which Inductor fuses into one kernel."""
-
     def __init__(self, width, norms):
         super().__init__()
         self.norms = norms
@@ -66,8 +59,8 @@ def _hooked(
     monkeypatch,
     name,
     switch = None,
+    install = True,
 ):
-    """The module with its hook installed as patch_block_compile does; monkeypatch removes the hook after the test."""
     from torch._inductor.codegen.triton import TritonKernel
 
     if switch is None:
@@ -80,14 +73,15 @@ def _hooked(
         stock = stock.__wrapped__
     monkeypatch.setattr(TritonKernel, "codegen_kernel", stock)
     M = _load(name)
-    getattr(M, "_norm_sums_in_fixed_blocks", lambda: None)()
+    if install:
+        getattr(M, "_norm_sums_in_fixed_blocks", lambda: None)()
     return M
 
 
 def _options(M):
     import torch._inductor.config as inductor_config
 
-    # A torch that renames any of this must fail here, not skip: the fix is one of these options.
+    # A torch that renames any of these options must fail here, not skip.
     assert hasattr(inductor_config, "cpu_backend") and hasattr(
         inductor_config, "dynamic_scale_rblock"
     )
@@ -102,7 +96,7 @@ def _options(M):
 
 
 def _norm_kernels(monkeypatch, run):
-    """[sizes, half the block too?] of every norm kernel in the first graph `run` compiles, on each of CARDS."""
+    """[sizes, half the block too?] per norm kernel in run's first graph, on each of CARDS."""
     import torch.utils._triton as triton_utils
     from torch._inductor.graph import GraphLowering
     from torch._inductor.runtime import triton_heuristics
@@ -201,7 +195,7 @@ def test_kernels_outside_our_regions_keep_inductors_choice(monkeypatch):
 
 @pytest.mark.parametrize("width", WIDTHS)
 def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch, width):
-    """Adapter without gradients: the first pass of a checkpointed layer. Neither: the reference of DPO, KTO and GRPO."""
+    """Adapter without gradients is checkpointing's first pass; neither is the DPO, KTO and GRPO reference."""
     gemma4 = pytest.importorskip("transformers.models.gemma4.modeling_gemma4")
     peft = pytest.importorskip("peft")
     M = _hooked(monkeypatch, "_ublock_gemma4")
@@ -259,3 +253,76 @@ def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch, width):
     assert len(training) >= 3 * len(CARDS)
     assert all(kernels == training for kernels in found.values()), found
     assert not _timed(training)
+
+
+def _gpt_oss():
+    modeling = pytest.importorskip("transformers.models.gpt_oss.modeling_gpt_oss")
+    return modeling.GptOssForCausalLM(modeling.GptOssConfig(num_hidden_layers = 1))
+
+
+def _deepseek_v41():
+    modeling = pytest.importorskip("unsloth.models.deepseek_v41.modeling")
+    from unsloth.models.deepseek_v41.configuration import DeepseekV41Config
+    return modeling.DeepseekV41ForCausalLM(DeepseekV41Config())
+
+
+def _patch_on_a_gpu(monkeypatch, patch_model):
+    with monkeypatch.context() as patch:
+        for name in ("UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32", "WORLD_SIZE"):
+            patch.delenv(name, raising = False)
+        patch.setattr(torch.cuda, "is_available", lambda: True)
+        return patch_model()
+
+
+def _norm_alone(monkeypatch, M, norm, grad):
+    import copy
+
+    norm = copy.deepcopy(norm).to_empty(device = "cpu").to(torch.bfloat16).requires_grad_(False)
+    width = norm.weight.shape[0]
+    assert width > 2048
+    compiled = torch.compile(type(norm).forward, options = _options(M))
+
+    def run():
+        with torch.set_grad_enabled(grad):
+            compiled(norm, torch.zeros(8, 160, width, dtype = torch.bfloat16, requires_grad = grad))
+
+    return _norm_kernels(monkeypatch, run)
+
+
+@pytest.mark.parametrize("build", [_gpt_oss, _deepseek_v41])
+def test_models_whose_layers_are_no_regions_get_one_size_too(monkeypatch, build):
+    with torch.device("meta"):
+        model = build()
+    M = _hooked(monkeypatch, "_ublock_no_regions", install = False)
+    norm = model.model.norm
+    before = _norm_alone(monkeypatch, M, norm, True)
+    assert len(before) == len(CARDS) and _timed(before)
+    layer = model.model.layers[0]
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", "1")
+    assert _patch_on_a_gpu(monkeypatch, lambda: M.patch_block_compile(model)) == []
+    assert type(layer).__name__ in M._SKIP
+    kernels = [_norm_alone(monkeypatch, M, norm, grad) for grad in (True, False)]
+    assert kernels[0] == kernels[1] and len(kernels[0]) == len(CARDS)
+    assert not _timed(kernels[0])
+
+
+@pytest.mark.parametrize(
+    "env, installed",
+    [
+        ({"UNSLOTH_BLOCK_COMPILE": "0"}, True),
+        ({"UNSLOTH_FORCE_FLOAT32": "1"}, True),
+        ({"UNSLOTH_COMPILE_DISABLE": "1"}, False),
+    ],
+)
+def test_the_size_does_not_depend_on_the_switches_of_the_regions(monkeypatch, env, installed):
+    from torch._inductor.codegen.triton import TritonKernel
+
+    M = _hooked(monkeypatch, "_ublock_switches", install = False)
+
+    def patch_model():
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        return M.patch_block_compile(torch.nn.Module())
+
+    assert _patch_on_a_gpu(monkeypatch, patch_model) == []
+    assert getattr(TritonKernel.codegen_kernel, "_unsloth_fixed_sum_blocks", False) == installed

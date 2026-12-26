@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""--stream-tail-chars must be delivered or refused, never shrunk and still labelled as its rung."""
-
 from __future__ import annotations
 
 import sys
@@ -25,7 +23,7 @@ def corpus() -> Corpus:
     return Corpus.load()
 
 
-# Derived by running the reply-axis assertions across the ladder; False must be refused.
+# False means the tail must be refused.
 MATRIX: list[tuple[str, int, bool]] = [
     ("1K", 24_000, False),
     ("1K", 96_000, False),
@@ -51,7 +49,6 @@ MATRIX: list[tuple[str, int, bool]] = [
 def test_every_requested_tail_is_delivered_or_refused(
     corpus: Corpus, rung: str, tail: int, deliverable: bool
 ):
-    """Every requested tail is delivered or refused across the whole matrix, with no third outcome."""
     if not deliverable:
         with pytest.raises(ValueError, match = "cannot deliver"):
             plan_rung(corpus, rung, stream_tail_chars = tail)
@@ -69,7 +66,6 @@ def test_every_requested_tail_is_delivered_or_refused(
 
 
 def test_the_refusal_names_the_collapse_and_not_only_the_short_reply(corpus: Corpus):
-    """The refusal must name the thread collapse too, since that is what corrupts the rung label."""
     with pytest.raises(ValueError) as excinfo:
         plan_rung(corpus, "100K", stream_tail_chars = 400_000)
     message = str(excinfo.value)
@@ -80,7 +76,6 @@ def test_the_refusal_names_the_collapse_and_not_only_the_short_reply(corpus: Cor
 
 
 def test_the_refusal_does_not_name_a_maximum_it_has_not_computed(corpus: Corpus):
-    """The refusal must not name a maximum tail it has not computed; a confidently wrong number misleads."""
     with pytest.raises(ValueError) as excinfo:
         plan_rung(corpus, "100K", stream_tail_chars = 400_000)
     message = str(excinfo.value)
@@ -90,7 +85,6 @@ def test_the_refusal_does_not_name_a_maximum_it_has_not_computed(corpus: Corpus)
 
 
 def test_the_default_ladder_is_untouched(corpus: Corpus):
-    """Guard is explicit-request only; pinned ladder gains no failure and keeps its numbers."""
     for rung in RUNGS:
         plan = plan_rung(corpus, rung)
         assert plan.streamed_chars <= STREAM_TAIL_CHARS, rung
@@ -98,14 +92,12 @@ def test_the_default_ladder_is_untouched(corpus: Corpus):
 
 
 def test_the_small_rungs_are_under_the_default_tail_without_being_refused(corpus: Corpus):
-    """A rung smaller than one tail is legitimately short, and the guard must not refuse it."""
     plan = plan_rung(corpus, "1K")
     assert plan.streamed_chars < STREAM_TAIL_CHARS
     assert plan.streamed_chars == 3_883, plan.streamed_chars
 
 
 def test_the_default_exemption_is_currently_unreachable_and_says_so(corpus: Corpus):
-    """Default-path exemption is unreachable today; this pins that premise so it fails once it changes."""
     smallest = min(entry["chars"] for entry in corpus.manifest["units"])
     assert smallest > STREAM_TAIL_CHARS, (
         f"the smallest corpus unit ({smallest:,}) no longer exceeds STREAM_TAIL_CHARS "
@@ -116,7 +108,7 @@ def test_the_default_exemption_is_currently_unreachable_and_says_so(corpus: Corp
 
 
 def test_block_clipping_is_not_treated_as_under_delivery(corpus: Corpus):
-    """Block clipping is not under-delivery: a character cut could split a fence and change the path."""
+    """A character cut could split a fence, so clipping is block-aligned."""
     plan = plan_rung(corpus, "100K", stream_tail_chars = 24_000)
     assert plan.streamed_chars < 24_000, "this pair is expected to clip at a block boundary"
     assert plan.streamed_chars > 24_000 * 0.9, plan.streamed_chars

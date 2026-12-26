@@ -235,10 +235,7 @@ function formatFamilyOf(
   return modelFormat === "gguf" ? "gguf" : "model";
 }
 
-/**
- * Unclassified rows stay candidates unless their family is PROVEN to differ, else a cancelled
- * GGUF download could land on a safetensors fragment dedup kept apart.
- */
+/** Unclassified rows stay candidates unless their family is proven to differ. */
 function isProvisionalFormatCompatible(
   provisional: CachedInventoryRow["modelFormat"],
   row: Pick<
@@ -442,10 +439,7 @@ export function resolveDiscoverSelection({
   };
 }
 
-/** The Discover row the detail pane renders. The pane opens from ?model, which reaches the selection
- *  one effect later; until then the resolver's first-row fallback is a row nobody opened (in feed
- *  mode the trending feed's first row, not the master list's row the split view previews), and
- *  rendering it mounted that model's detail and fetched its variant listing for nothing. */
+/** Without ?model, the resolver's first-row fallback is a row nobody opened. */
 export function discoverDetailSelectionId(
   selectionInputId: string | null,
   resolvedSelectedId: string | null,

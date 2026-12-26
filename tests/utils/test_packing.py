@@ -1,17 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU Lesser General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from unsloth import FastLanguageModel
 import unsloth.trainer as trainer_module
@@ -45,7 +33,7 @@ from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
 
 
 class _FakeConfig(SimpleNamespace):
-    # get_transformers_model_type() resolves through to_dict(), which SimpleNamespace lacks.
+    # get_transformers_model_type() needs to_dict(), which SimpleNamespace lacks.
     def to_dict(self):
         return dict(self.__dict__)
 
@@ -303,7 +291,7 @@ def test_get_packed_info_infers_lengths_from_reset_position_ids():
     assert lengths.tolist() == [3, 2]
     assert cu_seqlens.tolist() == [0, 3, 5]
     assert max_seqlen == 3
-    # Opt-in only, and ordinary or batched positions are not a pack.
+    # Position-based packing is opt-in only.
     assert packing_module.get_packed_info_from_kwargs({}, cpu) is None
     assert packing_module.get_packed_info_from_kwargs({}, cpu, torch.arange(5)[None]) is None
     assert (
@@ -456,10 +444,7 @@ def test_patch_hybrid_varlen_active_and_idempotent(monkeypatch):
 
 
 def test_patch_hybrid_varlen_survives_accelerate_unwrap(monkeypatch):
-    # TRL runs accelerate's extract_model_from_parallel(keep_fp32_wrapper = False) every step
-    # after a mixed-precision prepare_model; it rebinds the forward it finds with
-    # MethodType(forward, model). A plain-function wrapper then got the model positionally:
-    # "PeftModelForCausalLM.forward() got multiple values for argument 'input_ids'".
+    # TRL's accelerate unwrap rebinds forward with MethodType, which broke a plain-function wrapper.
     from types import MethodType
     from accelerate.utils import extract_model_from_parallel
     from accelerate.utils.operations import convert_outputs_to_fp32
@@ -472,7 +457,7 @@ def test_patch_hybrid_varlen_survives_accelerate_unwrap(monkeypatch):
         "position_ids",
         "packed_seq_lengths",
     ]
-    # Accelerator.prepare_model with native AMP (accelerate/accelerator.py).
+    # Mimics Accelerator.prepare_model with native AMP.
     model._original_forward = model.forward
     if hasattr(model.forward, "__func__"):
         model.forward = MethodType(convert_outputs_to_fp32(model.forward.__func__), model)
@@ -628,7 +613,7 @@ def test_patch_mamba2_varlen_injects_seq_idx(monkeypatch):
     fused_orig = model.mixer.mamba2_split_conv1d_scan_combined
 
     assert patch_hybrid_linear_attention_varlen(model) is True
-    assert patch_hybrid_linear_attention_varlen(model) is True  # idempotent
+    assert patch_hybrid_linear_attention_varlen(model) is True
 
     fused_orig.calls.clear()
     packing_module._HYBRID_WARNED.clear()
@@ -684,7 +669,7 @@ def _fake_mamba2_model_with_modeling(name, **kernel_globals):
 
 
 def test_patch_mamba2_varlen_rejects_unavailable_fast_path(monkeypatch):
-    # Kernels missing at mixer __init__: transformers routes to torch_forward, so decline up front.
+    # Kernels missing at mixer __init__ make transformers use torch_forward, so decline up front.
     monkeypatch.setenv("UNSLOTH_EXPERIMENTAL_HYBRID_PACKING", "1")
     import sys
 
@@ -773,7 +758,7 @@ def test_patch_mamba2_varlen_rebinds_compiled_module_alias(monkeypatch):
 
 
 def _make_hub_mamba2_namespace(module_name):
-    # Functions exec'd into a registered module dict, so their LOAD_GLOBALs resolve through it.
+    # Exec'd into a registered module dict so LOAD_GLOBAL resolves through it.
     import sys
     import types
 
@@ -1144,7 +1129,7 @@ def NemotronHMamba2Mixer_forward(self, hidden_states, cache_params=None, attenti
 
 
 def test_patch_mamba2_varlen_wraps_shared_kernel_once_per_model(monkeypatch):
-    # Shared kernel name across layers: re-wrapping per mixer hit RecursionError.
+    # Layers share the kernel name: re-wrapping per mixer hit RecursionError.
     monkeypatch.setenv("UNSLOTH_EXPERIMENTAL_HYBRID_PACKING", "1")
 
     fused = _make_fake_mamba2_fused()
@@ -1177,7 +1162,7 @@ def test_patch_mamba2_varlen_wraps_shared_kernel_once_per_model(monkeypatch):
 
     installed = model.mixer.mamba2_split_conv1d_scan_combined
     assert installed is not fused
-    assert installed.__wrapped__ is fused  # exactly one wrapper deep
+    assert installed.__wrapped__ is fused
     for layer in model.layers:
         assert layer.mamba2_split_conv1d_scan_combined is installed
 
@@ -1403,8 +1388,6 @@ def test_hybrid_varlen_active_enables_packing(monkeypatch):
 @pytest.mark.parametrize("varlen_active", [True, False])
 @pytest.mark.parametrize("env", ["1", "0"])
 def test_pack_padded_verdict_follows_hybrid_packing(monkeypatch, varlen_active, env):
-    """The block-graph collator packs padded rows only where packing is allowed: a hybrid model
-    without its varlen shim (or the opt-in off) gets no verdict to pack."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", env)
     monkeypatch.setattr(trainer_module, "_chunked_loss_bypasses_forward", lambda config: False)
     monkeypatch.setattr(
@@ -1576,7 +1559,7 @@ def test_text_model_stream_without_metadata_keeps_packing():
 
 
 def _fake_sft_self():
-    """Fail by name if SFTTrainer is not Unsloth's; padding _is_vlm would let tests pass against TRL."""
+    """Padding _is_vlm onto a non-Unsloth SFTTrainer would let tests pass against TRL."""
     assert SFTTrainer.__name__ == "UnslothSFTTrainer", (
         f"trl.SFTTrainer is {SFTTrainer.__name__!r}, so Unsloth's SFT patch did not "
         "apply and these tests would be exercising TRL's _prepare_dataset instead of "
@@ -1693,7 +1676,7 @@ class _DummyModel(torch.nn.Module):
 
 
 def _build_trl_language_modeling_collator():
-    """Filters kwargs against the installed collator signature, since TRL drops fields between releases."""
+    """TRL drops collator fields between releases, so filter by signature."""
     wanted = {
         "pad_token_id": 0,
         "completion_only_loss": False,
@@ -1773,8 +1756,6 @@ def test_enable_sample_packing():
 
 
 def test_enable_sample_packing_only_requires_torch_call():
-    """Packing may require only torch_call, since TRL keeps changing its SFT collator fields."""
-
     class _MinimalCollator:
         def torch_call(self, examples):
             return {"input_ids": torch.tensor([[0, 1, 2, 3, 4, 5]], dtype = torch.long)}
@@ -1799,7 +1780,7 @@ def test_enable_sample_packing_only_requires_torch_call():
     assert torch.equal(batch["packed_seq_lengths"], torch.tensor([2, 1, 3], dtype = torch.int32))
 
 
-# has_real_accelerator: the body falls back to xpu, so this covers XPU too.
+# The body falls back to xpu, so this covers XPU too.
 @pytest.mark.skipif(not has_real_accelerator(), reason = "builds a real 4bit model on an accelerator")
 def test_enable_sample_packing_trl_collator(tmp_path):
     if torch.cuda.is_available():
@@ -1862,7 +1843,7 @@ def test_enable_padding_free_metadata():
     assert trainer.args.remove_unused_columns is False
 
 
-# has_real_accelerator: the body falls back to xpu, so this covers XPU too.
+# The body falls back to xpu, so this covers XPU too.
 @pytest.mark.skipif(not has_real_accelerator(), reason = "builds a real model on an accelerator")
 def test_position_only_padding_free_keeps_samples_apart():
     # TRL's padding-free DPO flattens chosen + rejected into one row with reset position_ids only.
@@ -1900,7 +1881,7 @@ def test_position_only_padding_free_keeps_samples_apart():
     assert leak <= 1e-3 * control
 
 
-# has_real_accelerator: the body falls back to xpu, so this covers XPU too.
+# The body falls back to xpu, so this covers XPU too.
 @pytest.mark.skipif(not has_real_accelerator(), reason = "builds a real 4bit model on an accelerator")
 def test_packing_sdpa(tmp_path, monkeypatch):
     if torch.cuda.is_available():
@@ -1946,7 +1927,7 @@ def test_packing_sdpa(tmp_path, monkeypatch):
         captured_loss_labels["labels"] = labels.detach().to("cpu")
         return torch.zeros((), device = hidden_states.device, dtype = hidden_states.dtype)
 
-    # Unmasked labels, so only the model's own boundary guard can mask the document starts.
+    # Unmasked labels, so only the model's own boundary guard can mask document starts.
     inputs["labels"] = inputs["input_ids"].clone()
 
     with ExitStack() as stack:
@@ -1966,7 +1947,7 @@ def test_packing_sdpa(tmp_path, monkeypatch):
                 side_effect = _capture_loss,
             )
         )
-        # Packed training's loss path: the fused CE on raw labels (UNSLOTH_RETURN_LOGITS=1 blocks packing).
+        # UNSLOTH_RETURN_LOGITS=1 blocks packing.
         monkeypatch.setenv("UNSLOTH_RETURN_LOGITS", "0")
         with torch.no_grad():
             outputs = model(**inputs)
@@ -1991,9 +1972,7 @@ def test_packing_sdpa(tmp_path, monkeypatch):
 
 
 # fmt: off
-# Named to match the unsloth_zoo helper (sourced by name, "def sft_prepare_dataset" -> "def _prepare_dataset").
-# Deliberately OMITS the "licensed under LGPLv3" header to emulate a newer Zoo whose header moved (dependency is only
-# lower-bounded). Source only.
+# Named after the unsloth_zoo helper; deliberately omits its license header, like a newer Zoo.
 def sft_prepare_dataset(
     self, dataset, processing_class, args, packing, formatting_func, dataset_text_field
 ):
@@ -2052,7 +2031,6 @@ def test_require_replace_raises_on_missing_anchor():
 
 
 def test_require_replace_survives_a_trailing_comment_on_the_anchor():
-    """A trailing comment on an anchored line must not stop _require_replace from matching the code."""
     from unsloth.models.rl_replacements import _require_replace
 
     anchor = "dataset = pack_dataset(\n    a,\n    b,\n)"
@@ -2185,8 +2163,7 @@ def test_packing_skip_warning_keeps_custom_collator_reason(monkeypatch, caplog):
     assert "UNSLOTH_RETURN_LOGITS" not in messages[0]
 
 
-# Ring cannot keep packed rows apart, so it turns packing off. Ulysses keeps them, and 'auto' (the default
-# since #16407) resolves to Ulysses unless the heads cannot be split over cp.
+# Ring cannot keep packed rows apart; Ulysses can, and 'auto' usually resolves to it.
 @pytest.mark.parametrize(
     "backend, packs", [("ring", False), ("ulysses", True), ("auto", True), (None, True)]
 )
@@ -2213,7 +2190,7 @@ def test_context_parallel_disables_eval_packing(monkeypatch, backend, packs):
 def test_mask_packed_boundary_labels_masks_next_document_first_token():
     labels = torch.arange(6, dtype = torch.long).view(1, 6)
     out = mask_packed_boundary_labels(labels, torch.tensor([2, 1, 3], dtype = torch.int32))
-    # Slot 0 is the out-of-range redirect: harmless, the shift discards labels[0].
+    # Slot 0 is harmless: the shift discards labels[0].
     assert out.reshape(-1).tolist() == [-100, 1, -100, -100, 4, 5]
     assert labels.reshape(-1).tolist() == [0, 1, 2, 3, 4, 5]
     assert out.shape == labels.shape
@@ -2221,7 +2198,6 @@ def test_mask_packed_boundary_labels_masks_next_document_first_token():
 
 
 def test_mask_packed_boundary_labels_matches_the_shifted_guard():
-    """The two entry points must mask exactly the same CE targets."""
     labels = torch.arange(100, 112, dtype = torch.long).view(1, 12)
     lengths = torch.tensor([5, 4, 3], dtype = torch.int32)
 
@@ -2239,7 +2215,7 @@ def test_mask_packed_boundary_labels_matches_the_shifted_guard():
 
 
 def test_mask_packed_boundary_labels_is_idempotent_on_trl_masked_labels():
-    """TRL already sets labels[position_ids == 0] = -100, so the guard is a no-op on it."""
+    """TRL already sets labels[position_ids == 0] = -100, so the guard is a no-op."""
     lengths = torch.tensor([2, 1, 3], dtype = torch.int32)
     labels = torch.arange(6, dtype = torch.long).view(1, 6)
     position_ids = torch.tensor([[0, 1, 0, 0, 1, 2]], dtype = torch.long)
@@ -2314,7 +2290,6 @@ def _make_stub_causal_lm(
 
 @pytest.mark.parametrize("module_name", ["llama", "mistral"])
 def test_fused_ce_branch_masks_packed_boundaries(monkeypatch, module_name):
-    """The fused-CE branch must hand boundary-masked labels to the kernel."""
     import importlib
 
     mod = importlib.import_module(f"unsloth.models.{module_name}")
@@ -2349,9 +2324,9 @@ def test_fused_ce_branch_masks_packed_boundaries(monkeypatch, module_name):
     assert labels.reshape(-1).tolist() == list(range(seq))
 
 
-# wrappers match TRL >= 0.23.1 masking; the zoo count includes each real target once
+# The zoo count includes each real target once.
 class _UnmaskedPackingCollator:
-    """padding-free collator with unmasked boundaries, like TRL < 0.23.1."""
+    """Leaves boundaries unmasked, like TRL < 0.23.1."""
 
     def __init__(self):
         self.padding_free = True
@@ -2366,7 +2341,7 @@ class _UnmaskedPackingCollator:
 
 
 def _zoo_num_items_in_batch(batch):
-    """unsloth_zoo._unsloth_get_batch_samples' count: boundary slots zeroed, not subtracted."""
+    """Mimics unsloth_zoo's count: boundary slots are zeroed, not subtracted."""
     token_count = batch["labels"][..., 1:] != -100
     lengths = batch.get("packed_seq_lengths")
     if lengths is not None:
@@ -2395,7 +2370,6 @@ def test_collator_masks_boundary_targets_and_num_items_counts_them_once(wrapper)
         {"input_ids": [13, 14, 15], "seq_lengths": [3]},
     ]
     batch = trainer.data_collator.torch_call(examples)
-    # boundary labels match TRL >= 0.23.1
     assert batch["labels"].reshape(-1).tolist() == [-100, 11, -100, -100, 14, 15]
     assert batch["input_ids"].reshape(-1).tolist() == [10, 11, 12, 13, 14, 15]
     assert _zoo_num_items_in_batch(batch) == 3
@@ -2515,7 +2489,7 @@ def _stateful_model(mixer):
 def test_stateful_mixer_kind_by_structure():
     kind = packing_module._stateful_mixer_kind
     assert kind(_FakeNemotronHMamba2Mixer()) == "ssd"
-    assert kind(_FakeFalconH1Mixer()) == "ssd"  # name-independent
+    assert kind(_FakeFalconH1Mixer()) == "ssd"
     assert kind(_FakeMamba1Mixer()) == "unsupported"
     assert kind(_FakeLfm2ShortConv()) == "short_conv"
     assert kind(_FakeMiniMaxLightningAttention()) == "unsupported"
@@ -2672,7 +2646,7 @@ def test_patch_varlen_kwargs_mixer_rejects_torch_fallback(monkeypatch):
 
 
 def test_patch_varlen_kwargs_mixer_rejects_missing_recurrent_kernel(monkeypatch):
-    # A conv-only kernel table would let the first-forward handshake pass on the conv probe alone.
+    # A conv-only kernel table would pass the first-forward handshake on the conv probe alone.
     monkeypatch.setenv("UNSLOTH_EXPERIMENTAL_HYBRID_PACKING", "1")
     import sys
 
@@ -2708,7 +2682,7 @@ def test_short_conv_only_model_packs_without_flag(monkeypatch):
 
 
 def test_short_conv_rejects_hub_conv_bound_to_torch_fallback(monkeypatch):
-    # transformers >= 5.16 LFM2 routes through the hub conv; its torch fallback drops seq_idx.
+    # transformers >= 5.16 LFM2 uses the hub conv, whose torch fallback drops seq_idx.
     monkeypatch.delenv("UNSLOTH_EXPERIMENTAL_HYBRID_PACKING", raising = False)
     import sys
     import types
@@ -2738,8 +2712,7 @@ def test_short_conv_rejects_hub_conv_bound_to_torch_fallback(monkeypatch):
 
 
 def test_patch_mamba2_varlen_second_model_gets_its_own_boundaries(monkeypatch):
-    # The kernel is a module global, so its wrapper outlives the first model; a later patched model
-    # must get its own boundaries rather than the first model's context.
+    # The global kernel wrapper outlives a model; later models need their own boundaries.
     monkeypatch.setenv("UNSLOTH_EXPERIMENTAL_HYBRID_PACKING", "1")
     import sys
     import types
@@ -2804,7 +2777,7 @@ def test_generate_restores_packed_stash_for_pending_backward(monkeypatch):
     )
     stash = model.mixer._unsloth_varlen
     model.generate()
-    assert seen == [None]  # generate never sees training boundaries
+    assert seen == [None]
     assert model.mixer._unsloth_varlen is stash  # recompute in backward still does
 
 

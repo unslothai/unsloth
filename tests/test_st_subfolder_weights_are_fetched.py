@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Some ST repos keep weights at the root and in subfolders; the subfolder prune must skip them."""
 
 import json
 import sys
@@ -40,10 +27,8 @@ EMBEDDINGGEMMA = ROOT_ONLY + [
 
 @pytest.fixture
 def modules_json(tmp_path, monkeypatch):
-    """Stub hf_hub_download so it hands back a modules.json we control."""
-
     def _install(payload):
-        if payload is None:  # repo ships no modules.json
+        if payload is None:
 
             def boom(*a, **k):
                 raise OSError("404 modules.json")
@@ -68,13 +53,11 @@ def test_embeddinggemma_layout_is_detected(modules_json):
 
 
 def test_a_root_only_st_model_is_not(modules_json):
-    """Pooling sits in a subfolder but holds no weight, so subdir pruning stays in force."""
     modules_json(ROOT_ONLY)
     assert U._repo_has_weighted_st_subfolders("org/plain-st") is False
 
 
 def test_a_repo_without_modules_json_is_not(modules_json):
-    """Plain causal LMs keep the old behaviour, so the fix does not enlarge other downloads."""
     modules_json(None)
     assert U._repo_has_weighted_st_subfolders("unsloth/Qwen3-0.6B") is False
 
@@ -92,7 +75,6 @@ def test_a_repo_without_modules_json_is_not(modules_json):
     ],
 )
 def test_malformed_modules_json_falls_back_to_the_old_behaviour(modules_json, payload):
-    """Best-effort by design: anything unreadable must not start failing loads that work today."""
     modules_json(payload)
     assert U._repo_has_weighted_st_subfolders("org/whatever") is False
 
@@ -109,7 +91,6 @@ def test_every_weight_bearing_type_counts(modules_json, leaf):
 
 
 def test_the_taxonomy_is_shared_with_unsloth_zoo_not_restated():
-    """A divergent copy would fetch a module the gate rejects, or prune one it demands."""
     src = (Path(U.__file__)).read_text(encoding = "utf-8")
     assert "_ST_WEIGHTED_MODULE_TYPES" in src
     assert '"dense"' not in src.split("_repo_has_weighted_st_subfolders")[1][:2000]
@@ -121,21 +102,20 @@ def _ignores(
     siblings = None,
     **kw,
 ):
-    """Drives maybe_prefetch_hf_snapshot itself; _prefetch_ignore_patterns skips the subdir branch."""
+    """_prefetch_ignore_patterns skips the subdir branch, so drive maybe_prefetch_hf_snapshot."""
     seen = {}
 
     def fake_download(name, **kwargs):
         seen.update(kwargs)
         return "/nonexistent/snapshot"
 
-    # The prefetch is a no-op in offline mode; the downloader is stubbed anyway.
     for flag in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
         monkeypatch.delenv(flag, raising = False)
 
     import unsloth_zoo.hf_xet_fallback as XF
 
     monkeypatch.setattr(XF, "snapshot_download_with_xet_fallback", fake_download)
-    # The auto format branch calls model_info; unstubbed that hits the network.
+    # The auto format branch calls model_info; unstubbed it hits the network.
     import huggingface_hub
 
     class _Api:
@@ -159,14 +139,12 @@ def test_the_subdir_weight_patterns_are_dropped_for_such_a_repo(modules_json, mo
 
 
 def test_the_subdir_weight_patterns_are_kept_for_everything_else(modules_json, monkeypatch):
-    """Without this, deleting the subdir weight patterns would still pass the test above."""
     modules_json(None)
     got = _ignores("unsloth/Qwen3-0.6B", monkeypatch)
     assert "*/*.safetensors" in got, got
 
 
 def test_only_the_subdir_weight_patterns_differ(modules_json, monkeypatch):
-    """The fix must not quietly change anything else about the request."""
     modules_json(None)
     plain = set(_ignores("unsloth/Qwen3-0.6B", monkeypatch))
     modules_json(EMBEDDINGGEMMA)
@@ -176,14 +154,11 @@ def test_only_the_subdir_weight_patterns_differ(modules_json, monkeypatch):
 
 
 def test_the_patterns_still_exist(modules_json):
-    """Subdir weight patterns stay: fp16/ and experimental/ are dirs a root load never reads."""
     assert "*/*.safetensors" in U._SUBDIR_WEIGHT_IGNORE_PATTERNS
     assert "*/*.bin" in U._SUBDIR_WEIGHT_IGNORE_PATTERNS
 
 
 def test_an_older_unsloth_zoo_degrades_instead_of_crashing(modules_json):
-    """`_ST_WEIGHTED_MODULE_TYPES` is private, so a user on an older zoo must
-    fall back to today's pruning rather than get an ImportError on every load."""
     import unsloth_zoo.hf_cache_state as HCS
 
     modules_json(EMBEDDINGGEMMA)
@@ -197,12 +172,8 @@ def test_an_older_unsloth_zoo_degrades_instead_of_crashing(modules_json):
 
 
 def test_both_weights_at_root_call_sites_go_through_the_check():
-    """`weights_at_root = True` is passed only from vision.py and llama.py, and every
-    such call reaches the prune through maybe_prefetch_hf_snapshot (directly, or via
-    resolve_vllm_model_path for the vLLM path, #13486), so one carve-out covers them
-    all. A call into anything else, or an inlined copy of the patterns, fails here
-    instead of leaving some loader pruning ST weights."""
-    # AST, not grep: the names also appear in docstring prose.
+    """Every weights_at_root load must prune via maybe_prefetch_hf_snapshot (#13486)."""
+    # AST, not grep: the names also appear in docstrings.
     import ast
 
     routed = {"maybe_prefetch_hf_snapshot", "resolve_vllm_model_path"}
@@ -224,7 +195,6 @@ def test_both_weights_at_root_call_sites_go_through_the_check():
                     sites.append((p.name, n.lineno, callee))
     assert {s[0] for s in sites} == {"llama.py", "vision.py"}, sites
     assert all(s[2] in routed for s in sites), sites
-    # Each loader's normal and vLLM paths, so losing the keyword on either one fails too.
     expected = {(f, callee) for f in ("llama.py", "vision.py") for callee in routed}
     assert expected <= {(s[0], s[2]) for s in sites}, sites
 
@@ -234,7 +204,6 @@ def test_both_weights_at_root_call_sites_go_through_the_check():
         for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "resolve_vllm_model_path"
     )
-    # `**kwargs` forwarded, or the resolver could drop weights_at_root on the way.
     assert any(
         isinstance(c, ast.Call)
         and getattr(c.func, "id", None) == "maybe_prefetch_hf_snapshot"
@@ -253,7 +222,6 @@ def test_both_weights_at_root_call_sites_go_through_the_check():
 
 
 def test_a_hub_failure_keeps_the_patterns(monkeypatch):
-    """Network trouble must not silently enlarge every download."""
     import huggingface_hub
 
     def boom(*a, **k):
@@ -280,15 +248,12 @@ BIN_DENSE_FILES = [
 
 
 def _kept(files, patterns):
-    """What snapshot_download would actually fetch, using its own matcher."""
     import fnmatch
     return [f for f in files if not any(fnmatch.fnmatch(f, p) for p in patterns)]
 
 
 def test_a_bin_only_dense_module_keeps_its_only_weight(modules_json, monkeypatch):
-    """Root model.safetensors plus 2_Dense/pytorch_model.bin, the legacy ST head shape. The redundant
-    format prune adds a bare "*.bin", and "*" spans "/" in the Hub's fnmatch, so the glob would strip
-    the Dense module's only weight: the same unsatisfiable request, one branch further along."""
+    """A bare "*.bin" spans "/" in the Hub's fnmatch and would strip Dense's only weight."""
     modules_json(EMBEDDINGGEMMA)
     patterns = _ignores("org/st-bin-dense", monkeypatch, siblings = BIN_DENSE_FILES)
     kept = _kept(BIN_DENSE_FILES, patterns)
@@ -301,7 +266,6 @@ def test_a_bin_only_dense_module_keeps_its_only_weight(modules_json, monkeypatch
 
 
 def test_the_bin_prune_is_untouched_without_st_modules(modules_json, monkeypatch):
-    """A plain repo still gets the cheap glob, not an enumeration."""
     modules_json(None)
     patterns = _ignores("org/plain", monkeypatch, siblings = BIN_DENSE_FILES)
     assert "*.bin" in patterns
@@ -309,7 +273,7 @@ def test_the_bin_prune_is_untouched_without_st_modules(modules_json, monkeypatch
 
 
 def test_an_explicit_format_request_keeps_both_for_such_a_repo(modules_json, monkeypatch):
-    """use_safetensors can't scope the glob, so pruning would drop weights; keep both formats."""
+    """use_safetensors can't scope the "*.bin" glob, so pruning would drop weights; keep both formats."""
     modules_json(EMBEDDINGGEMMA)
     patterns = _ignores("org/st-bin-dense", monkeypatch, use_safetensors = True)
     assert "*.bin" not in patterns
@@ -318,8 +282,7 @@ def test_an_explicit_format_request_keeps_both_for_such_a_repo(modules_json, mon
 
 
 def test_a_module_path_is_not_read_as_a_glob(modules_json, monkeypatch):
-    """Repo filenames go into ignore_patterns verbatim, so a "[" in a name would silently become a
-    character class and stop matching itself."""
+    """Filenames go into ignore_patterns verbatim, so "[" would act as a character class."""
     modules_json(EMBEDDINGGEMMA)
     files = ["modules.json", "model.safetensors", "weird[1].bin", "2_Dense/pytorch_model.bin"]
     patterns = _ignores("org/st-bin-dense", monkeypatch, siblings = files)

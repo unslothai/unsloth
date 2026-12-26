@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Placement of each layer while the window sits at `pos` in the offloaded list. */
 export function layerPlacement(
   total: number,
   swapped: number[],
@@ -18,7 +17,6 @@ export function layerPlacement(
   });
 }
 
-/** One card in `GET /api/train/offload`'s `vram_devices`. */
 export interface OffloadCard {
   index: number;
   gpu_id?: number;
@@ -29,7 +27,6 @@ export interface OffloadCard {
   fraction?: number;
 }
 
-/** What a VRAM bar shows: peak use, the budget line (null when uncapped) and the card's size. */
 export function vramUsage(
   total: number | undefined,
   peak: number | undefined,
@@ -44,7 +41,7 @@ export function vramUsage(
   };
 }
 
-/** Decoder layers split by the card they run on, in card order; layers on no known card come last. */
+/** Card order; layers on no known card come last. */
 export function groupLayersByCard<T extends { index: number }>(
   total: number,
   layerDevice: Record<string, number> | undefined,
@@ -62,7 +59,6 @@ export function groupLayersByCard<T extends { index: number }>(
   return groups;
 }
 
-/** The layer count a Count box edit sets, or null to keep the current one (empty, zero, not a number). */
 export function offloadCountFromInput(text: string): number | null {
   const count = Math.floor(Number(text));
   return count > 0 ? count : null;

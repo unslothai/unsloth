@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Injects the post-close data_received the Windows proactor makes after shutdown's h11 close."""
+"""Injects the late data_received that the Windows proactor makes after shutdown."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ REQUEST = b"GET /api/inference/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
 
 @pytest.fixture
 def patched_protocol_class(monkeypatch):
-    """The protocol Unsloth installs when uvicorn would otherwise use plain h11."""
     import uvicorn.protocols.http.auto as auto
 
     monkeypatch.setattr(auto, "AutoHTTPProtocol", H11Protocol)
@@ -35,8 +34,6 @@ def patched_protocol_class(monkeypatch):
 
 
 class _FakeTransport(asyncio.Transport):
-    """Enough of a transport for H11Protocol; records writes, owns no socket."""
-
     def __init__(self):
         super().__init__()
         self.chunks = []
@@ -106,10 +103,8 @@ async def _serve_one_request(protocol_class):
 
 
 async def _serve_then_shutdown_then_poll(protocol_class):
-    """One keep-alive request, then a graceful shutdown, then a late poll."""
     protocol, transport = await _serve_one_request(protocol_class)
 
-    # uvicorn.Server.shutdown() calls this on every live connection.
     protocol.shutdown()
     assert protocol.conn.our_state is h11.CLOSED
 
@@ -118,7 +113,6 @@ async def _serve_then_shutdown_then_poll(protocol_class):
 
 
 def test_late_poll_after_shutdown_is_dropped(patched_protocol_class, caplog):
-    """The patched protocol must ignore the post-close read instead of answering it."""
     with caplog.at_level(logging.WARNING, logger = "uvicorn.error"):
         protocol, transport = asyncio.run(_serve_then_shutdown_then_poll(patched_protocol_class))
 
@@ -135,7 +129,6 @@ def test_unpatched_h11_protocol_still_raises():
 
 
 def test_live_connection_still_parses_normally(patched_protocol_class):
-    """The guard must only fire on a closed connection, never on a live one."""
     _protocol, transport = asyncio.run(_serve_one_request(patched_protocol_class))
     assert b"200 OK" in b"".join(transport.chunks)
 
@@ -160,7 +153,6 @@ def test_live_connection_still_parses_normally(patched_protocol_class):
     ],
 )
 def test_malformed_request_still_gets_400(patched_protocol_class, name, raw):
-    """Guard keys on our_state, so genuinely malformed requests still get uvicorn's 400."""
     seen_states = []
 
     class _Recording(patched_protocol_class):
@@ -187,7 +179,6 @@ def test_malformed_request_still_gets_400(patched_protocol_class, name, raw):
 
 
 async def _reject_then_poll(protocol_class):
-    """One malformed request, answered with a real 400, then a second late read."""
     protocol = _build_protocol(protocol_class)
     transport = _FakeTransport()
     protocol.connection_made(transport)
@@ -203,20 +194,17 @@ async def _reject_then_poll(protocol_class):
 
 
 def test_late_read_after_a_400_is_dropped(patched_protocol_class):
-    """The window after a rejected request is terminal too, and must not retry the 400."""
     protocol, _transport = asyncio.run(_reject_then_poll(patched_protocol_class))
     assert protocol.conn.our_state is h11.MUST_CLOSE
 
 
 def test_unpatched_h11_protocol_raises_after_a_400_too():
-    """Pin the upstream behaviour on this path, so the test above cannot go vacuous."""
     with pytest.raises(h11.LocalProtocolError) as excinfo:
         asyncio.run(_reject_then_poll(H11Protocol))
     assert "state=MUST_CLOSE" in str(excinfo.value)
 
 
 def test_httptools_choice_is_left_alone(monkeypatch):
-    """uvicorn picks httptools when it is installed; that path needs no patching."""
     import uvicorn.protocols.http.auto as auto
 
     class _NotH11:

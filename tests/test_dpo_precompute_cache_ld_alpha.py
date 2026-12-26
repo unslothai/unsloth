@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL DPO caches precomputed reference log-probs in a file keyed on (dataset fingerprint, model hash). LD-DPO's
-reference log-probs also depend on ld_alpha, so a second run with another ld_alpha read the first run's file."""
+"""LD-DPO reference log-probs depend on ld_alpha, which TRL's cache key omits."""
 
 import os
 import types
@@ -131,7 +130,6 @@ def _trainer_class():
             self._precompute_model_hash = "same-model"
 
         def compute_ref_log_probs(self, model, batch):
-            # Stands in for the LD-DPO reference score, which scales the tail by ld_alpha.
             scale = 1.0 if self.ld_alpha is None else self.ld_alpha
             x = batch["x"].to(torch.float32)
             return -x * scale, -2 * x * scale

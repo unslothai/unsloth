@@ -38,7 +38,6 @@ def _trainer(
     on_config = None,
     with_logps: bool,
 ):
-    """A stand-in GRPOTrainer binding `importance_sampling_level` where the TRL under test does."""
     import torch
 
     args = _Args()
@@ -66,7 +65,6 @@ def _captured_level(
     on_config = None,
     with_logps: bool,
 ) -> str:
-    """Compile the real rewritten compute_loss and read the level it hands the loss."""
     torch = pytest.importorskip("torch")
     source = grpo_trainer_compute_loss("compute_loss", "")
     captured = {}
@@ -107,13 +105,11 @@ def _captured_level(
 
 @pytest.mark.parametrize("with_logps", [True, False], ids = ["no_grad_path", "gradient_path"])
 def test_the_floor_binds_neither_and_still_reaches_the_loss(with_logps: bool) -> None:
-    """0.18.2 and 0.19.1: no field, no attribute, and token level is what they implement."""
     assert _captured_level(with_logps = with_logps) == "token"
 
 
 @pytest.mark.parametrize("with_logps", [True, False], ids = ["no_grad_path", "gradient_path"])
 def test_the_trainer_attribute_still_wins_where_trl_sets_it(with_logps: bool) -> None:
-    """0.20.0 and up: unchanged behaviour, the trainer's own value is forwarded verbatim."""
     assert (
         _captured_level(
             on_trainer = "sequence",
@@ -126,14 +122,11 @@ def test_the_trainer_attribute_still_wins_where_trl_sets_it(with_logps: bool) ->
 
 @pytest.mark.parametrize("with_logps", [True, False], ids = ["no_grad_path", "gradient_path"])
 def test_the_config_field_is_used_when_only_it_is_bound(with_logps: bool) -> None:
-    """A config carrying the knob is honoured even if __init__ never copied it across."""
     assert _captured_level(on_config = "sequence", with_logps = with_logps) == "sequence"
 
 
 def test_the_window_still_binds_what_this_loss_expects() -> None:
-    """Re-derive the table in the docstring from upstream, so a moved knob fails here."""
     from tests.version_compat._fetch import fetch_text
-
     expected = {
         "v0.18.2": False,
         "v0.19.1": False,

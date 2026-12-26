@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-<#
-    With UV_OFFLINE set, an unreachable PyPI must not trigger an update that can only fail.
-    Test-UvOfflineRequested must accept the same boolish spellings as the POSIX half.
-#>
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'Get-FunctionSource.ps1')
@@ -75,10 +71,7 @@ Describe 'the offline skip' {
     }
 }
 
-<#
-    The offline branch must take the same repair escapes as the up-to-date branch.
-    Run as a standalone script, since the helper writes $script:SkipPythonDeps.
-#>
+<# Run as a standalone script, since the helper writes $script:SkipPythonDeps. #>
 Describe 'the offline skip takes the shared escapes' {
     BeforeAll {
         $escapeSrc = Get-FunctionSource -Path $script:SetupPs1 -Name 'Invoke-FastPathEscapes'
@@ -232,10 +225,6 @@ function python {
     }
 }
 
-<#
-    UNSLOTH_STUDIO_FULL_DEPS must escape the fast path too: install_python_stack.py never runs
-    once $SkipPythonDeps is set, so the hatch did nothing on an "up to date" install.
-#>
 Describe 'UNSLOTH_STUDIO_FULL_DEPS reaches the fast path' {
     BeforeAll {
         $fullDepsEscapeSrc = Get-FunctionSource -Path $script:SetupPs1 -Name 'Invoke-FastPathEscapes'
@@ -250,7 +239,7 @@ Describe 'UNSLOTH_STUDIO_FULL_DEPS reaches the fast path' {
         New-Item -ItemType Directory -Path $script:FullDepsDir -Force | Out-Null
         $script:FullDepsDriver = Join-Path $script:FullDepsDir 'driver.ps1'
 
-        # Every other probe answers "no repair owed", so only the variable under test can clear the skip.
+        # Every other probe answers "no repair owed", so only the tested variable can clear the skip.
         $fullDepsPrelude = @'
 param(
     [AllowEmptyString()][string]$FullDeps,
@@ -367,7 +356,7 @@ Invoke-FastPathEscapes
 
 Describe "Test-StudioInstallVerified returns a Boolean, not a collection" {
     It "stays falsey when the verifier prints to stdout and then fails" {
-        # Stray stdout made `return $false` an array, which is truthy, so a failed verify passed.
+        # Stray stdout made `return $false` a truthy array, so a failed verify passed.
         $body = (Get-Content -Raw (Join-Path $PSScriptRoot "../../studio/setup.ps1"))
         $match = [regex]::Match($body, '(?ms)^function Test-StudioInstallVerified \{.*?^\}')
         $match.Success | Should -BeTrue
@@ -388,7 +377,6 @@ Describe "Test-StudioInstallVerified returns a Boolean, not a collection" {
 
 Describe "The desktop backend floor check fails closed" {
     It "forces the pass when the version check cannot run, as setup.sh does" {
-        # setup.sh forces the pass when the check cannot run; PowerShell's empty catch did not.
         $ps1 = Get-Content -Raw (Join-Path $PSScriptRoot "../../studio/setup.ps1")
         $ps1 | Should -Match '\$_desktopVerBad = \$true'
         $ps1 | Should -Match 'if \(\$LASTEXITCODE -eq 0\) \{ \$_desktopVerBad = \$false \}'

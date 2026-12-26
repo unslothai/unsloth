@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Auto block CUDA graphs go on only when the run is long enough to win the recording time back, and a capture looks
-up its tensors by data pointer. Compile, timing and memory are stubbed: runs on CPU."""
-
 import importlib.util
 import os
 import sys
@@ -35,7 +32,7 @@ def _clean(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
-    # raising = False: on a tree without the verdict the tests fail on what auto mode does, not on a missing name.
+    # raising = False: without the verdict, tests fail on behaviour, not on a missing name.
     monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 1.3, raising = False)
     monkeypatch.setattr(bc, "_TRAINER", [None], raising = False)
     costs = {"compile": 0.0, "earlier": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
@@ -108,7 +105,7 @@ def _trainer(
 
 @pytest.mark.parametrize("checkpoint", [False, True])
 def test_long_run_records_and_short_run_stays_plain(monkeypatch, checkpoint):
-    # 2 blocks x 2 graphs x 12 ms = 0.05 s to record; a pass saves 2 x 1.2 ms: pays past ~22 passes.
+    # 2 blocks x 2 graphs x 12 ms to record; a pass saves 2 x 1.2 ms: pays past ~22 passes.
     for steps, expected in ((400, "on"), (15, "off")):
         monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
         trainer = _trainer(monkeypatch, steps)
@@ -120,7 +117,7 @@ def test_long_run_records_and_short_run_stays_plain(monkeypatch, checkpoint):
         assert auto["phase"] == expected, auto
         assert out == ({"graphs"} if expected == "on" else {"plain"})
     assert auto["why"] == bc._SHORT_RUN_WHY
-    assert not bc.graph_buckets_wanted()  # no more padding either
+    assert not bc.graph_buckets_wanted()
 
 
 def test_compile_time_counts_against_a_short_run(monkeypatch):
@@ -174,7 +171,6 @@ def test_shapes_seen_once_count_as_cost(monkeypatch):
     assert not bc._run_pays_for_graphs()
 
 
-# Shapes, launch minus GPU time and compile seconds of measured RTX 4090 runs with 4 micro batches per step.
 _DENSE = dict(blocks = 28, saving = 1.4e-3, compile_s = 11.4)
 _MOE = dict(blocks = 24, saving = 1.2 * 5.1e-3, compile_s = 40.7, moe = True)
 
@@ -195,8 +191,7 @@ def test_one_rule_decides_dense_and_moe_runs_as_measured(monkeypatch, uses, run,
 
 
 def test_only_the_recording_cost_carries_the_margin(monkeypatch):
-    # A QLoRA run on an RTX 3090: graphs pay from step 146, main's from step 255. A margin on the 18 s of compiling too
-    # left graphs off up to step 304.
+    # The payback margin is on recording cost only, not on compiling.
     uses = {(2, 64 * (i + 1), 1024): n for i, n in enumerate([7, 6, 4, 4, 3, 3, 2, 1, 1, 1])}
     run = dict(blocks = 28, saving = 1.221e-3, compile_s = 29.5)
     for steps, on in ((120, False), (270, True)):
@@ -249,7 +244,6 @@ def test_saved_bytes_are_measured_on_plain_grad_calls_only(monkeypatch):
 
 
 def test_the_allocator_is_read_once_per_block(monkeypatch):
-    # Read on every block call, a watched step took 8% longer on an RTX 4090.
     reads = []
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: reads.append(1) or 0)
     layers = [torch.nn.Linear(1, 1) for _ in range(4)]
@@ -339,21 +333,18 @@ def test_path_lookups_match_torch():
     trees = pytest.importorskip("torch._inductor.cudagraph_trees")
     node_type, wrapper = trees.CUDAGraphNode, trees.StorageWeakRefWrapper
     assert bc._same_path_lookups(node_type, wrapper)
-    # Outputs added to the node while it is recorded are found too.
     a, b = torch.empty(8), torch.empty(8)
     node = object.__new__(node_type)
     node.path_weakrefs = [[wrapper(a)], []]
     assert bc._live_recorded_alias(node, b) is None and not bc._is_recorded_tensor(node, b)
     node.path_weakrefs[-1].append(wrapper(b))
     assert bc._live_recorded_alias(node, b) == (1, 0) and bc._is_recorded_tensor(node, b)
-    # An output that died after the first lookup.
     assert bc._live_recorded_alias(node, a) == (0, 0)
     probe = types.SimpleNamespace(
         untyped_storage = lambda p = a.data_ptr(): types.SimpleNamespace(data_ptr = lambda: p)
     )
     del a
     assert bc._live_recorded_alias(node, probe) is None and bc._is_recorded_tensor(node, probe)
-    # Another node starts from its own path.
     other = object.__new__(node_type)
     other.path_weakrefs = [[], []]
     assert not bc._is_recorded_tensor(other, b)
@@ -428,7 +419,7 @@ class _Trainer:
 
 def _train(layers, calls, steps):
     trainer = _Trainer(steps)
-    bc.install_bucket_collator(trainer)  # as its train dataloader is built
+    bc.install_bucket_collator(trainer)
     for _ in range(8):
         out = _step(layers, calls)
         trainer.state.global_step += 1
@@ -471,7 +462,7 @@ def test_a_new_model_starts_with_its_own_plan(monkeypatch):
     plan = bc._CUDAGRAPH_STATE["plan"]
     assert not plan["seen"] and not plan["uses"] and not len(plan["layers"])
     assert bc._GRAPH_COSTS["compile"] == bc._GRAPH_COSTS["earlier"] == 0.0
-    # The same class again: the first model's compile seconds are an estimate, never a sum over models.
+    # The first model's compile seconds are an estimate, never a sum over models.
     for seconds in (10.0, 4.0, 0.0):
         bc._GRAPH_COSTS["compile"] = seconds
         bc.patch_block_compile(model)

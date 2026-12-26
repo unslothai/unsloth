@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The per-family default seeds the switch but never replaces a user answer. Recorded answer is
-// module state, so tests run in order.
+// The family default never replaces a user answer; tests share module state, so order matters.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -76,7 +75,6 @@ test("a status that overtakes the settings GET does not strand the stored answer
 });
 
 test("and the other order lands on the same value, not the opposite one", () => {
-  // The status applier publishes the family default on every model change.
   assert.equal(resolvePreserveThinkingOnLoad(QWEN38), false);
 });
 
@@ -95,7 +93,6 @@ test("the composer toggle answers for the installation too", () => {
   assert.equal(resolvePreserveThinkingOnLoad(QWEN38), true);
 });
 
-// A .tsx barrel is in these writers' import graph, so pin their wiring against source.
 test("every load and status writer resolves rather than taking the raw default", () => {
   for (const path of [
     "../src/features/chat/lib/apply-inference-status-to-store.ts",

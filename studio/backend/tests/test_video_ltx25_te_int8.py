@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5's opt-in int8 ConvRot Gemma 4 encoder."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -113,7 +111,6 @@ def test_release_mapped_pages_only_drops_file_backed_pages():
     not __import__("sys").platform.startswith("linux"), reason = "MADV_DONTNEED is Linux only"
 )
 def test_host_quantize_reads_projections_out_of_the_map_without_keeping_them(tmp_path):
-    """A host build quantizes from the memory map and releases pages; codes match an in-memory quantize."""
     from safetensors.torch import load_file, save_file
 
     torch.manual_seed(0)
@@ -181,7 +178,7 @@ def test_worker_load_quantizes_only_when_asked(monkeypatch):
         def from_pretrained(cls, *args, **kwargs):
             return _TinyGemma()
 
-    # A stand-in module: the real Gemma 4 lazy import can re-register sys.modules['transformers'], dropping patches.
+    # The real Gemma 4 lazy import can re-register sys.modules['transformers'], dropping patches.
     monkeypatch.setitem(
         sys.modules,
         "transformers",
@@ -206,7 +203,6 @@ def test_te_quant_tristate(monkeypatch):
     from core.inference.diffusion_precision import AutoTeQuant
 
     monkeypatch.delenv(v25.LTX25_TE_QUANT_ENV, raising = False)
-    # Unset / auto is an automatic int8 pick, which only the hosted file serves.
     for mode in (None, "auto", ""):
         picked = v25.ltx25_te_quant_scheme(mode)
         assert picked == "int8" and isinstance(picked, AutoTeQuant)
@@ -222,7 +218,6 @@ def test_te_quant_tristate(monkeypatch):
     assert not isinstance(v25.ltx25_te_quant_scheme(None), AutoTeQuant)
     assert v25.ltx25_te_quant_scheme("auto") == "int8"
     assert v25.ltx25_te_quant_scheme("off") is None
-    # The kill switch: the bf16 auto from before the hosted file.
     monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "0")
     assert v25.ltx25_te_quant_scheme(None) is None
     assert v25.ltx25_te_quant_scheme("auto") is None
@@ -245,7 +240,6 @@ def test_budget_prices_the_int8_encoder(monkeypatch):
     assert scale < 0.6
     assert v25.LTX25_TE_INT8_GB * 1e9 >= 13_028_751_080
     assert te_prequant_budget_scale(fam, te_quant_mode = "none", **kw) == 1.0
-    # Auto prices the hosted file only when it is confirmed, else the bf16 encoder it then loads.
     assert te_prequant_budget_scale(fam, te_quant_mode = None, **kw) == 1.0
     monkeypatch.setattr(tpq, "te_prequant_sources_confirmed", lambda *a, **k: True)
     assert te_prequant_budget_scale(fam, te_quant_mode = None, **kw) == scale

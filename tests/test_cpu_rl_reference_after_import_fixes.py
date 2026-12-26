@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU GRPO with beta > 0 must score against the in-memory policy, as the GPU route does. On TRL <= 0.28 with
-transformers >= 5.3, trl.GRPOTrainer / RLOOTrainer / DPOTrainer only import after Unsloth's fix_trl_vllm_ascend; the
-CPU init used to install its trainer patches before that fix, so the reference patch was skipped and TRL reloaded the
-pre-training weights from disk as the reference."""
+"""On TRL <= 0.28 with transformers >= 5.3, fix_trl_vllm_ascend must precede the CPU trainer patches."""
 
 from __future__ import annotations
 

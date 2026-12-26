@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pydantic schemas for the Authentication API."""
-
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -142,7 +140,7 @@ class ApiKeyResponse(BaseModel):
     last_used_at: Optional[str] = None
     expires_at: Optional[str] = None
     is_active: bool
-    # Read-only: set by the server at mint ("unsloth_start" for the desktop `unsloth start` key).
+    # Read-only: set by the server at mint.
     purpose: Optional[str] = None
     access: ApiKeyAccess = "full"
 

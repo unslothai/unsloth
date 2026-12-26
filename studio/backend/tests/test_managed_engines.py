@@ -311,6 +311,43 @@ def test_glibc_floor_matches_the_lock_platform(engine, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_linux_without_a_cpp_compiler_says_so_before_the_download(monkeypatch, engine):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(wsl_host, "active", lambda: False)
+    monkeypatch.setattr(install.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
+    monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
+    rows = [["595.1", "8.9"]]
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: rows)
+    monkeypatch.delenv("NVCC_CCBIN", raising = False)
+    found = {"g++": None}
+    monkeypatch.setattr(install.shutil, "which", lambda name, *a, **k: found.get(name))
+    assert "sudo apt install g++" in install.support_reason(engine)
+    # The card comes first: without one a compiler would not help.
+    rows[0] = ["400.1", "8.9"]
+    assert "NVIDIA GPU" in install.support_reason(engine)
+    rows[0] = ["595.1", "8.9"]
+    found["g++"] = "/usr/bin/g++"
+    assert install.support_reason(engine) is None
+    found["g++"] = None
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
+    assert install.support_reason(engine) is None
+
+
+def test_windows_asks_for_no_compiler(monkeypatch):
+    from core.inference import wsl_host
+
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(wsl_host, "support_reason", lambda: None)
+    monkeypatch.setattr(install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: [["595.1", "8.9"]])
+    monkeypatch.setattr(install.shutil, "which", lambda *a, **k: None)
+    assert install.support_reason("sglang") is None
+
+
 def fake_dist(site, name, version, *requires):
     info = site / f"{name.replace('-', '_')}-{version}.dist-info"
     info.mkdir(parents = True)
@@ -1680,11 +1717,20 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
             "class Handler(BaseHTTPRequestHandler):\n"
             " def do_GET(self):\n"
             "  self.send_response(200); self.end_headers()\n"
-            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH', 'PATH')).encode())\n"
+            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH', 'PATH', 'CC')).encode())\n"
             " def log_message(self, *args): pass\n"
             f"HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()\n"
         )
         return [sys.executable, "-u", "-c", code]
+
+    from core import _linux_cc
+
+    monkeypatch.setenv("CC", "")
+    monkeypatch.setattr(
+        _linux_cc,
+        "ensure_linux_c_compiler",
+        lambda warn: os.environ.__setitem__("CC", "/studio/unsloth-zig-cc"),
+    )
 
     engine.adapter = SimpleNamespace(
         command = command,
@@ -1724,11 +1770,12 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         assert engine.alive()
         import httpx
 
-        visible, cache_path, flashinfer_base, library_path, path = httpx.get(
+        visible, cache_path, flashinfer_base, library_path, path, cc = httpx.get(
             engine.base_url, trust_env = False
         ).text.split("|")
         folders = [f for f in library_path.split(os.pathsep) if f != hidden_gpu_guard.stub_dir]
         assert folders == [str(driver)]
+        assert cc == ("/studio/unsloth-zig-cc" if sys.platform.startswith("linux") else "")
         env_dir = install.installed("vllm")["path"]
         assert flashinfer_base == env_dir
         first = [env_dir + "/cuda/bin", env_dir + "/bin"] if nvcc else [env_dir + "/bin"]
@@ -2571,6 +2618,7 @@ def test_support_probe_waits_for_a_slow_driver_and_is_cached(monkeypatch):
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
     monkeypatch.setattr(install.subprocess, "run", slow_smi)
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
     assert install.support_reason("vllm") is None
     assert install.support_reason("sglang") is None
     assert len(calls) == 1
@@ -2698,6 +2746,7 @@ def test_status_never_waits_for_a_slow_support_probe(monkeypatch):
     monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(install.platform, "libc_ver", lambda: ("glibc", "2.39"))
     monkeypatch.setattr(install.subprocess, "run", slow_smi)
+    monkeypatch.setenv("NVCC_CCBIN", "/opt/g++")
     started = time.monotonic()
     for _ in range(5):
         assert install.support_reason("vllm", wait = False).startswith("Checking")
@@ -2941,8 +2990,7 @@ _MAMBA_LIMIT_LINE = (
 
 
 def _scripted_engine(isolated, monkeypatch, outcomes):
-    """A vLLM ManagedEngine whose launches follow ``outcomes`` in order: "mamba" prints the
-    Mamba limit and exits, "crash" exits without it, "serve" answers /health."""
+    """Launches follow outcomes: mamba, crash or serve."""
     import sys
     from types import SimpleNamespace
     from core.inference import managed_engine

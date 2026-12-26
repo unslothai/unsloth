@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Import unsloth before unsloth_zoo: unsloth's __init__ applies ROCm/Windows fixes first."""
+"""unsloth's __init__ applies ROCm/Windows fixes, so import it before unsloth_zoo."""
 
 import json
 import os
@@ -14,8 +14,6 @@ import pytest
 
 GUARD_PY = Path(__file__).resolve().parents[1] / "core" / "import_guards.py"
 
-
-# Real unsloth sets a sentinel then imports unsloth_zoo, which records if it was set first.
 
 _REAL_UNSLOTH_INIT = textwrap.dedent(
     """
@@ -116,7 +114,6 @@ _DRIVER = textwrap.dedent(
 
 
 def _make_namespace_shadow(root: Path, name: str) -> None:
-    """A directory named `name` with no __init__.py -> namespace portion."""
     (root / name).mkdir(parents = True, exist_ok = True)
 
 
@@ -177,7 +174,6 @@ def _run(
 
 
 def test_only_zoo_shadowed_imports_unsloth_first(tmp_path):
-    """Importing unsloth_zoo before unsloth would skip _gpu_init's pre-zoo fixes."""
     shadow = tmp_path / "shadow"
     _make_namespace_shadow(shadow, "unsloth_zoo")
     res = _run(tmp_path, shadow_roots = [shadow], real = True)
@@ -214,7 +210,6 @@ def test_only_unsloth_shadowed_recovers(tmp_path):
 
 
 def test_healthy_install_is_noop(tmp_path):
-    """No shadow on sys.path: the guard imports nothing and leaves sys.path."""
     res = _run(tmp_path, shadow_roots = [], real = True)
 
     assert res["error"] is None
@@ -246,7 +241,6 @@ def test_multiple_shadow_entries_all_removed(tmp_path):
 
 
 def test_sys_path_restored_if_invalidate_caches_raises(tmp_path):
-    """sys.path is restored even if importlib.invalidate_caches raises."""
     shadow = tmp_path / "shadow"
     _make_namespace_shadow(shadow, "unsloth_zoo")
     res = _run(tmp_path, shadow_roots = [shadow], real = True, raise_on_invalidate = True)

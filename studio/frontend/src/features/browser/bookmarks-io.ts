@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Netscape bookmark HTML as browsers export it; <H3> folder headings each followed by <DL>.
-
 import { downloadFile } from "@/lib/native-files";
 import { isWebUrl } from "./address";
 import { type BookmarkFolder, useBrowserBookmarksStore } from "./bookmarks-store";
 
 // Toolbar folder names, for files that don't flag one.
 const TOOLBAR_NAMES = /^(bookmarks bar|bookmarks toolbar|bookmark bar|favorites bar|favourites bar|favorites)$/i;
-// Far past MAX_BOOKMARKS; anything bigger isn't a bookmarks file.
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 export class BookmarksFileError extends Error {}
@@ -21,7 +18,6 @@ function isToolbarHeading(heading: Element): boolean {
   );
 }
 
-/** A bookmarks file's web links, in order; toolbar folder links go on the toolbar. */
 export function parseBookmarksHtml(html: string): { url: string; title: string; folder: BookmarkFolder; addedAt?: number }[] {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const links = [...doc.querySelectorAll("a[href]")];
@@ -46,14 +42,13 @@ export function parseBookmarksHtml(html: string): { url: string; title: string; 
         url,
         title: link.textContent?.trim() || url,
         folder: toolbar ? "toolbar" : "other",
-        // Out of Date's range, it would throw when the Bookmarks page formats it.
+        // A date out of range would throw when the Bookmarks page formats it.
         addedAt: added > 0 && !Number.isNaN(new Date(added * 1000).getTime()) ? added * 1000 : undefined,
       },
     ];
   });
 }
 
-/** Adds a bookmarks file's links; how many were added, and how many didn't fit. */
 export async function importBookmarksFile(file: File): Promise<{ added: number; leftOut: number }> {
   if (file.size > MAX_FILE_BYTES) throw new BookmarksFileError("file too large");
   const items = parseBookmarksHtml(await file.text());
@@ -91,7 +86,6 @@ ${entries("other")}
 `;
 }
 
-/** Saves the bookmarks as an HTML file other browsers can import. */
 export async function exportBookmarksFile(): Promise<void> {
   await downloadFile(bookmarksHtml(), "unsloth-bookmarks.html", "text/html");
 }

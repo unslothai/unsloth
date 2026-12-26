@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests for the DiT fp16 training path on non-bf16 GPUs (T4)."""
-
 from __future__ import annotations
 
 import json
@@ -31,14 +29,14 @@ BASES = {
 
 @pytest.fixture
 def card(monkeypatch):
-    """Pretend an NVIDIA CUDA card at a capability; bf16 'supported' as torch reports it (emulation counts)."""
+    """bf16 reported supported as torch does, counting emulation."""
     monkeypatch.delenv(getattr(dtc, "DIT_FP16_ENV", "UNSLOTH_STUDIO_DIT_FP16"), raising = False)
     for mod in (dtc, dit):
         monkeypatch.setattr(mod, "torch_is_rocm", lambda: False)
     # native_bf16_supported reads the torch build too: on a ROCm host it would answer for the AMD card.
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: False)
-    # The runner's own toolchain (Windows without Triton) must not decide the compile gate.
+    # The runner's own Triton must not decide the compile gate.
     monkeypatch.setattr(speed, "torch_compile_runtime_available", lambda: True)
     monkeypatch.setattr(dtc, "_triton_has_nvidia_backend", lambda: True)
 
@@ -61,7 +59,6 @@ def _cfg(family, tmp_path, **kw):
 
 
 def _route(monkeypatch, tmp_path, family):
-    """Run run_dit_lora_training up to _train_dit and capture what it would train with."""
     (tmp_path / "a.png").write_bytes(b"")
     seen = {}
 
@@ -79,8 +76,7 @@ def _route(monkeypatch, tmp_path, family):
         dit, "discover_image_caption_pairs", lambda *a, **k: [(str(tmp_path / "a.png"), "c")]
     )
     monkeypatch.setattr(dit, "resolve_train_steps", lambda cfg, *a, **k: 3)
-    # The real checkpoint identity: the trainer rewrites it with dataclasses.replace (world size, cache mode), so a None
-    # stand-in raises before the dtype route this file checks.
+    # The trainer rebuilds the identity via dataclasses.replace, so None would raise first.
     monkeypatch.setattr(dit, "_apply_perf_flags", lambda *a, **k: None)
     monkeypatch.setattr(dit, "_restore_perf_flags", lambda *a, **k: None)
     monkeypatch.setattr(dit, "training_fetch_repo", lambda *a, **k: "x")
@@ -95,7 +91,6 @@ def test_bf16_card_takes_the_bf16_path(card, monkeypatch, tmp_path, cap, family)
     card(cap)
     seen = _route(monkeypatch, tmp_path, family)
     assert seen["weight_dtype"] is torch.bfloat16
-    # The old call carried no fp16 flag at all; the new one passes False, never True, on a bf16 card.
     assert seen["fp16_amp"] is False
     assert dtc.bf16_unsupported_reason(family) is None
     monkeypatch.setattr(dtc, "resolve_train_device", lambda: "cuda")
@@ -105,7 +100,6 @@ def test_bf16_card_takes_the_bf16_path(card, monkeypatch, tmp_path, cap, family)
 @pytest.mark.parametrize("family", FP16_FAMILIES)
 def test_t4_takes_the_fp16_path(card, monkeypatch, tmp_path, family):
     card((7, 5))
-    # Fails on main: the T4 was refused with "requires a bfloat16-capable GPU".
     seen = _route(monkeypatch, tmp_path, family)
     assert seen["fp16_amp"] is True
     # fp32 data / non-quantized weights, fp16 only inside autocast.
@@ -132,7 +126,6 @@ def test_t4_still_refuses_families_without_an_fp16_path(card, monkeypatch, tmp_p
 @pytest.mark.parametrize("mode", ["bf16", "int8", "fp8", "mxfp8"])
 def test_t4_refuses_dense_bases_before_eviction(card, mode, monkeypatch):
     card((7, 5))
-    # int8 trains on a T4 only as the W8A8 base (the default); the weight-only opt-out stays refused.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_TRAIN", "weight-only")
     reason = dtc.training_precision_preflight_error("z-image", mode)
     assert reason and "nf4" in reason
@@ -175,7 +168,7 @@ def test_t4_family_infos_offer_nf4_only(card, monkeypatch):
 
 
 def test_t4_family_infos_hide_compile_where_the_fp16_path_runs_eager(card, monkeypatch):
-    # An fp16 family that trains eager must not offer a compile switch it ignores; measured families keep it.
+    # Eager fp16 families must not offer a compile switch they ignore.
     monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
     monkeypatch.setattr(dtc, "dit_accelerator_missing_reason", lambda *a, **k: None)
     monkeypatch.setattr(dtc, "has_functional_torchao", lambda: False)
@@ -188,7 +181,6 @@ def test_t4_family_infos_hide_compile_where_the_fp16_path_runs_eager(card, monke
     for fam in present:
         assert t4[fam]["precision_modes"] == ["nf4"], fam
         assert t4[fam]["supports_compile"] is (fam in dtc.DIT_FP16_COMPILE_FAMILIES), fam
-        # bf16 cards keep the compile switch.
         assert l4[fam]["supports_compile"] is True, fam
 
 
@@ -266,14 +258,11 @@ def test_scaler_state_round_trips_through_the_checkpoint_progress():
     fresh = torch.amp.GradScaler("cpu", init_scale = 2.0**16)
     assert dit._restore_scaler(prog, fresh) == 3
     assert fresh.get_scale() == scaler.get_scale() == 2.0**13
-    # A checkpoint from before the fp16 path (no scaler block) leaves the default scale.
     other = torch.amp.GradScaler("cpu", init_scale = 2.0**16)
     assert dit._restore_scaler(base, other) == 0 and other.get_scale() == 2.0**16
 
 
 class Linear4bit(torch.nn.Linear):
-    """Stands in for bitsandbytes' Linear4bit (matched by class name): carries compute_dtype."""
-
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.compute_dtype = torch.bfloat16
@@ -321,7 +310,6 @@ def test_prepare_fp16_base_sets_compute_dtype_upcasts_and_islands(monkeypatch):
     assert all(p.dtype is torch.float32 for p in m.parameters())
     with torch.autocast("cpu", dtype = torch.bfloat16):
         m(torch.randn(2, 8))
-    # Block 0 runs under autocast, block 1 (the island) with autocast off and fp32 input.
     assert m.blocks[0].seen[-1] == (torch.float32, True)
     assert m.blocks[1].seen[-1] == (torch.float32, False)
 
@@ -356,7 +344,7 @@ def test_islands_recompute_identically_under_gradient_checkpointing(monkeypatch)
 
 
 def test_island_wraps_the_peft_layer_not_just_its_base(monkeypatch):
-    """Installed after the adapter, the island covers the LoRA branch too (it overflowed in fp16 on Z-Image)."""
+    """Installed after the adapter so it wraps the LoRA branch too; fp16 overflowed on Z-Image."""
     from core.training import diffusion_dit_fp16 as f16
 
     class LoraWrapped(torch.nn.Module):
@@ -437,8 +425,6 @@ def test_every_fp16_family_has_an_island_table_and_a_spec():
 
 
 class Params4bit(torch.nn.Parameter):
-    """Stands in for bitsandbytes' Params4bit (matched by class name and quant_state)."""
-
     def __new__(cls, data):
         p = super().__new__(cls, data, requires_grad = False)
         p.quant_state = type("QS", (), {"shape": data.shape})()
@@ -463,8 +449,6 @@ _Nf4Linear.__name__ = "Linear4bit"
 
 
 class _FakeDequant:
-    """Records the dtype each nf4 linear asks the dequant cache for."""
-
     def __init__(self):
         self.layers = 0
         self.asked = {}
@@ -511,7 +495,7 @@ def _fast_toy(monkeypatch):
 
 
 def test_fast_lora_leaves_fp32_islands_in_fp32(monkeypatch):
-    """Fast LoRA and the dequant cache install after the islands: a patched island root would run under fp16 autocast."""
+    """Fast LoRA installs after the islands; a patched island root would run under fp16 autocast."""
     from core.training import diffusion_lora_fast as fl
 
     m = _fast_toy(monkeypatch)
@@ -525,22 +509,19 @@ def test_fast_lora_leaves_fp32_islands_in_fp32(monkeypatch):
         )
     cache = _FakeDequant()
     calls = fl.STATS["calls"]
-    # proj_out is an island and a LoRA layer: skipped; lin: patched.
     assert fl.install_fast_lora(m, cache) == 1
     assert (
         "_unsloth_orig_forward" not in m.proj_out.__dict__
         and "_unsloth_orig_forward" in m.lin.__dict__
     )
-    # head is an island and a bare nf4 linear: skipped; embed.fc sits inside an island: cached.
     assert "_unsloth_orig_forward" not in m.head.__dict__ and cache.layers == 1
     out = []
     m.proj_out.register_forward_hook(lambda _m, _a, o: out.append(o.dtype))
     with torch.autocast("cpu", dtype = torch.float16):
         y = m(torch.randn(3, 8))
-    # The patched layer took the fast path in fp16; the island's LoRA branch saw fp32 with autocast off.
     assert fl.STATS["calls"] == calls + 1
     assert seen["proj_out"] == (torch.float32, False) and out == [torch.float32]
-    # The island's nf4 linear dequantises in fp32 (its compute dtype), the island root runs its own forward.
+    # The island's nf4 linear dequantises to its fp32 compute dtype.
     assert cache.asked == {id(m.embed.fc): torch.float32} and m.head.calls == ["orig"]
     assert y.dtype is torch.float32 and torch.isfinite(y).all()
     y.sum().backward()
@@ -555,7 +536,6 @@ def test_fast_lora_leaves_fp32_islands_in_fp32(monkeypatch):
 
 
 def test_fast_lora_matches_peft_under_fp16_autocast(monkeypatch):
-    """Off the islands, the cast-once path gives PEFT's fp16 forward and fp32 master grads."""
     from core.training import diffusion_lora_fast as fl
 
     ref = _fast_toy(monkeypatch)
@@ -577,7 +557,7 @@ def test_fast_lora_matches_peft_under_fp16_autocast(monkeypatch):
 
 
 def test_dequant_cache_stays_off_on_the_fp16_path(monkeypatch):
-    """bf16 nf4 runs keep main's dequant cache; the fp16 path leaves the card's room to the checkpointing budget."""
+    """The fp16 path declines the dequant cache to leave VRAM for checkpointing."""
     from core.training import diffusion_lora_fast as fl
 
     monkeypatch.setattr(dit, "torch_is_rocm", lambda: False)
@@ -588,7 +568,7 @@ def test_dequant_cache_stays_off_on_the_fp16_path(monkeypatch):
     assert not dit._dequant_cache_wanted(True, "xpu", False)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_DEQUANT_CACHE", "0")
     assert not fl.dequant_cache_enabled() and not dit._dequant_cache_wanted(True, "cuda", False)
-    # ROCm keeps the cache too (gfx1151 nf4 klein LoRA 1.68x Linux / 1.63x Windows); the fp16 path still declines it
+    # ROCm keeps the cache, but the fp16 path still declines it.
     monkeypatch.setattr(dit, "torch_is_rocm", lambda: True)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_DEQUANT_CACHE")
     assert dit._dequant_cache_wanted(True, "cuda", False)
@@ -599,7 +579,7 @@ def test_dequant_cache_stays_off_on_the_fp16_path(monkeypatch):
     "mode, warned", [("on", True), ("ON ", True), ("auto", False), ("off", False), (None, False)]
 )
 def test_fp16_path_reports_a_declined_compile_request(mode, warned, caplog):
-    # Old clients may still send compile_transformer='on'; the fp16 path runs eager, so it must say so, not raise.
+    # Old clients may send compile_transformer='on'; the fp16 path warns instead of raising.
     events = []
     cfg = type("Cfg", (), {"compile_transformer": mode})()
     with caplog.at_level("WARNING", logger = dit.__name__):
@@ -614,7 +594,6 @@ def test_fp16_path_reports_a_declined_compile_request(mode, warned, caplog):
 
 
 def test_declined_compile_warning_runs_only_on_the_fp16_path():
-    # bf16 cards never reach it: the call sits under `if fp16_amp and not fp16_compile:` before the compile decision.
     import ast
     import inspect
 
@@ -638,9 +617,6 @@ def test_declined_compile_warning_runs_only_on_the_fp16_path():
     assert src.index("_warn_fp16_compile_declined(cfg, on_event)") < src.index(
         "_maybe_compile_transformer("
     )
-
-
-# ---- Z-Image to_out / w2: fp16 operands, fp32 accumulate and output, power-of-two scaled inputs
 
 
 class _LoraW(torch.nn.Module):
@@ -680,7 +656,6 @@ _REAL_SCALED_MM_SUPPORTED = _real_scaled_mm_supported()
 
 @pytest.fixture
 def scaled_mm(monkeypatch):
-    """CPU stand-ins: exact fp16-operand / fp32-accumulate GEMM, the fake nf4 weight as its own dequant."""
     from core.training import diffusion_dit_fp16 as f16
 
     calls = []
@@ -712,14 +687,13 @@ def test_zimage_scaled_mm_installs_on_to_out_and_w2_only(scaled_mm):
     assert "_unsloth_scaled_mm_orig" in blk.feed_forward.w2.base_layer.__dict__
     assert "_unsloth_scaled_mm_orig" in blk.attention.to_out[0].base_layer.__dict__
     assert "_unsloth_scaled_mm_orig" not in blk.feed_forward.w1.base_layer.__dict__
-    # klein / Wan islands keep the fp32 path.
     rep = {}
     f16.install_fp32_islands(_zimage_toy(), "flux.2-klein", "cpu", report = rep)
     assert rep["fp16_scaled_mm"] == 0
 
 
 def test_zimage_scaled_mm_stays_finite_past_fp16_range_and_matches_fp32(scaled_mm):
-    """w2's input reaches 8.7e5 on a T4: a plain fp16 cast is inf, the scaled fp16 GEMM matches the fp32 island."""
+    """w2's input reaches 8.7e5 on a T4, past fp16 range: a plain fp16 cast is inf."""
     from core.training import diffusion_dit_fp16 as f16
 
     m = _zimage_toy()
@@ -747,8 +721,7 @@ def test_zimage_scaled_mm_stays_finite_past_fp16_range_and_matches_fp32(scaled_m
 
 
 def test_scaled_mm_on_a_bare_nf4_root_keeps_the_fp32_island(scaled_mm):
-    """A Q/K/V-only adapter leaves w2 a bare nf4 linear: the island must still promote the fp16 input and keep the
-    scaled GEMM's fp32 output, or outputs past 65504 overflow again."""
+    """Bare nf4 w2 still needs the island's fp32 output; fp16 would overflow past 65504."""
     from core.training import diffusion_dit_fp16 as f16
 
     m = _zimage_toy()
@@ -771,7 +744,7 @@ def test_scaled_mm_on_a_bare_nf4_root_keeps_the_fp32_island(scaled_mm):
 
 
 def test_scaled_mm_forward_split_keeps_fp32_input_precision(scaled_mm):
-    """One fp16 rounding of the input costs ~1e-4; the hi + lo split must land at fp32 level, the dx term at fp16."""
+    """An fp16 input rounding loses precision; the hi + lo split recovers it."""
     from core.training import diffusion_dit_fp16 as f16
 
     torch.manual_seed(1)
@@ -787,7 +760,6 @@ def test_scaled_mm_forward_split_keeps_fp32_input_precision(scaled_mm):
 
 
 def test_scaled_mm_split_without_an_fp32_copy_matches_the_copy(scaled_mm):
-    """hi / lo formed in-kernel equal the fp32 x * s copy formulation (NaN payloads aside), fp16 operands and output."""
     from core.training import diffusion_dit_fp16 as f16
 
     def copy_split(x2, w16t):
@@ -844,7 +816,6 @@ def test_pow2_scale_is_exact_and_lands_under_fp16_max():
         assert 2.0**14 < float((t * s).abs().max()) <= 2.0**15, amax
         assert float(torch.log2(s)).is_integer()
         assert torch.isfinite((t * s).half()).all()
-    # Below the exponent bound the scale stops growing: smaller, never past fp16 max, never zero for a normal.
     for amax in (1.0e-35, torch.finfo(torch.float32).tiny, 1.0e-45):
         t = torch.tensor([amax])
         hi = (t * f16._pow2_scale(t)).half()
@@ -858,7 +829,7 @@ def test_pow2_scale_is_exact_and_lands_under_fp16_max():
 
 
 def test_scaled_mm_keeps_non_finite_inputs_non_finite(scaled_mm):
-    """GradScaler must still see an overflow upstream: inf in, non-finite out, never silently finite."""
+    """Non-finite inputs must stay non-finite so GradScaler sees the overflow."""
     from core.training import diffusion_dit_fp16 as f16
 
     m = _zimage_toy()
@@ -880,14 +851,13 @@ def test_scaled_mm_skips_weights_past_fp16_and_honours_the_kill_switch(scaled_mm
     assert "_unsloth_scaled_mm_orig" not in m.layers[0].feed_forward.w2.base_layer.__dict__
     y = m.layers[0].feed_forward.w2(torch.randn(2, 64))
     assert m.layers[0].feed_forward.w2.base_layer.calls == ["orig"] and y.dtype is torch.float32
-    assert f16.scaled_mm_supported("cpu") is not False  # still the fixture's stand-in here
+    assert f16.scaled_mm_supported("cpu") is not False
 
 
 def test_scaled_mm_kill_switch_installs_nothing(scaled_mm, monkeypatch):
-    """SCALED_MM_ENV=0 through the real probe: every island keeps the fp32 nf4 path, nothing is patched or called."""
     from core.training import diffusion_dit_fp16 as f16
 
-    # The real probe, with a CUDA card that would pass it: only the kill switch can say no.
+    # Real probe on a card that would pass it, so only the kill switch refuses.
     monkeypatch.setattr(f16, "scaled_mm_supported", _REAL_SCALED_MM_SUPPORTED)
     monkeypatch.setattr(f16, "_MM_FP32_OUT_OK", {("cuda", 0): True})
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
@@ -911,7 +881,6 @@ def test_scaled_mm_kill_switch_installs_nothing(scaled_mm, monkeypatch):
 
 
 def test_scaled_mm_needs_tensor_cores_and_mm_out_dtype(monkeypatch):
-    """Pascal (sm6x) and GTX 16xx keep the fp32 islands; T4 takes the scaled GEMM when torch.mm(out_dtype=) works."""
     from core.training import diffusion_dit_fp16 as f16
 
     monkeypatch.delenv(f16.SCALED_MM_ENV, raising = False)
@@ -964,7 +933,6 @@ def test_scaled_mm_recomputes_identically_under_gradient_checkpointing(scaled_mm
 
 
 def test_scaled_mm_probe_is_per_device(monkeypatch):
-    """A Pascal cuda:0 next to a Turing cuda:1: each card gets its own capability read, probe tensor and verdict."""
     from core.training import diffusion_dit_fp16 as f16
 
     monkeypatch.delenv(f16.SCALED_MM_ENV, raising = False)
@@ -987,7 +955,7 @@ def test_scaled_mm_probe_is_per_device(monkeypatch):
     monkeypatch.setattr(f16, "_MM_FP32_OUT_OK", {})
     assert f16.scaled_mm_supported("cuda") is False  # current device 0: Pascal
     assert f16.scaled_mm_supported("cuda:1") is True
-    assert f16.scaled_mm_supported(torch.device("cuda", 1)) is True  # cached
+    assert f16.scaled_mm_supported(torch.device("cuda", 1)) is True
     assert f16.scaled_mm_supported(torch.device("cuda", 0)) is False
     assert f16._MM_FP32_OUT_OK == {("cuda", 0): False, ("cuda", 1): True}
     assert asked == [torch.device("cuda", 0), torch.device("cuda", 1)]
@@ -1026,7 +994,7 @@ def test_install_scaled_mm_dequant_oom_propagates(scaled_mm, monkeypatch):
     monkeypatch.setattr(f16, "_dequant_4bit", oom)
     with pytest.raises(torch.cuda.OutOfMemoryError):
         f16.install_fp32_islands(_zimage_toy(), "z-image", "cpu")
-    # Any other dequant failure still leaves the layer on its fp32 path.
+    # Other dequant failures fall back to the layer's fp32 path.
     monkeypatch.setattr(
         f16, "_dequant_4bit", lambda layer: (_ for _ in ()).throw(ValueError("no state"))
     )
@@ -1041,10 +1009,8 @@ def test_install_probes_the_device_the_nf4_weights_live_on(scaled_mm, monkeypatc
     seen = []
     monkeypatch.setattr(f16, "scaled_mm_supported", lambda dev: seen.append(dev) or True)
     f16.install_fp32_islands(_zimage_toy(), "z-image", "cpu")
-    # CPU toy weights: the weight's own device; a "cuda" request with weights elsewhere probes the request.
     f16.install_fp32_islands(_zimage_toy(), "z-image", "cuda")
     assert seen == [torch.device("cpu"), "cuda"]
-    # No scaled-GEMM island in the family: no probe at all.
     f16.install_fp32_islands(_zimage_toy(), "flux.2-klein", "cuda")
     assert len(seen) == 2
 
@@ -1059,7 +1025,6 @@ def test_scaled_mm_counts_the_forwards_it_takes(scaled_mm):
     blk.feed_forward.w2(torch.randn(3, 64))
     blk.attention.to_out[0](torch.randn(3, 32))
     assert f16.scaled_mm_stats()["calls"] == c0 + 2
-    # The original-forward fallbacks (trainable weight here) are not counted.
     w2 = blk.feed_forward.w2.base_layer
     w2.weight.requires_grad_(True)
     blk.feed_forward.w2(torch.randn(3, 64))
@@ -1071,7 +1036,6 @@ def test_scaled_mm_counts_the_forwards_it_takes(scaled_mm):
 
 
 def test_trainer_reports_scaled_mm_installs_and_calls(scaled_mm):
-    """model_load_completed carries the install count; the end-of-run stats add the forwards this run took."""
     from core.training import diffusion_dit_fp16 as f16
 
     m = _zimage_toy()
@@ -1094,9 +1058,7 @@ def test_trainer_reports_scaled_mm_installs_and_calls(scaled_mm):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU")
 def test_cuda_real_nf4_scaled_mm_matches_fp32_island(monkeypatch):
-    """A real bitsandbytes nf4 w2 (10240 -> 3840) under a PEFT LoRA, inputs past fp16 range: the scaled fp16 GEMM
-    installs, runs, and matches an fp32 GEMM on the weights it multiplies; end to end it stays within the weight
-    rounding of the fp32 island."""
+    """Real bitsandbytes nf4 w2 (10240 -> 3840) under a PEFT LoRA, inputs past fp16 range."""
     bnb = pytest.importorskip("bitsandbytes")
     from peft import LoraConfig, inject_adapter_in_model
 
@@ -1148,7 +1110,7 @@ def test_cuda_real_nf4_scaled_mm_matches_fp32_island(monkeypatch):
     patched = base.forward
 
     def run(fp32_island):
-        # The fp32 island reference: the same layer through its own bnb forward (compute dtype fp32).
+        # Reference: the island's own bnb forward, computed in fp32.
         base.forward = base.__dict__["_unsloth_scaled_mm_orig"] if fp32_island else patched
         try:
             xr = x.clone().requires_grad_(True)
@@ -1169,7 +1131,7 @@ def test_cuda_real_nf4_scaled_mm_matches_fp32_island(monkeypatch):
     y_ref, dx_ref, _ga_ref = run(True)
     assert f16.scaled_mm_stats()["calls"] == c0 + 1
     assert y.dtype is torch.float32 and torch.isfinite(y).all() and torch.isfinite(dx).all()
-    # The GEMM itself: against an fp32 GEMM on the same dequantised weights (fp16, exact in the fp16 operand).
+    # Reference: an fp32 GEMM on the same dequantised weights.
     w = f16._dequant_4bit(base)
     assert w.dtype is torch.float16
     w = w.float()
@@ -1178,17 +1140,16 @@ def test_cuda_real_nf4_scaled_mm_matches_fp32_island(monkeypatch):
     yb = base(xb)
     yb.backward(g)
     assert f16.scaled_mm_stats()["calls"] == c0 + 2
-    assert rel(yb, x @ w.t()) < 3e-5, rel(yb, x @ w.t())  # hi + lo input: T4 1.6e-5
-    # dx takes one fp16 rounding of the incoming grad: T4 2.1e-4 on its own weights, 2.9e-4 on the exact ones.
+    assert rel(yb, x @ w.t()) < 3e-5, rel(yb, x @ w.t())
+    # dx takes one fp16 rounding of the incoming grad.
     assert rel(xb.grad, g @ w) < 5e-4, rel(xb.grad, g @ w)
     assert rel(xb.grad, g @ w32) < 5e-4, rel(xb.grad, g @ w32)
-    # End to end vs the fp32 island, whose forward dequantises straight to fp32: the one fp16 rounding of the
-    # weights (T4: 2.1e-4; bf16 via the quant state's dtype was 1.6e-3).
+    # Weights round once to fp16 here; the fp32 island does not.
     w_err = rel(w, w32)
     assert w_err < 4e-4, w_err
     assert rel(y, y_ref) < 1.5 * w_err + 3e-5, (rel(y, y_ref), w_err)
     assert rel(dx, dx_ref) < 1.5 * rel(_dequant_bf16(base), w32) + 5e-4, rel(dx, dx_ref)
-    # The island's own input grad dequantises to the quant state's bf16 (T4: 1.6e-3 off exact), the scaled one to fp16.
+    # Island input grad rounds via bf16; the scaled one stays fp16.
     xi = x.clone().requires_grad_(True)
     base.__dict__["_unsloth_scaled_mm_orig"](xi).backward(g)
     assert rel(xb.grad, g @ w32) <= rel(xi.grad, g @ w32), (
@@ -1198,7 +1159,7 @@ def test_cuda_real_nf4_scaled_mm_matches_fp32_island(monkeypatch):
 
 
 def test_dequant_4bit_asks_bitsandbytes_for_fp16_directly(monkeypatch):
-    """One rounding of the exact nf4 value: never the quant state's bf16 first. The layer's own state is untouched."""
+    """Round exact nf4 values once; never via the quant state's bf16."""
     bnbf = pytest.importorskip("bitsandbytes.functional")
     from core.training import diffusion_dit_fp16 as f16
 
@@ -1240,9 +1201,6 @@ def _dequant_bf16(layer):
     return _dequant_as(layer, torch.bfloat16)
 
 
-# ---- torch.compile on the fp16 path: measured families on sm75+ compile like the nf4 base on a bf16 card
-
-
 def test_fp16_compile_ok_for_flux2_klein_on_a_t4(card, monkeypatch):
     monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
     card((7, 5))
@@ -1254,7 +1212,7 @@ def test_fp16_compile_keeps_unmeasured_families_and_old_cards_eager(card, monkey
     monkeypatch.delenv(dtc.DIT_FP16_COMPILE_ENV, raising = False)
     card((7, 5))
     assert not dtc.dit_fp16_compile_ok("wan2.2-ti2v-5b")
-    # Z-Image's fp32 islands inside the compiled blocks failed the checkpoint recompute on a T4.
+    # Z-Image's fp32 islands broke checkpoint recompute when compiled on T4.
     assert not dtc.dit_fp16_compile_ok("z-image")
     assert not dtc.dit_fp16_compile_ok("qwen-image")
     card((7, 0))
@@ -1385,7 +1343,6 @@ def _compile_decision(
     base_precision = "nf4",
     w8a8_on = False,
 ):
-    """Drive _train_dit's compile decision: returns (compiled, warnings, kwargs seen by _maybe_compile_transformer)."""
     import ast
     import inspect
 
@@ -1434,7 +1391,7 @@ def test_fp16_path_without_compile_support_stays_eager_and_says_so(monkeypatch):
 
 
 def test_fp16_w8a8_int8_base_stays_eager(monkeypatch):
-    # Only the nf4 base was measured compiled on the fp16 path; `auto` would otherwise compile W8A8 at any step count.
+    # Only nf4 was measured compiled on fp16; auto would compile W8A8 at any step count.
     for mode in ("auto", "on"):
         compiled, warnings, seen = _compile_decision(
             monkeypatch, "flux.2-klein", True, mode = mode, base_precision = "int8", w8a8_on = True

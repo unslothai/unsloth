@@ -208,7 +208,6 @@ BUILDERS: dict[str, Callable[[dict], Any]] = {
 async def _read_slot(caller: Caller, slot: str) -> Any:
     response = await forward(caller, "GET", SLOT_ROUTES[slot])
     if slot == "embedder" and response.status_code == 403:
-        # The embedder setting is owner-only; a managed account's key simply cannot see it.
         return EmbedderSlot(available = False)
     payload = raise_for_route(response)
     if not isinstance(payload, dict):
@@ -216,7 +215,6 @@ async def _read_slot(caller: Caller, slot: str) -> Any:
     return BUILDERS[slot](payload)
 
 
-# Whether a generation is running; read best-effort, since a missing answer only means "not known".
 GENERATING_ROUTES = {
     "image": "/api/inference/images/generate-progress",
     "video": "/api/inference/video/generate-progress",

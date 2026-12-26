@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""With three or more slots and a model drafter, llama.cpp builds without LLAMA_RS_KEEP_OPEN_CELLS can abort on a
-rejected draft of a model that keeps rollback snapshots (Inkling 2, LFM2, Nemotron-H). Studio starts two slots there."""
-
 from __future__ import annotations
 
 import inspect

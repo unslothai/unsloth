@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks for Edit speech requests (DotTTS markup or FireRedAudio word diffs, verified against both
-transcripts) and the source clip an edit keeps in history, so malformed or injected values never
-reach the runtime."""
-
 from __future__ import annotations
 
 import re
@@ -45,8 +41,7 @@ def markup_tags(markup: str) -> int:
 
 
 def markup_sides(markup: str) -> Optional[tuple[str, str]]:
-    """``(source, target)`` text a DotTTS markup describes, whitespace-collapsed; None when it holds
-    anything but the three tags."""
+    """Returns (source, target), or None when the markup holds anything but the three tags."""
     source: list[str] = []
     target: list[str] = []
     position = 0
@@ -74,7 +69,7 @@ def markup_sides(markup: str) -> Optional[tuple[str, str]]:
 
 
 def check_markup(markup: str, original: str, edited: str) -> Optional[str]:
-    """Why ``markup`` does not turn ``original`` into ``edited``; None when it does."""
+    """Returns why the markup does not turn original into edited, or None."""
     sides = markup_sides(markup)
     if sides is None:
         return MISMATCH
@@ -92,9 +87,7 @@ def check_instructions(
     max_changes: Optional[int],
     label: str = "FireRedAudio",
 ) -> Optional[str]:
-    """Why FireRedAudio ``instructions`` are refused; None when each is a known form whose old words
-    (or anchor) are in ``original`` and new words in ``edited``, and the words they remove and add
-    turn the one transcript into the other."""
+    """Returns why FireRedAudio refuses the instructions, or None."""
     items = list(instructions or ())
     if not items:
         return NO_CHANGE
@@ -121,7 +114,7 @@ def check_instructions(
             return MISMATCH
         if not all(_collapse(n) and _collapse(n) in after for n in news):
             return MISMATCH
-        # Running bag, not the transcript: a word an earlier instruction removed is gone.
+        # Check the running bag: a word an earlier instruction removed is gone.
         if not all(words[token] > 0 for o in olds for token in o.split()):
             return MISMATCH
         for phrase in removed:
@@ -136,7 +129,7 @@ def check_instructions(
 
 
 def delivery_instructions(speed: Optional[float], pitch_steps: Optional[int]) -> list[str]:
-    """FireRedAudio acoustic_edit instructions, one per call; pitch only rises."""
+    """FireRedAudio acoustic_edit takes one instruction per call; pitch only rises."""
     out: list[str] = []
     if speed is not None and float(speed) != 1.0:
         out.append(f"adjust the speed to {float(speed):g}x")
@@ -162,7 +155,6 @@ def request_problem(
     reference_text: Optional[str],
     label: str,
 ) -> Optional[str]:
-    """Why the loaded model's ``audio_edit`` rules refuse this edit; else None."""
     edit = edit or {}
     rules = rules or {}
     style = rules.get("style")
@@ -194,7 +186,6 @@ def request_problem(
 
 
 def wav_seconds(path: Path) -> Optional[float]:
-    """Length of a WAV from its header; None when unreadable."""
     import wave
     try:
         with wave.open(str(path)) as w:
@@ -209,8 +200,7 @@ def save_source_clip(
     reference_text: Optional[str],
     created: Optional[list[str]] = None,
 ) -> Optional[dict[str, Any]]:
-    """Keeps an upload in history beside its edit, so A/B outlives it; reuses a same-audio source
-    clip; None for a history clip; saved ids appended to created."""
+    """Keeps an upload in history beside its edit; None for a history clip; appends saved ids to created."""
     import wave
 
     from core.inference import audio_gallery, audio_inputs

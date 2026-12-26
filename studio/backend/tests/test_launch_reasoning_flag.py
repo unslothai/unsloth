@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Emit --reasoning only when help lists it; older builds exit on it, so the gate fails closed."""
-
 from __future__ import annotations
 
 import json
@@ -83,7 +81,6 @@ def _probe(
     returncode = 0,
     stream = "stdout",
 ):
-    """The real probe against a stubbed ``llama-server --help``."""
     binary = tmp_path / "llama-server"
     binary.write_text("")
     completed = subprocess.CompletedProcess(
@@ -102,7 +99,6 @@ class TestTheProbeReadsTheFlagAndNotItsNamesakes:
         assert _probe(tmp_path, monkeypatch, MODERN_HELP)["supports_reasoning_flag"] is True
 
     def test_a_build_with_only_the_namesakes_does_not(self, tmp_path, monkeypatch):
-        """--reasoning-format / -budget / -preserve all contain the string."""
         assert _probe(tmp_path, monkeypatch, OLD_HELP)["supports_reasoning_flag"] is False
 
     @pytest.mark.parametrize(
@@ -122,7 +118,7 @@ class TestTheProbeReadsTheFlagAndNotItsNamesakes:
         assert _probe(tmp_path, monkeypatch, **kwargs)["supports_reasoning_flag"] is False
 
     def test_a_parsed_catalogue_counts_even_on_a_nonzero_exit(self, tmp_path, monkeypatch):
-        """Like sibling flags, a nonzero exit after full help counts; doubt goes in *_probe_inconclusive."""
+        """A nonzero exit after full help still counts; doubt goes in *_probe_inconclusive."""
         caps = _probe(tmp_path, monkeypatch, MODERN_HELP, returncode = 1)
         assert caps["supports_reasoning_flag"] == caps["supports_reasoning_budget"] is True
         assert caps["reasoning_budget_probe_inconclusive"] is True
@@ -137,8 +133,6 @@ class TestTheProbeReadsTheFlagAndNotItsNamesakes:
 
 
 class TestOnlyTheDeprecatedKeyMoves:
-    """The kwargs channel keeps carrying every key that has no flag of its own."""
-
     def test_thinking_on_becomes_the_flag_and_nothing_else_is_emitted(self):
         assert _build_launch_reasoning_args(MODERN_CAPS, {"enable_thinking": True}) == [
             "--reasoning",
@@ -196,7 +190,7 @@ class TestOnlyTheDeprecatedKeyMoves:
         "caps", [MODERN_CAPS, OLD_CAPS, {}], ids = ["modern", "old-build", "nothing-known"]
     )
     def test_an_empty_dict_still_goes_out_as_main_sends_it(self, caps):
-        """With nothing moved, the empty kwargs argument must still be appended, as main does."""
+        """The empty kwargs argument must still be appended, as main does."""
         assert _build_launch_reasoning_args(caps, {}) == ["--chat-template-kwargs", "{}"]
 
 
@@ -243,7 +237,6 @@ def _launched(
     gguf_template = None,
     extra_args = None,
 ):
-    """The backend and argv the real ``load_model`` builds on one host, for one vintage."""
     platform, is_wsl = OSES[os_label]
     monkeypatch.setattr(llama_cpp.sys, "platform", platform, raising = False)
     monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: is_wsl, raising = False)
@@ -279,7 +272,6 @@ def _launched(
 
 
 def _embed_template(backend, template, model_identifier):
-    """What the real header read leaves behind for a GGUF that embeds ``template``."""
     backend._chat_template = template
     flags = llama_cpp.detect_reasoning_flags(template, model_identifier)
     backend._supports_reasoning = flags["supports_reasoning"]
@@ -303,7 +295,6 @@ def _no_inherited_reasoning(monkeypatch):
 
 
 def _reasoning_slice(cmd: list[str]) -> list[str]:
-    """Just the reasoning arguments, in order, out of the whole command line."""
     out: list[str] = []
     i = 0
     while i < len(cmd):
@@ -319,8 +310,6 @@ _HOSTS = [(o, v) for o in OSES for v in VENDORS]
 
 
 class TestTheRealLaunchOnEveryHost:
-    """Reasoning args must not vary by OS or device, so this drives the real load_model command."""
-
     @pytest.mark.parametrize("os_label,vendor", _HOSTS)
     def test_a_modern_build_gets_the_flag_and_keeps_the_preserve_kwarg(
         self, tmp_path, monkeypatch, os_label, vendor
@@ -502,7 +491,6 @@ class TestAnInheritedReasoningModeIsHonoured:
 
 
 QWEN38 = "unsloth/Qwen3.8-27B-GGUF"
-# Replays history reasoning per its own preserve_thinking default, as Qwen3.8's template does.
 _HISTORY_TEMPLATE = (
     "{% if enable_thinking %}<think>{% endif %}{% for m in messages %}"
     "{% if PRESERVE %}{{ m.reasoning_content }}{% endif %}{{ m.content }}{% endfor %}"
@@ -514,8 +502,7 @@ DROPS_TEMPLATE = _HISTORY_TEMPLATE.replace("PRESERVE", "preserve_thinking|defaul
 
 
 class TestThePreserveThinkingLaunchDefault:
-    """The launch-time preserve_thinking kwarg beats --[no-]reasoning-preserve inside
-    llama-server, so the kwarg itself must follow the user's flag and template (#15115)."""
+    """The preserve_thinking kwarg beats --[no-]reasoning-preserve, so it must follow flag and template (#15115)."""
 
     def _preserve(self, tmp_path, monkeypatch, **kwargs):
         kwargs.setdefault("model_identifier", QWEN38)
@@ -557,50 +544,31 @@ class TestThePreserveThinkingLaunchDefault:
             model_identifier = "unsloth/gemma-4-E2B-it-GGUF",
         )
 
-    def test_a_template_that_always_thinks_is_launched_with_it_too(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "always, override, told",
+        [
+            (KEEPS_TEMPLATE, False, True),
+            # llama.cpp keeps them unless it is told not to, so a request without the field still has them.
+            (THINKING_TEMPLATE, False, None),
+            (DROPS_TEMPLATE, True, False),
+        ],
+    )
+    def test_what_a_template_that_always_thinks_is_launched_with(
+        self, tmp_path, monkeypatch, always, override, told
+    ):
+        always = "<think></think>" + always.replace("enable_thinking", "false")
         backend, cmd = _launched(
             tmp_path,
             monkeypatch,
             os_label = "linux",
             vendor = "nvidia",
             modern = True,
-            template = None,
-            gguf_template = "<think></think>" + KEEPS_TEMPLATE.replace("enable_thinking", "false"),
+            **({"template": always} if override else {"template": None, "gguf_template": always}),
         )
-        assert backend.reasoning_always_on and backend.preserve_thinking_default
-        assert json.loads(cmd[cmd.index("--chat-template-kwargs") + 1]) == {
-            "preserve_thinking": True
-        }
-        assert "--reasoning" not in cmd
-
-    def test_a_template_that_always_thinks_is_not_told_to_drop_thoughts(
-        self, tmp_path, monkeypatch
-    ):
-        """llama.cpp keeps them unless it is told not to, so a request without the field still has them."""
-        backend, cmd = _launched(
-            tmp_path,
-            monkeypatch,
-            os_label = "linux",
-            vendor = "nvidia",
-            modern = True,
-            template = None,
-            gguf_template = "<think></think>" + THINKING_TEMPLATE.replace("enable_thinking", "false"),
-        )
-        assert backend.reasoning_always_on and not backend.preserve_thinking_default
-        assert _reasoning_slice(cmd) == []
-
-    def test_a_users_own_template_decides_for_a_model_that_always_thinks(
-        self, tmp_path, monkeypatch
-    ):
-        _, cmd = _launched(
-            tmp_path,
-            monkeypatch,
-            os_label = "linux",
-            vendor = "nvidia",
-            modern = True,
-            template = "<think></think>" + DROPS_TEMPLATE.replace("enable_thinking", "false"),
-        )
-        assert json.loads(_reasoning_slice(cmd)[1]) == {"preserve_thinking": False}
+        assert backend.reasoning_always_on and backend.preserve_thinking_default is bool(told)
+        sent = _reasoning_slice(cmd)
+        assert "--reasoning" not in cmd and bool(sent) is (told is not None)
+        assert not sent or json.loads(sent[1]) == {"preserve_thinking": told}
 
     def test_an_override_defaulting_off_turns_the_qwen38_default_off(self, tmp_path, monkeypatch):
         assert not self._preserve(tmp_path, monkeypatch, template = DROPS_TEMPLATE)

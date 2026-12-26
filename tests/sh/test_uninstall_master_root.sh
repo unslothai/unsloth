@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# UNSLOTH_HOME master-root removal in scripts/uninstall.sh: runtimes are children of the master
-# root, which is user-chosen, so only trees with the owner marker may be deleted.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +27,7 @@ HELPERS_FILE=$(mktemp -p "$_TMP_ROOT")
     sed -n '/^_master_root() {/,/^}/p'      "$UNINSTALL_SH"
     sed -n '/^_set_marker() {/,/^}/p'       "$UNINSTALL_SH"
 } > "$HELPERS_FILE"
-# A missing helper fails inside a swallowed subshell and reads as "nothing removed".
+# A missing helper fails in a swallowed subshell and reads as "nothing removed".
 for _h in _remove_path _remove_lock_file _is_unsafe_root _master_root _set_marker; do
     grep -q "^$_h() {" "$HELPERS_FILE" || { echo "FAIL: helpers missing $_h"; exit 1; }
 done
@@ -40,7 +38,6 @@ sed -n '/^[[:space:]]*_mr_root="\$_MASTER_ROOT_SAVED"/,/^[[:space:]]*# end maste
 grep -q 'unsloth-studio-owned' "$BLOCK_FILE" || { echo "FAIL: extracted block lost the marker gate"; exit 1; }
 
 run_block() {
-    # The real script resolves the master root ONCE before removal; seed it the same way.
     ( set -e; HOME="$1"; UNSLOTH_HOME="$2"; export HOME UNSLOTH_HOME
       . "$HELPERS_FILE"; _MASTER_ROOT_SAVED="$(_master_root)"; . "$BLOCK_FILE" ) || true
 }
@@ -68,12 +65,12 @@ assert_nodir "parked llama.cpp build removed" "$MR/.backend-cache"
 assert_dir   "studio root left to the Studio removal" "$MR/studio"
 
 echo "== only a FILE is removed from an install-lock path =="
-# Locks are always regular files (O_CREAT|O_EXCL); a directory at that name is the user's.
+# Install locks are always regular files, so a directory there is the user's.
 MRL="$_TMP_ROOT/lockshapes"
 mkdir -p "$MRL/studio" "$MRL/.node.install.lock/keep"
 : > "$MRL/.node.install.lock/keep/user-file"
 : > "$MRL/.llama.cpp.install.lock"
-# A link at a lock name is the user's too, matching uninstall.ps1's reparse-point rule.
+# Links at lock names are kept, matching uninstall.ps1's reparse-point rule.
 ln -s "$MRL/.llama.cpp.install.lock" "$MRL/.whisper.cpp.install.lock"
 ln -s "$MRL/nowhere" "$MRL/.sd.cpp.install.lock"
 : > "$MRL/.sd.cpp.install.lock.stale.4242"
@@ -147,8 +144,7 @@ got=$( ( HOME="$HOME"; UNSLOTH_HOME="/"; export HOME UNSLOTH_HOME; . "$HELPERS_F
 assert_eq "/ yields nothing" "$got" ""
 
 echo "== a root that is gone does not end the uninstall =="
-# Under set -e the canonicalizing `cd` fails when the root is absent; bash hides that, so
-# test the shells `| sh` reaches. REACHED_END is the assertion.
+# Under set -e a failing cd on an absent root exits; bash hides that, so test other shells.
 for _shell in dash "bash --posix" sh; do
     command -v ${_shell%% *} > /dev/null 2>&1 || continue
     out=$( env -i HOME="$HOME" PATH="$PATH" UNSLOTH_HOME="$_TMP_ROOT/never-existed" \
@@ -158,7 +154,7 @@ for _shell in dash "bash --posix" sh; do
 done
 
 echo "== a dangling runtime symlink is not ours to unlink =="
-# An unmarked dangling llama.cpp link must not be removed: -e misses it, _remove_path does not.
+# -e misses a dangling link, but _remove_path does not.
 MRD="$_TMP_ROOT/dangling"
 mkdir -p "$MRD/studio" "$MRD/node"
 : > "$MRD/node/.unsloth-studio-owned"
@@ -168,7 +164,6 @@ assert_present "an unmarked dangling link is kept" "$MRD/llama.cpp"
 assert_nodir "a marked tree beside it still goes" "$MRD/node"
 
 echo "== a whitespace-only Studio override does not suppress the master root =="
-# studio_root() trims, so a whitespace-only Studio override is unset to every resolver.
 ROOTS_FILE=$(mktemp -p "$_TMP_ROOT")
 sed -n '/^_custom_studio_roots() {/,/^}/p' "$UNINSTALL_SH" > "$ROOTS_FILE" 2>/dev/null || : > "$ROOTS_FILE"
 if grep -q '_custom_studio_roots() {' "$ROOTS_FILE"; then
@@ -187,7 +182,6 @@ else
 fi
 
 echo "== the master root is remembered when the environment does not carry it =="
-# setup.sh writes a master-root note in the Studio tree so a later bare uninstall finds the runtimes.
 NOTED="$_TMP_ROOT/noted"
 mkdir -p "$HOME/.unsloth/studio/share" "$NOTED/studio/share" "$HOME/.local/share/unsloth"
 printf "UNSLOTH_EXE='%s'\n" "$NOTED/studio/unsloth_studio/bin/unsloth" \
@@ -195,14 +189,13 @@ printf "UNSLOTH_EXE='%s'\n" "$NOTED/studio/unsloth_studio/bin/unsloth" \
 printf '%s\n' "$NOTED" > "$NOTED/studio/share/.unsloth-master-root"
 got=$( ( HOME="$HOME"; unset UNSLOTH_HOME; export HOME; . "$HELPERS_FILE"; _master_root ) )
 assert_eq "the note names the master root" "$got" "$NOTED"
-# The environment still outranks it, and the deny list still applies to whatever it names.
 got=$( ( HOME="$HOME"; UNSLOTH_HOME="$_TMP_ROOT/from-env"; export HOME UNSLOTH_HOME
          . "$HELPERS_FILE"; _master_root ) )
 assert_eq "the environment outranks the note" "$got" "$_TMP_ROOT/from-env"
 printf '%s\n' "$HOME/.unsloth" > "$NOTED/studio/share/.unsloth-master-root"
 got=$( ( HOME="$HOME"; unset UNSLOTH_HOME; export HOME; . "$HELPERS_FILE"; _master_root ) )
 assert_eq "a note naming the default root is still refused" "$got" ""
-# A copied tree's note names the ORIGINAL master root; accepting it would delete its runtimes.
+# A copied tree's note names the original root; accepting it deletes its runtimes.
 COPIED="$_TMP_ROOT/copied"
 mkdir -p "$COPIED/studio/share"
 printf '%s\n' "$NOTED" > "$COPIED/studio/share/.unsloth-master-root"
@@ -212,7 +205,6 @@ assert_eq "a note carried in from another master root is refused" "$got" ""
 rm -f "$NOTED/studio/share/.unsloth-master-root" "$HOME/.local/share/unsloth/studio.conf"
 
 echo "== a named Studio root does not borrow another install's note =="
-# The named tree's note must win over the legacy one, or the other install's runtimes go.
 BORROWED="$_TMP_ROOT/borrowed"
 NAMED_MASTER="$_TMP_ROOT/named-master"
 NAMED="$NAMED_MASTER/studio"
@@ -228,7 +220,7 @@ assert_eq "the named root's own note is still read" "$got" "$NAMED_MASTER"
 rm -f "$HOME/.unsloth/studio/share/.unsloth-master-root" "$NAMED/share/.unsloth-master-root"
 
 echo "== a padded Studio override still finds the note setup.sh wrote =="
-# setup.sh trims UNSLOTH_STUDIO_HOME before writing the note, so the reader must trim too.
+# setup.sh trims UNSLOTH_STUDIO_HOME before writing the note, so the reader must too.
 PADDED_MASTER="$_TMP_ROOT/padded-master"
 PADDED="$PADDED_MASTER/studio"
 mkdir -p "$PADDED/share"
@@ -241,7 +233,6 @@ got=$( ( HOME="$HOME"; unset UNSLOTH_HOME UNSLOTH_STUDIO_HOME; STUDIO_HOME="  $P
 assert_eq "the padded alias finds it too" "$got" "$PADDED_MASTER"
 
 echo "== only the installer's own stale locks are swept =="
-# Stale locks are <name>.stale.<pid>; a looser glob matched the user's hidden files.
 STALE="$_TMP_ROOT/stale-root"
 mkdir -p "$STALE"
 : > "$STALE/.node.install.lock.stale.4242"
@@ -253,7 +244,7 @@ assert_present "an unrelated hidden file stays" "$STALE/.backup.install.lock.sta
 assert_present "a non-numeric suffix stays" "$STALE/.llama.cpp.install.lock.stale.notapid"
 
 echo "== a note with a second line is refused, as the comment beside it promises =="
-# The Python readers strip the whole file, so a multi-line note is not a directory here either.
+# Python readers strip the whole file, so a multi-line note names no directory.
 MULTI_MASTER="$_TMP_ROOT/multiline-master"
 MULTI="$MULTI_MASTER/studio"
 mkdir -p "$MULTI/share" "$_TMP_ROOT/elsewhere"
@@ -273,8 +264,7 @@ got=$( ( HOME="$HOME"; unset UNSLOTH_HOME; UNSLOTH_STUDIO_HOME="$MULTI"
 assert_eq "a one-line note is still honoured" "$got" "$MULTI_MASTER"
 
 echo "== a note in the legacy tree cannot aim the uninstall at a second install =="
-# A legacy note naming $HOME must be declined, as storage_roots._is_legacy_studio_tree does,
-# or a second install at $HOME/studio is removed.
+# A legacy note naming $HOME is declined, as in storage_roots._is_legacy_studio_tree.
 LEGACY_HOME="$_TMP_ROOT/legacy-note-home"
 mkdir -p "$LEGACY_HOME/.unsloth/studio/share"
 printf '%s\n' "$LEGACY_HOME" > "$LEGACY_HOME/.unsloth/studio/share/.unsloth-master-root"

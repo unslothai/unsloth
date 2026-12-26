@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The checkpointing budget and the dequant cache stay off on a discrete Windows ROCm card until measured: WDDM shows
-the budgets the whole card as free and spills an overflow to host RAM instead of raising, so the OOM step-down that
-protects CUDA never fires. A unified-memory APU (gfx1151, where both were measured), Linux ROCm and CUDA keep them."""
+"""WDDM spills overflow to host RAM instead of raising, so the OOM step-down never fires on Windows ROCm."""
 
 from __future__ import annotations
 
@@ -28,7 +26,7 @@ class _Model(torch.nn.Module):
 
 @pytest.fixture
 def host(monkeypatch):
-    """(platform, rocm, integrated) -> configures a tag-only ROCm wheel (no torch.version.hip) or a CUDA one."""
+    """Tag-only ROCm wheels have no torch.version.hip."""
     monkeypatch.delenv(gb.GC_MODE_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_DEQUANT_CACHE", raising = False)
 
@@ -88,7 +86,6 @@ def test_rocm_detection_goes_through_is_rocm_torch():
 
 @pytest.mark.parametrize("failure", ["props", "classifier"])
 def test_unreadable_windows_rocm_card_keeps_the_budgets(monkeypatch, failure):
-    """Only a card positively classified as discrete turns the budgets off; an unreadable one keeps them."""
     monkeypatch.delenv(gb.GC_MODE_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_DEQUANT_CACHE", raising = False)
     monkeypatch.setattr(sys, "platform", "win32")
@@ -112,7 +109,6 @@ def test_unreadable_windows_rocm_card_keeps_the_budgets(monkeypatch, failure):
         assert hp.device_is_integrated() is False
         assert gb.rocm_windows_discrete() is False
         assert dit._dequant_cache_wanted(True, "cuda", False)
-        # A positive discrete reading still turns them off.
         hp.reset_cache()
         monkeypatch.setattr(hw, "_rocm_props_unified_status", lambda p: False)
         monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: object())

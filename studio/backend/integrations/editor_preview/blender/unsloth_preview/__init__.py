@@ -244,8 +244,7 @@ class Bridge:
                     frame = None
                     if self.active and not self.raw_exchange:
                         try:
-                            # Send a captured frame as soon as it is ready. The timeout
-                            # keeps camera input moving between viewport draws.
+                            # Timeout keeps camera input moving.
                             frame_binding, _, pixels = self.frames.get(timeout = PERIOD)
                             if frame_binding == binding:
                                 frame = pixels

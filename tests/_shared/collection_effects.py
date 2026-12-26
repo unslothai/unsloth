@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""What a test file changes while it is loaded (compiler off, pretended GPU) applies only while its own tests run.
-The conftest.py of such a folder imports the hook and the fixture."""
 
 import os
 import sys
@@ -10,12 +8,10 @@ import types
 import pytest
 
 _GONE = object()
-_CHANGES = {}  # path of a test file: [(index into _places(), name, value inside)]
+_CHANGES = {}  # path: [(_places() index, name, value inside)]
 
 
 def _places():
-    """(values, function(key, value or _GONE)) of what _zoo_aggressive_cuda_spoof.apply() and the files touch."""
-
     def attributes(owner):
         def put(key, value):
             if value is _GONE:
@@ -55,14 +51,12 @@ def _places():
 
 
 def _compiler_as_outside(known):
-    """torch._dynamo.config reads TORCH_COMPILE_DISABLE only when it is first imported."""
     config = sys.modules.get("torch._dynamo.config")
     if config is not None and not known:
         config.disable = os.environ.get("TORCH_COMPILE_DISABLE", "0") == "1"
 
 
 def _ask_again():
-    """Transformers keeps the first answer of its device checks, for example whether the GPU has bf16."""
     checks = sys.modules.get("transformers.utils.import_utils")
     for name, check in list(vars(checks).items()) if checks is not None else ():
         if name.startswith("is_torch_") and hasattr(check, "cache_clear"):
@@ -70,7 +64,7 @@ def _ask_again():
 
 
 def _of_a_library(value):
-    """A submodule that got imported, or a patch by torch or unsloth: applied once per process, so it has to stay."""
+    """Library imports and patches apply once: keep them."""
     if isinstance(value, types.ModuleType):
         return value.__spec__ is not None
     module = getattr(value, "__module__", None) or ""

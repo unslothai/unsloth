@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Textual-inversion embeddings: discovery, A1111 trigger matching, and apply / restore on real tiny
-SD 1.x and SDXL pipelines (bit-identical once restored, nothing touched when no trigger is named)."""
-
 import pytest
 
 torch = pytest.importorskip("torch")

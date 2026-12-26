@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Behind a trusted proxy the login limiter keys on the hop the proxy appended. The leftmost
-X-Forwarded-For entry is whatever the client sent, so keying on it gives every guess a fresh bucket."""
-
 import asyncio
 
 import pytest
@@ -45,7 +42,7 @@ def test_a_spoofed_leftmost_forwarded_for_does_not_pick_a_fresh_bucket(monkeypat
     monkeypatch.setattr(auth_routes.hashing, "equalize_login_work", lambda password: None)
     statuses = []
     for guess in range(auth_routes._LOGIN_MAX_FAILS + 3):
-        # The proxy appends the real client; everything left of it is the caller's own text.
+        # The proxy appends the real client; entries left of it are the caller's own text.
         request = _Request("127.0.0.1", {"x-forwarded-for": f"10.9.{guess}.1, 198.51.100.7"})
         with pytest.raises(HTTPException) as exc:
             asyncio.run(

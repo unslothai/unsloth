@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads .fp16 weight twins on fp16 loads only, and only when every component has a single-file twin
-and no class pins fp32 modules; bit-identical after cast; UNSLOTH_DIFFUSION_FP16_VARIANT=0
-disables."""
+"""Reads .fp16 twins only if each component has a single-file one and none pins fp32; FP16_VARIANT=0 env disables."""
 
 from __future__ import annotations
 
@@ -47,7 +45,7 @@ _DEFAULT_ANY_RE = re.compile(
 
 
 def shadowed_twins(paths: Iterable[str]) -> set[str]:
-    """Twins in ``paths`` whose folder also has a default weight file (the default load reads that one)."""
+    """Twins whose folder also has a default weight file (the default load reads that one)."""
     paths = [str(p) for p in paths]
     default_dirs = {
         p.rpartition("/")[0] for p in paths if _DEFAULT_ANY_RE.match(p.rpartition("/")[2])
@@ -64,7 +62,7 @@ def twin_of(rfilename: str) -> Optional[str]:
 
 
 def _class_pins_fp32(library: Any, class_name: Any) -> bool:
-    """True when the component class keeps modules in fp32 at an fp16 load, or cannot be resolved (conservative)."""
+    """True when the class keeps modules in fp32 at an fp16 load, or cannot be resolved (conservative)."""
     if library not in _WEIGHT_LIBRARIES or not isinstance(class_name, str) or not class_name:
         return True
     try:
@@ -89,7 +87,6 @@ def plan_fp16_twins(
     *,
     components: Optional[Iterable[str]] = None,
 ) -> Optional[dict[str, str]]:
-    """``{component: twin}`` when every weight-bearing component has a single-file twin in ``names``, else None."""
     if not isinstance(model_index, Mapping):
         return None
     specs: dict[str, tuple[Any, Any]] = {}
@@ -160,7 +157,7 @@ def is_default_weight(basename: str) -> bool:
 
 
 def _defaults_present(names: Iterable[str], plan: Mapping[str, str]) -> bool:
-    # Any default layout (single, sharded, .bin, an index) counts: only a folder with none reads the twins at bf16 / fp32.
+    # Any default layout counts: only a folder with none reads the twins at bf16 / fp32.
     by_folder: dict[str, list[str]] = {}
     for name in names:
         folder, _, base = str(name).rpartition("/")
@@ -175,7 +172,7 @@ def local_fp16_variant(
     torch_dtype: Any = None,
     supplied: Iterable[str] = (),
 ) -> Optional[str]:
-    """``"fp16"`` when every non-supplied component has a twin on disk and the load is plain fp16 or twins-only."""
+    """ "fp16" when every non-supplied component has a twin on disk and the load is plain fp16 or twins-only."""
     if not fp16_variant_enabled() or not snapshot or not os.path.isdir(snapshot):
         return None
     index = read_model_index(snapshot)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dataset format conversion between Alpaca, ShareGPT, and ChatML."""
-
 import contextvars
 import functools
 import os
@@ -26,7 +24,7 @@ logger = get_logger(__name__)
 
 
 def _quiet_bar_kwargs() -> dict:
-    """Send our own conversion bars to a null stream while the log is quiet. They still count (the UI status poller reads tqdm._instances), they just do not write carriage-return fragments beside the worker's structured records."""
+    """Our bars go to a null stream while the log is quiet but must still count: the UI polls tqdm._instances."""
     try:
         from loggers.config import quiet_bar_kwargs
         return quiet_bar_kwargs()
@@ -35,8 +33,7 @@ def _quiet_bar_kwargs() -> dict:
 
 
 def _own_image_path(path, account):
-    """A local image a managed account names must be one it may read (a no-op for the owner). ``account`` is
-    captured when the conversion starts: URL datasets convert in a thread pool, which does not carry it."""
+    """account is captured at conversion start: the URL thread pool does not carry it."""
     from utils.account_context import run_as
     from utils.security.dataset_media import require_readable_media
 
@@ -50,7 +47,6 @@ def _own_image_path(path, account):
 
 
 def _normalize_role_alias(role) -> str:
-    """Stripped and lowercased, as `standardize_data_formats` and the preview do it."""
     if role is None:
         return ""
     return str(role).strip().lower()
@@ -76,7 +72,7 @@ def standardize_chat_format(
     num_proc = None,
     chat_column: str | None = None,
 ):
-    """Standardize BOTH messages and conversations: map non-standard role names and keys to the standard format."""
+    """Map non-standard role names and keys in messages and conversations to the standard format."""
     import collections
     import itertools
 
@@ -111,6 +107,7 @@ def standardize_chat_format(
             yield example
 
     uniques = collections.defaultdict(list)
+    has_sharegpt_parts = has_chatml_parts = False
     for example in _iter_probe_rows():
         chat_data = example.get(chat_column)
         if not isinstance(chat_data, list) or len(chat_data) == 0:
@@ -118,6 +115,12 @@ def standardize_chat_format(
         for message in chat_data:
             if not isinstance(message, dict):
                 continue
+            has_sharegpt_parts = has_sharegpt_parts or (
+                isinstance(message.get("from"), str) and isinstance(message.get("value"), list)
+            )
+            has_chatml_parts = has_chatml_parts or (
+                isinstance(message.get("role"), str) and isinstance(message.get("content"), list)
+            )
             for key, value in message.items():
                 if type(value) is not str:
                     continue
@@ -127,6 +130,12 @@ def standardize_chat_format(
         role_key = "from"
         content_key = "value"
     elif "role" in uniques and "content" in uniques:
+        role_key = "role"
+        content_key = "content"
+    elif has_sharegpt_parts:
+        role_key = "from"
+        content_key = "value"
+    elif has_chatml_parts:
         role_key = "role"
         content_key = "content"
     elif len(uniques.keys()) == 2:
@@ -145,7 +154,7 @@ def standardize_chat_format(
             if role_like[0] != role_like[1]:
                 role_index = 0 if role_like[0] else 1
         elif hits[other] == len(distinct[other]) and hits[role_index] == 0:
-            # Canned replies (identical text) only; a few "Human" lines in text must not overrule cardinality.
+            # Canned replies only; a few "Human" lines in text must not overrule cardinality.
             role_index = other
         role_key = keys[role_index]
         content_key = keys[1 - role_index]
@@ -174,10 +183,10 @@ def standardize_chat_format(
                 if not isinstance(message, dict):
                     continue
 
-                # Use the inferred keys first, falling back per-message so mixed ShareGPT/ChatML rows keep valid turns.
+                # Fall back per message so mixed ShareGPT/ChatML rows keep valid turns.
                 original_role = message.get(role_key)
                 original_content = message.get(content_key)
-                # Blank role counts as absent, as in the preview; an is None check trained a blank-role gpt turn as a user turn. Blank content is legitimate.
+                # A blank role counts as absent, as in the preview; blank content is legitimate.
                 if not _normalize_role_alias(original_role):
                     original_role = message.get("role") or message.get("from") or ""
                 if original_content is None:
@@ -195,7 +204,11 @@ def standardize_chat_format(
                     else "user"
                 )
 
-                if is_vlm and original_content is not None:
+                if (
+                    is_vlm
+                    and original_content is not None
+                    and not isinstance(original_content, list)
+                ):
                     original_content = [{"type": "text", "text": original_content}]
 
                 new_message = {
@@ -225,7 +238,7 @@ def standardize_chat_format(
 
     result = dataset.map(_standardize_dataset, **dataset_map_kwargs)
 
-    # For streaming, force the first mapped row through now so column/format errors surface before training rather than mid-iteration; IterableDataset re-iterates from the generator source, so this is safe.
+    # Surfaces streaming errors before training; safe, as IterableDataset re-iterates from its source.
     if is_streaming_dataset(dataset):
         try:
             next(iter(result))
@@ -249,7 +262,6 @@ _INPUT_OUTPUT_ROLES = {"input": "user", "output": "assistant"}
 
 
 def _may_rename_turns(dataset, chat_column) -> bool:
-    """False only when the column's role names show that every turn keeps its name."""
     try:
         import pyarrow.compute as pc
         roles = pc.unique(
@@ -264,8 +276,7 @@ def _may_rename_turns(dataset, chat_column) -> bool:
 
 
 def _rename_turns(convo):
-    """One conversation under the role names templates match. "input" beside a user turn and "output"
-    beside an assistant turn can be a tool's, so those keep their name."""
+    """ "input"/"output" keep their name beside a user/assistant turn: they can be a tool's."""
     if not isinstance(convo, list):
         return convo
     roles = [_chatml_role(turn.get("role")) if isinstance(turn, dict) else None for turn in convo]
@@ -316,7 +327,6 @@ def _rename_pair_row(row):
 
 
 def normalize_pair_roles(dataset, batch_size = 1000):
-    """``normalize_chatml_roles`` for ``prompt`` and ``completion``, read together as one conversation."""
     if not any(_may_rename_turns(dataset, column) for column in _PAIR):
         return dataset
     if dataset.features is None:
@@ -353,7 +363,6 @@ def _rename_vision_batch(column, system_column, batch):
 
 
 def name_vision_turns(rows, system_column = None):
-    """Vision rows, whatever their shape, with the role names chat templates know."""
     first = next(iter(rows), None) or {}
     # The vision collator reads the same two columns in this order.
     column = next((name for name in ("messages", "conversations") if name in first), None)
@@ -369,8 +378,7 @@ def name_vision_turns(rows, system_column = None):
         return type(rows)([{**row, **_named(row)} for row in stored])
     if is_streaming_dataset(rows):
         return rows.map(_named, features = getattr(rows, "features", None))
-    # Renamed as rows are read: a list would hold every image, and map would encode them again.
-    # Only the columns already shown: a saved dataset can hide some.
+    # Rename as rows are read: a list would hold every image, map would re-encode them. Only shown columns.
     rename = functools.partial(_rename_vision_batch, column, system_column)
     return rows.with_transform(rename, columns = list(first))
 
@@ -401,7 +409,7 @@ def convert_chatml_to_alpaca(
     chat_column: str | None = None,
     stats: dict | None = None,
 ):
-    """Convert ChatML to Alpaca format. Accepts a "messages" or "conversations" column with either standard "role"/"content" or ShareGPT "from"/"value" keys. ``stats`` receives {"conversations", "dropped"} counts for non-streaming datasets."""
+    """stats receives {"conversations", "dropped"} counts for non-streaming datasets."""
     is_iterable = is_streaming_dataset(dataset)
     roles = {
         "system": "system",
@@ -424,7 +432,6 @@ def convert_chatml_to_alpaca(
                 turns[-1][1] = f"{turns[-1][1]}\n\n{content}"
             else:
                 turns.append([role, content])
-        # A separate system column fills in only when the conversation has no leading system turn.
         if (
             isinstance(column_system, str)
             and column_system.strip()
@@ -501,7 +508,7 @@ def convert_chatml_to_alpaca(
 
     result = dataset.map(_convert, **dataset_map_kwargs)
 
-    # For streaming, force the first mapped row through now so column/format errors surface before training rather than mid-iteration; IterableDataset re-iterates from the generator source, so this is safe.
+    # Surface streaming column/format errors before training, not mid-iteration.
     if is_iterable:
         try:
             next(iter(result))
@@ -526,7 +533,6 @@ def convert_alpaca_to_chatml(
     batch_size = 1000,
     num_proc = None,
 ):
-    """Convert Alpaca format to ChatML: a 'conversations' column of standard 'role'/'content' dicts."""
     is_iterable = is_streaming_dataset(dataset)
 
     def _convert(examples):
@@ -568,7 +574,7 @@ def convert_alpaca_to_chatml(
 
     result = dataset.map(_convert, **dataset_map_kwargs)
 
-    # For streaming, force the first mapped row through now so column/format errors surface before training rather than mid-iteration; IterableDataset re-iterates from the generator source, so this is safe.
+    # Surface streaming column/format errors before training, not mid-iteration.
     if is_iterable:
         try:
             next(iter(result))
@@ -581,7 +587,6 @@ def convert_alpaca_to_chatml(
 
 
 def _format_eta(seconds):
-    """Format seconds into a human-readable ETA string."""
     if seconds < 60:
         return f"{seconds:.0f}s"
     elif seconds < 3600:
@@ -607,7 +612,7 @@ def _fetch_row_image(url):
 
 
 def _settle_in_order(rows, task, record, num_workers):
-    """Calls ``record(row, future)`` in row order; ``future`` runs ``task(row)`` on a pool (None if serial or ``task`` gives None)."""
+    """record(row, future) runs in row order; future is None if serial or task(row) gives None."""
     if num_workers <= 1:
         for row in rows:
             record(row, None)
@@ -615,7 +620,7 @@ def _settle_in_order(rows, task, record, num_workers):
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
 
-    # Settling here keeps output and the first-failure log as serial; 2x workers bounds images held.
+    # Settling here keeps output and first-failure log as serial; 2x workers bounds images held.
     pending = deque()
     with ThreadPoolExecutor(max_workers = num_workers) as executor:
         try:
@@ -634,7 +639,7 @@ def _settle_in_order(rows, task, record, num_workers):
 
 
 def _non_null_rows(dataset, column):
-    """Row positions whose ``column`` is not None, read from Arrow validity so cells are never built or decoded."""
+    """Reads Arrow validity so cells are never built or decoded."""
     try:
         # numpy / pandas / torch / custom formats turn nulls into values (NaN, pd.NA) the walk keeps.
         if dataset.format["type"] not in (None, "python"):
@@ -675,7 +680,7 @@ def _refuse_ambiguous_names(matches, dataset, column, dataset_name):
     ambiguous = {name: paths for name, paths in matches.items() if len(paths) > 1}
     if not ambiguous:
         return
-    # Only this column: a decoded image column beside it is slow to walk. A custom transform may read the others.
+    # Select only this column, as decoded images are slow; a custom transform may read the others.
     rows = dataset
     if hasattr(dataset, "select_columns") and dataset.format["type"] != "custom":
         rows = dataset.select_columns([column])
@@ -698,7 +703,7 @@ def _refuse_ambiguous_names(matches, dataset, column, dataset_name):
 
 
 def _repo_image_lookup(dataset, column, first_image, dataset_name, revision, notify):
-    """{repo path or bare file name: repo path} when the column names files of the Hub repo, else None."""
+    """{repo path or bare file name: repo path} when the column names Hub repo files, else None."""
     if (
         not isinstance(first_image, str)
         or first_image.startswith(("http://", "https://"))
@@ -750,8 +755,7 @@ def convert_to_vlm_format(
     seed = 3407,
     system_column = None,
 ):
-    """Returns a list, not a Dataset, so PIL Images are preserved; URL datasets are probed first.
-    Embedded and local pictures stay decoded up to a share of the free RAM (vision_rows.py)."""
+    """Returns a list, not a Dataset, so PIL Images are preserved."""
     from PIL import Image
     from utils.account_context import current_account
     from .format_detection import first_cell
@@ -760,7 +764,6 @@ def convert_to_vlm_format(
     account = current_account()
 
     def _notify(msg):
-        """Send a status update to the training overlay if callback set."""
         if progress_callback:
             progress_callback(status_message = msg)
 
@@ -890,7 +893,7 @@ def convert_to_vlm_format(
             dataset = dataset.select(with_image)
             total = len(with_image)
 
-    # A null caption would render as the word "None" in the assistant turn, so leave those rows out like rows without an image.
+    # A null caption would render as the word "None" in the assistant turn.
     with_text = _non_null_rows(dataset, text_column)
     if len(with_text) < total:
         logger.info(f"Skipping {total - len(with_text)}/{total} rows without text")
@@ -904,11 +907,9 @@ def convert_to_vlm_format(
         dataset, image_column, first_image, dataset_name, dataset_revision, _notify
     )
 
-    # URL probe: 200 parallel samples to estimate speed and failure rate.
     PROBE_SIZE = 200
     MAX_FAIL_RATE = 0.3
 
-    # Successful probe downloads by row, reused by the conversion.
     probe_images = {}
 
     if has_urls and total > PROBE_SIZE:
@@ -1147,8 +1148,7 @@ def convert_to_vlm_format(
     return converted_list if has_urls else converted_list.finish()
 
 
-# A real video container never starts like this. A playlist / manifest saved as clip.mp4 would make
-# FFmpeg open the URLs inside it itself, outside the guarded remote-media fetch.
+# A playlist saved as clip.mp4 would make FFmpeg fetch its URLs, bypassing the remote-media guard.
 _PLAYLIST_HEADS = (b"#EXTM3U", b"<", b"ffconcat", b"\xef\xbb\xbf", b" ", b"\t", b"\r", b"\n")
 
 
@@ -1164,8 +1164,6 @@ def _refuse_hub_playlist(local_path, name):
 
 
 class _HubClips:
-    """Repo-relative clip names of a Hub dataset, resolved by download the way bare image filenames are."""
-
     def __init__(
         self,
         dataset_name,
@@ -1294,7 +1292,6 @@ def own_message_videos(
     dataset_name = None,
     dataset_revision = None,
 ):
-    """VLM messages rows as a list, every video path checked like an image path."""
     from utils.account_context import current_account
     from .format_detection import video_parts
 
@@ -1332,7 +1329,7 @@ def _refuse_media(path):
 
 
 def _file_uri_path(uri):
-    """The file a ``file://`` URI names; must stay equal to unsloth_zoo's resolve_file_uri_to_path."""
+    """Must stay equal to unsloth_zoo's resolve_file_uri_to_path."""
     from urllib.parse import urlparse
     from urllib.request import url2pathname
 
@@ -1346,7 +1343,7 @@ def _file_uri_path(uri):
 
 
 def _opened_paths(text, audio = False):
-    """Exact text only: the collator does not trim or lowercase, so any other spelling of a URL is a file name."""
+    """Exact text only: the collator does not trim or lowercase, so other URL spellings are file names."""
     if text.startswith(("http://", "https://")):
         return
     # Windows folds `..` even after a missing folder.
@@ -1382,7 +1379,7 @@ def _local_media_paths(value, audio = False):
         yield from _local_media_paths(value.get("video"), audio)
         if not audio and isinstance(value.get("bytes"), str):
             yield from _local_media_paths(value["bytes"])
-        # `path` is opened unless embedded `array` (audio) or `bytes` (image) is what the collator reads.
+        # `path` is opened unless the collator reads embedded `array` (audio) or `bytes` (image).
         array = value.get("array")
         if audio and isinstance(array, str):
             yield from _local_media_paths(array, audio)
@@ -1462,7 +1459,6 @@ def convert_video_to_vlm_format(
     dataset_revision = None,
     system_column = None,
 ):
-    """Flat video + text rows to VLM messages; clips stay paths for the collator to decode."""
     from utils.account_context import current_account
 
     from .format_detection import _holds_images, _is_image_value
@@ -1561,8 +1557,7 @@ def _sharegpt_turn_text(msg):
     for text in (value, content):
         if text and not isinstance(text, Number):
             return text
-    # Without text, a number in the turn's own key (ShareGPT `value`, ChatML `content`) is the
-    # answer, 0 and False too; the other key's number is metadata unless the own key is missing.
+    # No text: a number in the turn's own key is the answer (0, False too); the other key's only if own is missing.
     own, other = (value, content) if msg.get("from") else (content, value)
     numbers = _numbers(own) or (_numbers(other) if own is None or own != own else [])
     return cell_text(numbers[0]) if numbers else ""
@@ -1608,7 +1603,6 @@ def convert_sharegpt_with_images_to_vlm_format(
         if progress_callback:
             progress_callback(status_message = msg)
 
-    # Resolve image loading, the same 3 tiers as convert_to_vlm_format.
     total = len(dataset)
     first_image = None
     for sample in dataset:
@@ -1626,7 +1620,6 @@ def convert_sharegpt_with_images_to_vlm_format(
     _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
 
     def _resolve_image(image_data):
-        """Resolve image data to a PIL Image."""
         if hasattr(image_data, "size") and hasattr(image_data, "mode"):
             return image_data
         if isinstance(image_data, (bytes, bytearray)):
@@ -1660,7 +1653,6 @@ def convert_sharegpt_with_images_to_vlm_format(
     _reader = cell_reader(dataset, image_column, _resolve_image)
 
     def _convert_single_sample(index, sample):
-        """Convert one ShareGPT+image sample to standard VLM format."""
         image_data = [] if first_image is None else sample[image_column]
         conversation = _chat_turns(sample[messages_column])
         texts = [_marker_text(msg) for msg in conversation]
@@ -1783,7 +1775,7 @@ def convert_sharegpt_with_images_to_vlm_format(
 
 
 def convert_llava_to_vlm_format(dataset, system_column = None):
-    """Convert Llava format to standard VLM format: Llava carries messages whose content blocks name an image by {'type': 'image', 'index': 0} plus a parallel images list, while the standard form inlines the PIL object as {'type': 'image', 'image': PIL_Image}."""
+    """Llava {'type': 'image', 'index': N} blocks plus an images list become inline PIL images."""
     from PIL import Image
     from utils.account_context import current_account
 
@@ -1803,7 +1795,6 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
         return image
 
     def _convert_single_sample(sample, index = None):
-        """Convert one llava sample to standard VLM format."""
         messages = sample["messages"]
         images = sample.get("images", [])
         unindexed_image_index = 0

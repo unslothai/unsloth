@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Under --kv-unified, idle slots clear only with --cache-idle-slots, which --cache-ram 0 disables."""
-
 from __future__ import annotations
 
 import pytest
@@ -16,16 +14,14 @@ BASE = ["llama-server", "-m", "model.gguf", "--parallel", "4", "--kv-unified"]
 
 class TestTheArgvIsWhatDecides:
     def test_a_modern_binary_clears_by_default(self):
-        """An absent --cache-ram flag is the common case, and it means ON since the default is 8192 MiB."""
+        """An absent --cache-ram means on: the default is 8192 MiB."""
         assert active(BASE, supports_cache_ram = True) is True
 
     def test_a_binary_without_cache_ram_never_clears(self):
-        """It predates the feature, and Studio skips the flag rather than failing the
-        launch, so the argv looks identical to the default case."""
+        """Studio skips the flag on binaries lacking it, so argv looks default."""
         assert active(BASE, supports_cache_ram = False) is False
 
     def test_windows_full_offload_does_not_clear(self):
-        """The #5692 path: --cache-ram 0 force-disables --cache-idle-slots."""
         assert active(BASE + ["--cache-ram", "0"], supports_cache_ram = True) is False
 
     def test_an_explicit_cache_ram_clears(self):
@@ -99,6 +95,5 @@ class TestTheRouteAsksTheBackend:
         assert can_yield(_Backend(False)) is False
 
     def test_a_backend_that_cannot_say_does_not_yield(self):
-        """Unknown backend state: declining is safe, promising the same cells twice is not."""
         assert can_yield(_Backend(None)) is False
         assert can_yield(None) is False

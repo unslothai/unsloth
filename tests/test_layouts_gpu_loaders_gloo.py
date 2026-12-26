@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Every layout and pair through the GPU loaders' wrappers; a CPU load has its own, so other gloo tests never run these."""
+"""Other gloo tests never run the GPU loaders' wrappers."""
 
 from __future__ import annotations
 

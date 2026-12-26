@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The CPU backend's FastLanguageModel.from_pretrained gives RoPE models the GPU loader's RoPE config.
-
-Before, the CPU route handed a caller's rope_scaling to transformers as is: on transformers 5 a legacy
-{"type": "linear", ...} raised KeyError: 'rope_type' and a dict without rope_theta dropped the base (NoneType ** Tensor).
-A max_seq_length past the checkpoint's window kept the default RoPE, where the GPU loader applies linear scaling.
-Both routes now share unsloth/models/_rope_scaling.py; the expected values below are the GPU branch's kwargs
-(FastLlamaModel.from_pretrained) applied to the same checkpoint."""
 
 from __future__ import annotations
 
@@ -82,7 +75,7 @@ def _llama_config(checkpoint_scaling):
 
 
 def _key(config):
-    """(rope_type, factor, original_max_position_embeddings, rope_theta, max_position_embeddings) of a config."""
+    """(rope_type, factor, original_max_position_embeddings, rope_theta, max_position_embeddings)"""
     params = dict(
         getattr(config, "rope_parameters", None) or getattr(config, "rope_scaling", None) or {}
     )
@@ -98,7 +91,6 @@ def _key(config):
 
 
 def _gpu_route_kwargs(rope, config, rope_scaling, max_seq_length):
-    """FastLlamaModel.from_pretrained's RoPE kwargs (checked against its source below)."""
     model_max_seq_length = config.max_position_embeddings
     kwargs = {}
     if rope_scaling is not None:
@@ -114,7 +106,6 @@ def _gpu_route_kwargs(rope, config, rope_scaling, max_seq_length):
 
 
 def _expected(rope, tmp_path):
-    """Per case, the config the GPU loader builds: from_pretrained(checkpoint, **its RoPE kwargs)."""
     from transformers import AutoConfig
 
     out = {}
@@ -133,7 +124,6 @@ def _expected(rope, tmp_path):
 
 
 def test_gpu_loader_uses_the_shared_rope_helpers():
-    """llama.py defines none of the helpers and its RoPE branch calls them as _gpu_route_kwargs does."""
     source = (_ROOT / "unsloth" / "models" / "llama.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     defined = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
@@ -260,11 +250,11 @@ def test_cpu_from_pretrained_matches_the_gpu_loader_config(tmp_path):
         if not got["ok"] or got["key"] != expected[name][0]:
             failures[name] = (got.get("error") or got["key"], expected[name][0])
     assert not failures, failures
-    # Linear scaling divides every inverse frequency by its factor; within the window the default RoPE stays.
+    # Linear scaling divides every inverse frequency by its factor.
     base = probe["within_window"]["inv_freq"]
     for name in ("legacy_type", "no_theta", "legacy_type_long", "auto"):
         assert probe[name]["inv_freq"] == pytest.approx([f / 4.0 for f in base], rel = 1e-6), name
-    # A linear checkpoint with a short unscaled window (512 / 2) counts as trained on 1024 tokens: 2 * 4 * 512 / 1024.
+    # A short linear checkpoint (512 / 2) counts as trained on 1024 tokens: 2 * 4 * 512 / 1024.
     assert probe["auto_on_linear_checkpoint"]["key"][1] == 4.0
     assert probe["auto_on_linear_checkpoint"]["inv_freq"] == pytest.approx(
         [f / 4.0 for f in base], rel = 1e-6
@@ -272,8 +262,7 @@ def test_cpu_from_pretrained_matches_the_gpu_loader_config(tmp_path):
 
 
 def test_only_the_fastllamamodel_family_gets_automatic_scaling():
-    # GPU FastModel keeps these checkpoints' RoPE past the window; a flat linear dict would make Phi-3's longrope
-    # config refuse to build and, on transformers 5, drop Gemma 3's per-layer-type rope_theta.
+    # A flat linear dict breaks Phi-3 longrope and, on transformers 5, drops Gemma 3's per-layer rope_theta.
     import transformers
 
     rope = _rope_module()
@@ -298,7 +287,6 @@ def test_only_the_fastllamamodel_family_gets_automatic_scaling():
         isinstance(getattr(gemma3, "rope_parameters", None), dict)
         and "full_attention" in gemma3.rope_parameters
     ):
-        # A caller's flat dict goes to full attention; sliding attention keeps its own RoPE.
         caller = {"rope_type": "linear", "factor": 4.0}
         applied = rope.load_rope_overrides(gemma3, caller, 256)["rope_scaling"]
         assert applied["sliding_attention"] == gemma3.rope_parameters["sliding_attention"]

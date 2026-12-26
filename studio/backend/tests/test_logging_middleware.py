@@ -689,8 +689,7 @@ def test_four_tabs_share_one_bucket_per_template(logs, monkeypatch):
 
 
 def test_message_reads_are_not_collapsed_into_the_detail_bucket(logs, monkeypatch):
-    """A message read is a different question from "is it still streaming", so the
-    normaliser must not reach it (#7087)."""
+    """#7087: never collapse message reads."""
     monkeypatch.setattr(hmod, "_ACCESS_LOG_DEDUP_MS", 0)
     monkeypatch.setattr(hmod, "_QUIET_POLL_DEDUP_MS", 60000)
 

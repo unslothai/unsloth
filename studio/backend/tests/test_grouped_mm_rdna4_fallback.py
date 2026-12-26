@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The RDNA4 _grouped_mm fallback is executed on CPU torch, limited to an allowlisted op surface."""
-
 import ast
 import re
 import textwrap
@@ -18,7 +16,6 @@ _WORKER_SOURCE = _WORKER_PATH.read_text(encoding = "utf-8")
 
 
 def _load_installer():
-    """exec just _install_grouped_mm_cpu_fallback out of worker.py."""
     tree = ast.parse(_WORKER_SOURCE)
     fn = [
         n
@@ -35,8 +32,6 @@ _install_grouped_mm_cpu_fallback = _load_installer()
 
 
 class _RecordingLibrary:
-    """Stands in for torch.library.Library: records registrations, never binds a CUDA key."""
-
     def __init__(self, namespace, kind):
         self.namespace = namespace
         self.kind = kind
@@ -59,7 +54,6 @@ class _RecordingLogger:
 
 
 def _fake_torch():
-    """Real CPU torch exposing only the ops the fallback may use, so a new dependency must be deliberate."""
     return SimpleNamespace(
         library = SimpleNamespace(Library = _RecordingLibrary),
         mm = torch.mm,
@@ -72,7 +66,6 @@ def _fake_torch():
 
 @pytest.fixture
 def fallback():
-    """The registered _grouped_mm implementation, plus the Library it landed on."""
     torch_mod = _fake_torch()
     logger = _RecordingLogger()
     lib = _install_grouped_mm_cpu_fallback(torch_mod, logger, "test")
@@ -82,8 +75,6 @@ def fallback():
 
 
 class TestRegistration:
-    """A wrong namespace or dispatch key is a silent no-op, and training then crashes."""
-
     def test_overrides_aten_grouped_mm_on_the_cuda_key(self, fallback):
         assert fallback.lib.namespace == "aten"
         assert fallback.lib.kind == "IMPL"
@@ -95,7 +86,7 @@ class TestRegistration:
         assert len(fallback.lib.registrations) == 1
 
     def test_returns_the_library_so_the_caller_can_keep_it_alive(self, fallback):
-        """A dropped Library is garbage collected and silently unregisters mid-run."""
+        """A garbage-collected Library silently unregisters mid-run."""
         assert isinstance(fallback.lib, _RecordingLibrary)
         assert "_WINDOWS_ROCM_GROUPED_MM_LIB = _install_grouped_mm_cpu_fallback(" in _WORKER_SOURCE
 
@@ -105,8 +96,6 @@ class TestRegistration:
 
 
 class TestUngroupedNumerics:
-    """offs=None takes plain matmul; an unconditional mm() broke 3-D MoE experts."""
-
     def test_2d_by_2d_matches_mm(self, fallback):
         a = torch.randn(6, 4)
         b = torch.randn(4, 5)
@@ -128,14 +117,13 @@ class TestUngroupedNumerics:
         torch.testing.assert_close(fallback.fn(a, b), torch.matmul(a, b))
 
     def test_non_contiguous_inputs_are_handled(self, fallback):
-        """Transposed views reach _grouped_mm often; every path must call .contiguous()."""
         a = torch.randn(4, 6).t()
         b = torch.randn(5, 4).t()
         torch.testing.assert_close(fallback.fn(a, b), torch.mm(a, b))
 
 
 class TestGroupedNumerics:
-    """offs=[end-row of each group], the MoE token-routing layout."""
+    """offs holds the end row of each group."""
 
     def test_matches_per_group_mm_with_3d_weights(self, fallback):
         a = torch.randn(7, 4)
@@ -151,7 +139,6 @@ class TestGroupedNumerics:
         torch.testing.assert_close(fallback.fn(a, b, offs), a @ b)
 
     def test_empty_group_produces_no_rows(self, fallback):
-        """An expert with zero routed tokens (offs[i] == offs[i-1]) must contribute no rows."""
         a = torch.randn(5, 4)
         b = torch.randn(3, 4, 5)
         offs = torch.tensor([2, 2, 5])
@@ -161,7 +148,6 @@ class TestGroupedNumerics:
         torch.testing.assert_close(got, expected)
 
     def test_rows_past_the_last_offset_are_not_dropped(self, fallback):
-        """Tokens past offs[-1] go to the last expert; dropping them silently shrinks output."""
         a = torch.randn(7, 4)
         b = torch.randn(3, 4, 5)
         offs = torch.tensor([2, 5])
@@ -211,7 +197,6 @@ class TestBiasAndDtype:
         torch.testing.assert_close(got, torch.mm(a, b).to(torch.float64))
 
     def test_promotion_from_bias_is_cast_back_to_the_input_dtype(self, fallback):
-        """Without the cast-back, promoted results change dtype downstream of every MoE layer."""
         a = torch.randn(6, 4, dtype = torch.float32)
         b = torch.randn(4, 5, dtype = torch.float32)
         bias = torch.randn(5, dtype = torch.float64)
@@ -226,7 +211,6 @@ class TestBiasAndDtype:
         assert got.dtype == torch.float64
 
     def test_bf16_inputs_stay_bf16(self, fallback):
-        """The dtype training actually runs in."""
         a = torch.randn(6, 4).to(torch.bfloat16)
         b = torch.randn(4, 5).to(torch.bfloat16)
         got = fallback.fn(a, b)
@@ -235,10 +219,9 @@ class TestBiasAndDtype:
 
 
 def _exec_source_snippet(anchor: str, last_line: str, **variables):
-    """Runs a slice of worker.py verbatim, so the tested gate is the shipped one, not a copy."""
     start = _WORKER_SOURCE.find(anchor)
     assert start != -1, f"gate snippet not found in worker.py: {anchor!r}"
-    start = _WORKER_SOURCE.rfind("\n", 0, start) + 1  # keep the indent for dedent()
+    start = _WORKER_SOURCE.rfind("\n", 0, start) + 1
     end = _WORKER_SOURCE.find(last_line, start)
     assert end != -1, f"end of gate snippet not found: {last_line!r}"
     snippet = textwrap.dedent(_WORKER_SOURCE[start : end + len(last_line)])
@@ -248,7 +231,7 @@ def _exec_source_snippet(anchor: str, last_line: str, **variables):
 
 
 class TestLinuxHipVersionGate:
-    """Gate at ROCm 7.13: lower keeps the slow fallback, higher revives the 7.12 segfault."""
+    """Below ROCm 7.13 keep the fallback, or the 7.12 segfault returns."""
 
     _ANCHOR = '_m = re.match(r"(\\d+)\\.(\\d+)", _hip_str)'
     _LAST = '_hip_lt_713 = "rocmsdk" not in _ver'
@@ -280,30 +263,22 @@ class TestLinuxHipVersionGate:
         ],
     )
     def test_falls_back_to_the_rocm_tag_in_torch_version(self, version, affected):
-        """AMD SDK / Radeon wheels leave torch.version.hip unset."""
         assert self._decide("", version) is affected
 
     def test_unknown_version_is_assumed_affected(self):
-        """Fallback is slow but correct; a missed guard is a crash."""
         assert self._decide("", "2.9.0+unknown") is True
 
     def test_rocmsdk_wheels_without_a_version_are_assumed_fixed(self):
-        """rocmsdk wheels post-date the gfx120X fix."""
         assert self._decide("", "2.10.0+rocmsdk20260107") is False
 
 
 class TestLinuxRdna4NameMatch:
-    """The name regex is the fallback when a wheel omits gcnArchName."""
-
     def _pattern(self):
-        """Read the live RDNA4 regex from worker.py, so a widened pattern fails the cases below."""
         m = re.search(r"re\.search\(r\"([^\"]+)\",\s*_lin_name\)", _WORKER_SOURCE)
         assert m, "could not locate the RDNA4 device-name regex in worker.py"
         return m.group(1)
 
     def test_name_is_lowercased_before_matching(self):
-        """The pattern is all-lowercase, so it only works against a lowercased
-        name. Device names arrive mixed case ("AMD Radeon RX 9070 XT")."""
         assert self._pattern() == self._pattern().lower(), "pattern is not all-lowercase"
         assert re.search(
             r"_lin_name\s*=\s*\(getattr\(_props,\s*\"name\",\s*\"\"\)\s*or\s*\"\"\)\.lower\(\)",
@@ -311,7 +286,6 @@ class TestLinuxRdna4NameMatch:
         ), "worker.py must lowercase the device name before matching the RDNA4 pattern"
 
     def test_name_match_is_only_a_fallback_when_arch_is_unknown(self):
-        """gcnArchName is authoritative, so the RDNA4 name regex may only fire when the arch is unknown."""
         assert re.search(
             r"not _lin_arch and re\.search\(r\"[^\"]+\",\s*_lin_name\)", _WORKER_SOURCE
         ), "the RDNA4 name regex must be guarded by `not _lin_arch`"
@@ -334,8 +308,6 @@ class TestLinuxRdna4NameMatch:
 
 
 class TestLinuxGateStructure:
-    """The Linux gate is hundreds of lines into run_training_process; check it structurally."""
-
     def _linux_block(self):
         start = _WORKER_SOURCE.find("1f-linux")
         assert start != -1, "the Linux ROCm gfx120X guard (#7292) is gone from worker.py"
@@ -353,7 +325,6 @@ class TestLinuxGateStructure:
         assert "if _rdna4 and _hip_lt_713:" in block
 
     def test_scans_every_visible_device(self):
-        """device_map="balanced" can put layers on any card, so device 0 alone misses RDNA4."""
         block = self._linux_block()
         assert "for _i in range(_torch_lin.cuda.device_count()):" in block
 
@@ -362,13 +333,12 @@ class TestLinuxGateStructure:
         assert '("gfx1200", "gfx1201")' in block
 
     def test_failure_to_patch_is_non_fatal(self):
-        """A broken patch attempt must not take down the whole training run."""
         block = self._linux_block()
         assert "except Exception" in block
         assert "logger.warning" in block
 
     def test_windows_and_linux_share_one_implementation(self):
-        """Two copies of this fallback would drift; #7292 deliberately hoisted it."""
+        """#7292"""
         assert _WORKER_SOURCE.count("def _install_grouped_mm_cpu_fallback(") == 1
         assert _WORKER_SOURCE.count("_install_grouped_mm_cpu_fallback(") >= 3
 

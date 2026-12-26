@@ -1,11 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# install.ps1 gives new Windows x64 cu130 Python 3.13 installs torch 2.14 (prebuilt-wheels-cu13
-# covers 2.13 and 2.14 there) while an existing 2.4-2.14 install keeps its release. The
-# Windows port of tests/sh/test_cu130_torch213_route.sh. Helpers are extracted from install.ps1 by
-# AST; the interpreter, host arch, mirror check and PyPI fetch are stubs.
-# Run: pwsh -NoProfile -File tests/studio/test_cu130_torch213_route.ps1
+# Windows port of tests/sh/test_cu130_torch213_route.sh.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path

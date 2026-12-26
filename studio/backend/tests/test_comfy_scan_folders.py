@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loose denoisers in ComfyUI models/diffusion_models each list as their own row; no config.json."""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +28,7 @@ from hub.services.models import local_inventory
 from hub.utils import comfy_models
 from storage import studio_db
 
-# What the stubbed header check calls each test file. Anything not named is a denoiser.
+# Files not named here are treated as denoisers by the stubbed header check.
 _NOT_DIT = {
     "qwen_3_4b.safetensors": diffusion_content.ROLE_TEXT_ENCODER,
     "clip_l.safetensors": diffusion_content.ROLE_TEXT_ENCODER,
@@ -47,15 +45,15 @@ def _stub_header_check(monkeypatch):
         if name in _NOT_DIT:
             return diffusion_content.CheckpointInfo(_NOT_DIT[name])
         if name == "notes.safetensors":
-            # unreadable / unknown layout and no family word: the name fallback refuses it
+            # Unknown layout and no family word: the name fallback refuses it.
             return diffusion_content.CheckpointInfo(diffusion_content.ROLE_UNKNOWN)
         if name == "flux1-dev-unknown-layout.safetensors":
             # unknown layout but a family word: the name fallback offers it
             return diffusion_content.CheckpointInfo(diffusion_content.ROLE_UNKNOWN)
         if name == "unsupported_arch_dit.safetensors":
-            # a DiT the header recognises as no supported family: not a loadable pick
+            # A DiT of no supported family is not a loadable pick.
             return diffusion_content.CheckpointInfo(diffusion_content.ROLE_DIT)
-        # a DiT whose header agrees with its name; a renamed file reads as FLUX.1
+        # A renamed DiT reads as FLUX.1.
         from core.inference.diffusion_families import detect_family
 
         fam = detect_family(name)
@@ -72,7 +70,6 @@ def _registrable_tmp(monkeypatch):
 
 
 def _st(path: Path, keys = ("x.weight",)) -> Path:
-    """A real (tiny) safetensors file: 8-byte LE header length + JSON header + data."""
     path.parent.mkdir(parents = True, exist_ok = True)
     header = json.dumps(
         {
@@ -161,10 +158,8 @@ def test_hub_scan_lists_each_dit_file_of_a_multi_file_folder(tmp_path):
     for name in _EXPECTED_DIT_FILES:
         row = rows[name]
         assert row.artifact_kind == "single_file_checkpoint"
-        # The row's load id IS the file: the picker loads exactly it (dir + filename, single_file).
         assert row.load_id == str(tmp_path / name)
         assert not row.capabilities.can_chat and not row.capabilities.can_train
-    # The GGUF beside them still lists as before.
     assert "qwen-image-Q4_K_M.gguf" in rows
 
 
@@ -205,7 +200,7 @@ def test_comfy_layout_from_root_and_from_models_dir(tmp_path):
 
 def test_plain_folders_are_not_comfy(tmp_path):
     _comfy_diffusion_folder(tmp_path / "diffusion_models")
-    # A lone diffusion_models folder, with no other ComfyUI role folder beside it, is not a models dir.
+    # A lone diffusion_models folder with no sibling role folder is not a models dir.
     assert comfy_models.comfy_layout(tmp_path) is None
     assert comfy_models.comfy_layout(tmp_path / "diffusion_models") is None
     assert comfy_models.comfy_dit_scan_roots(tmp_path / "nowhere") == ()
@@ -253,7 +248,7 @@ def test_extra_model_paths_yaml(tmp_path, monkeypatch):
 
     layout = comfy_models.comfy_layout(root)
     assert layout is not None and layout.models_dir is None
-    # Missing folders dropped; the same folder listed twice (text_encoders + clip) kept once.
+    # Missing folders are dropped and a folder listed twice is kept once.
     assert layout.dit_dirs == (shared / "dits", shared / "more_dits", no_base)
     assert layout.text_encoder_dirs == (shared / "encoders",)
     assert layout.vae_dirs == (absolute_vae,)
@@ -315,7 +310,6 @@ def test_hub_scan_of_a_comfy_root_reaches_its_denoiser_folders(tmp_path):
         rows = local_inventory._scan_custom_folder(folder)
         names = {Path(r.path).name for r in rows if r.path.endswith(".safetensors")}
         assert names == _COMFY_FILES, folder
-        # text_encoders/, clip/ and vae/ are never offered as models
         assert not any(Path(r.path).parent.name in ("text_encoders", "clip", "vae") for r in rows)
 
 
@@ -337,7 +331,7 @@ def test_compat_inventory_of_a_registered_comfy_root(tmp_path):
     names = {Path(r.path).name for r in rows if r.path.endswith(".safetensors")}
     assert names == _COMFY_FILES
     assert all(r.source == "custom" for r in rows if r.path.endswith(".safetensors"))
-    # the role folders are containers: the publisher/model scan must not list them as models
+    # Role folders are containers, so the publisher/model scan must not list them.
     role_rows = [r.path for r in rows if Path(r.path).parent.name == "models"]
     assert role_rows == []
 
@@ -362,9 +356,7 @@ def test_media_pick_of_one_file_in_a_multi_file_folder(tmp_path):
     from core.inference.media_model_index import MediaModelPick
 
     files = _comfy_diffusion_folder(tmp_path)
-    # The folder-level rescue cannot choose among several files ...
     assert resolve_local_single_file(str(tmp_path)) is None
-    # ... but a pick naming the file loads exactly that file.
     pick = normalized_pick(MediaModelPick("x", str(files["zimage"])))
     assert (pick.model_path, pick.gguf_filename, pick.model_kind) == (
         str(tmp_path),

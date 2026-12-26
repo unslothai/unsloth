@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""GRPO / RLOO / Online DPO rollouts without vLLM are drawn with the sampling the trainer's config asks for, not with the
-checkpoint's generation_config: the loss scores them with the trainer's temperature over the full vocabulary."""
+"""The loss scores rollouts with the trainer's temperature over the full vocabulary."""
 
 from __future__ import annotations
 
@@ -35,7 +34,6 @@ def _trl_unwrap(model, *args, **kwargs):
 
 
 def _rollout_scope():
-    """PatchRL's unwrap_model_for_generation around TRL's own."""
     tree = ast.parse(RL_SOURCE.read_text(encoding = "utf-8"))
     names = ("_generate_accepts_use_model_defaults", "_caller_sampling_only")
     body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]

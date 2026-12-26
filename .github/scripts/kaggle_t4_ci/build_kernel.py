@@ -1,47 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Build the Kaggle kernel notebook(s) that run the T4 legs.
-
-Two layers, because a Kaggle GPU session is 2xT4 and each payload is written
-for one card:
-
-**Payload notebook** -- one per GPU, one per *leg* (see ``legs.py``).
-Materialises its sources from inlined copies, installs that leg's library set,
-probes its imports, runs the leg's entry script, prints a machine-readable
-result line.
-
-**Driver notebook** -- one per kernel. Carries its payloads inline (gzip +
-base64) so the kernel needs no dataset attachment and no network fetch of our
-sources, gives each payload its own virtualenv and GPU, and runs them
-concurrently under papermill. Nothing is checked out on the Kaggle side.
-
-Cell order is load-bearing: **materialise, install, verify, run**. The control
-leg installs from a pin file carried inside the notebook, so materialising last
-(as an earlier version did) wrote that file after the install needing it.
-
-Four details that are NOT safe to simplify away:
-
-1. **Per-child virtualenv.** The legs deliberately pip-install DIFFERENT
-   torch/transformers stacks. One shared site-packages destroys the
-   experiment: control's pins and canary's upgrades land in the same tree and
-   the last writer wins.
-2. **``uv venv --seed``.** Without it the venv has no pip, so ``!pip install``
-   falls through PATH to the system pip while the kernel runs the venv
-   interpreter: installs and imports target different site-packages.
-3. **``UV_SYSTEM_PYTHON=0``.** The Kaggle image ships ``UV_SYSTEM_PYTHON=1``,
-   which BEATS ``VIRTUAL_ENV``: ``uv pip install`` writes to the base image
-   while ``--system-site-packages`` lets the kernel import from there anyway,
-   so both children silently share one tree.
-4. **Runtime paths are built in Python, from ROOT.** A shell-shaped fragment
-   spliced into a generated cell is a SyntaxError waiting for a Kaggle session,
-   so ``@ROOT/`` arguments expand into ``str(ROOT / ...)`` expressions.
-   ``test_generated_cells_compile`` is the cheap way to find that out.
-
-Usage:
-    python build_kernel.py --payload-dir tests/kaggle/t4_smoke \\
-        --out kernel1.ipynb --legs control,canary
-"""
+"""Per-leg venvs need --seed and UV_SYSTEM_PYTHON=0, or installs land in one shared tree; materialise cells before installing."""
 
 from __future__ import annotations
 
@@ -95,14 +55,7 @@ def _code_cell(source: str) -> dict:
 
 
 def _shared_args_for(leg: Leg, extra_args: tuple[str, ...]) -> list[str]:
-    """``--smoke-args``, minus any option the leg already sets for itself.
-
-    Shared arguments keep the control and canary legs differing in nothing but
-    versions, and are appended AFTER each leg's own, so for a leg naming the
-    same option they override it (argparse takes the last value): the gpt-oss
-    leg asks for 3 steps, a measured fit for a 16GB card, and the workflow's
-    ``--max-steps 10`` silently retrained the 20B model for ten.
-    """
+    """Drops shared options a leg sets itself: appended last, they would override the leg's own in argparse."""
     own = {a.split("=", 1)[0] for a in leg.args if a.startswith("--")}
     kept: list[str] = []
     drop_value = False
@@ -121,14 +74,7 @@ def _shared_args_for(leg: Leg, extra_args: tuple[str, ...]) -> list[str]:
 
 
 def _arg_expression(value: str) -> str:
-    """One entry of the child's argv, as a Python expression.
-
-    ``@ROOT/x/y`` becomes ``str(ROOT / "x" / "y")`` so the path is assembled on
-    the kernel from its own ROOT; everything else is a string literal.
-    Interpolating the path into the generated source instead produced a cell
-    reading ``"--label", "gpu0" --reference "{ROOT}/..."`` that died with a
-    SyntaxError before a single training step ran.
-    """
+    """Expands @ROOT/x into a str(ROOT / ...) expression; splicing the raw path in caused a SyntaxError."""
     if value.startswith("@ROOT/"):
         parts = [p for p in value[len("@ROOT/") :].split("/") if p]
         joined = " / ".join(["ROOT"] + [json.dumps(p) for p in parts])
@@ -145,8 +91,7 @@ def build_payload_notebook(
     extra_args: tuple[str, ...] = (),
     reference: str | None = None,
 ) -> dict:
-    """Builds a notebook that installs one leg's stack and runs it; one GPU per leg except
-    all_cards, which is unpinned so unsloth's DEVICE_COUNT > 1 path is reachable at all."""
+    """all_cards legs are unpinned so unsloth's DEVICE_COUNT > 1 path is reachable."""
     root = _kernel_root(leg)
     expected_visible = 2 if leg.all_cards else 1
     wanted = list(leg.files)
@@ -577,32 +522,7 @@ def build_driver(
     all_card: tuple[str, ...] = (),
     expected_reports: int | None = None,
 ) -> dict:
-    """Kernel notebook that runs the payloads across the session's GPUs.
-
-    ``expected_reports`` is how many T4_SMOKE_REPORT lines to expect, echoed
-    into the kernel log so collect.py can judge the kernel days later. Defaults
-    to one per payload, less the report-less Studio install half.
-
-    ``isolation`` maps a payload to whether its virtualenv may see the Kaggle
-    image's site-packages. Per payload, not per kernel, because legs sharing a
-    kernel do not share an answer: see ``Leg.system_site_packages``.
-
-    ``payloads`` may hold MORE entries than there are cards. They queue: one
-    worker per card takes the next leg only when its current one has exited, so
-    a card carries exactly one payload at a time. ``payloads`` is ordered, and
-    that order is the start order. It comes from ``legs.KERNELS``, which
-    documents why gptoss sits third rather than first; do not sort it here.
-
-    ``prefetch_repos`` are warmed, in the order given, on a lane that takes no
-    card and no virtualenv. It runs in the driver's own interpreter using the
-    Kaggle image's ``huggingface_hub``, so it starts at t=0 rather than after a
-    venv build, and it deliberately does NOT set ``HF_HOME``: the legs read the
-    image default and the whole point is to land in the cache they read.
-
-    ``expected_gpus`` is how many cards the packing was built for. It is what
-    the kernel stands down against, and it is deliberately NOT ``len(payloads)``
-    any more: see the guard in the generated cell.
-    """
+    """payloads starts in the given order, so do not sort; prefetch leaves HF_HOME unset to fill the legs' cache."""
     vram_source = vram_source or {}
     encoded = {name: _encode_bytes(json.dumps(nb).encode("utf-8")) for name, nb in payloads.items()}
     isolation = isolation or {}
@@ -620,8 +540,7 @@ def build_driver(
         raise ValueError("every payload is off the card queue, so nothing would use a GPU")
     # hf_home is unset on purpose; see build_driver's docstring.
     vram_gb = {name: float(getattr(leg, "vram_gb", 1.0)) for name, leg in vram_source.items()}
-    # Studio's halves have no Leg record: priced at 2B UD-Q4_K_XL chat + 0.5B LoRA, deliberately
-    # generous, since under-pricing would let them share a card with something that does not fit.
+    # Studio halves have no Leg record; 2.2 GB is deliberately generous so card sharing cannot overcommit.
     for name in (cpu_lane, after_gpu):
         if name:
             vram_gb.setdefault(name, 2.2)
@@ -1516,16 +1435,7 @@ STUDIO_TEST_NOTEBOOK = "studio_test.ipynb"
 
 
 def _studio_builder():
-    """Load ``kaggle_studio_ci/build_kernel.py`` under a name of its own.
-
-    By PATH, not by import. That directory and this one BOTH contain a module
-    called ``build_kernel`` (and both contain a ``report`` too), and the test
-    suite puts both on ``sys.path``, so a plain ``import build_kernel`` resolves
-    to whichever reached ``sys.modules`` first -- which is decided by test
-    order, not by intent. That exact collision has already been paid for once
-    here: adding one ``sys.path.insert`` to a test took nine unrelated summary
-    tests down with it.
-    """
+    """Loaded by path: sibling directories both have a build_kernel module, so a plain import is ambiguous."""
     import importlib.util
 
     path = Path(__file__).resolve().parents[1] / "kaggle_studio_ci" / "build_kernel.py"
@@ -1538,10 +1448,7 @@ def _studio_builder():
 
 
 def _prefetch_builder():
-    """Load ``kaggle_prefetch.py`` by PATH, for the reason ``_studio_builder``
-    documents: two sibling directories both ship a ``build_kernel`` and a
-    ``report``, so plain imports here resolve by test order rather than intent.
-    """
+    """Loaded by path: sibling CI directories share module names, so plain imports are ambiguous."""
     import importlib.util
 
     path = Path(__file__).resolve().parents[1] / "kaggle_prefetch.py"
@@ -1643,8 +1550,7 @@ def build_kernel(
 
 
 def _shared_vcs_specs(leg_groups: dict[str, list[list[str]]]) -> tuple[str, ...]:
-    """VCS requirements every leg installs identically, derived by intersection; a spec only one leg
-    carries, or one package pinned to different refs by two legs, is never shared."""
+    """Only VCS specs that every leg carries identically are shared, never a package pinned to different refs."""
     if not leg_groups:
         return ()
     sets = []

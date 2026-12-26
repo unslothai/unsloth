@@ -9,7 +9,6 @@ register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const { runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
 const { stopBrowserAgent } = await import("../src/features/browser/agent/agent-store.ts");
-// Actions without a scope act for the chat on screen.
 const CHAT = "new";
 
 const globals = globalThis as Record<string, unknown>;
@@ -29,7 +28,7 @@ test("a drag whose press navigates the tab is not released on the new page", asy
     if (op.op === "status") return { installed: true, result: { ok: true, quietMs: 1000, doc } };
     if (op.op === "describe") return { installed: true, result: { ok: true, info, hit: "r5", sig: "s", doc } };
     if (op.op === "pointer" && op.phase === "down") {
-      // The page's own mousedown handler loads another document at the same address.
+      // mousedown loads a new document at the same address.
       doc = "r9001";
     }
     return { installed: true, result: { ok: true, text: "page", links: [] } };
@@ -65,11 +64,10 @@ test("a drag between fractional points reaches its end and is released", async (
   assert.equal(posted.at(-1)?.result.error, undefined);
   const up = sent.find((op) => op.op === "pointer" && op.phase === "up");
   assert.deepEqual(up && [up.x, up.y], [1.9, 10]);
-  // The document check rides on the describes the drag makes anyway: no status round trips before the drop.
+  // The drag's document check reuses its describes: no status calls before the drop.
   assert.equal(sent.slice(0, sent.indexOf(up!)).filter((op) => op.op === "status").length, 0);
 });
 
-/** Drags on the tab the first test opened, with `onOp` seeing each page command; returns what was sent and the result. */
 async function drag(id: string, runKey: string, onOp: (op: Record<string, unknown>, sent: string[]) => void) {
   const posted: { result: { ok: boolean; error?: string } }[] = [];
   globals.__authFetch = async (_url: string, init: { body: string }) => {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The dead-tail probe verdict is reused across loads only while nothing it depends on changed."""
-
 from __future__ import annotations
 
 import copy
@@ -84,7 +82,7 @@ def _encode_all(pipe):
 
 @pytest.fixture
 def probes(monkeypatch):
-    """Counts real probe runs; every test starts from its own empty Studio cache (conftest)."""
+    """Each test starts from its own empty Studio cache (conftest)."""
     monkeypatch.delenv(tt.TRUNCATE_ENV, raising = False)
     monkeypatch.delenv(cache.ENV, raising = False)
     calls = []
@@ -116,7 +114,7 @@ def test_second_load_reuses_the_verdict_and_stays_byte_identical(probes):
 
 
 def test_the_verdict_survives_a_new_process(probes):
-    """The key holds nothing process-local: a fresh process keyed the same pipeline the same way."""
+    """The cache key must hold nothing process-local."""
     pipe = _Pipe(_qwen3())
     attrs = ("text_encoder",)
     fp1 = cache.fingerprint(pipe, family = "f", encoder_attrs = attrs)
@@ -155,7 +153,7 @@ def test_any_change_the_verdict_depends_on_is_a_miss(probes, monkeypatch, change
 
 
 def test_a_changed_reader_gets_its_own_correct_verdict(probes):
-    """The stale-verdict hazard itself: a pipeline reading a later layer must not inherit an earlier cut."""
+    """A pipeline reading a later layer must not inherit an earlier cut."""
     tt.truncate_text_encoders(_Pipe(_qwen3()), family = "f")
     pipe = _Pipe(_qwen3(), _penultimate)
     reference = copy.deepcopy(pipe)
@@ -179,7 +177,7 @@ def test_a_corrupt_or_tampered_file_probes(probes):
     path = cache._cache_file()
     data = json.loads(path.read_text(encoding = "utf-8"))
     (entry,) = data.values()
-    entry["plan"]["text_encoder"]["last_consumed"] = LAYERS + 5  # out of range
+    entry["plan"]["text_encoder"]["last_consumed"] = LAYERS + 5
     path.write_text(json.dumps(data), encoding = "utf-8")
     tt.truncate_text_encoders(_Pipe(_qwen3()))
     assert len(probes) == 2

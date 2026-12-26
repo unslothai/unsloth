@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HunyuanVideo-1.5 trim under the CFG batch router: a branch the router pads must keep its mask. CPU only."""
+"""A branch the router pads must keep its attention mask."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def _loop(model, steps = 6):
     g = torch.Generator().manual_seed(0)
     lat = torch.randn(1, 4, 2, 2, generator = g)
     pos, neg = torch.randn(1, 8, 6, generator = g), torch.randn(1, 8, 6, generator = g)
-    # The text encoder pads both prompts to one length; the trim cuts each to its own (6 vs 2 valid tokens).
+    # The trim cuts each padded prompt to its own valid tokens.
     pm = torch.tensor([[1, 1, 1, 1, 1, 1, 0, 0]])
     nm = torch.tensor([[1, 1, 0, 0, 0, 0, 0, 0]])
     byt5 = torch.zeros(1, 4, 6)

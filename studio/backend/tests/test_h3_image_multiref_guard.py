@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image extra references are priced by their DiT rows, not a flat 8192 MiB each; text-to-image and
-1-picture edits are unchanged, and the kill switch restores the flat charge."""
-
 from __future__ import annotations
 
 import pytest
@@ -15,15 +12,14 @@ from core.inference.diffusion_families import _FAMILIES
 
 FAM = next(f for f in _FAMILIES if f.name == "minimax-h3-image")
 HINT = "minimax-h3-image"
-# A 24 GB L4 after the default int8 stream load: 4.9 GB free, 2.9 GB usable.
+# A 24 GB L4 after the default int8 stream load, in MiB.
 L4_FREE, L4_TOTAL = 5018, 22_563
 OVERHEAD = dm.DEFAULT_BASE_OVERHEAD_MIB
 CANVASES = (768, 1024, 2048)
 PICTURES = (1, 2, 4, 5, 9)
 REF = (1024, 1024)
 
-# (untiled need, tiled need + overhead = the refusal message's figure, verdict) per pictures x canvas, 1024x1024
-# extra references. OLD: the flat 8192 MiB per extra reference, as the L4 refusals read (66.56 GB at 9 x 768).
+# (untiled need, tiled need + overhead, verdict) per pictures x canvas; OLD is flat 8192 MiB per extra ref.
 OLD = {
     1: {768: (4608, 6656, "run"), 1024: (8192, 10240, "run"), 2048: (32768, 10240, "tile")},
     2: {
@@ -126,7 +122,7 @@ def test_text_to_image_and_one_picture_unchanged(canvas, monkeypatch):
 
 
 def test_references_priced_by_their_short_edge_area():
-    # under 1024 short edge: raised to it; over 2048: brought down to it; in between: snapped to 32
+    # The short edge is clamped to 1024..2048 and sides are snapped to 32.
     assert h3.guard_condition_pixels([(512, 512)]) == 1024 * 1024 // 16
     assert h3.guard_condition_pixels([(4096, 4096)]) == 2048 * 2048 // 16
     assert h3.guard_condition_pixels([(1920, 1080)]) == 1920 * 1088 // 16
@@ -136,7 +132,6 @@ def test_references_priced_by_their_short_edge_area():
 
 
 def test_large_references_still_refused():
-    # 16 pictures with 4 MP references at 2048: priced far past what the card holds
     _, v = _price(16, 2048, ref = (2048, 2048))
     assert v.action == dm.ACTIVATION_REFUSE
     assert v.tiled_needed_mib + OVERHEAD == 4096 + 15 * 4 * 512 + OVERHEAD

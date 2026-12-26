@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Park an edit's VAE in pinned host memory between its reference encode and decode, so a short guard
-frees the idle VAE instead of hooking the resident transformer (which recompiles the next text-to-image).
-``vae.encode`` is not wrapped: an override there keys the reference latent cache. Kill switch:
-UNSLOTH_DIFFUSION_EDIT_VAE_PARK=0."""
+"""An edit parks its idle VAE in host RAM between encode and decode; hooking the transformer would recompile."""
 
 from __future__ import annotations
 
@@ -17,9 +14,9 @@ from . import decode_layers
 
 PARK_ENV = "UNSLOTH_DIFFUSION_EDIT_VAE_PARK"
 LAYER = "edit_vae_park"
-# One dict, never a scalar ``_unsloth_*`` attr: those key the reference latent cache and would make it miss.
+# Never a scalar _unsloth_* attr: those key the reference latent cache and would make it miss.
 _STATE_ATTR = "_unsloth_vae_park"
-# A park that frees less than this share of the VAE (something else holds its storage) gives no credit again.
+# A park that frees less than this share of the VAE gives no credit again.
 _MIN_FREED_SHARE = 0.9
 
 STATS = {
@@ -40,7 +37,6 @@ def disabled() -> bool:
 
 
 def _slots(vae: Any) -> list:
-    """``(module, kind, name, tensor)`` for every parameter and buffer slot; a tensor shared by two slots repeats."""
     out = []
     for module in vae.modules():
         for kind in ("_parameters", "_buffers"):
@@ -68,7 +64,6 @@ def _plain(tensor: Any) -> bool:
 
 
 def parkable_mib(vae: Any, device: Any) -> int:
-    """MiB the park frees from a CUDA ``device``, else 0 (see ``_parkable_bytes``)."""
     if vae is None or disabled() or _state(vae).get("off"):
         return 0
     try:
@@ -89,8 +84,7 @@ def parkable_mib(vae: Any, device: Any) -> int:
 
 
 def _parkable_bytes(vae: Any, device: Any) -> int:
-    """Bytes of ``vae``'s tensors when every one is a plain tensor on ``device`` that exactly covers its own storage
-    (any memory format, so an ``empty_strided`` copy reproduces it), each storage owned by one tensor; else 0."""
+    """0 unless every tensor is plain, on the device, and exactly covers a storage it alone owns."""
     import torch
 
     dev = torch.device(device)
@@ -118,7 +112,6 @@ def _parkable_bytes(vae: Any, device: Any) -> int:
 
 
 def credited_memory(card: Any, mib: int) -> Any:
-    """``card`` with ``mib`` more free, capped at the total."""
     free = getattr(card, "free_mib", None)
     if free is None or mib <= 0:
         return card
@@ -130,8 +123,7 @@ def credited_memory(card: Any, mib: int) -> Any:
 
 
 def credit_fits(verdict_kwargs: dict, mib: int) -> bool:
-    """The guard admits the request with ``mib`` credited for the denoise, and the VAE's own phases (the VAE on the
-    card, no denoise activations) fit without the credit: priced as a text-to-image request of the same size."""
+    """Whether the guard admits the request with mib credited and the VAE's own phases still fit without that credit."""
     from .diffusion_memory import (
         ACTIVATION_REFUSE,
         image_activation_verdict,
@@ -155,7 +147,7 @@ def credit_fits(verdict_kwargs: dict, mib: int) -> bool:
 
 
 def _host_buffer(tensor: Any) -> Any:
-    """Host buffer like ``tensor``: pinned, or pageable if pinning fails, so an already-credited VAE still parks."""
+    """Pinned host buffer like tensor; pageable if pinning fails, so an already-credited VAE still parks."""
     import torch
 
     from .host_pinning import host_pinning_allowed
@@ -171,7 +163,6 @@ def _host_buffer(tensor: Any) -> Any:
 
 
 def _host_copies(vae: Any) -> Optional[dict]:
-    """Pinned host copies keyed by storage pointer, made once per VAE and refreshed when a tensor changed."""
     import torch
 
     cache = _state(vae, create = True).setdefault("host", {})
@@ -220,7 +211,6 @@ class _Park:
             try:
                 hosts = _host_copies(self.vae)
             except Exception as exc:  # noqa: BLE001 - no host room even pageable: the VAE stays on the card
-                # nothing was swapped yet, so the VAE is whole; this request renders unparked, later ones get no credit
                 STATS["park_failures"] += 1
                 _state(self.vae, create = True)["off"] = True
                 if self.logger is not None:
@@ -245,7 +235,6 @@ class _Park:
         _state(self.vae, create = True)["freed"] = freed
         if want and freed < _MIN_FREED_SHARE * want:
             STATS["short_frees"] += 1
-            # something else holds the VAE's storage: no credit for it again on this load
             _state(self.vae, create = True)["off"] = True
         STATS["parks"] += 1
         STATS["park_s"] += time.perf_counter() - t0
@@ -281,8 +270,7 @@ class _Park:
 
 
 def finish_pending(vae: Any) -> None:
-    """Return the tensors a failed VAE return left on the host. Every request calls it before its placement checks,
-    so no render runs on a VAE split across devices; it raises again while the card still has no room."""
+    """Returns a failed VAE return's host tensors; call before placement checks. Raises while the card has no room."""
     leftover = _state(vae).get("pending") if vae is not None else None
     if leftover is None:
         return
@@ -296,8 +284,6 @@ def arm(
     device: Any,
     logger: Any = None,
 ) -> Optional[Callable[[], None]]:
-    """Wrap ``pipe.prepare_latents`` (back first, park after it) and ``vae.decode`` (back first). Returns the
-    restore that brings the VAE back and drops the wrappers, or None when nothing was armed."""
     if pipe is None or vae is None or not callable(getattr(pipe, "prepare_latents", None)):
         return None
     if not callable(getattr(vae, "decode", None)):
@@ -306,7 +292,7 @@ def arm(
     import torch
 
     try:
-        # the host copies before the guard keeps this request's credit: with no host room the edit is priced unparked
+        # Copy before the guard credits this request: with no host room the edit is priced unparked.
         with torch.no_grad():
             _host_copies(vae)
     except Exception as exc:  # noqa: BLE001 - no host room even pageable: no park, no credit
@@ -349,7 +335,6 @@ def arm(
         try:
             state.unpark()
         except BaseException:
-            # the tensors not yet returned stay pending on the VAE: the next request returns them before it runs
             _state(vae, create = True)["pending"] = state
             raise
         finally:

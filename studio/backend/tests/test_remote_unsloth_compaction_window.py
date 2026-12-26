@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Remote Unsloth connection compacts against the window the remote Studio runs, not the GGUF's
-native window its listing carries before a load, and an overflow retry lands under the window the
-refusal states (#24295)."""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +25,6 @@ from test_external_auto_compaction import (  # noqa: E402
 
 _MODEL = "unsloth/Qwen4-35B-A3B-GGUF"
 _NATIVE = 1_048_576
-# What the chat sends today for that model: the native window and 75% of it.
 _CLIENT_SIZED = dict(
     context_overflow = "truncate_oldest",
     context_window = _NATIVE,
@@ -49,8 +44,7 @@ def _remote_row(loaded: bool, context_length: int | None = None) -> dict:
 
 
 class _RemoteStudio(_ServedWindowHandler):
-    """A remote Studio: lists its models, answers a chat, and refuses a prompt over its window the
-    way context_refusal.describe_oversize words it, counting one token per two characters."""
+    """Refuses like context_refusal.describe_oversize, counting one token per two characters."""
 
     window: int = 0
     chat_sizes: list[int] = []
@@ -148,7 +142,7 @@ def test_auto_compact_off_never_reads_the_remote_window():
 
 
 def test_an_overflow_retry_lands_under_the_window_the_refusal_states():
-    # The refused prompt is well over twice the window, so half of it is still too long.
+    # The refused prompt is over twice the window, so half of it is still too long.
     chat = _long_chat(turns = 12)
     window = len(json.dumps(chat)) // 2 // 3
     remote = _remote([_remote_row(False)], window = window)
@@ -186,11 +180,10 @@ def test_the_refusal_counts_are_read_from_each_servers_wording(text, counts):
 
 
 def test_stated_counts_try_the_trigger_for_that_window_first():
-    # Our count of the refused prompt is 300k; the server counted 600k against a 200k window.
     probes = ri._overflow_retry_thresholds(300_000, None, (600_000, 200_000))
     unstated = ri._overflow_retry_thresholds(300_000, None)
     assert unstated[0] == 150_000
-    # Capped first; the old probes stay behind it for a latest turn too large to fit under it.
+    # Old probes stay for a latest turn too large to fit under the cap.
     assert probes == [75_000] + unstated
 
 
@@ -225,8 +218,6 @@ def test_a_refusal_lines_structured_counts_reach_the_refit(error, counts):
 
 
 class _LlamaServer(_RemoteStudio):
-    """llama-server: refuses an over-window prompt with HTTP 400, its counts only as fields."""
-
     def do_POST(self) -> None:  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         self.server.recorded.append(body)  # type: ignore[attr-defined]
@@ -308,6 +299,5 @@ def test_a_percent_setting_is_recomputed_against_the_running_window():
         compaction_uncapped = True,
         compaction_mode = "rolling",
     )
-    # 11% of the native window would hold this chat; 11% of the running one does not.
     assert len(sent["messages"]) < len(_long_chat())
     assert _fits(sent, window)

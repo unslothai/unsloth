@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""YAML defaults must not set trust_remote_code; the consent dialog decides per load, not config."""
+"""trust_remote_code consent is decided per load, not in YAML."""
 
 from pathlib import Path
 
@@ -109,7 +109,6 @@ def test_loader_defaults_trust_remote_code_off_for_formerly_flagged_models():
 
 
 def test_formerly_flagged_auto_map_models_still_require_consent_dialog():
-    # An auto_map model must still surface the dialog, independent of the YAML flag.
     from unittest.mock import patch
     from utils.security import consent, preflight_remote_code_consent_for_targets
 

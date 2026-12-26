@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Old markers must take the full path exactly once; new keys must not make old readers refuse."""
-
 import dataclasses
 import json
 import os
@@ -46,7 +44,6 @@ _LEGACY_MODULES = (
 
 _SENTINEL = "@@PR10648-RESULT@@"
 
-# Runs inside the legacy subprocess; introspects the tag's own dataclasses.
 _LEGACY_DRIVER = r'''
 import dataclasses
 import json
@@ -180,11 +177,10 @@ main()
 
 
 def _extract_legacy_tree(tag: str, destination: Path) -> "Path | None":
-    """Extracts a released tag's installer modules and prebuilt package via git show; None if absent."""
     destination.mkdir(parents = True, exist_ok = True)
     wanted = [f"studio/{name}" for name in _LEGACY_MODULES]
     wanted += ["studio/backend/__init__.py", "studio/backend/utils/__init__.py"]
-    # PYTHONPATH below is REPLACED; ls-tree so tags predating auth_safe.py resolve.
+    # ls-tree first, so tags predating auth_safe.py still resolve.
     optional = git("ls-tree", "-r", "--name-only", tag, "studio/backend/utils/auth_safe.py")
     if optional.returncode == 0:
         wanted += [
@@ -213,7 +209,6 @@ class LegacyRunFailed(RuntimeError):
 
 
 def _run_legacy(tree: Path, op: str, spec: dict) -> dict:
-    """Run the driver against one legacy tree, with only that tree importable."""
     environment = dict(os.environ)
     # Replaced, not prepended, or legacy modules would import today's prebuilt_core.
     environment["PYTHONPATH"] = str(tree)
@@ -241,7 +236,6 @@ LLAMA_UPSTREAM_TAG = "b10698"
 LLAMA_RELEASE_TAG = "b10698-mix-67dfc8b"
 LLAMA_ASSET = "app-b10698-mix-67dfc8b-linux-x64-vulkan.tar.gz"
 LLAMA_GGML_TREE = "0034c6eb"
-# GPU-less Vulkan box: host_profile is a pure function of this HostInfo.
 LLAMA_CHOICE = {
     "repo": LLAMA_REPO,
     "tag": LLAMA_UPSTREAM_TAG,
@@ -286,7 +280,7 @@ WHISPER_SELECTION = {
     "coverage": {},
     "studio_protocol": "inference/multipart-v1",
 }
-# platform_os/platform_arch are new here; a legacy tag's InstallSelection drops them.
+# A legacy tag's InstallSelection drops platform_os and platform_arch.
 CURRENT_WHISPER_SELECTION = {**WHISPER_SELECTION, "platform_os": "linux", "platform_arch": "x64"}
 
 NODE_VERSION = "22.20.0"
@@ -295,7 +289,6 @@ NODE_SHA256 = "ef" * 32
 
 
 def _fill(cls, wanted: dict):
-    """Construct *cls* from the fields it declares, as the legacy driver does."""
     kwargs = {}
     for field in dataclasses.fields(cls):
         if field.name in wanted:
@@ -359,7 +352,6 @@ MARKER_SPEC = {
 
 @pytest.fixture(scope = "session")
 def legacy_markers(tmp_path_factory) -> dict:
-    """One marker per component, per released tag, written by that tag's own code."""
     if git("rev-parse", "--git-dir").returncode != 0:
         pytest.skip("not a git checkout, so the released tags cannot be read")
     root = tmp_path_factory.mktemp("pr10648-legacy")
@@ -390,7 +382,7 @@ def _legacy(legacy_markers: dict, tag: str) -> dict:
 
 @pytest.fixture(autouse = True)
 def _offline(monkeypatch):
-    """Forbids network lookups and clears the full-check hatch, which would force every fast path False."""
+    """Also clears the full-check hatch, which would force every fast path False."""
 
     def refuse(*args, **kwargs):
         raise AssertionError("the marker fast path must not reach the network")
@@ -409,7 +401,6 @@ def _offline(monkeypatch):
 
 
 def _llama_install(root: Path, marker):
-    """A healthy published Vulkan tree, with *marker* written verbatim."""
     return CORPUS.build_install(root, host = LINUX, marker = marker, payload_backend = "vulkan")
 
 
@@ -461,7 +452,7 @@ def _llama_fast_path(
     published_repo = LLAMA_REPO,
     release_tag = LLAMA_RELEASE_TAG,
 ) -> bool:
-    """Pre-check with the release pinned, so no release lookup runs and only marker and tree decide."""
+    """The release is pinned so no release lookup runs."""
     return ILP.existing_install_current_without_plan(
         install_dir,
         llama_tag = "latest",
@@ -474,7 +465,6 @@ def _llama_fast_path(
 
 
 def _current_llama_install(root: Path):
-    """A tree whose marker this very code wrote: the fast path's own best case."""
     install_dir = _llama_install(root, marker = None)
     ILP.write_prebuilt_metadata(
         install_dir,
@@ -517,7 +507,6 @@ def _whisper_selection():
 def test_a_llama_marker_from_a_released_unsloth_never_takes_the_fast_path(
     tmp_path, legacy_markers, tag
 ):
-    """Old llama markers lack host_profile, runtime_files and runtime_sha256; absence is not agreement."""
     marker = _legacy(legacy_markers, tag)["markers"]["llama"]
     assert "host_profile" not in marker["marker"], tag
     assert "runtime_files" not in marker["marker"], tag
@@ -531,7 +520,6 @@ def test_a_llama_marker_from_a_released_unsloth_never_takes_the_fast_path(
     ids = [shape[0] for shape in CORPUS.ALL_SHAPES],
 )
 def test_no_shipped_llama_marker_shape_reaches_the_fast_path(tmp_path, name, marker, backend):
-    """Shipped llama marker shapes are healthy but lack the new keys, so the fast path must decline them."""
     install_dir = CORPUS.build_install(tmp_path, host = LINUX, marker = marker, payload_backend = backend)
     assert ILP._kept_install_payload_is_healthy(install_dir, LINUX) is True, name
     # Same release and repo, so the verdict turns on missing evidence, not a release mismatch.
@@ -549,7 +537,6 @@ def test_no_shipped_llama_marker_shape_reaches_the_fast_path(tmp_path, name, mar
 def test_a_whisper_marker_from_a_released_unsloth_never_takes_the_fast_path(
     tmp_path, legacy_markers, tag
 ):
-    """Old whisper markers lack fingerprint_coverage, so they recompute to None and take the full path."""
     marker = _legacy(legacy_markers, tag)["markers"]["whisper"]
     assert "fingerprint_coverage" not in marker["marker"], tag
     assert CORE.marker_install_fingerprint(marker["marker"]) is None, tag
@@ -561,7 +548,6 @@ def test_a_whisper_marker_from_a_released_unsloth_never_takes_the_fast_path(
 def test_a_node_marker_from_a_released_unsloth_never_skips_the_version_probe(
     tmp_path, legacy_markers, tag
 ):
-    """Old node markers lack node_version_checked, so the fast path declines them and node is spawned."""
     marker = _legacy(legacy_markers, tag)["markers"]["node"]
     assert "node_version_checked" not in marker["marker"], tag
     install_dir = _node_install(tmp_path, marker["text"])
@@ -571,7 +557,6 @@ def test_a_node_marker_from_a_released_unsloth_never_skips_the_version_probe(
 
 @pytest.mark.parametrize("key", ["host_profile", "runtime_files", "runtime_sha256"])
 def test_a_llama_marker_missing_one_new_key_is_not_read_as_agreement(tmp_path, key):
-    """Each new llama marker key, missing alone, must force the full path rather than read as agreement."""
     install_dir = _current_llama_install(tmp_path)
     assert _llama_fast_path(install_dir) is True
 
@@ -583,8 +568,7 @@ def test_a_llama_marker_missing_one_new_key_is_not_read_as_agreement(tmp_path, k
 
 
 def test_a_whisper_marker_missing_fingerprint_coverage_is_not_read_as_agreement(tmp_path):
-    """Without fingerprint_coverage the fingerprint cannot be recomputed, so an edited release_tag
-    passes."""
+    """Without fingerprint_coverage an edited release_tag would pass."""
     install_dir = _whisper_install(tmp_path, marker_text = None)
     WSP.write_prebuilt_metadata(install_dir, _whisper_selection())
     assert _whisper_fast_path(install_dir) is True
@@ -596,8 +580,6 @@ def test_a_whisper_marker_missing_fingerprint_coverage_is_not_read_as_agreement(
 
 
 def test_a_node_marker_missing_node_version_checked_is_not_read_as_agreement(tmp_path):
-    """node_binary and npm_cli present does not imply node_version_checked; the spawn still has to
-    happen."""
     install_dir = _node_install(tmp_path, marker_text = None)
     NDP.write_metadata(install_dir, version = NODE_VERSION, asset = NODE_ASSET, sha256 = NODE_SHA256)
     NDP.record_runtime_verification(
@@ -611,7 +593,6 @@ def test_a_node_marker_missing_node_version_checked_is_not_read_as_agreement(tmp
 
 
 def test_the_full_check_env_var_puts_a_current_install_back_on_the_slow_path(tmp_path, monkeypatch):
-    """Full-check variable sends llama and whisper to the slow path, so support gives one instruction."""
     llama_dir = _current_llama_install(tmp_path / "llama")
     whisper_dir = _whisper_install(tmp_path / "whisper", marker_text = None)
     WSP.write_prebuilt_metadata(whisper_dir, _whisper_selection())
@@ -633,7 +614,6 @@ def _newest_loadable_tag(legacy_markers: dict) -> str:
 def test_an_old_llama_install_pays_the_full_path_once_and_is_fast_afterwards(
     tmp_path, legacy_markers
 ):
-    """Full path backfills via sync_marker_selection, so old installs are fast after one update."""
     tag = _newest_loadable_tag(legacy_markers)
     marker = _legacy(legacy_markers, tag)["markers"]["llama"]
     install_dir = _llama_install(tmp_path, marker["text"])
@@ -661,7 +641,6 @@ def test_an_old_llama_install_pays_the_full_path_once_and_is_fast_afterwards(
 def test_the_backfilled_llama_marker_still_refuses_a_tree_whose_bytes_moved(
     tmp_path, legacy_markers
 ):
-    """A backfilled runtime_files record must still fail closed when a recorded binary's bytes change."""
     tag = _newest_loadable_tag(legacy_markers)
     marker = _legacy(legacy_markers, tag)["markers"]["llama"]
     install_dir = _llama_install(tmp_path, marker["text"])
@@ -684,7 +663,6 @@ def test_the_backfilled_llama_marker_still_refuses_a_tree_whose_bytes_moved(
 def test_an_old_whisper_install_pays_the_full_path_once_and_is_fast_afterwards(
     tmp_path, legacy_markers
 ):
-    """Old whisper markers take the full path once, which writes fingerprint_coverage and os/arch tokens."""
     tag = _newest_loadable_tag(legacy_markers)
     marker = _legacy(legacy_markers, tag)["markers"]["whisper"]
     install_dir = _whisper_install(tmp_path, marker["text"])
@@ -705,8 +683,6 @@ def test_an_old_whisper_install_pays_the_full_path_once_and_is_fast_afterwards(
 def test_an_old_node_install_spawns_node_once_and_never_again(
     tmp_path, legacy_markers, monkeypatch
 ):
-    """Node's version is probed once after upgrade and recorded; the npm probe still runs on every
-    update."""
     tag = _newest_loadable_tag(legacy_markers)
     marker = _legacy(legacy_markers, tag)["markers"]["node"]
     install_dir = _node_install(tmp_path, marker["text"])
@@ -743,7 +719,6 @@ def test_an_old_node_install_spawns_node_once_and_never_again(
 def test_a_replaced_node_binary_is_probed_again_after_the_record_was_written(
     tmp_path, legacy_markers, monkeypatch
 ):
-    """A replaced node binary must be re-probed; a recorded version must not outlive its bytes."""
     tag = _newest_loadable_tag(legacy_markers)
     marker = _legacy(legacy_markers, tag)["markers"]["node"]
     install_dir = _node_install(tmp_path, marker["text"])
@@ -766,8 +741,6 @@ def test_a_replaced_node_binary_is_probed_again_after_the_record_was_written(
 def test_a_marker_written_today_is_still_read_by_every_released_unsloth(
     tmp_path, legacy_markers, tag
 ):
-    """Released installers must ignore the new additive marker keys and keep the install, not re-
-    download."""
     entry = _legacy(legacy_markers, tag)
 
     llama_dir = _llama_install(tmp_path / "current", marker = None)
@@ -792,7 +765,7 @@ def test_a_marker_written_today_is_still_read_by_every_released_unsloth(
         node_dir, NODE_HOST, version = NODE_VERSION, npm_major = NDP.NPM_MIN_MAJOR
     )
 
-    # The keys that did not exist when these tags shipped, so the run below is a real test.
+    # These keys did not exist when the tags shipped, so the run below is a real test.
     assert "host_profile" in ILP.load_prebuilt_metadata(llama_dir)
     assert "fingerprint_coverage" in WSP.load_prebuilt_metadata(whisper_dir)
     assert "node_version_checked" in NDP.load_metadata(node_dir)
@@ -819,7 +792,7 @@ def test_a_marker_written_today_is_still_read_by_every_released_unsloth(
 
     assert result["llama_backend_request"] == "auto"
     assert result.get("llama_backend", "vulkan") == "vulkan"
-    # Only the tags that HAVE these readers are asked; the older ones report neither.
+    # Only tags that have these readers report them.
     assert result.get("llama_kept_install_payload_is_healthy", True) is True
     assert result.get("llama_install_tree_is_usable", True) is True
     assert result["whisper_matches"] is True

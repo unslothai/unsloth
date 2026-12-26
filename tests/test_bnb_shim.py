@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Unsloth's bitsandbytes stand-in (unsloth/bnb_shim), CPU only. Each case runs in a fresh
-interpreter that loads the installer by path (no `import unsloth`), so the real bitsandbytes, if
-installed, never leaks between cases."""
-
 import json
 import os
 import subprocess
@@ -28,16 +24,20 @@ def run(
     body,
     mode = "1",
     extra_env = None,
+    windows_defaults = False,
 ):
+    """windows_defaults = False: the rules of every other system, on Windows too (its own: test_bnb_shim_windows_int8.py)."""
     env = dict(os.environ)
     env["UNSLOTH_BNB_SHIM"] = mode
     env["UNSLOTH_BNB_SHIM_QUIET"] = "1"
     env["CUDA_VISIBLE_DEVICES"] = ""
+    env["UNSLOTH_BNB_SHIM_INT8"] = "auto" if windows_defaults else "0"
     env.pop("PYTHONPATH", None)
     # The cross-process probe cache stays off unless a case turns it on (into its own directory).
     env["UNSLOTH_BNB_SHIM_CACHE"] = "0"
     env.update(extra_env or {})
-    code = PRELUDE + textwrap.dedent(body)
+    code = PRELUDE + ("" if windows_defaults else "shim._windows_default = lambda: False\n")
+    code += textwrap.dedent(body)
     proc = subprocess.run(
         [sys.executable, "-c", code], capture_output = True, text = True, env = env, timeout = 300
     )
@@ -592,8 +592,7 @@ def test_native_library_reads_as_missing():
 
 
 def test_unusable_probe_pins_windows_rocm_version_first():
-    # A Windows ROCm wheel only loads once BNB_ROCM_VERSION is pinned: the probe must pin it before
-    # importing bitsandbytes, or a working install reads as broken and gets replaced.
+    # A Windows ROCm wheel only loads once BNB_ROCM_VERSION is pinned, so pin before importing.
     out = run(
         f"""
         import types, torch
@@ -678,10 +677,194 @@ def test_paged_optimizers_still_offload_their_state():
     assert out["real_paged"] is True
 
 
-@pytest.mark.parametrize("route", ["checkpoint", "one step", "one step with room"])
+def test_a_weight_that_requires_grad_quantizes_without_a_graph():
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes.functional as F
+        w = torch.nn.Parameter(torch.randn(8, 128))
+        got = {}
+        for nested in (False, True):
+            packed, state = F.quantize_4bit(w, quant_type = "nf4", compress_statistics = nested)
+            back = F.dequantize_4bit(packed, state)
+            got[str(nested)] = [packed.requires_grad, state.absmax.requires_grad, back.requires_grad,
+                                float((back - w).detach().norm() / w.detach().norm()) < 0.15]
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == {"False": [False, False, False, True], "True": [False, False, False, True]}
+
+
+def test_a_kept_cpu_weight_is_handed_over_not_doubled():
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes as bnb, bitsandbytes.functional as F
+        l = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = torch.float32, quant_type = "nf4")
+        l.weight = bnb.nn.Params4bit(torch.randn(64, 128), requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+        take = lambda: F.dequantize_4bit_to_keep(l.weight, l.weight.quant_state, torch.float32)
+        want = take()
+        got = [len(F._CPU_DENSE)]
+        with torch.no_grad():
+            l(torch.randn(2, 128))
+        (entry,), held = F._CPU_DENSE.values(), F._CPU_DENSE_USE["held"]
+        kept = take()
+        got += [held > 0, kept is entry[3], torch.equal(kept, want), len(F._CPU_DENSE), F._CPU_DENSE_USE["held"]]
+        with torch.no_grad():
+            l(torch.randn(2, 128))
+            l.weight.data[:32] = l.weight.data[32:64].clone()  # another weight now
+        got.append(torch.equal(take(), F._dequantize_4bit_impl(l.weight.data, l.weight.quant_state)))
+        got.append(len(F._CPU_DENSE))
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == [0, True, True, True, 0, 0, True, 0]
+
+
+def test_scales_in_rows_decode_like_flat_ones():
+    """Tensor parallel hands over a shard whose scales are rows of blocks. The package reads them in memory order."""
+    out = run(
+        """
+        assert shim.install()
+        import copy, torch, bitsandbytes.functional as F
+        got = []
+        for shape in ((64, 128), (128, 128), (64, 4096)):
+            W, state = F.quantize_4bit(torch.randn(shape), quant_type = "nf4")
+            rows = copy.copy(state)
+            rows.absmax = state.absmax.view(shape[0], -1)
+            got.append(torch.equal(F.dequantize_4bit(W, rows), F.dequantize_4bit(W, state)))
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == [True] * 3
+
+
+def test_a_cpu_weight_without_room_is_decoded_into_one_buffer():
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes as bnb, bitsandbytes.functional as F
+        from bitsandbytes.autograd import _functions as M
+        def layer(seed):
+            torch.manual_seed(seed)
+            l = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = torch.float32, quant_type = "nf4")
+            l.weight = bnb.nn.Params4bit(torch.randn(64, 128), requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+            return l, F.dequantize_4bit(l.weight.data, l.weight.quant_state)
+        (a, wa), (b, wb) = layer(0), layer(1)
+        x = torch.randn(3, 128, requires_grad = True)
+        y = b(a(x) @ torch.ones(64, 128) / 64)
+        y.sum().backward()
+        want = torch.autograd.grad(((x @ wa.T) @ torch.ones(64, 128) / 64 @ wb.T).sum(), x)[0]
+        got = [torch.allclose(x.grad, want, rtol = 1e-5), len(F._CPU_DENSE)]
+        with torch.no_grad():
+            one = M._dense_weight(a.weight, a.weight.quant_state, torch.float32)
+            got.append(torch.equal(one, wa))
+            two = M._dense_weight(b.weight, b.weight.quant_state, torch.float32)
+            got += [torch.equal(two, wb), one.data_ptr() == two.data_ptr()]
+        # What a graph may hold, and what the caller gets, is its own.
+        got.append(M._dense_weight(a.weight, a.weight.quant_state, torch.float32).data_ptr() != two.data_ptr())
+        got.append(torch.equal(F.dequantize_4bit(a.weight.data, a.weight.quant_state), wa) and torch.equal(two, wb))
+        print("OUT " + json.dumps(got))
+        """,
+        extra_env = {"UNSLOTH_BNB_SHIM_CPU_CACHE": "0"},
+    )
+    assert out == [True, 0, True, True, True, True, True]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_kept_cpu_weight_is_decoded_again_after_its_scales_change(nested):
+    """A checkpoint loads new scales into the same tensors, with the same packed bytes."""
+    out = run(
+        """
+        assert shim.install()
+        import os, torch, bitsandbytes as bnb, bitsandbytes.functional as F
+        nested = os.environ["NESTED"] == "1"
+        l = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = torch.float32, quant_type = "nf4", compress_statistics = nested)
+        l.weight = bnb.nn.Params4bit(torch.randn(64, 128), requires_grad = False, quant_type = "nf4", compress_statistics = nested, module = l).to("cpu")
+        x, state = torch.randn(3, 128), l.weight.quant_state
+        before = l(x)
+        kept = len(F._CPU_DENSE)
+        for scales in ((state.offset, state.state2.absmax) if nested else (state.absmax,)):
+            scales.data.mul_(2)
+        got = [nested, kept, torch.allclose(l(x), 2 * before, rtol = 1e-5)]
+        for scales in ((state.offset, state.state2.absmax) if nested else (state.absmax,)):
+            scales.data.mul_(0.5)
+        W = F.dequantize_4bit_to_keep(l.weight, state, torch.float32)
+        print("OUT " + json.dumps(got + [torch.allclose(x @ W.T, before, rtol = 1e-4, atol = 1e-5)]))
+        """,
+        extra_env = {"NESTED": "1" if nested else "0"},
+    )
+    assert out == [nested, 1, True, True]
+
+
+def test_parts_of_a_cpu_weight_are_kept_after_the_second_decode():
+    out = run(
+        """
+        assert shim.install()
+        import gc, torch, bitsandbytes.functional as F
+        w = torch.randn(4, 16, 128)
+        packed, state = F.quantize_4bit(w, quant_type = "nf4")
+        packed = torch.nn.Parameter(packed, requires_grad = False)
+        whole = F.dequantize_4bit(packed.data, state)
+        def part(e, scales = None):  # a new view and a new QuantState at every call
+            absmax = state.absmax[e * 32 : (e + 1) * 32].clone() if scales is None else scales
+            one = F.QuantState(absmax = absmax, shape = torch.Size((16, 128)), code = state.code, blocksize = 64,
+                               quant_type = "nf4", dtype = state.dtype)
+            return F.dequantize_4bit(packed.data.reshape(-1)[e * 1024 : (e + 1) * 1024].unsqueeze(-1), one)
+        got = {}
+        got["first"] = torch.equal(part(1), whole[1]) and len(F._CPU_DENSE)
+        got["second"] = torch.equal(part(1), whole[1]) and len(F._CPU_DENSE)
+        kept = part(1)
+        kept.zero_()  # the caller's own copy
+        for write in (lambda x: x.view(-1)[3:9].fill_(9), lambda x: x.addmm_(torch.ones(16, 2), torch.ones(2, 128)),
+                      lambda x: x.data.add_(1), lambda x: x.numpy().fill(5), lambda x: torch.from_dlpack(x).fill_(8),
+                      lambda x: x.untyped_storage().fill_(3), lambda x: torch.add(x.clone(), 1, out = x)):
+            write(part(1))
+        got["third"] = torch.equal(part(1), whole[1]) and len(F._CPU_DENSE)
+        got["scales"] = torch.equal(part(1, 2 * state.absmax[32:64]), 2 * whole[1])
+        with torch.no_grad():
+            packed.data[1024:2048] = packed.data[:1024].clone()  # new bytes at the same place
+        got["bytes"] = torch.equal(part(1, state.absmax[:32].clone()), whole[0])
+        for _ in range(3):
+            part(2), part(3)
+        with torch.no_grad():
+            packed.data[2048:3072] = packed.data[3072:4096].clone()  # behind the version counter, with the same scales
+        changed = state.absmax[64:96].clone()
+        fresh, one = packed.data.reshape(-1)[2048:3072].clone().unsqueeze(-1), F.QuantState(
+            absmax = changed, shape = torch.Size((16, 128)), code = state.code, blocksize = 64, quant_type = "nf4",
+            dtype = state.dtype)
+        got["hidden change"] = torch.equal(part(2), F.dequantize_4bit(fresh, one))
+        # Another program takes the RAM: what is kept goes, the results stay.
+        held, F._CPU_DENSE_CHECK_SECONDS = F._CPU_DENSE_USE["held"], 0
+        F._free_ram = lambda: 0
+        before = part(3)
+        got["short"] = [held > 0, F._CPU_DENSE_USE["held"] <= held // 4, torch.equal(before, part(3))]
+        F._free_ram = lambda: 1 << 30
+        for _ in range(3):
+            part(3)
+        got["again"] = F._CPU_DENSE_USE["held"] > 0
+        del packed, kept
+        gc.collect()
+        got["left"] = len(F._CPU_DENSE) + F._CPU_DENSE_USE["held"]
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == {
+        "first": 0,
+        "second": 1,
+        "third": 1,
+        "scales": True,
+        "bytes": True,
+        "hidden change": True,
+        "short": [True, True, True],
+        "again": True,
+        "left": 0,
+    }
+
+
+@pytest.mark.parametrize("route", ["checkpoint", "one step", "one step with room", "8 bits"])
 def test_torch_compile_does_not_keep_the_decoded_weights(route):
-    """A traced step saved every layer's 16-bit weight from the forward to the backward: 2.4 GB more for a 2B model.
-    One step: the route on a GPU, here without a kernel. It keeps them only while the GPU has room."""
+    """ "one step" is the GPU route, run here without a kernel."""
     out = run(
         """
         assert shim.install()
@@ -689,15 +872,19 @@ def test_torch_compile_does_not_keep_the_decoded_weights(route):
         from bitsandbytes.autograd import _functions as M
         ran, decode = [], M.F._dequantize_4bit_impl
         route = os.environ["ROUTE"]
-        if route != "checkpoint":
+        if route.startswith("one"):
             M._room_to_keep = lambda W: route.endswith("room")
             M._one_step = lambda A, quant_state: torch.compiler.is_compiling()
             M.F._dequantize_4bit_impl = lambda *a: (ran.append(1), decode(*a))[1]
         layers = []
         for _ in range(3):
             w = torch.randn(256, 192) * 0.02
-            l = bnb.nn.Linear4bit(192, 256, bias = True, compute_dtype = torch.float32, quant_type = "nf4")
-            l.weight = bnb.nn.Params4bit(w, requires_grad = False, quant_type = "nf4", module = l).to("cpu")
+            if route == "8 bits":
+                l = bnb.nn.Linear8bitLt(192, 256, bias = True, has_fp16_weights = False)
+                l.weight = bnb.nn.Int8Params(w, requires_grad = False).to("cpu")
+            else:
+                l = bnb.nn.Linear4bit(192, 256, bias = True, compute_dtype = torch.float32, quant_type = "nf4")
+                l.weight = bnb.nn.Params4bit(w, requires_grad = False, quant_type = "nf4", module = l).to("cpu")
             layers.append(torch.nn.Sequential(torch.nn.Linear(100, 192), l, torch.nn.Linear(256, 100)))
         model = torch.nn.Sequential(*layers)
         x = torch.randn(4, 100)
@@ -721,9 +908,14 @@ def test_torch_compile_does_not_keep_the_decoded_weights(route):
         ]
         print("OUT " + json.dumps(got))
         """,
-        extra_env = {"ROUTE": route},
+        extra_env = {"ROUTE": route, "UNSLOTH_BNB_SHIM_INT8": "1"},
     )
-    decoded = {"checkpoint": [0, 0], "one step": [3, 3], "one step with room": [3, 0]}[route]
+    decoded = {
+        "checkpoint": [0, 0],
+        "one step": [3, 3],
+        "one step with room": [3, 0],
+        "8 bits": [0, 0],
+    }[route]
     assert out == [True, 0, True, True, decoded]
 
 

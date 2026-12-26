@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins Windows to native builds Smart App Control was seen to accept."""
+"""Windows pins to native builds Smart App Control accepted."""
 
 import re
 from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -82,7 +83,7 @@ def _exact(specifier):
     "env", WINDOWS, ids = lambda env: env["platform_machine"] + env["python_version"]
 )
 def test_no_requirement_file_fights_the_windows_versions(env):
-    """Studio's steps read their file together with constraints.txt: two different versions fail the install."""
+    """Studio reads each file with constraints.txt: two different versions fail the install."""
     fixed = dict(_live(_file_rows(REQUIREMENTS / "single-env" / "constraints.txt"), env))
     clashes = []
     for path in sorted(REQUIREMENTS.rglob("*.txt")):
@@ -123,7 +124,21 @@ def test_pip_limits_are_the_versions_of_studio(env):
 )
 @pytest.mark.parametrize("file", ["single-env/constraints.txt", "no-torch-runtime.txt"])
 def test_an_update_leaves_the_pyyaml_of_an_older_installation(file, env):
-    """`unsloth.exe` up to 2026.8.22 loads PyYAML during its update; on D: with temp on C:, uv and pip cannot move it away."""
+    """`unsloth.exe` up to 2026.8.22 loads PyYAML during its update; nothing can replace it when uv's cache has no hard link to it."""
     allowed = dict(_live(_file_rows(REQUIREMENTS / file), env))["pyyaml"]
     assert allowed.contains("6.0.3")
     assert allowed.contains("6.0.5")
+
+
+@pytest.mark.parametrize("python", ["3.10", "3.11", "3.12", "3.13", "3.14"])
+def test_an_update_leaves_the_pydantic_of_an_older_installation(python):
+    """The same `unsloth.exe` loads pydantic-core, and each pydantic asks for one exact pydantic-core."""
+    (allowed,) = _pins("studio.txt", "pydantic", "win32", "AMD64", python)
+    allowed = SpecifierSet(allowed)
+    # April 2026, the days before 2.13.4, and what a new installation gets.
+    assert [v for v in ("2.12.5", "2.13.3", "2.13.4", "2.13.5", "2.14.4") if v in allowed] == [
+        "2.12.5",
+        "2.13.3",
+        "2.13.4",
+    ]
+    assert _pins("studio.txt", "pydantic", "linux", "x86_64", python) == ["==2.13.4"]

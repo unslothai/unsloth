@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio must not offer a staged GGUF that Hermes itself will not serve."""
-
 import sys
 from pathlib import Path
 
@@ -125,8 +123,6 @@ def test_staged_model_id_strips_only_a_split_suffix(tmp_path, name, expected):
 
 
 class TestHermesRoot:
-    """The models dir hangs off the ROOT, mirroring Hermes' own resolution."""
-
     def test_no_env_uses_the_native_home(self, monkeypatch):
         monkeypatch.delenv("HERMES_HOME", raising = False)
         if sys.platform != "win32":

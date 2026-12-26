@@ -23,17 +23,14 @@ from typing import Any, Callable, Optional
 
 DEFERRED_FAILURE_CLEANUP_ENV = "UNSLOTH_DIFFUSION_ROCM_DEFERRED_FAILURE_CLEANUP"
 
-# True inside a load whose caller (``_run_load``) stamps the error before it releases the memory.
 _DEFERRED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "unsloth_diffusion_deferred_failure_cleanup", default = False
 )
-# Clear while a failed load's memory is being released; the next load waits on it.
 _IDLE = threading.Event()
 _IDLE.set()
 
 
 def wanted() -> bool:
-    """ROCm torch with the switch on (an unimported torch, CUDA, MPS and CPU keep the inline cleanup)."""
     if (os.environ.get(DEFERRED_FAILURE_CLEANUP_ENV) or "").strip().lower() in (
         "0",
         "false",
@@ -52,7 +49,6 @@ def wanted() -> bool:
 
 
 def request() -> contextvars.Token:
-    """``_run_load``, around the load: its failure handler stamps the error, then calls ``release``."""
     return _DEFERRED.set(True)
 
 
@@ -61,7 +57,6 @@ def reset(token: contextvars.Token) -> None:
 
 
 def deferred() -> bool:
-    """Inside a requesting load on ROCm (read lazily: torch may first import during the load)."""
     return _DEFERRED.get() and wanted()
 
 
@@ -71,8 +66,7 @@ def begin() -> None:
 
 
 def release(clear_gpu_cache: Callable[[], None], logger: Any = None) -> None:
-    """gc, then the pinned host cache and allocator pages, then the device cache (its sync no longer waits on the
-    pinned pages swapping back in). Always marks the release done."""
+    """The device cache goes last, so its sync does not stall."""
     t0 = time.monotonic()
     try:
         gc.collect()
@@ -93,12 +87,10 @@ def release(clear_gpu_cache: Callable[[], None], logger: Any = None) -> None:
             )
 
 
-# A release stuck past this never blocks the next load for good (the 7900 XTX release took 2-3 min).
 WAIT_IDLE_TIMEOUT_S = 900.0
 
 
 def wait_idle(logger: Any = None, timeout: Optional[float] = WAIT_IDLE_TIMEOUT_S) -> bool:
-    """Called before a load plans: wait for a failed load's release still running. True once idle."""
     if _IDLE.is_set():
         return True
     if logger is not None:
@@ -112,7 +104,6 @@ def wait_idle(logger: Any = None, timeout: Optional[float] = WAIT_IDLE_TIMEOUT_S
 
 
 def clear_exception_frames(exc: BaseException) -> None:
-    """Release failed-call locals while preserving traceback locations."""
     errors, seen = [exc], set()
     while errors:
         error = errors.pop()
@@ -124,8 +115,7 @@ def clear_exception_frames(exc: BaseException) -> None:
 
 
 def forget_exception_frames(exc: BaseException) -> None:
-    """Also drops the tracebacks, so log them first: what an inner function captured (the pipeline) outlives cleared
-    frames, and the collection that follows would not free it."""
+    """Drops tracebacks, so log them first."""
     from .diffusion_vae_oom import drop_tracebacks
 
     clear_exception_frames(exc)

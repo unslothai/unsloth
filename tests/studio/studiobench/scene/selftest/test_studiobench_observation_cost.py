@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Census and digest run after the action window closes, so their cost is not charged to the action."""
-
 from __future__ import annotations
 
 import sys
@@ -66,7 +64,6 @@ def _runner(order: list):
 
 
 def test_the_census_and_the_digest_are_taken_after_the_action_window_closes():
-    """Both the census and the parity digest must be logged after the window they describe closes."""
     order: list = []
     runner = _runner(order)
     scene = Scene(name = "one", slots = [Slot(action = "keystroke", t_start_ms = 0, budget_ms = 50)])
@@ -80,7 +77,6 @@ def test_the_census_and_the_digest_are_taken_after_the_action_window_closes():
 
 
 def test_the_action_row_still_carries_both_observations():
-    """Moving them out must not lose them. The row is where every consumer reads them from."""
     order: list = []
     runner = _runner(order)
     scene = Scene(name = "one", slots = [Slot(action = "keystroke", t_start_ms = 0, budget_ms = 50)])
@@ -91,7 +87,6 @@ def test_the_action_row_still_carries_both_observations():
 
 
 def test_the_gap_windows_census_is_taken_before_the_gap_opens():
-    """The gap window census runs before the gap opens; a walk at its end would cause a missed slot."""
     order: list = []
     runner = _runner(order)
     runner._gap_window("stream:gap12", until_ms = 300, t0 = time.monotonic())
@@ -100,9 +95,7 @@ def test_the_gap_windows_census_is_taken_before_the_gap_opens():
 
 
 class _Page:
-    """A page whose New chat button is present but refuses to be clicked, which is the real
-    condition: the sidebar's sticky group label covers it, so Playwright's actionability retries
-    burn their whole timeout on an element that is visible, enabled and stable."""
+    """The sidebar's sticky group label covers New chat, so clicking it times out."""
 
     def __init__(self, clickable: bool):
         self.clickable = clickable
@@ -157,7 +150,6 @@ def test_a_clickable_control_reports_the_click_path():
 
 
 def test_a_substituted_navigation_is_reported_as_a_navigation_not_as_a_click():
-    """The old function returned True, hiding that a navigation replaced the click."""
     page = _Page(False)
     got = A._click_or_navigate(_ctx(page), "button", "http://x/")
     assert got.ok is True
@@ -168,7 +160,6 @@ def test_a_substituted_navigation_is_reported_as_a_navigation_not_as_a_click():
 
 
 def test_thread_reopen_refuses_to_report_a_timing_for_a_page_navigation():
-    """A refused action reports ran=False with no timings, so a navigation's time never reaches a row."""
     page = _Page(False)
     result = A.thread_reopen(_ctx(page))
     assert result.ran is False
@@ -178,7 +169,6 @@ def test_thread_reopen_refuses_to_report_a_timing_for_a_page_navigation():
 
 
 def test_thread_reopen_says_so_in_the_log_as_well_as_in_the_row():
-    """A payload nobody opens is not where this should first become visible."""
     lines: list[str] = []
     ctx = _ctx(_Page(False))
     ctx.log = lines.append
@@ -187,8 +177,6 @@ def test_thread_reopen_says_so_in_the_log_as_well_as_in_the_row():
 
 
 class _RunningPage:
-    """A page whose reply finishes after `runs_for` polls."""
-
     def __init__(self, runs_for: int):
         self.runs_for = runs_for
         self.polls = 0
@@ -220,20 +208,17 @@ def _running_ctx(page, budget_ms = 12000):
 
 
 def test_it_waits_for_a_generating_reply_instead_of_reporting_no_menu():
-    """message_menu waits for a generating reply to land, since its action bar is hidden until then."""
     page = _RunningPage(runs_for = 3)
     assert A._wait_for_the_reply_to_land(_running_ctx(page)) is True
     assert page.waits >= 1, "it returned without ever waiting"
 
 
 def test_a_reply_that_never_lands_is_reported_honestly_rather_than_waited_on_forever():
-    """Waits capped by the slot budget; a reply that never lands must not swallow the film."""
     page = _RunningPage(runs_for = 10_000)
     assert A._wait_for_the_reply_to_land(_running_ctx(page, budget_ms = 200)) is False
 
 
 def test_an_idle_thread_is_not_waited_on_at_all():
-    """No stream, no wait: an always-firing wait would add latency and change other readings."""
     page = _RunningPage(runs_for = 0)
     assert A._wait_for_the_reply_to_land(_running_ctx(page)) is True
     assert page.waits == 0

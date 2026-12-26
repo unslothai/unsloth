@@ -36,7 +36,6 @@ test("a controlled tooltip follows its owner", () => {
 });
 
 test("a controlled tooltip stays shut after a modal until its owner resets", () => {
-  // No pointerleave arrived, so `hovered` is still true.
   assert.equal(
     resolveTooltipOpen({
       ...base,
@@ -59,7 +58,7 @@ test("an uncontrolled tooltip is not held by that latch", () => {
 });
 
 test("the latch is set only for a controlled tooltip its owner held open", async () => {
-  // Already shut when the modal came, its owner never sends another false, so the latch never cleared.
+  // If already shut when the modal came, no further false arrives to clear the latch.
   const { readFileSync } = await import("node:fs");
   const tooltip = readFileSync(new URL("../src/components/ui/tooltip.tsx", import.meta.url), "utf8");
   assert.match(tooltip, /if \(controlledOpenRef\.current\) setDismissedUntilOwnerResets\(true\);/);

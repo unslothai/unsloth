@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins arithmetic and ordering: the harness must not print plausible numbers it did not measure."""
-
 from __future__ import annotations
 
 import copy
@@ -25,7 +23,6 @@ HARNESS_SOURCE = (Path(__file__).resolve().parent / "playwright_heavy_thread.py"
 
 
 def _sync_api_stub() -> types.ModuleType:
-    """Stub that answers any playwright.sync_api name with a raising callable; dunders left to fail."""
     module = types.ModuleType("playwright.sync_api")
 
     def __getattr__(name: str):
@@ -43,7 +40,7 @@ def _sync_api_stub() -> types.ModuleType:
 
 
 def _load_harness():
-    """Stubs playwright.sync_api so the CPU job, which lacks Playwright, can import the harness."""
+    """The CPU job lacks Playwright."""
     os.environ.setdefault("PW_ART_DIR", str(TEMP_ROOT / "artifacts"))
     if "playwright.sync_api" not in sys.modules:
         try:
@@ -62,8 +59,7 @@ def _load_harness():
 HARNESS = _load_harness()
 
 
-# Timers are fake queues: the recorder's stall loop reschedules forever and would keep
-# the process alive.
+# Timers are fake queues: the recorder's endless stall loop would keep the process alive.
 FAKE_ENV = """
 let now = 0;
 let rafs = [];
@@ -102,7 +98,6 @@ const say = (value) => console.log(JSON.stringify(value));
 
 
 def node_script(body: str, *, sources: dict[str, str]) -> str:
-    """A runnable .mts: the fake environment, the sliced harness JS, then `body`."""
     declarations = "\n".join(
         f"const {name} = {json.dumps(text)};" for name, text in sources.items()
     )
@@ -138,20 +133,18 @@ say({ first_frames: first.frames, second_frames: second.frames,
 
 
 def test_the_recorder_starts_the_next_action_with_one_loop() -> None:
-    # A stale callback from the last action would double-count every frame, compounding.
+    # A stale callback from the last action would double-count every frame.
     got = run_node(LEAK_BODY, RECORDER_SOURCES)
     assert got["second_frames"] == 2, got
 
 
 def test_the_recorder_does_not_charge_the_between_action_gap_as_a_frame() -> None:
-    # A stale callback's `lastFrame` is from the previous action, so its interval spans the gap.
     got = run_node(LEAK_BODY, RECORDER_SOURCES)
     assert got["second_worst"] == 16, got
 
 
 REOPEN_SOURCES = {"RECORDER_INIT": HARNESS.RECORDER_INIT, "REOPEN_JS": HARNESS.REOPEN_JS}
 
-# Re-open remounts instantly then highlights for many frames.
 REOPEN_BODY = """
 eval(RECORDER_INIT);
 let mounted = true;
@@ -185,7 +178,7 @@ say({
 
 
 def test_reopen_keeps_the_clock_running_until_the_highlighter_stops() -> None:
-    # Shiki's lull between batches is longer than three frames, so frames alone settle too early.
+    # Shiki's lull between batches is longer than three frames.
     got = run_node(REOPEN_BODY, REOPEN_SOURCES)
     assert got["settleMs"] >= got["lastChangeAt"] - 20, got
 
@@ -205,8 +198,7 @@ def test_reopen_closes_its_recorder_window_at_the_last_activity() -> None:
     assert got["wallMs"] <= got["lastChangeAt"] + 120, got
 
 
-# GUARDS: the timed windows must keep a FIXED count of DOM scans, since each scan's cost
-# grows with the thread.
+# Timed windows must do a fixed count of DOM scans; scan cost grows with the thread.
 SCAN_BUDGET_BODY = """
 eval(RECORDER_INIT);
 let mounted = true;
@@ -306,14 +298,13 @@ def test_the_menu_reads_its_open_flag_from_the_mutation_and_not_from_a_scan() ->
 
 
 def test_the_menu_window_takes_one_census_and_not_one_per_frame() -> None:
-    # Taken once, under the pointer: a never-mounted bar and an autohidden one look alike.
+    # Census taken once, under the pointer: never-mounted and autohidden bars look alike.
     got = run_node(MENU_SCAN_BODY, MENU_SOURCES)
     assert got["querySelectorAllCalls"] <= 1, got
 
 
 MENU_SOURCES = {"RECORDER_INIT": HARNESS.RECORDER_INIT, "MENU_JS": HARNESS.MENU_JS}
 
-# A no-work menu: whatever this reports is pure floor.
 MENU_BODY = """
 eval(RECORDER_INIT);
 let menuOpen = false;
@@ -352,13 +343,12 @@ say({ openMs: done.openMs, closeMs: done.closeMs, total: done.open_close_ms });
 
 
 def test_opening_the_menu_costs_a_whole_double_raf_even_when_it_is_free() -> None:
-    # settle() reads `open` before the observer fires, so the metric carries a paint floor.
+    # settle() reads `open` before the observer fires, so openMs carries a paint floor.
     got = run_node(MENU_BODY, MENU_SOURCES)
     assert got["openMs"] >= 32, got
 
 
 def test_closing_the_menu_costs_a_second_double_raf() -> None:
-    # Closing waits out its own __nextPaint() too, independently of opening.
     got = run_node(MENU_BODY, MENU_SOURCES)
     assert got["closeMs"] >= 32, got
 
@@ -397,7 +387,6 @@ def menu_repetition(open_ms: float | None) -> dict:
 
 
 def test_one_repetition_that_never_opened_the_menu_poisons_the_median() -> None:
-    # Dropping nulls before the median would silently change the sample population.
     summary = HARNESS.summarise(
         [menu_repetition(80.0), menu_repetition(None), menu_repetition(120.0)]
     )
@@ -405,7 +394,7 @@ def test_one_repetition_that_never_opened_the_menu_poisons_the_median() -> None:
 
 
 def test_a_timing_that_was_null_in_every_repetition_is_still_reported() -> None:
-    # Present-and-None: a missing key makes the verdict raise KeyError.
+    # A missing key, unlike None, makes the verdict raise KeyError.
     summary = HARNESS.summarise([menu_repetition(None), menu_repetition(None)])
     assert "openMs" in summary["menu"] and summary["menu"]["openMs"] is None, summary["menu"]
 
@@ -418,7 +407,6 @@ def test_the_median_of_three_good_repetitions_is_unchanged() -> None:
 
 
 def clean_cell() -> dict:
-    """One (engine, size) cell that harness_failures() has nothing to say about."""
     per_cycle = {"images": 3, "codeBlocks": 7, "codeChars": 12000}
     counts = {
         "messages": 20,
@@ -564,8 +552,6 @@ class StubLocator:
 
 
 class StubPage:
-    """A call log of one_repetition(): the test asks about ordering, so the log is the whole instrument."""
-
     ACTION_METRICS = {
         "metrics": {"wall_ms": 1.0, "frames": 1, "worst_frame_ms": 1.0},
         "ms": 1.0,
@@ -625,7 +611,7 @@ def repetition_log() -> list:
 
 
 def test_the_highlighter_gate_runs_after_the_tool_panes_are_mounted() -> None:
-    # Tool panes are code Radix mounts only on expand, so expand before the highlighter gate.
+    # Radix mounts tool pane code only on expand, so expand before the highlighter gate.
     log = repetition_log()
     expand = log.index(("evaluate", "expandTools"))
     highlight = log.index(("wait", "highlighting"))
@@ -650,7 +636,7 @@ def test_the_deleted_message_is_restored_before_anything_else_is_measured() -> N
 
 
 def test_the_restored_thread_is_re_expanded_and_re_highlighted_before_re_open() -> None:
-    # Restoring re-imports the thread, so re-opening right after would time that rebuild too.
+    # Restoring re-imports the thread, so re-opening right after would time that rebuild.
     log = repetition_log()
     restore = log.index(("evaluate", "restore"))
     reopen = log.index(("action", "REOPEN_JS"))
@@ -659,8 +645,7 @@ def test_the_restored_thread_is_re_expanded_and_re_highlighted_before_re_open() 
 
 
 def test_the_tool_expand_gate_is_not_satisfied_by_a_thread_of_closed_cards() -> None:
-    # Radix keeps CollapsibleContent mounted while shut, so gating on it cannot fail; the
-    # pane's <pre> child is what appears on expand.
+    # Radix keeps shut CollapsibleContent mounted; the pane's <pre> appears only on expand.
     gates = [line for line in HARNESS_SOURCE.splitlines() if "counts()." in line]
     assert gates, "the fixture no longer gates on a count at all"
     for line in gates:
@@ -675,7 +660,6 @@ def test_the_smoke_page_can_restore_the_thread_it_seeded() -> None:
     assert "seeded.current = built.messages" in page
 
 
-# The per-axis paint floor is checked against the waits REOPEN_JS counts, not trusted.
 def floor_row(
     observed,
     engine = "chromium",
@@ -690,30 +674,27 @@ def floor_row(
 
 
 def test_reopen_subtracts_only_the_observation_floor() -> None:
-    """Reopen subtracts only its one observation wait; later paint waits are real mount latency."""
+    """Later paint waits in reopen are real mount latency."""
     floored = HARNESS.declared_floor("reopen ms")
     assert not callable(floored), "reopen ms reads its floor from the row again"
     assert floored == 1 == HARNESS.REOPEN_OBSERVATION_FLOOR, floored
 
 
 def test_a_matching_floor_declaration_is_accepted() -> None:
-    """The control. Without it the checks below could be met by rejecting every run."""
     assert HARNESS.floor_declaration_problems(floor_row(1)) == []
 
 
 def test_a_multi_commit_reopen_is_not_a_mis_declared_floor() -> None:
-    """A progressive mount spans one paint wait per widening commit, so ten waits is not a harness fault."""
+    """A progressive mount spans one paint wait per widening commit."""
     assert HARNESS.floor_declaration_problems(floor_row(10)) == []
 
 
 def test_subtracting_a_floor_the_reopen_never_paid_is_a_failure() -> None:
-    """Subtracting a floor the reopen never waited out must still fail, since that invents time."""
     problems = HARNESS.floor_declaration_problems(floor_row(0))
     assert len(problems) == 1 and "never waited out" in problems[0], problems
 
 
 def test_the_progressive_mount_frames_stay_in_the_reopen_number() -> None:
-    """Only the shared observation floor is subtracted, so the two arms keep the order the clock gave."""
     pick = next(p for name, p, _f in HARNESS.GROWTH_AXES if name == "reopen ms")
     floored = HARNESS.declared_floor("reopen ms")
 
@@ -732,8 +713,6 @@ def test_the_progressive_mount_frames_stay_in_the_reopen_number() -> None:
 
 
 def test_an_unreported_wait_count_is_a_failure_not_a_skip() -> None:
-    """A cell that stopped reporting `paintWaits` leaves the subtraction unverified. Skipping it
-    is how this check would quietly stop checking anything."""
     row = floor_row(1)
     del row["by_engine"]["chromium"]["by_size"]["25000"]["actions"]["reopen"]["paintWaits"]
     problems = HARNESS.floor_declaration_problems(row)
@@ -741,15 +720,12 @@ def test_an_unreported_wait_count_is_a_failure_not_a_skip() -> None:
 
 
 def test_a_crashed_cell_is_not_reported_twice() -> None:
-    """`harness_failures` already reports the crash itself, with the reason."""
     row = floor_row(0)
     row["by_engine"]["chromium"]["by_size"]["25000"]["crashed"] = "boom"
     assert HARNESS.floor_declaration_problems(row) == []
 
 
 def test_the_floor_check_decides_the_exit_code() -> None:
-    """Wiring, not logic: a checker whose result never reaches `harness_failures` passes its own
-    unit tests forever while the harness goes on publishing ratios built on the wrong constant."""
     body = HARNESS_SOURCE.split("def harness_failures", 1)[1]
     assert (
         "floor_declaration_problems(results)" in body
@@ -757,15 +733,12 @@ def test_the_floor_check_decides_the_exit_code() -> None:
 
 
 def test_reopen_counts_the_waits_it_pays() -> None:
-    """Source-level half: the counter has to be incremented in the loop that clocks `ms`."""
     reopen = HARNESS.REOPEN_JS.split("api.openThread();", 1)[1]
     assert "paintWaits += 1;" in reopen, "the reopen timing loop no longer counts its paint waits"
     assert "paintWaits," in HARNESS.REOPEN_JS, "the count is never returned to the harness"
 
 
 def test_an_action_that_did_not_run_is_not_reported_twice() -> None:
-    """`harness_failures` already reports the action itself, with the reason. A second failure
-    here for the same cause buries the real one."""
     row = floor_row(1)
     reopen = row["by_engine"]["chromium"]["by_size"]["25000"]["actions"]["reopen"]
     reopen["ran"] = False
@@ -774,7 +747,6 @@ def test_an_action_that_did_not_run_is_not_reported_twice() -> None:
 
 
 def test_an_action_that_ran_without_a_count_is_still_reported() -> None:
-    """The other side of the skip above, so it cannot be widened into a blanket exemption."""
     row = floor_row(1)
     reopen = row["by_engine"]["chromium"]["by_size"]["25000"]["actions"]["reopen"]
     reopen["ran"] = True
@@ -805,9 +777,7 @@ def wall_axis():
 
 
 def test_the_wall_axis_floor_is_read_from_the_row_not_declared() -> None:
-    """`MENU_JS` opens the recorder before opening the menu and closes it after closing it, so it
-    crosses the same two waits `menu open+close ms` declares. The generated wall axes declared 0
-    for every action, leaving that floor in both ends of the ratio."""
+    """MENU_JS's recorder window crosses two paint waits, so the menu wall time includes them."""
     _pick, floored = wall_axis()
     assert callable(floored), "the wall axis floor is a hardcoded number again"
     row = {"actions": {"menu": {"paint_waits": 2}}}
@@ -822,15 +792,13 @@ def test_the_measured_floor_is_actually_subtracted() -> None:
 
 
 def test_an_axis_that_paid_no_waits_is_left_alone() -> None:
-    """The control: the change must not subtract a floor from a window that never waited."""
     pick, floored = wall_axis()
     small, _large = HARNESS.growth(wall_cells(0), pick, floored, [25000, 300000])
     assert small == 200.0, small
 
 
 def test_a_missing_wait_count_subtracts_nothing_rather_than_crashing() -> None:
-    """An older result file has no `paint_waits`. Subtracting an unknown count would be worse
-    than subtracting none, and raising would drop the axis entirely."""
+    """Older result files have no `paint_waits`."""
     _pick, floored = wall_axis()
     assert floored({"actions": {"menu": {}}}) == 0
     assert floored({}) == 0
@@ -846,13 +814,10 @@ def error_cell(seed_errors = 0, action_errors = 0) -> dict:
 
 
 def test_a_clean_cell_still_passes_with_the_error_counters_present() -> None:
-    """The control, so the two checks below cannot be met by rejecting every run."""
     assert HARNESS.harness_failures(results_with(error_cell()), discriminating_report()) == []
 
 
 def test_one_console_error_during_the_actions_fails_the_run() -> None:
-    """Previously this went into the same list as Gecko's two scroll-anchoring notices and passed
-    under the `> 4` allowance, so a run could exit 0 with an application exception in it."""
     failures = HARNESS.harness_failures(
         results_with(error_cell(action_errors = 1)), discriminating_report()
     )
@@ -867,20 +832,17 @@ def test_one_console_error_during_seeding_fails_the_run() -> None:
 
 
 def test_the_warning_allowance_still_tolerates_engine_chatter() -> None:
-    """Firefox emits two scroll-anchoring notices and the harness must still be able to report a
-    Gecko number. Errors are rejected; warnings under the allowance are not."""
+    """Firefox emits two scroll-anchoring warnings on its own."""
     cell = error_cell()
     cell["console_warnings"] = HARNESS.CONSOLE_WARNING_ALLOWANCE
     assert HARNESS.harness_failures(results_with(cell), discriminating_report()) == []
 
 
 def test_warnings_and_errors_are_captured_into_separate_lists() -> None:
-    """Source-level: one list for both is how the severity was lost in the first place."""
     assert "console_errors: list[str] = []" in HARNESS_SOURCE
     assert 'page.on("pageerror", lambda e: console_errors.append' in HARNESS_SOURCE
     assert 'if m.type == "error"' in HARNESS_SOURCE, "errors are no longer routed by severity"
     assert 'if m.type == "warning"' in HARNESS_SOURCE, "warnings are no longer routed by severity"
-    # Keyed on the predicate alone so reformatting it cannot slip past.
     assert 'm.type in ("warning", "error")' not in HARNESS_SOURCE, (
         "one predicate captures both severities again, so an application exception is filed as "
         "chatter and absorbed by the warning allowance"
@@ -888,8 +850,6 @@ def test_warnings_and_errors_are_captured_into_separate_lists() -> None:
 
 
 def test_the_recorder_zeroes_its_wait_counter_at_the_start_of_each_window() -> None:
-    """Without the reset the count is cumulative across every action in the page, so each window
-    subtracts a larger floor than it paid and later actions go negative."""
     begin = HARNESS_SOURCE.split("    begin() {", 1)[1].split("},", 1)[0]
     assert "__paintWaits = 0" in begin, (
         "begin() no longer zeroes the paint-wait counter, so every window inherits the waits of "
@@ -897,7 +857,6 @@ def test_the_recorder_zeroes_its_wait_counter_at_the_start_of_each_window() -> N
     )
 
 
-# No ratio is possible against zero, and one CI repetition has no median to smooth noise.
 def counter_cells(
     small,
     large,
@@ -929,22 +888,18 @@ def counter_axis(results):
 
 
 def test_one_stray_frame_does_not_discriminate() -> None:
-    """The reported case: 0 at the smallest size and 1 at the largest."""
     row = counter_axis(counter_cells(0, 1))
     assert row["discriminated"] is False, row
     assert "under the" in row["reason"], row
 
 
 def test_a_counter_that_really_rose_still_discriminates() -> None:
-    """The control. Without it the check above could be met by rejecting every counter, which
-    would leave the harness unable to report a live run at all."""
     row = counter_axis(counter_cells(0, HARNESS.ZERO_BASED_MIN_RISE))
     assert row["discriminated"] is True, row
     assert "rose from zero to" in row["reason"], row
 
 
 def test_a_counter_just_under_the_threshold_does_not_discriminate() -> None:
-    """Pins the boundary, so widening the threshold is a visible edit rather than a quiet one."""
     row = counter_axis(counter_cells(0, HARNESS.ZERO_BASED_MIN_RISE - 1))
     assert row["discriminated"] is False, row
 
@@ -955,8 +910,6 @@ def test_zero_at_both_ends_is_still_reported_as_flat() -> None:
 
 
 def test_the_threshold_is_absolute_because_no_ratio_exists() -> None:
-    """`DISCRIMINATION_RATIO` is a ratio and there is nothing to divide by here, so a separate
-    absolute constant is required rather than a reuse of that one."""
     assert HARNESS.ZERO_BASED_MIN_RISE == 5
     assert "large >= ZERO_BASED_MIN_RISE" in HARNESS_SOURCE, (
         "the zero-based branch is back to a bare `large > small`, so one incidental dropped "
@@ -992,15 +945,12 @@ def timing_cells(
 
 
 def test_an_unfloored_timing_at_zero_does_not_discriminate() -> None:
-    """`scroll longest stall ms` carries no paint floor, so the old `floored` test did not catch
-    it, and 0 -> 5 milliseconds read as a rise of 5 events."""
     row = HARNESS.report_growth(timing_cells(0, 5))["chromium"]["scroll longest stall ms"]
     assert row["discriminated"] is False, row
     assert "timing, not a count" in row["reason"], row
 
 
 def test_a_counter_is_still_judged_as_a_counter() -> None:
-    """The control: the fix must not turn every zero-based axis into an automatic no."""
     row = HARNESS.report_growth(counter_cells(0, HARNESS.ZERO_BASED_MIN_RISE))["chromium"][
         "scroll frames over 33ms"
     ]
@@ -1008,14 +958,12 @@ def test_a_counter_is_still_judged_as_a_counter() -> None:
 
 
 def test_the_counter_set_is_stated_and_non_empty() -> None:
-    """Inferring counts from axis names caused the defect; if a rename empties this set, counters
-    silently become timings and the liveness verdict loses its zero-based axis."""
     assert HARNESS.COUNTER_AXES, "no axis is classified as a counter any more"
     names = {name for name, _pick, _floored in HARNESS.GROWTH_AXES}
     assert (
         HARNESS.COUNTER_AXES <= names
     ), f"COUNTER_AXES names axes that do not exist: {HARNESS.COUNTER_AXES - names}"
-    # Stated exactly: "frames over 33ms" is a counter despite the ms suffix.
+    # "frames over 33ms" is a counter despite the ms suffix.
     assert HARNESS.COUNTER_AXES == frozenset(
         f"{action} frames over 33ms" for action in HARNESS.ACTIONS
     ), HARNESS.COUNTER_AXES
@@ -1032,7 +980,6 @@ def test_the_growth_report_is_json_serializable() -> None:
 
 
 def test_the_report_is_serializable_for_a_callable_floor_axis() -> None:
-    """The wall axes are the ones whose floor is a callable, so they are the case that broke."""
     report = HARNESS.report_growth(
         {
             "engines": ["chromium"],
@@ -1058,8 +1005,6 @@ def test_the_report_is_serializable_for_a_callable_floor_axis() -> None:
 
 
 def test_the_recorded_floor_is_the_count_that_was_subtracted() -> None:
-    """A boolean would serialise too and say nothing. The report carries the actual count at each
-    end of the ratio, so a reader can check the subtraction rather than trust it."""
     report = HARNESS.report_growth(wall_cells_for_report(2))
     assert report["chromium"]["menu wall ms"]["floored"] == [2, 2]
     report = HARNESS.report_growth(wall_cells_for_report(0))
@@ -1086,8 +1031,7 @@ def wall_cells_for_report(paint_waits: int) -> dict:
 
 
 def test_a_fractional_median_wait_count_is_not_truncated() -> None:
-    """summarise medians wait counts, so an even repetition count can give 1.5; truncating that to 1
-    left half a vsync floor in the wall axis, as two-repetition configs do."""
+    """summarise medians wait counts, so a fraction like 1.5 must not be truncated."""
     assert (
         HARNESS.resolve_floor(
             HARNESS._floor_from("menu", "paint_waits"), {"actions": {"menu": {"paint_waits": 1.5}}}
@@ -1104,22 +1048,18 @@ def test_the_fractional_floor_is_actually_subtracted() -> None:
 
 
 def test_a_counter_with_a_nonzero_baseline_still_needs_the_noise_floor() -> None:
-    """1 -> 2 dropped frames is a ratio of 2.0 and cleared DISCRIMINATION_RATIO, and one
-    discriminating axis is enough for the whole run to pass."""
     row = HARNESS.report_growth(counter_cells(1, 2))["chromium"]["scroll frames over 33ms"]
     assert row["discriminated"] is False, row
     assert "distinguishable from noise" in row["reason"], row
 
 
 def test_a_counter_that_rose_well_past_the_noise_floor_still_discriminates() -> None:
-    """The control, so the rule above cannot be met by rejecting every nonzero counter."""
     row = HARNESS.report_growth(counter_cells(2, 40))["chromium"]["scroll frames over 33ms"]
     assert row["discriminated"] is True, row
 
 
 def test_a_timing_with_a_small_nonzero_baseline_is_untouched() -> None:
-    """The noise floor is a count of events. Applying it to milliseconds would silently reject
-    real latency curves that happen to sit at low absolute values."""
+    """The noise floor is a count of events, so it must not apply to milliseconds."""
     row = HARNESS.report_growth(timing_cells(1.0, 4.0))["chromium"]["scroll longest stall ms"]
     assert row["discriminated"] is True, row
 
@@ -1141,14 +1081,13 @@ def test_whole_window_axes_use_the_measured_floor(name) -> None:
 
 
 def test_reopen_is_a_partial_window_axis_with_a_constant_floor() -> None:
-    """Reopen ms spans no recorder window, so it takes one constant observation wait, not window waits."""
     floored = axis_floor("reopen ms")
     assert not callable(floored), "reopen ms reads a per-row wait count again"
     assert floored == HARNESS.REOPEN_OBSERVATION_FLOOR == 1, floored
 
 
 def test_the_reopen_wall_axis_does_not_take_the_window_count_either() -> None:
-    """Reopen wall ms's honest floor is its two terminal observation waits, not the window's count."""
+    """Reopen wall ms's honest floor is its two terminal observation waits."""
     floored = axis_floor("reopen wall ms")
     assert not callable(floored), "reopen wall ms reads the window count again"
     assert floored == 2, floored
@@ -1157,14 +1096,12 @@ def test_the_reopen_wall_axis_does_not_take_the_window_count_either() -> None:
 
 @pytest.mark.parametrize("name", ("jump painted ms", "menu open+close ms"))
 def test_partial_window_axes_keep_their_declared_floor(name) -> None:
-    """Partial-window axes keep their own declared floor; the window count does not match their waits."""
     assert not callable(
         axis_floor(name)
     ), f"{name} was given the whole-window floor, which it does not carry"
 
 
 def test_the_scroll_ratio_is_not_compressed_by_the_gesture_floors() -> None:
-    """End to end: twenty floors left in both ends is what flattens the curve."""
     cells = {
         "engines": ["chromium"],
         "sizes": [25000, 300000],
@@ -1185,7 +1122,6 @@ def test_the_scroll_ratio_is_not_compressed_by_the_gesture_floors() -> None:
         },
     }
     row = HARNESS.report_growth(cells)["chromium"]["scroll gesture ms"]
-    # A 16x curve that reads as 1.86x with the floors left in.
     assert row["small"] == 40.0 and row["large"] == 640.0, row
     assert row["ratio"] > 10 and row["discriminated"] is True, row
 

@@ -42,7 +42,6 @@ def _snapshot(cache: Path, prefix: str, repo: str) -> str:
 
 
 def test_a_visible_cached_model_and_dataset_start_a_managed_training_run(shared_cache):
-    """The picker sends the cache path of the row the inventory showed; refusing it left a managed account unable to train on any cached selection at all."""
     config = {
         "model_name": "public/model",
         "model_local_path": _snapshot(shared_cache, "models", "public/model"),
@@ -97,7 +96,7 @@ def test_the_dataset_picker_can_read_a_visible_cached_dataset(shared_cache):
 
 
 def test_a_cached_claim_on_an_invisible_repo_is_refused(shared_cache):
-    """``model_known_cached`` makes the preflight pin the shared cache copy locally, so the caller's own Hub token never authorizes the repo: check it here or nothing does."""
+    """model_known_cached pins the shared cache copy locally, so the caller's token never authorizes the repo."""
     with pytest.raises(HTTPException) as exc:
         run_as(
             ALICE,
@@ -139,7 +138,7 @@ def test_a_cached_claim_on_a_visible_repo_still_starts(shared_cache):
 def test_a_cache_fallback_after_a_refused_remote_probe_needs_a_grant(
     shared_cache, monkeypatch, repo, expected
 ):
-    """The remote probe refused the caller's token, so the shared cache copy another account left behind is not a grant; a bare repo id must clear require_model_access."""
+    """The remote probe refused the caller's token, so another account's cache copy is no grant."""
     from routes import training
     from models.training import TrainingStartRequest
 

@@ -1,35 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic transformers version switching.
-
-Some newer model architectures (Ministral-3, GLM-4.7-Flash, Qwen3-30B-A3B MoE,
-tiny_qwen3_moe) require transformers>=5.3.0, while Gemma 4 models require a
-newer 5.x sidecar.  Dense NemotronH models (e.g. NVIDIA-Nemotron-3-Nano-4B) use
-MLP layers that only transformers>=5.10 can parse natively, so they go on the
-5.10 sidecar too.  Everything else runs on the ambient default that ships with
-Unsloth (TRANSFORMERS_DEFAULT_VERSION).
-
-Two separate target directories are maintained:
-  - .venv_t5_530/  — transformers 5.3.0 (Ministral-3, GLM, Qwen3 MoE, etc.)
-  - .venv_t5_550/  — transformers 5.5.4 (Gemma 4)
-  - .venv_t5_510/  — transformers 5.15.1 (Gemma 4 Unified / 12B); the highest
-    pre-installed tier. The directory and tier keep their 5.10 names so existing
-    installs and saved routing stay valid.
-
-When loading a LoRA adapter with a custom name, we resolve the base model from
-``adapter_config.json`` and check *that* against the model list.
-
-Strategy:
-  Training and inference run in subprocesses that activate the correct version
-  via sys.path (prepending the appropriate .venv_t5_*/ directory). See:
-    - core/training/worker.py
-    - core/inference/worker.py
-
-  For export (still in-process), ensure_transformers_version() does a lightweight
-  sys.path swap using the same directories pre-installed by setup.sh.
-"""
-
 import ast
 import importlib
 import importlib.util
@@ -75,20 +46,20 @@ from utils.subprocess_compat import (
 )
 from utils.utils import hf_env_offline
 
-# Safe at module scope: utils.training_runs is stdlib-only and cannot pin transformers early.
+# utils.training_runs is stdlib-only, so this import cannot pin transformers early.
 from utils.training_runs import base_model_from_run_dir_name
 
 logger = get_logger(__name__)
 
 
 def _hf_raw_url(model_name: str, filename: str) -> str:
-    """Uses /resolve rather than /raw, because a mirror may serve only the download route."""
+    """/resolve, not /raw: a mirror may serve only the download route."""
     from utils.utils import hf_endpoint_url
     return f"{hf_endpoint_url().rstrip('/')}/{model_name}/resolve/main/{filename}"
 
 
 def _hf_proxy_opener(url: str):
-    """Opener matching the Hub client proxy so probe and reads agree on egress; None for socks proxies, which urllib cannot speak."""
+    """Matches the Hub client's proxy; None for socks proxies, which urllib cannot speak."""
     import urllib.parse
     import urllib.request
 
@@ -108,7 +79,7 @@ def _hf_proxy_opener(url: str):
                 urllib.request.ProxyHandler({scheme: proxy}), AuthSafeRedirectHandler()
             )
         if any(urllib.request.getproxies().get(key) for key in (scheme, "all")):
-            # Force a direct opener: urllib's coarser NO_PROXY parsing could route through the proxy.
+            # Force direct: urllib's coarser NO_PROXY parsing could route through the proxy.
             return urllib.request.build_opener(
                 urllib.request.ProxyHandler({}), AuthSafeRedirectHandler()
             )
@@ -121,7 +92,7 @@ _hf_json_ahead: dict[tuple[str, str | None], Future] = {}
 
 
 def read_activation_files_ahead(model_name: str, hf_token: str | None) -> None:
-    """Start activation's raw Hub reads together so TLS handshakes overlap; each answer serves one read."""
+    """Each prefetched Hub answer serves one read."""
     if not _is_canonical_repo_id(model_name) or hf_env_offline():
         return
     from utils.paths import is_local_path
@@ -148,7 +119,7 @@ def _hf_json(url: str, hf_token: str | None):
 
 
 def _read_hf_json(url: str, hf_token: str | None):
-    """GET a JSON file from the Hub, once more without the token if the Hub refuses it (#11551)."""
+    """Retries without the token if the Hub refuses it (#11551)."""
     import urllib.request
 
     from hub.utils.hf_tokens import call_with_anonymous_retry
@@ -160,13 +131,12 @@ def _read_hf_json(url: str, hf_token: str | None):
         with _hf_urlopen(urllib.request.Request(url, headers = headers), timeout = 10) as resp:
             return json.loads(resp.read().decode())
 
-    # No token sends none here (not the ambient one).
+    # False sends no token, not the ambient one.
     return call_with_anonymous_retry(read, hf_token or False)
 
 
 def _hf_urlopen(req, timeout: int):
-    """``urlopen`` through the same proxy huggingface_hub would use for this request,
-    with redirects that cannot carry the Authorization header off-origin."""
+    """Uses the Hub's proxy; redirects cannot carry Authorization off-origin."""
     from utils.utils import auth_safe_open
 
     opener = _hf_proxy_opener(req.full_url)
@@ -181,13 +151,12 @@ def hf_endpoint_unreachable(
     gateway_errors_offline: bool = True,
     proxy_timeouts_offline: bool = True,
 ) -> bool:
-    """HEAD probe to the HF endpoint, True if unreachable; no ML imports, so safe before activation."""
+    """No ML imports, so this is safe before activation."""
     import ssl
     import threading
     import urllib.error
     import urllib.request
 
-    # Shared normaliser so an empty/whitespace HF_ENDPOINT falls back to the default hub.
     try:
         from utils.utils import hf_endpoint_url
         endpoint = hf_endpoint_url()
@@ -216,16 +185,16 @@ def hf_endpoint_unreachable(
             with _open(req, timeout = timeout):
                 result["online"] = True
         except urllib.error.HTTPError as exc:
-            # Gateway errors usually mean the hub is down; lifetime callers pass False so a 503 cannot strand.
+            # Lifetime callers pass False so a 503 gateway error cannot strand them offline.
             result["online"] = (
                 True if not gateway_errors_offline else exc.code not in (502, 503, 504)
             )
         except urllib.error.URLError as exc:
-            # TLS failures and refused/reset mean the wire answered; a blackhole raises gaierror instead.
+            # TLS failures and refused/reset mean the wire answered.
             if isinstance(exc.reason, (ssl.SSLError, ConnectionError)):
                 result["online"] = True
             elif isinstance(exc.reason, TimeoutError):
-                # Resolved below, off-thread, so the extra probe cannot outrun the join.
+                # Resolved after the join, so the extra probe cannot outrun it.
                 result["timed_out"] = True
             elif isinstance(exc.reason, OSError):
                 result["online"] = False  # gaierror / network unreachable: a real answer
@@ -237,19 +206,19 @@ def hf_endpoint_unreachable(
         except TimeoutError:
             result["timed_out"] = True
         except ConnectionError:
-            # An OSError from getresponse() arrives raw; a momentary reset must not read as no egress.
+            # getresponse() raises OSError raw; a momentary reset must not read as no egress.
             result["online"] = True
         except OSError:
             result["online"] = False
         except Exception:
-            # Bad endpoint/proxy, or a bug here. Not a network answer, so fail open.
+            # Not a network answer, so fail open.
             result["online"] = True
 
     t = threading.Thread(target = _probe, daemon = True)
     t.start()
     t.join(timeout + 1)
     if t.is_alive():
-        # Behind a proxy a hang is ambiguous (each phase may fit the timeout while the total passes the join), so lifetime callers fail open; direct, it means offline.
+        # Behind a proxy a hang is ambiguous, so lifetime callers fail open.
         try:
             from utils.utils import hf_proxy_configured
             if hf_proxy_configured():
@@ -262,7 +231,7 @@ def hf_endpoint_unreachable(
         try:
             from utils.utils import hf_proxy_configured, hf_tcp_reachable
             if hf_proxy_configured():
-                # Through a proxy the handshake only proves the proxy is up, not the hub; lifetime callers fail open on this ambiguous result.
+                # Through a proxy, a handshake only proves the proxy is up, not the hub.
                 return proxy_timeouts_offline
             return not hf_tcp_reachable(min(timeout, 2.0), endpoint)
         except Exception:
@@ -271,7 +240,6 @@ def hf_endpoint_unreachable(
 
 
 def _safe_is_file(p: Path) -> bool:
-    """``p.is_file()`` returning False instead of raising on a bad path."""
     try:
         return p.is_file()
     except (OSError, ValueError):
@@ -279,7 +247,6 @@ def _safe_is_file(p: Path) -> bool:
 
 
 def _safe_is_dir(p: Path) -> bool:
-    """``p.is_dir()`` returning False instead of raising on a bad path."""
     try:
         return p.is_dir()
     except (OSError, ValueError):
@@ -288,24 +255,24 @@ def _safe_is_dir(p: Path) -> bool:
 
 # Lowercase substrings that need transformers 5.3.0.
 TRANSFORMERS_5_MODEL_SUBSTRINGS: tuple[str, ...] = (
-    "ministral-3-",  # Ministral-3-{3,8,14}B-{Instruct,Reasoning,Base}-2512
-    "glm-4.7-flash",  # GLM-4.7-Flash
-    "qwen3-30b-a3b",  # Qwen3-30B-A3B-Instruct-2507 and variants
-    "qwen3.5",  # Qwen3.5 family (35B-A3B, etc.)
-    "qwen3-next",  # Qwen3-Next and variants
-    "tiny_qwen3_moe",  # imdatta0/tiny_qwen3_moe_2.8B_0.7B
-    "lfm2.5-vl-450m",  # LiquidAI/LFM2.5-VL-450M
+    "ministral-3-",
+    "glm-4.7-flash",
+    "qwen3-30b-a3b",
+    "qwen3.5",
+    "qwen3-next",
+    "tiny_qwen3_moe",
+    "lfm2.5-vl-450m",
 )
 
-# Lowercase substrings for models that require transformers >= 5.10 (the 510 tier, checked first).
+# Lowercase substrings needing transformers >= 5.10; checked first.
 TRANSFORMERS_510_MODEL_SUBSTRINGS: tuple[str, ...] = (
-    "gemma-4-12b",  # Gemma 4 Unified 12B
+    "gemma-4-12b",
     "gemma4-12b",
 )
 
 TRANSFORMERS_550_MODEL_SUBSTRINGS: tuple[str, ...] = (
-    "gemma-4",  # Gemma-4 (E2B-it, E4B-it, 31B-it, 26B-A4B-it)
-    "gemma4",  # Gemma-4 alternate naming
+    "gemma-4",
+    "gemma4",
     "qwen3.6",
     "kimi-k3",
     "kimik3",
@@ -318,7 +285,7 @@ TRANSFORMERS_550_MODEL_SUBSTRINGS: tuple[str, ...] = (
     "higgs-audio-v3-tts",
 )
 
-# Architecture classes / model_type values requiring transformers >= 5.10 (the 510 tier, via config.json).
+# config.json values needing transformers >= 5.10.
 _TRANSFORMERS_510_ARCHITECTURES: set[str] = {
     "Gemma4UnifiedForConditionalGeneration",
     "Gemma4AssistantForCausalLM",
@@ -330,17 +297,14 @@ _TRANSFORMERS_510_MODEL_TYPES: set[str] = {
     "gemma4_unified_assistant",
 }
 
-# DeepSeek-OCR needs 4.57.x: code subclasses 4.x DeepseekV2 modules; config fails 5.x (#8732).
+# DeepSeek-OCR needs 4.57.x: its code subclasses 4.x DeepseekV2 modules (#8732).
 _TRANSFORMERS_457_ARCHITECTURES: frozenset[str] = frozenset(
     {"DeepseekOCRForCausalLM", "DeepseekOCR2ForCausalLM"}
 )
 
-# Architecture classes / model_type values requiring the transformers 5.5 sidecar (via config.json).
 _TRANSFORMERS_550_ARCHITECTURES: set[str] = {
     "DiffusionGemmaForBlockDiffusion",
-    # Remote-code text-diffusion LMs: their tokenizers are 5.x-only, and 5.3.0 lacks helpers their code imports
-    # (Nemotron-Labs-Diffusion needs transformers.utils.generic.check_model_inputs). Matched by architecture,
-    # since Nemotron-Labs-Diffusion shares model_type "nemotron" with the autoregressive Nemotron models.
+    # Matched by architecture: Nemotron-Labs-Diffusion shares model_type "nemotron" with autoregressive models.
     "LLaDAModelLM",
     "LLaDAMoEModel",
     "LLaDAMoEModelLM",
@@ -363,7 +327,6 @@ _TRANSFORMERS_550_MODEL_TYPES: set[str] = {
     "higgs_multimodal_qwen3",
 }
 
-# Architecture classes / model_type values requiring transformers 5.3.0 (via config.json).
 _TRANSFORMERS_530_ARCHITECTURES: set[str] = {
     "Qwen3_5ForCausalLM",
     "Qwen3_5ForConditionalGeneration",
@@ -387,12 +350,11 @@ _TRANSFORMERS_530_MODEL_TYPES: set[str] = {
     "lfm2_vl",
 }
 
-# Tokenizer classes that only exist in transformers>=5.x.
 _TRANSFORMERS_5_TOKENIZER_CLASSES: set[str] = {
     "TokenizersBackend",
 }
 
-# Keyed on token hash so unauthed misses cannot poison authed lookups; offline misses not cached.
+# Keyed on token hash so unauthed misses cannot poison authed lookups.
 _tokenizer_class_cache: dict[tuple[str, str | None], bool] = {}
 _config_json_cache: dict[tuple[str, str | None], dict | None] = {}
 _config_needs_510_cache: dict[tuple[str, str | None], bool] = {}
@@ -403,40 +365,35 @@ _config_needs_457_cache: dict[tuple[str, str | None], bool] = {}
 # Keyed by local config.json signature so overwritten checkpoints re-probe, not Hub sha; no huggingface_hub import before sidecar venv activates.
 _probe_tier_cache: dict[str, str] = {}
 
-# Tier keys and directory names are historical: "510" is the highest pre-installed tier, now 5.15.1.
+# Tier keys and directory names are historical: "510" is the highest pre-installed tier.
 TRANSFORMERS_510_VERSION = "5.15.1"
 TRANSFORMERS_550_VERSION = "5.5.4"
 TRANSFORMERS_530_VERSION = "5.3.0"
 TRANSFORMERS_457_VERSION = "4.57.6"
 TRANSFORMERS_DEFAULT_VERSION = "5.5.4" if sys.version_info >= (3, 10) else "4.57.6"
-# Backwards-compat alias for the highest 5.x tier; prefer TRANSFORMERS_510_VERSION, TRANSFORMERS_550_VERSION or TRANSFORMERS_530_VERSION.
 TRANSFORMERS_5_VERSION = TRANSFORMERS_510_VERSION
 
-# Pre-installed directories - created by setup.sh / setup.ps1.
 from utils.paths.storage_roots import studio_root as _studio_root  # noqa: E402
 
 _VENV_T5_530_DIR = str(_studio_root() / ".venv_t5_530")
 _VENV_T5_550_DIR = str(_studio_root() / ".venv_t5_550")
 _VENV_T5_510_DIR = str(_studio_root() / ".venv_t5_510")
-# Built at runtime on the first DeepSeek-OCR load; not pre-installed by setup.
+# Built on the first DeepSeek-OCR load, not by setup.
 _VENV_T4_457_DIR = str(_studio_root() / ".venv_t4_457")
-# Backwards-compat alias
 _VENV_T5_DIR = _VENV_T5_550_DIR
 
-# llm-compressor-main shadow for FP8/FP4 export of newer-transformers models; like .venv_t5_* but also shadows compressed-tensors; --no-deps.
+# llm-compressor sidecar for FP8/FP4 export; also shadows compressed-tensors.
 _VENV_LLMCOMPRESSOR_DIR = str(_studio_root() / ".venv_llmcompressor")
 
-# Training a LoRA on a GGUF (gguf_packed) needs transformers' GGUF quantizer: Unsloth's pin ceiling, installed at
-# runtime on the first GGUF run. Its hub / tokenizers floors are newer than the env's, so they ride along.
+# Unsloth's transformers pin ceiling, installed at runtime on the first GGUF run.
 TRANSFORMERS_GGUF_VERSION = "5.18.0"
 _VENV_T5_GGUF_DIR = str(_studio_root() / ".venv_t5_gguf")
-# GGUF architectures whose model types ship after that pin train in a second fixed sidecar on the first release
-# with them (same hub / tokenizers floors); every other GGUF stays on the pin above.
+# GGUF architectures newer than that pin get a second fixed sidecar.
 TRANSFORMERS_GGUF_524_VERSION = "5.24.0"
 _VENV_T5_GGUF_524_DIR = str(_studio_root() / ".venv_t5_gguf_524")
 _GGUF_524_ARCHITECTURES = frozenset({"inkling2", "inkling2_loop"})
 
-# User-consented "latest transformers" sidecar (utils/transformers_latest.py); pinned version in a marker file.
+# User-consented sidecar (utils/transformers_latest.py), pinned version in a marker file.
 _VENV_T5_LATEST_DIR = str(_studio_root() / ".venv_t5_latest")
 _LATEST_PIN_MARKER = ".unsloth_pinned_transformers"
 
@@ -459,8 +416,7 @@ def get_transformers_activation_tier(model_name: str, hf_token: str | None = Non
 
 
 def _gguf_sidecar(gguf_file = None, architecture = None) -> tuple[str, str, tuple[str, ...]]:
-    """(transformers version, sidecar dir, packages) that train *gguf_file*, from its `general.architecture`
-    (or *architecture*, the one a run recorded, when the file is not on disk)."""
+    """Pass architecture, as recorded by a run, when the GGUF file is not on disk."""
     if gguf_file and architecture is None:
         from utils.models.gguf_metadata import read_gguf_architecture
         architecture = read_gguf_architecture(os.fspath(gguf_file))
@@ -474,10 +430,9 @@ def gguf_training_transformers_version(gguf_file = None) -> str:
 
 
 def gguf_training_transformers_ready(gguf_file = None) -> tuple[bool, str]:
-    """(True, version) when training on a GGUF can run now or install its sidecar on start; else (False, why).
-    The sidecar is installed on the first GGUF run, so only an offline machine without it is refused."""
+    """Returns (False, why) when training on a GGUF cannot run or install its sidecar."""
     version, venv_dir, packages = _gguf_sidecar(gguf_file)
-    # transformers 5.24 requires Python >= 3.11; the installer still accepts 3.10 for the 5.18 sidecar.
+    # transformers 5.24 needs Python >= 3.11; the 5.18 sidecar still accepts 3.10.
     if venv_dir == _VENV_T5_GGUF_524_DIR and sys.version_info < (3, 11):
         return False, (
             f"Training on this GGUF needs transformers {version}, which needs Python 3.11 or newer; this "
@@ -494,7 +449,7 @@ def gguf_training_transformers_ready(gguf_file = None) -> tuple[bool, str]:
 
 
 def _disable_hub_kernels() -> None:
-    # With the kernels pin, every load kernelizes and train() fetches Hub kernel code, which can 429.
+    # With the kernels pin, train() fetches Hub kernel code, which can 429.
     os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
 
@@ -520,8 +475,7 @@ def _activate_latest_sidecar() -> None:
 
 
 def activate_transformers_for_gguf_training(gguf_file = None, architecture = None) -> None:
-    """Training on a GGUF (gguf_packed) needs transformers' GGUF quantizer (>= 5.18): its own fixed sidecar,
-    installed here on the first GGUF run. Must run before ML imports."""
+    """Must run before ML imports."""
     version, venv_dir, packages = _gguf_sidecar(gguf_file, architecture)
     if not _ensure_venv_t5_gguf_exists(gguf_file, architecture):
         raise RuntimeError(
@@ -543,19 +497,19 @@ def activate_transformers_for_gguf_training(gguf_file = None, architecture = Non
 
 
 def activate_transformers_for_subprocess(model_name: str, hf_token: str | None = None) -> None:
-    """Must run before ML imports; token forwarded for gated repos; full checkpoints tier by local config.json, since _name_or_path may be unreachable."""
+    """Must run before ML imports."""
     try:
         from utils.models.gguf_training import gguf_training_base, gguf_training_origin
     except ImportError:
         gguf_training_base = gguf_training_origin = lambda _path: None  # noqa: E731
-    # An adapter trained on a GGUF reloads its base the packed way, which only the GGUF sidecar can.
+    # An adapter trained on a GGUF reloads its base packed, which needs the GGUF sidecar.
     base_gguf = gguf_training_base(model_name)
     if base_gguf is not None:
         activate_transformers_for_gguf_training(base_gguf)
         return
     origin = gguf_training_origin(model_name)
     if origin is not None:
-        # Its base left the cache: export downloads it again, so the sidecar follows the recorded architecture.
+        # The base left the cache, so the sidecar follows the recorded architecture.
         activate_transformers_for_gguf_training(architecture = origin.get("architecture"))
         return
     tier = get_transformers_activation_tier(model_name, hf_token)
@@ -604,7 +558,7 @@ def activate_transformers_for_subprocess(model_name: str, hf_token: str | None =
             )
         if _VENV_T4_457_DIR not in sys.path:
             sys.path.insert(0, _VENV_T4_457_DIR)
-        # huggingface_hub 0.x fails every download when an old docker run line or notebook still sets this.
+        # huggingface_hub 0.x fails every download if this is set without hf_transfer installed.
         if importlib.util.find_spec("hf_transfer") is None:
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
         logger.info(
@@ -638,9 +592,9 @@ def activate_transformers_for_subprocess(model_name: str, hf_token: str | None =
 
 
 def latest_tier_active_for(model_name: str, hf_token: str | None = None) -> bool:
-    """Mirrors worker routing; never raises, and any resolution failure returns False."""
+    """Mirrors worker routing; never raises."""
     try:
-        # No consented sidecar pin means nothing routes to latest; return before any resolution.
+        # With no consented pin nothing routes to latest, so skip resolution.
         if latest_venv_pinned_version() is None:
             return False
         return get_transformers_activation_tier(model_name, hf_token) == "latest"
@@ -658,12 +612,10 @@ def latest_tier_upgrade_keeps_4bit(
     model_name: str,
     hf_token: str | None = None,
 ) -> bool:
-    """Whether the load after installing the offered release stays 4-bit: a validated type or a bnb checkpoint. Never raises."""
     return latest_tier_keeps_4bit(model_type) or not _sidecar_forces_16bit(model_name, hf_token)
 
 
 def latest_tier_load_policy(model_name: str, hf_token: str | None = None) -> tuple[bool, bool]:
-    """(latest sidecar active, it forces 16-bit), resolving a remote adapter once; never raises."""
     with remote_lora_base_scope():
         if not latest_tier_active_for(model_name, hf_token):
             return False, False
@@ -671,7 +623,6 @@ def latest_tier_load_policy(model_name: str, hf_token: str | None = None) -> tup
 
 
 def latest_tier_forces_16bit(model_name: str, hf_token: str | None = None) -> bool:
-    """latest_tier_active_for, minus architectures validated in 4-bit; never raises."""
     return latest_tier_load_policy(model_name, hf_token)[1]
 
 
@@ -682,7 +633,7 @@ def _sidecar_forces_16bit(model_name: str, hf_token: str | None = None) -> bool:
         else:
             resolved = _remote_lora_base(model_name, hf_token = hf_token) or model_name
         cfg = _load_config_json(resolved, hf_token)
-        # Activation also tiers by a local adapter's own config.json, so read it when the base is unreadable.
+        # Activation also tiers by a local adapter's config.json, so read it if the base is unreadable.
         if (
             not isinstance(cfg, dict)
             and model_name != resolved
@@ -702,7 +653,6 @@ def _sidecar_forces_16bit(model_name: str, hf_token: str | None = None) -> bool:
 
 
 def _has_adapter_weights(path: Path) -> bool:
-    """True if *path* holds LoRA adapter weight files (``adapter_model.*``)."""
     try:
         return any(path.glob("adapter_model*.safetensors")) or any(path.glob("adapter_model*.bin"))
     except OSError:
@@ -710,8 +660,7 @@ def _has_adapter_weights(path: Path) -> bool:
 
 
 def _is_lora_adapter_dir(path: Path) -> bool:
-    """True if *path* is a local LoRA dir (adapter_config.json or adapter_model-only
-    weights). Import-light so it can run during subprocess activation."""
+    """Must stay import-light: it can run during subprocess activation."""
     try:
         if not path.is_dir():
             return False
@@ -721,7 +670,6 @@ def _is_lora_adapter_dir(path: Path) -> bool:
 
 
 def _is_same_path(value: str, local_path: Path) -> bool:
-    """True if *value* resolves to *local_path* (relative/absolute/symlink)."""
     if value == str(local_path):
         return True
     try:
@@ -731,7 +679,7 @@ def _is_same_path(value: str, local_path: Path) -> bool:
 
 
 def recorded_local_base(model_name) -> "tuple[str | None, bool]":
-    """(base, needs_hub) from local files; needs_hub only if get_base_model_from_lora could answer or the read failed; a self-reference is not a base."""
+    """needs_hub: only if get_base_model_from_lora could answer or the read failed."""
     root = Path(model_name)
     try:
         adapter_cfg = _safe_is_file(root / "adapter_config.json")
@@ -747,7 +695,6 @@ def recorded_local_base(model_name) -> "tuple[str | None, bool]":
                 base = cfg.get(_key)
                 if isinstance(base, str) and base and not _is_same_path(base, root):
                     return base, False
-        # Only reachable without a Hub call when there is no adapter_config.json.
         base = base_model_from_run_dir_name(root.name)
         if base and not adapter_cfg and _has_adapter_weights(root):
             return base, False
@@ -757,7 +704,6 @@ def recorded_local_base(model_name) -> "tuple[str | None, bool]":
 
 
 def _resolve_base_model(model_name: str) -> str:
-    """Heavier lookup only for real local dirs, since Hub ids would log noisy warnings."""
     local_path = Path(model_name)
     adapter_cfg_path = local_path / "adapter_config.json"
     if _safe_is_file(adapter_cfg_path):
@@ -775,7 +721,6 @@ def _resolve_base_model(model_name: str) -> str:
         except Exception as exc:
             logger.debug("Could not read %s: %s", adapter_cfg_path, exc)
 
-    # --- config.json fallback (LoRA and full fine-tune) ---
     config_json_path = local_path / "config.json"
     if _safe_is_file(config_json_path):
         try:
@@ -814,7 +759,6 @@ def _resolve_base_model(model_name: str) -> str:
                 exc,
             )
 
-    # adapter_model-only LoRA: no config, so parse the unsloth_<model>_<timestamp> dir name.
     base = base_model_from_run_dir_name(local_path.name)
     if base and _has_adapter_weights(local_path):
         logger.info(
@@ -828,7 +772,7 @@ def _resolve_base_model(model_name: str) -> str:
 
 
 def _token_cache_key(model_name: str, hf_token: HfTokenArg) -> tuple[str, str | None]:
-    """Anonymous and UI-session callers get own slots: unauthed misses must not poison authed reads, and an API caller must not read a UI-session result."""
+    """Unauthed misses must not poison authed reads; API callers must not see UI-session results."""
     import hashlib
 
     if is_anonymous(hf_token):
@@ -840,7 +784,6 @@ def _token_cache_key(model_name: str, hf_token: HfTokenArg) -> tuple[str, str | 
 
 
 def _is_canonical_repo_id(model_name: str) -> bool:
-    """True for a canonical ``owner/repo`` Hub id (not a local or relative path)."""
     return bool(
         model_name
         and model_name.count("/") == 1
@@ -850,7 +793,7 @@ def _is_canonical_repo_id(model_name: str) -> bool:
 
 
 def _hub_adapter_base(base, model_name: str) -> str | None:
-    """A Hub adapter's base, without a Windows network share: touching one signs in to its host (NTLM)."""
+    """Drops Windows network shares: touching one signs in to its host (NTLM)."""
     from utils.datasets.remote_images import is_network_share
 
     if isinstance(base, str) and is_network_share(base):
@@ -860,10 +803,10 @@ def _hub_adapter_base(base, model_name: str) -> str | None:
 
 
 def _adapter_base_from_hf_cache(model_name: str) -> str | None:
-    """Stdlib-only hub cache read (no huggingface_hub import), so a cached LoRA resolves offline."""
+    """No huggingface_hub import, so a cached LoRA resolves offline."""
     if not _is_canonical_repo_id(model_name):
         return None
-    # HF_HUB_CACHE env is stale after a no-restart /settings switch; use the DB-backed path.
+    # HF_HUB_CACHE is stale after a no-restart /settings switch.
     hub = str(get_hf_cache_paths().hub_cache)
     repo_dir = Path(hub) / ("models--" + model_name.replace("/", "--"))
     candidates = []
@@ -904,7 +847,7 @@ _remote_lora_base_answers: "contextvars.ContextVar[dict | None]" = contextvars.C
 
 @contextlib.contextmanager
 def remote_lora_base_scope():
-    """Within one load only: reuses definitive answers (a read config or a 404), never a failure; re-entrant."""
+    """Within one load only: reuses a read config or a 404, never a failure."""
     if _remote_lora_base_answers.get() is not None:
         yield
         return
@@ -916,7 +859,7 @@ def remote_lora_base_scope():
 
 
 def _remote_lora_base(model_name: str, hf_token: str | None = None) -> str | None:
-    """Raw HTTP so the base is known before ML import; offline or transient failure reads hub cache; definitive 404 returns None, not a stale base."""
+    """Raw HTTP so the base is known before ML imports."""
     if not _is_canonical_repo_id(model_name):
         return None
     try:
@@ -962,12 +905,10 @@ def _remote_lora_base(model_name: str, hf_token: str | None = None) -> str | Non
 
 
 def _check_tokenizer_config_needs_v5(model_name: str, hf_token: str | None = None) -> bool:
-    """Cached per model and token so an anonymous miss cannot poison an authed read; errors fail open."""
     cache_key = _token_cache_key(model_name, hf_token)
     if cache_key in _tokenizer_class_cache:
         return _tokenizer_class_cache[cache_key]
 
-    # --- Check local tokenizer_config.json first ---
     local_path = Path(model_name)
     local_tc = local_path / "tokenizer_config.json"
     if _safe_is_file(local_tc):
@@ -987,11 +928,11 @@ def _check_tokenizer_config_needs_v5(model_name: str, hf_token: str | None = Non
         except Exception as exc:
             logger.debug("Could not read %s: %s", local_tc, exc)
 
-    # Local checkpoint without the file yet: don't fetch as a Hub id or cache the miss.
+    # Local checkpoint without the file: don't fetch as a Hub id or cache the miss.
     if _safe_is_dir(local_path):
         return False
 
-    # Offline: skip the 10s fetch (fail open). Don't cache this assumed negative.
+    # Don't cache this assumed offline negative.
     if hf_env_offline():
         return False
 
@@ -1012,7 +953,6 @@ def _check_tokenizer_config_needs_v5(model_name: str, hf_token: str | None = Non
         _tokenizer_class_cache[cache_key] = result
         return result
     except urllib.error.HTTPError as exc:
-        # 401/403/404 are normal misses; anything else suggests a mirror that does not proxy /resolve/.
         if exc.code in (401, 403, 404):
             logger.debug(
                 "tokenizer_config.json not readable for '%s' at %s: %s", model_name, url, exc
@@ -1051,10 +991,10 @@ def _safe_mtime(path: Path) -> float:
 
 
 def _config_json_from_hf_cache(model_name: str) -> dict | None:
-    """Stdlib-only, so tier detection never imports huggingface_hub before the sidecar venv activates."""
+    """No huggingface_hub import before the sidecar venv activates."""
     if not model_name or model_name.count("/") != 1 or model_name[0] in "/.~" or "\\" in model_name:
         return None
-    # HF_HUB_CACHE env is stale after a no-restart /settings switch; use the DB-backed path.
+    # HF_HUB_CACHE is stale after a no-restart /settings switch.
     hub = str(get_hf_cache_paths().hub_cache)
     repo_dir = Path(hub) / ("models--" + model_name.replace("/", "--"))
     candidates = []
@@ -1067,7 +1007,7 @@ def _config_json_from_hf_cache(model_name: str) -> dict | None:
                 / ref_main.read_text(encoding = "utf-8").strip()
                 / "config.json"
             )
-        # No refs/main (commit-pinned downloads): newest snapshot by mtime, not a stale first SHA.
+        # Commit-pinned downloads have no refs/main, so try the newest snapshot by mtime.
         candidates += sorted(
             repo_dir.glob("snapshots/*/config.json"), key = _safe_mtime, reverse = True
         )
@@ -1081,11 +1021,11 @@ def _config_json_from_hf_cache(model_name: str) -> dict | None:
 
 
 def _load_config_json(model_name: str, hf_token: str | None = None) -> dict | None:
-    """Consults the HF hub cache only offline or after a failed fetch, so an online read is never stale."""
+    """Reads the hub cache only offline or after a failed fetch, so online reads are never stale."""
     cache_key = _token_cache_key(model_name, hf_token)
     local_cfg = Path(model_name) / "config.json"
     if cache_key in _config_json_cache:
-        # A hit predates the 60 s auth TTL, so a revoked explicit token must re-fetch; local config paths are exempt.
+        # A revoked explicit token must re-fetch; local config paths are exempt.
         if (
             not isinstance(hf_token, str)
             or _safe_is_file(local_cfg)
@@ -1105,7 +1045,6 @@ def _load_config_json(model_name: str, hf_token: str | None = None) -> dict | No
             _config_json_cache[cache_key] = None
             return None
 
-    # Local checkpoint without the file yet: don't fetch as a Hub id or cache the miss.
     if _safe_is_dir(Path(model_name)):
         return None
 
@@ -1113,7 +1052,7 @@ def _load_config_json(model_name: str, hf_token: str | None = None) -> dict | No
     cache_denied = not cache_reads_authorized(hf_token, repo_id = model_name)
 
     if hf_env_offline():
-        # Offline: tier from hub cache; cache hits but never misses (so online reads still fetch); an unverified explicit token is denied here.
+        # Cache hits but never misses, so online reads still fetch.
         if cache_denied:
             return None
         cfg = _config_json_from_hf_cache(model_name)
@@ -1135,7 +1074,6 @@ def _load_config_json(model_name: str, hf_token: str | None = None) -> dict | No
         if exc.code in (401, 403, 404):
             logger.debug("config.json access denied for '%s': %s", model_name, exc)
             return None
-        # 5xx: debug here hides a broken mirror behind a later transformers crash.
         logger.warning(
             "HTTP %s fetching config.json for '%s' from %s; "
             "if HF_ENDPOINT is set to a mirror, verify it proxies /resolve/ paths",
@@ -1143,22 +1081,18 @@ def _load_config_json(model_name: str, hf_token: str | None = None) -> dict | No
             model_name,
             url,
         )
-        # Transient: serve hub cache uncached so the next call retries; never private data of another caller.
+        # Transient failure: serve the hub cache without memoizing it, so the next call retries.
         return None if cache_denied else _config_json_from_hf_cache(model_name)
     except Exception as exc:
         logger.debug("Could not fetch config.json for '%s': %s", model_name, exc)
-        # Transient: serve the hub cache uncached so the next call retries the network.
         return None if cache_denied else _config_json_from_hf_cache(model_name)
 
 
 def _config_json_is_definitive(model_name: str, hf_token: str | None = None) -> bool:
-    """True if the last ``_load_config_json`` read for this model+token was cached
-    (definitive), not a transient fallback (not stored, so callers re-check next call)."""
     return _token_cache_key(model_name, hf_token) in _config_json_cache
 
 
 def _config_matches_tier(cfg: dict, architectures: set[str], model_types: set[str]) -> bool:
-    # Defensive: a malformed config may carry non-string values (e.g. list model_type).
     archs = cfg.get("architectures")
     if isinstance(archs, (list, tuple)) and any(a in architectures for a in archs):
         return True
@@ -1178,7 +1112,7 @@ _NESTED_CONFIG_KEYS = ("llm_config", "text_config", "language_config", "thinker_
 
 
 def _nemotron_h_needs_mlp_support(cfg: dict) -> bool:
-    """NemotronH dash layers need transformers 5.10+ (5.3/5.5 raise KeyError) and nested llm_config/text_config of VL wrappers are checked too."""
+    """NemotronH dash layers need transformers 5.10+; 5.3/5.5 raise KeyError."""
     if not isinstance(cfg, dict):
         return False
     if cfg.get("model_type") == "nemotron_h":
@@ -1217,7 +1151,7 @@ def _config_needs_530(cfg: dict) -> bool:
 
 
 def _check_config_needs_550(model_name: str, hf_token: str | None = None) -> bool:
-    """Cached only for a definitive read, so a transient failure retries; errors return False."""
+    """Cached only for a definitive read, so a transient failure retries."""
     cache_key = _token_cache_key(model_name, hf_token)
     if cache_key in _config_needs_550_cache:
         return _config_needs_550_cache[cache_key]
@@ -1238,7 +1172,6 @@ def _check_config_needs_550(model_name: str, hf_token: str | None = None) -> boo
 
 
 def _check_config_needs_530(model_name: str, hf_token: str | None = None) -> bool:
-    """Cached only for a definitive read, so a transient failure retries; errors return False."""
     cache_key = _token_cache_key(model_name, hf_token)
     if cache_key in _config_needs_530_cache:
         return _config_needs_530_cache[cache_key]
@@ -1259,7 +1192,6 @@ def _check_config_needs_530(model_name: str, hf_token: str | None = None) -> boo
 
 
 def _check_config_needs_457(model_name: str, hf_token: str | None = None) -> bool:
-    """True if ``config.json`` is a DeepSeek-OCR checkpoint (cached like the 5.x checks)."""
     cache_key = _token_cache_key(model_name, hf_token)
     if cache_key in _config_needs_457_cache:
         return _config_needs_457_cache[cache_key]
@@ -1272,7 +1204,6 @@ def _check_config_needs_457(model_name: str, hf_token: str | None = None) -> boo
 
 
 def _check_config_needs_510(model_name: str, hf_token: str | None = None) -> bool:
-    """Gemma 4 Unified / 12B check of config.json; caches definitive reads per (model, token)."""
     cache_key = _token_cache_key(model_name, hf_token)
     if cache_key in _config_needs_510_cache:
         return _config_needs_510_cache[cache_key]
@@ -1293,9 +1224,7 @@ def _check_config_needs_510(model_name: str, hf_token: str | None = None) -> boo
 
 
 def _config_saved_by_transformers_5(cfg: dict | None) -> bool:
-    """True if ``config.json``'s ``transformers_version`` is >= 5. Only a cheap "worth
-    probing" hint (the saving version, not the minimum to load); the default-first probe
-    decides the actual tier."""
+    """The saving version is only a hint to probe, not the minimum needed to load."""
     if not isinstance(cfg, dict):
         return False
     ver = cfg.get("transformers_version")
@@ -1308,13 +1237,11 @@ def _config_saved_by_transformers_5(cfg: dict | None) -> bool:
 
 
 def _release_tuple(ver) -> tuple[int, int, int] | None:
-    """``"5.19.0.dev0"`` -> ``(5, 19, 0)``; a dev build counts as its release."""
     m = re.match(r"\s*(\d+)\.(\d+)(?:\.(\d+))?", ver) if isinstance(ver, str) else None
     return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else None
 
 
 def _remote_code_saving_version(cfg: dict) -> str | None:
-    """Top-level ``transformers_version``, else the newest one on a nested sub-config."""
     ver = cfg.get("transformers_version")
     if isinstance(ver, str):
         return ver
@@ -1327,7 +1254,6 @@ def _remote_code_saving_version(cfg: dict) -> str | None:
 
 
 def _remote_code_min_version(cfg: dict | None) -> tuple[int, int, int] | None:
-    """Saving transformers 5.x version of a custom-code (``auto_map`` AutoConfig) config, else None."""
     if not isinstance(cfg, dict):
         return None
     auto_map = cfg.get("auto_map")
@@ -1341,7 +1267,6 @@ def _remote_code_min_version(cfg: dict | None) -> tuple[int, int, int] | None:
 
 
 def config_maps_custom_config(cfg: dict | None) -> bool:
-    """Whether config.json or a sub-config maps AutoConfig (a tokenizer- or processor-only auto_map does not)."""
     if not isinstance(cfg, dict):
         return False
     for level in (cfg, *(sub for sub in cfg.values() if isinstance(sub, dict))):
@@ -1352,7 +1277,6 @@ def config_maps_custom_config(cfg: dict | None) -> bool:
 
 
 def _remote_code_tier(cfg: dict | None) -> str | None:
-    """Default if new enough, else the oldest sidecar at or above the saving version; None if none is."""
     required = _remote_code_min_version(cfg)
     if required is None:
         return None
@@ -1377,7 +1301,7 @@ def _route_remote_code(
     cfg: dict | None,
     above: str | None = None,
 ) -> str | None:
-    """Tier for a custom-code config; None falls through, also when ``above`` already satisfies it."""
+    """None falls through, also when `above` already satisfies the required version."""
     required = _remote_code_min_version(cfg)
     if required is None or (above is not None and required <= _release_tuple(above)):
         return None
@@ -1394,16 +1318,14 @@ def _route_remote_code(
 
 
 def _cached_config_json(model_name: str, hf_token: str | None) -> dict | None:
-    """Cached config.json only, no fetch; a miss just skips the version-field probe."""
     return _config_json_cache.get(_token_cache_key(model_name, hf_token))
 
 
-# AST-parse each sidecar CONFIG_MAPPING_NAMES (no import, network or exec); pick lowest tier shipping the type; only upgrades default, never lowers.
+# Sidecar mappings are AST-parsed, never imported; they only upgrade default, never lower a tier.
 _config_mapping_cache: dict[str, frozenset[str]] = {}
 
 
 def _latest_tier_disabled() -> bool:
-    """Kill switch shared with transformers_latest; roll back without deleting sidecar files."""
     return os.environ.get("UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS", "").strip().lower() in (
         "1",
         "true",
@@ -1426,9 +1348,8 @@ def _latest_repair_marker_path() -> Path:
 
 
 def _latest_repair_requested() -> bool:
-    """A single isfile check, so the routing predicate can carry it; the kill switch ignores the marker."""
     if _sidecar_file_check_disabled():
-        # The kill switch must ignore the marker, else a false positive withholds the sidecar for the backoff.
+        # The kill switch must ignore the marker, else a false positive withholds the sidecar.
         return False
     try:
         return _latest_repair_marker_path().is_file()
@@ -1437,7 +1358,6 @@ def _latest_repair_requested() -> bool:
 
 
 def _request_latest_repair() -> None:
-    """Record that the sidecar needs a repair the caller could not perform."""
     try:
         _latest_repair_marker_path().write_text(
             json.dumps({"pid": os.getpid(), "at": time.time()}), encoding = "utf-8"
@@ -1447,7 +1367,6 @@ def _request_latest_repair() -> None:
 
 
 def _clear_latest_repair_request() -> None:
-    """Drop the repair flag after a healthy scan, so a lost race costs one scan, not a loop."""
     try:
         _latest_repair_marker_path().unlink()
     except OSError:
@@ -1455,7 +1374,7 @@ def _clear_latest_repair_request() -> None:
 
 
 def _latest_sidecar_intact() -> bool:
-    """Pin, transformers dir and pinned packages only (hot path); False if pin gone, so a cached latest mapping is dropped; sub-file damage caught at activation."""
+    """Cheap hot-path check; sub-file damage is caught at activation."""
     pin = _latest_pin_data()
     if pin is None:
         return False
@@ -1465,7 +1384,7 @@ def _latest_sidecar_intact() -> bool:
 
 
 def _latest_sidecar_undamaged() -> bool:
-    """Full RECORD scan, so it runs only on a config-mapping cache miss, not on the hot path."""
+    """Full RECORD scan: run only on a config-mapping cache miss, not on the hot path."""
     pin = _latest_pin_data()
     if pin is None:
         return False
@@ -1473,7 +1392,6 @@ def _latest_sidecar_undamaged() -> bool:
 
 
 def _overlay_transformers_dir(tier: str) -> str | None:
-    """transformers source dir for a tier, located without importing it."""
     global _latest_repair_failed_at
     if tier != "default":
         if tier == "latest" and (_latest_tier_disabled() or latest_venv_pinned_version() is None):
@@ -1486,9 +1404,8 @@ def _overlay_transformers_dir(tier: str) -> str | None:
         }.get(tier)
         src = os.path.join(root, "transformers") if root else None
         if src and tier == "latest":
-            # A broken pinned sidecar must self-heal or latest-only models fail. Repair under swap reservation; back off after failure so routing doesn't hammer pip.
             heal_due = time.time() - _latest_repair_failed_at >= _LATEST_REPAIR_BACKOFF_SECS
-            # RECORD scan only when a repair could follow, on config-mapping cache miss; never in backoff, where every call re-pays it for an answer it cannot act on.
+            # No RECORD scan during backoff: every call would re-pay it for an answer it cannot act on.
             broken = not _latest_sidecar_intact() or (heal_due and not _latest_sidecar_undamaged())
             repaired = False
             if broken and heal_due:
@@ -1496,13 +1413,12 @@ def _overlay_transformers_dir(tier: str) -> str | None:
                     _latest_repair_failed_at = 0.0
                     repaired = True
                 else:
-                    # The marker keeps the sidecar withheld during backoff; else it would read as healthy.
                     _latest_repair_failed_at = time.time()
             if broken and not repaired:
-                # Still broken: treat the overlay as unavailable rather than route models to a tier whose worker activation fails; older tiers keep loading.
+                # Still broken: report the overlay unavailable so models aren't routed to a failing tier.
                 return None
         return src if src and _safe_is_dir(Path(src)) else None
-    # Default is the base 4.x transformers; find_spec may resolve to a 5.x sidecar already on sys.path, so skip any .venv_t5_* / llmcompressor overlay dir.
+    # find_spec may resolve to a sidecar already on sys.path, so overlay dirs are skipped.
     sidecars = tuple(
         os.path.abspath(d) + os.sep
         for d in (
@@ -1528,8 +1444,6 @@ def _overlay_transformers_dir(tier: str) -> str | None:
 
 
 def _mapping_first_keys(value: ast.AST) -> set[str]:
-    """Keys of dict literals, OrderedDict/dict/.update calls, 2-tuple lists and dict unpacking."""
-
     def keys_of(node):
         if isinstance(node, ast.Dict):
             return list(node.keys)
@@ -1550,7 +1464,6 @@ def _mapping_first_keys(value: ast.AST) -> set[str]:
 
 
 def _model_types_from_source(source: str) -> set[str]:
-    """Parses the AST only, never executes source; covers CONFIG_MAPPING_NAMES.update() as well."""
     keys: set[str] = set()
     tree = ast.parse(source)
     for node in ast.walk(tree):
@@ -1571,19 +1484,18 @@ def _model_types_from_source(source: str) -> set[str]:
 
 
 def _config_model_types(tier: str) -> frozenset[str]:
-    """model_type keys in a tier's CONFIG_MAPPING_NAMES (5.10 moved it to auto_mappings.py)."""
     # Kill switch beats the cache: a stale mapping must not route latest-only models.
     if tier == "latest" and _latest_tier_disabled():
         return frozenset()
     cached = _config_mapping_cache.get(tier)
     if cached is not None:
-        # A cached latest mapping can outlive a deleted sidecar or one that lost a package; drop it so routing re-resolves and self-heals, not to a broken tier.
+        # A cached latest mapping can outlive its sidecar; drop it so routing self-heals.
         if tier != "latest" or _latest_sidecar_intact():
             return cached
         _config_mapping_cache.pop("latest", None)
     tdir = _overlay_transformers_dir(tier)
     if tdir is None:
-        return frozenset()  # overlay not provisioned yet; do not cache so a later call re-reads
+        return frozenset()  # not provisioned yet: don't cache
     keys: set[str] = set()
     for rel in ("models/auto/configuration_auto.py", "models/auto/auto_mappings.py"):
         path = Path(tdir) / rel
@@ -1599,7 +1511,6 @@ def _config_model_types(tier: str) -> frozenset[str]:
 
 
 def _model_types_from_config(cfg: dict) -> list[str]:
-    """All model_types, primary first; nested ones count too since wrappers use CONFIG_MAPPING."""
     seen: list[str] = []
 
     def add(value):
@@ -1625,7 +1536,7 @@ def _lowest_tier_for(model_type: str) -> str | None:
 
 
 def _tier_from_config_mapping(cfg: dict) -> str | None:
-    """Lowest tier loading every model_type in cfg (None if primary unknown); nested type can raise it, but unknown nested never vetoes: no tier could load it."""
+    """An unknown nested model_type never vetoes a tier."""
     types = _model_types_from_config(cfg)
     if not types:
         return None
@@ -1640,7 +1551,7 @@ def _tier_from_config_mapping(cfg: dict) -> str | None:
 
 
 def _raise_tier_for_nested(cfg: dict | None, tier: str) -> str:
-    """Raise-only for nested sub-configs that need a newer sidecar; never lowers a fast-path tier, so Qwen3.6 overrides keep theirs; failure keeps the tier."""
+    """Raise-only, never lowers a fast-path tier, so Qwen3.6 overrides keep theirs."""
     if not isinstance(cfg, dict):
         return tier
     try:
@@ -1652,11 +1563,10 @@ def _raise_tier_for_nested(cfg: dict | None, tier: str) -> str:
     return tier
 
 
-# When cheap signals only say "some 5.x", parse config.json with each sidecar, lowest first.
 _PROBE_TIER_ORDER = ("530", "550", "510")
 _PROBE_TIMEOUT_SECS = 60
 
-# config.json-only parse in a sidecar: built-in parser, no repo code, no weights, exit 0 = parses.
+# Config-only parse in a sidecar: no repo code or weights; exit 0 means it parses.
 _PROBE_CONFIG_SCRIPT = (
     r"""
 import sys, os
@@ -1711,8 +1621,6 @@ def _stderr_is_transient(err: str) -> bool:
 
 
 def _probe_tier_venvs():
-    """tier -> (target_dir, ensure_fn), a function so the later _ensure_* defs resolve. The
-    ``default`` entry (empty target_dir = ambient default) is only probed with include_default."""
     return {
         "default": ("", lambda: True),
         "530": (_VENV_T5_530_DIR, _ensure_venv_t5_530_exists),
@@ -1723,16 +1631,14 @@ def _probe_tier_venvs():
 
 
 def _probe_tier_order() -> tuple[str, ...]:
-    """Sidecar probe order. The consented "latest" sidecar joins only once it is
-    provisioned (pin marker present): an absent optional tier must not flip the probe's
-    skipped-tier bookkeeping, keeping pre-latest behavior byte-identical."""
+    """ "latest" joins only once pinned: an absent optional tier must not count as skipped."""
     if not _latest_tier_disabled() and latest_venv_pinned_version() is not None:
         return _PROBE_TIER_ORDER + ("latest",)
     return _PROBE_TIER_ORDER
 
 
 def _probe_autoconfig(target_dir: str, model_name: str, hf_token: str | None) -> bool | None:
-    """True if config.json parses, False on parse/version failure, None on transient error (not cached)."""
+    """None means transient error; do not cache it."""
     env = get_hf_cache_paths().child_env(child_env_without_native_path_secret())
     # The probe reads the implicit HF_TOKEN env, so grant or scrub here, not via argv.
     apply_token_to_child_env(env, hf_token)
@@ -1767,7 +1673,7 @@ def _probe_autoconfig(target_dir: str, model_name: str, hf_token: str | None) ->
 
 
 def _probe_cache_key(model_name: str) -> str:
-    """Local checkpoints also key on config.json size and mtime (overwritten in place); remote ids key by name only, as a Hub lookup would pin the wrong env."""
+    """Local configs key on size and mtime; Hub ids by name, as a Hub lookup would pin the wrong env."""
     try:
         config_path = (Path(model_name) / "config.json").resolve()
         st = config_path.stat()
@@ -1782,7 +1688,6 @@ _PROBE_DISK_CACHE_MAX = 256
 
 
 def _local_config_sha(model_name: str) -> str | None:
-    """sha256 of a local dir's config.json, or None for a Hub id / unreadable file."""
     try:
         path = Path(model_name)
         if not path.is_dir():
@@ -1793,16 +1698,14 @@ def _local_config_sha(model_name: str) -> str | None:
 
 
 def _hub_config_sha(model_name: str, cfg: dict | None) -> str | None:
-    """sha256 of a Hub id and its config, or None when the config alone does not decide the parse."""
-    # "configuration_files" sends AutoConfig to another file. The id counts: AutoConfig may guess the type from it.
+    # "configuration_files" redirects AutoConfig; the id counts since AutoConfig may guess type from it.
     if not isinstance(cfg, dict) or "configuration_files" in cfg or _safe_is_dir(Path(model_name)):
         return None
     return hashlib.sha256(json.dumps([model_name, cfg], sort_keys = True).encode()).hexdigest()
 
 
 def _tier_transformers_version(target_dir: str) -> str | None:
-    """Installed transformers version in a sidecar dir (dist-info), or the ambient one for
-    ``""`` (importlib.metadata, without importing transformers)."""
+    """Installed transformers version of a sidecar, or ambient for "", without importing it."""
     try:
         if not target_dir:
             import importlib.metadata as md
@@ -1885,7 +1788,6 @@ def _probe_disk_store(disk_key: str, tier: str, walked: list) -> None:
 
 
 def _cached_tier_available(venvs: dict, tier: str) -> bool:
-    """A disk hit must pass the tier's ensure_fn, as a live probe does."""
     try:
         return bool(venvs[tier][1]())
     except Exception:
@@ -1900,11 +1802,11 @@ def _probe_tier(
     include_default: bool = False,
     floor: str = "530",
 ) -> str:
-    """Lowest tier whose parser loads config; uncertain results use floor, uncached. Hub ids are saved by config content, not commit: a commit lookup imports huggingface_hub before the sidecar is on sys.path."""
+    """Hub ids cache by config content: a commit lookup imports huggingface_hub before the sidecar is on sys.path."""
     if os.environ.get("UNSLOTH_DISABLE_TIER_PROBE", "").lower() in ("1", "true", "yes", "on"):
         return floor
     key = _probe_cache_key(model_name)
-    # Key by probe mode: a 'default' result must not be reused for floor='530' callers.
+    # A 'default' result must not be reused for floor='530' callers.
     if include_default or floor != "530":
         key = f"{key}\0floor={floor}:def={int(include_default)}"
 
@@ -1917,7 +1819,7 @@ def _probe_tier(
 
     if key in _probe_tier_cache:
         cached = _probe_tier_cache[key]
-        # Do not reuse a cached latest if disabled, damaged or unpinned (a deleted pin drops the repair marker); else workers spawn into a failing tier. Re-probe.
+        # A cached "latest" that is disabled, damaged or unpinned must be re-probed.
         if cached != "latest" or not _latest_unusable():
             return cached
 
@@ -1949,18 +1851,16 @@ def _probe_tier(
     walked: list = []
 
     def _probe_saw_config() -> bool:
-        """The verdict belongs to config_sha: the file did not change between our read and the child's."""
         if not from_hub:
             return _local_config_sha(model_name) == config_sha
-        # The child left its copy in the hub cache. Keep only a first-tier success: a killed child
-        # reads as a parse failure, which must not outlive this process.
+        # Persist only first-tier Hub success: a killed child looks like a parse failure.
         return (
             len(walked) == 1
             and _hub_config_sha(model_name, _config_json_from_hf_cache(model_name)) == config_sha
         )
 
     def _cache(tier: str, *, skipped: bool) -> str:
-        # Don't pin a result that depended on a skipped lower tier; re-probe next call.
+        # Don't pin a result that depended on a skipped lower tier.
         if not skipped:
             _probe_tier_cache[key] = tier
             if (
@@ -1996,9 +1896,8 @@ def _probe_tier(
             return _cache(tier, skipped = skipped_any)
         if ok is None:
             logger.info("Tier probe inconclusive for %s (%s); using %s", model_name, reason, floor)
-            return floor  # transient: retry next load
+            return floor
 
-    # Cache a miss only when every tier was probed; a skipped sidecar means an incomplete environment, so retry uncached.
     if skipped_any or probed_count == 0:
         logger.info(
             "Tier probe incomplete for %s (%s); using %s (uncached)", model_name, reason, floor
@@ -2014,13 +1913,11 @@ def _probe_tier(
 
 
 def _norm_separators(s: str) -> str:
-    """Collapse ``_``/whitespace to ``-`` (underscore aliases) but keep ``.`` so a
-    version dot (``qwen3.5``) isn't conflated with a size separator (``Qwen3-5B``)."""
+    """Keep "." so a version dot (qwen3.5) isn't confused with a size separator (Qwen3-5B)."""
     return "".join("-" if ch in "_ \t" else ch for ch in s)
 
 
 def _looks_like_hf_id(value: str) -> bool:
-    """True if value looks like a Hub id (org/name); an existing path wins, as in transformers."""
     if not value or not value.strip():
         return False
     if os.path.isabs(value) or value.startswith((".", "~")) or "\\" in value:
@@ -2031,7 +1928,7 @@ def _looks_like_hf_id(value: str) -> bool:
 
 
 def _tier_from_name(name: str) -> tuple[str, str] | None:
-    """Dot versions match only dot/underscore forms, never hyphens, so Qwen3-6B size names stay put."""
+    """Dot versions never match hyphens, so Qwen3-6B size names stay put."""
     lowered = name.lower()
     norm = _norm_separators(lowered)
     dotted = lowered.replace("_", ".")
@@ -2052,7 +1949,7 @@ def _tier_from_name(name: str) -> tuple[str, str] | None:
 
 
 def _higher_tier_name_override(name_hint: str | None) -> str | None:
-    """510/550 for a higher-tier name_hint, else None; Qwen3.6 reuses Qwen3.5 ids, needs 5.5."""
+    """Qwen3.6 reuses Qwen3.5 ids but needs 5.5."""
     if not name_hint:
         return None
     hint = _tier_from_name(name_hint)
@@ -2064,9 +1961,9 @@ def get_transformers_tier(
     hf_token: str | None = None,
     probe: bool = True,
 ) -> str:
-    """Returns 510, 550, 530 or default; local config.json is checked before name heuristics (dir-name false positives); probe=False skips sidecar subprocesses."""
+    """probe=False skips sidecar subprocesses; local config.json beats name heuristics."""
     tier = _native_transformers_tier(model_name, hf_token, probe)
-    # Raise only; the name fast path fetched no config, so a real load (probe=True) reads it here.
+    # Raise only; the name fast path fetched no config, so probe=True loads it here.
     if probe and tier != "default":
         cfg = _load_config_json(model_name, hf_token)
     else:
@@ -2115,7 +2012,7 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
                 )
                 return tier
             if _config_needs_530(cfg):
-                # Qwen3.6 reuses Qwen3.5 ids but needs 5.5 by name; only a Hub id or folder name may override 530, so a stale local _name_or_path cannot flip it.
+                # Only a Hub id or folder name may override 530, so a stale local _name_or_path can't.
                 base = _resolve_base_model(model_name)
                 hint_src = (
                     base
@@ -2138,7 +2035,7 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
                     model_name,
                 )
                 return tier
-            # A resolved local dir recurses; a Hub id uses name rules only (no network).
+            # Hub ids use name rules only (no network).
             resolved = _resolve_base_model(model_name)
             if resolved != model_name:
                 if _safe_is_dir(Path(resolved)):
@@ -2171,7 +2068,7 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
                     model_name,
                 )
                 return static
-            # The fall-through's 530 floor fits these; routing here would lower them to default.
+            # Passing `above` stops custom-code routing from lowering the 530 floor to default.
             remote_code = _route_remote_code(model_name, cfg, above = TRANSFORMERS_530_VERSION)
             if remote_code is not None:
                 return remote_code
@@ -2182,7 +2079,7 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
                 return _probe_tier(model_name, hf_token, "local tokenizer needs 5.x")
             if _config_saved_by_transformers_5(cfg):
                 if not probe:
-                    return "530"  # cheap 5.x hint; the real path resolves the exact tier
+                    return "530"
                 tier = _probe_tier(
                     model_name,
                     hf_token,
@@ -2199,11 +2096,10 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
             )
             return "default"
 
-    # --- Fast substring checks (no I/O) ------------------------------------
     result = _tier_from_name(model_name)
     if result is not None:
         tier, match = result
-        # With a latest sidecar pinned, a fixed-tier name can still carry a latest-only model_type; check config only when pinned (keeps pre-latest path I/O-free).
+        # Check config only when latest is pinned, keeping the unpinned path I/O-free.
         if latest_venv_pinned_version() is not None:
             tier = _raise_tier_for_nested(_load_config_json(model_name, hf_token), tier)
         logger.info(
@@ -2214,7 +2110,6 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
         )
         return tier
 
-    # --- Slow config fallbacks (network for HF IDs; authenticated with hf_token) --------
     if _check_config_needs_457(model_name, hf_token):
         logger.info("Transformers tier 457 selected for %s (config.json check)", model_name)
         return "457"
@@ -2227,7 +2122,7 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
         logger.info("Transformers tier %s selected for %s (config.json check)", tier, model_name)
         return tier
     if _check_config_needs_530(model_name, hf_token):
-        # Qwen3.6 reuses Qwen3.5 config ids but needs 5.5 by name; honor a real Hub-id hint from _name_or_path before selecting 530.
+        # Qwen3.6 reuses Qwen3.5 config ids but needs 5.5; check the _name_or_path hint before 530.
         remote_cfg = _load_config_json(model_name, hf_token) or {}
         base = remote_cfg.get("_name_or_path") or remote_cfg.get("model_name")
         override = _higher_tier_name_override(
@@ -2265,7 +2160,7 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
 
     if _config_saved_by_transformers_5(_cached_config_json(model_name, hf_token)):
         if not probe:
-            return "530"  # cheap 5.x hint; the real path resolves the exact tier
+            return "530"
         tier = _probe_tier(
             model_name,
             hf_token,
@@ -2285,27 +2180,17 @@ def _native_transformers_tier(model_name: str, hf_token: str | None, probe: bool
 
 
 def needs_transformers_5(model_name: str) -> bool:
-    """Return True if *model_name* requires any transformers 5.x version.
-
-    Convenience wrapper around :func:`get_transformers_tier`. Passes ``probe=False`` so a
-    log-only parent caller never spawns sidecar probes (the worker re-resolves the exact
-    tier with ``probe=True`` on the real activation path).
-    """
+    """probe=False so a log-only parent caller never spawns sidecar probes."""
     return get_transformers_tier(model_name, probe = False) not in ("default", "457")
 
 
-# --- Version switching (in-process, used only by export) ---
-
-
 def _get_in_memory_version() -> str | None:
-    """Return the transformers version currently loaded in this process."""
     tf = sys.modules.get("transformers")
     if tf is not None:
         return getattr(tf, "__version__", None)
     return None
 
 
-# All top-level prefixes that hold references to transformers internals.
 _PURGE_PREFIXES = (
     "transformers",
     "huggingface_hub",
@@ -2324,7 +2209,6 @@ _PURGE_PREFIXES = (
 
 
 def _purge_modules() -> int:
-    """Remove all cached modules for transformers and its dependents; returns the number of modules purged."""
     importlib.invalidate_caches()
     to_remove = [
         k
@@ -2357,7 +2241,6 @@ _VENV_T5_550_PACKAGES = (
     "tiktoken",
 )
 
-# Backwards-compat alias
 _VENV_T5_PACKAGES = _VENV_T5_550_PACKAGES
 
 _VENV_T5_GGUF_PACKAGES = (
@@ -2379,7 +2262,7 @@ _VENV_T4_457_PACKAGES = (
     "huggingface_hub==0.36.2",
 )
 
-# Setup installs tiktoken best-effort, so the runtime must agree or it deletes the sidecar.
+# Setup installs tiktoken best-effort; the runtime must agree or it deletes the sidecar.
 _OPTIONAL_SIDECAR_PACKAGES = frozenset({"tiktoken"})
 
 
@@ -2393,7 +2276,7 @@ _SIDECAR_FILE_CHECK_ENV = "UNSLOTH_SKIP_SIDECAR_FILE_CHECK"
 
 
 def _sidecar_file_check_disabled() -> bool:
-    """Escape hatch for the file scan (a false positive costs a several-hundred-MB reinstall); it must cover the repair marker or it lags a backoff window."""
+    """Turns off the sidecar file scan; the switch must also cover the repair marker."""
     return os.environ.get(_SIDECAR_FILE_CHECK_ENV, "").strip().lower() in (
         "1",
         "true",
@@ -2403,11 +2286,11 @@ def _sidecar_file_check_disabled() -> bool:
 
 
 def _sidecar_scan(venv_dir: str, limit: int = 3) -> tuple[list[str], bool]:
-    """inconclusive means a row was unreadable, so empty findings mean nothing proven, not healthy."""
+    """Inconclusive means empty findings prove nothing."""
     return _sidecar_scan_impl(venv_dir, limit)
 
 
-# Mirrored from unsloth_cli/_studio_deps.py (backend never imports the CLI). Keep in sync.
+# Mirrored from unsloth_cli/_studio_deps.py; keep in sync.
 _SHARED_NON_RUNTIME_ROOTS = frozenset(
     (
         "test",
@@ -2424,9 +2307,9 @@ _SHARED_NON_RUNTIME_ROOTS = frozenset(
     )
 )
 _INSTALLER_REWRITTEN_NAMES = frozenset(("package-lock.json",))
-# Untagged and pypy/graalpy/debug names are deliberately unmatched: report nothing, not a guess.
+# Untagged and pypy/graalpy/debug names are deliberately unmatched.
 _EXT_VERSION_TAG_RE = re.compile(r"\.(?:cpython-|cp)(\d{2,}t?)\b")
-# abi3 segfaults free-threaded builds (fine on GIL); no installer writes abi3 there, so reporting it cannot loop: reinstall fetches the cp<ver>t wheel.
+# abi3 segfaults free-threaded builds; no installer writes it there, so reinstall can't loop.
 _ABI3_EXT_RE = re.compile(r"\.abi3\.(?:so|pyd)$")
 _CURRENT_EXT_TAG = "{}{}{}".format(
     sys.version_info.major,
@@ -2436,12 +2319,11 @@ _CURRENT_EXT_TAG = "{}{}{}".format(
 
 
 def _sidecar_damaged_files(venv_dir: str, limit: int = 3) -> list[str]:
-    """RECORD files gone or short; use _sidecar_scan to tell an empty result from an unreadable disk."""
     return _sidecar_scan_impl(venv_dir, limit)[0]
 
 
 def _sidecar_scan_impl(venv_dir: str, limit: int = 3) -> tuple[list[str], bool]:
-    """Checks RECORD rows vs disk (version checks pass a truncated sidecar); fails open. Sizes only for single-owned paths; a larger file is a collision, not damage."""
+    """Fails open; a file larger than recorded is a collision, not damage."""
     import csv
     import io
 
@@ -2457,14 +2339,11 @@ def _sidecar_scan_impl(venv_dir: str, limit: int = 3) -> tuple[list[str], bool]:
         return [], True
     for di in dist_infos:
         name = di.name.split("-")[0]
-        # Absent is fine; present, its RECORD is held to the same standard.
         try:
             record = (di / "RECORD").read_text(encoding = "utf-8", errors = "replace")
         except FileNotFoundError:
-            # No RECORD says nothing about damage; some installs legitimately have none.
             continue
         except OSError:
-            # Present but unreadable: a real gap, so the result cannot be called clean.
             inconclusive = True
             continue
         try:
@@ -2474,13 +2353,12 @@ def _sidecar_scan_impl(venv_dir: str, limit: int = 3) -> tuple[list[str], bool]:
             continue
         for row in rows:
             rel = row[0] if row else ""
-            # A trailing slash is a directory entry, which has nothing to check.
             if not rel or rel.endswith("/"):
                 continue
-            # Installer metadata is rewritten in place and drifts; .pyc is regenerated.
+            # Installer metadata is rewritten in place and .pyc regenerated.
             if ".dist-info/" in rel or ".egg-info/" in rel or rel.endswith(".pyc"):
                 continue
-            # Console scripts can't be checked in a flat --target tree, and believing them would fail closed on a healthy sidecar; never imported.
+            # Console scripts can't be checked in a --target tree and would fail a healthy sidecar.
             parts = tuple(p for p in rel.replace("\\", "/").split("/") if p)
             if (
                 rel.startswith("/")
@@ -2493,12 +2371,10 @@ def _sidecar_scan_impl(venv_dir: str, limit: int = 3) -> tuple[list[str], bool]:
             key = os.path.normcase(str(target))
             # Before the filter: a dropped row still owns the path it claims.
             owners[key] = owners.get(key, 0) + 1
-            # Top-level dirs several wheels write into, so one uninstall deletes another's files; covers what we ship too. See _shared_non_runtime in _studio_deps.
+            # Several wheels share these top-level dirs, so one uninstall deletes another's files.
             if len(parts) > 1 and parts[0] in _SHARED_NON_RUNTIME_ROOTS:
                 continue
-            # The size field is optional; keep the row so a deletion is still detected.
             recorded: int | None = None
-            # Installers rewrite these in place, so only check existence.
             if len(row) >= 3 and row[2] and parts[-1] not in _INSTALLER_REWRITTEN_NAMES:
                 try:
                     recorded = int(row[2])
@@ -2511,20 +2387,17 @@ def _sidecar_scan_impl(venv_dir: str, limit: int = 3) -> tuple[list[str], bool]:
         try:
             info = target.stat()
         except (FileNotFoundError, NotADirectoryError):
-            # Shared ownership cannot explain a missing file; NotADirectoryError is damage too.
             found.append(f"{name}: {rel} is missing")
         except OSError:
-            # EIO/ESTALE/EACCES are inconclusive, not damage; skip the row but do not certify clean.
             inconclusive = True
             continue
         else:
             if not stat.S_ISREG(info.st_mode):
-                # A directory in place of a module imports as something else; its st_size can pass the check.
                 found.append(f"{name}: {rel} is not a regular file")
             elif owners[key] == 1 and recorded is not None and info.st_size < recorded:
                 found.append(f"{name}: {rel} is {info.st_size} bytes, expected {recorded}")
             elif rel.endswith((".so", ".pyd")):
-                # Python upgrades break tagged extensions; check the basename only, since a tagged parent dir must not trigger a wipe of hundreds of MB.
+                # Check the basename only: a tagged parent dir must not trigger a wipe.
                 base = rel.replace("\\", "/").rsplit("/", 1)[-1]
                 m = _EXT_VERSION_TAG_RE.search(base)
                 if m and m.group(1) != _CURRENT_EXT_TAG:
@@ -2542,7 +2415,6 @@ def _sidecar_scan_impl(venv_dir: str, limit: int = 3) -> tuple[list[str], bool]:
 
 
 def _venv_dir_is_valid(venv_dir: str, packages: tuple[str, ...]) -> bool:
-    """Package-level check only; repair callers want _venv_dir_is_valid_and_undamaged instead."""
     if not os.path.isdir(venv_dir) or not os.listdir(venv_dir):
         return False
     for pkg_spec in packages:
@@ -2556,7 +2428,6 @@ def _venv_dir_is_valid(venv_dir: str, packages: tuple[str, ...]) -> bool:
             if _sidecar_package_is_optional(pkg_spec):
                 continue
             return False
-        # Unpinned packages: existence is enough.
         if pkg_version is None:
             continue
         dist_info_found = False
@@ -2586,12 +2457,11 @@ def _venv_dir_is_valid(venv_dir: str, packages: tuple[str, ...]) -> bool:
 
 
 def _venv_dir_is_valid_and_undamaged(venv_dir: str, packages: tuple[str, ...]) -> bool:
-    """Adds the RECORD-against-disk scan; only for callers that wipe and reinstall on a False result."""
+    """Also scans RECORD against disk; use only where the caller wipes and reinstalls on a False result."""
     return _venv_dir_health(venv_dir, packages)[0]
 
 
 def _venv_dir_health(venv_dir: str, packages: tuple[str, ...]) -> tuple[bool, bool]:
-    """conclusive is False when a row was unreadable, so undamaged then means unproven, not healthy."""
     if not _venv_dir_is_valid(venv_dir, packages):
         return False, True
     damaged, inconclusive = _sidecar_scan(venv_dir)
@@ -2605,17 +2475,14 @@ def _venv_dir_health(venv_dir: str, packages: tuple[str, ...]) -> tuple[bool, bo
     return True, not inconclusive
 
 
-# spec -> PyPI sha256 digests the pre-install scan verified; set only inside install_with_hashes().
+# Set only inside install_with_hashes().
 _install_hashes: dict[str, tuple[str, ...]] = {}
-# The hash-pinned spec whose download did not match its digest, inside install_with_hashes().
 _hash_mismatch: str | None = None
-# uv: "Hash mismatch for `pkg==x`"; pip: "THESE PACKAGES DO NOT MATCH THE HASHES ...".
 _HASH_MISMATCH_RE = re.compile(r"hash mismatch|do not match the hashes", re.IGNORECASE)
 
 
 @contextlib.contextmanager
 def install_with_hashes(hashes: dict):
-    """Installs of a spec in *hashes* inside this block verify its digests."""
     global _install_hashes, _hash_mismatch
     previous, _install_hashes = _install_hashes, dict(hashes or {})
     _hash_mismatch = None
@@ -2626,12 +2493,10 @@ def install_with_hashes(hashes: dict):
 
 
 def install_hash_mismatch() -> str | None:
-    """The spec refused for a digest mismatch by the last install_with_hashes() block, or None."""
     return _hash_mismatch
 
 
 def _install_to_dir(pkg: str, target_dir: str) -> bool:
-    """Install a single package into *target_dir*, preferring uv then pip."""
     digests = _install_hashes.get(pkg)
     source = _install_source(pkg)
     if not digests or source != pkg:
@@ -2640,14 +2505,12 @@ def _install_to_dir(pkg: str, target_dir: str) -> bool:
             # Smart App Control blocks the unsigned programs a source build makes.
             args += ["--only-binary", pkg]
         return _install_args_to_dir(args, args, source, target_dir)
-    # A hash-pinned requirement file: uv and pip both refuse a download whose sha256 differs.
     req_dir = tempfile.mkdtemp(prefix = "unsloth_req_")
     try:
         req_file = os.path.join(req_dir, "requirements.txt")
         with open(req_file, "w", encoding = "utf-8") as handle:
             handle.write(pkg + "".join(f" --hash=sha256:{d}" for d in digests) + "\n")
-        # uv's --require-hashes also rejects any unpinned UV_CONSTRAINT entry; --verify-hashes
-        # checks the listed digests without that. pip enables hash checking from the file alone.
+        # uv's --require-hashes rejects unpinned UV_CONSTRAINT entries, so uv gets --verify-hashes.
         return _install_args_to_dir(
             ["--verify-hashes", "-r", req_file],
             ["--require-hashes", "-r", req_file],
@@ -2667,7 +2530,7 @@ def _install_args_to_dir(
     hashed: bool = False,
 ) -> bool:
     global _hash_mismatch
-    # Try uv first (faster) if on PATH -- do NOT install uv at runtime.
+    # Do not install uv at runtime.
     if shutil.which("uv"):
         result = subprocess.run(
             [
@@ -2701,7 +2564,7 @@ def _install_args_to_dir(
             return False
         logger.warning("uv install of %s failed", pkg)
     if _runtime_repair_is_offline() and not _pip_is_configured_offline():
-        # pip has no offline mode except a local wheelhouse (PIP_NO_INDEX + PIP_FIND_LINKS).
+        # pip is offline only with a local wheelhouse (PIP_NO_INDEX + PIP_FIND_LINKS).
         logger.warning(
             "%s not installed: the session is offline and pip would use the network", pkg
         )
@@ -2743,7 +2606,6 @@ def _mark_studio_owned(venv_dir: str) -> None:
     try:
         Path(venv_dir, _STUDIO_OWNED_MARKER).touch()
     except OSError:
-        # Best effort, as the shell does: a missing marker costs a clear error, never a wrong deletion.
         pass
 
 
@@ -2751,7 +2613,7 @@ _OPTIONAL_TOP_UP_ATTEMPTED: set[tuple[str, str]] = set()
 
 
 def _optional_package_absent(venv_dir: str, pkg_spec: str) -> bool:
-    """Present only once its dist-info has landed; a payload directory alone is an interrupted top-up."""
+    """A payload without dist-info RECORD is an interrupted top-up, so it counts as absent."""
     name = pkg_spec.split("==")[0].replace("-", "_")
     root = Path(venv_dir)
     if not any((root / d / "__init__.py").is_file() for d in (name, name.replace("_", "-"))):
@@ -2762,7 +2624,6 @@ def _optional_package_absent(venv_dir: str, pkg_spec: str) -> bool:
 
 
 def _optional_package_entries(venv_dir: str, pkg_spec: str) -> list[str]:
-    """Every top-level entry of the sidecar the optional package's wheel owns."""
     stem = pkg_spec.split("==")[0].lower().replace("-", "_")
     try:
         entries = os.listdir(venv_dir)
@@ -2777,14 +2638,14 @@ def _optional_package_entries(venv_dir: str, pkg_spec: str) -> list[str]:
 
 
 def _optional_package_partly_there(venv_dir: str, pkg_spec: str) -> bool:
-    """Payload without dist-info, left by an interrupted top-up, sits ahead of site-packages."""
+    """True if an interrupted top-up left a payload without dist-info, which sits ahead of site-packages."""
     return _optional_package_absent(venv_dir, pkg_spec) and bool(
         _optional_package_entries(venv_dir, pkg_spec)
     )
 
 
 def _remove_optional_remnants(venv_dir: str, pkg_spec: str) -> bool:
-    """Removes what a failed install left (payload and dist-info); False if a remnant stays, so the caller must treat the dir as unusable."""
+    """False means a remnant stays, so the caller must treat the dir as unusable."""
     root = Path(venv_dir)
 
     def _owned() -> list[str]:
@@ -2811,7 +2672,6 @@ def _remove_optional_remnants(venv_dir: str, pkg_spec: str) -> bool:
 
 
 def _remove_recordless_dist_infos(venv_dir: str, pkg_spec: str) -> None:
-    """Drop every `<pkg>-*.dist-info` with no RECORD: metadata uv cannot uninstall."""
     name = pkg_spec.split("==")[0]
     root = Path(venv_dir)
     for entry in _dist_info_entries(venv_dir, name):
@@ -2833,7 +2693,7 @@ def _dist_info_entries(venv_dir: str, name: str) -> list[str]:
     ]
 
 
-# Recorded beside the sidecar so every worker sees them; retried later in case it was the network.
+# Recorded beside the sidecar so all workers see it; retried later in case of network failure.
 _OPTIONAL_TOP_UP_FAILED = ".optional-top-up-failed.json"
 _OPTIONAL_TOP_UP_RETRY_SECONDS = 6 * 60 * 60.0
 
@@ -2888,7 +2748,7 @@ def _record_top_up_outcome(venv_dir: str, pkg: str, ok: bool) -> None:
 def _top_up_optional_packages(venv_dir: str, packages: tuple[str, ...]) -> bool:
     """Installs to a scratch dir and renames in, dist-info last, so no RECORD precedes its files."""
     usable = True
-    # Offline installs can only miss and the miss is remembered, unless pip has a local wheelhouse.
+    # UV_OFFLINE does not count as offline here when pip has a local wheelhouse.
     offline = hf_env_offline() or (
         _runtime_repair_is_offline() and not _pip_is_configured_offline()
     )
@@ -2896,7 +2756,7 @@ def _top_up_optional_packages(venv_dir: str, packages: tuple[str, ...]) -> bool:
         if not _sidecar_package_is_optional(pkg):
             continue
         if offline:
-            # A payload without its dist-info counts as absent yet would shadow the ambient copy.
+            # A payload without dist-info counts as absent yet would shadow the ambient copy.
             if _optional_package_partly_there(venv_dir, pkg):
                 with _optional_top_up_lock(venv_dir) as held:
                     if held and _optional_package_partly_there(venv_dir, pkg):
@@ -2908,7 +2768,7 @@ def _top_up_optional_packages(venv_dir: str, packages: tuple[str, ...]) -> bool:
                     elif not held:
                         usable = False
             continue
-        # The staging cleanup never reaches a recordless dist-info, and metadata still answers it.
+        # Staging cleanup never reaches a recordless dist-info, and metadata still answers it.
         _remove_recordless_dist_infos(venv_dir, pkg)
         if not _optional_package_absent(venv_dir, pkg):
             continue
@@ -2946,7 +2806,6 @@ def _top_up_optional_packages(venv_dir: str, packages: tuple[str, ...]) -> bool:
 
 
 def _stage_optional_package(pkg: str, venv_dir: str) -> bool:
-    """Install *pkg* beside the sidecar, then move its entries in, dist-info last."""
     staging = os.path.join(venv_dir, ".top-up-staging")
     shutil.rmtree(staging, ignore_errors = True)
     try:
@@ -2987,14 +2846,13 @@ _OPTIONAL_TOP_UP_LOCK = ".optional-top-up.lock"
 _OPTIONAL_TOP_UP_WAIT_SECONDS = 120.0
 
 
-# Errnos meaning a peer holds the lock; others mean the fs cannot lock at all.
+# Errnos meaning a peer holds the lock.
 _LOCK_CONTENDED_ERRNOS = frozenset(
     {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR, errno.EDEADLK}
 )
 
 
 def _close_quietly(handle) -> None:
-    """Drop the handle. Never raises: a close that fails must not fail an activation."""
     if handle is None:
         return
     try:
@@ -3013,9 +2871,6 @@ def _lock_file_writable(path: str) -> bool:
 
 @contextlib.contextmanager
 def _file_lock(path: str, wait_seconds: float):
-    """A cross-process lock on *path*, waited for up to *wait_seconds*. Yields True when
-    this process holds it, False when another kept it past the bound (or it cannot be
-    taken at all, read as "someone else's turn" rather than a reason to write unguarded)."""
     handle = None
     try:
         handle = open(path, "a+b")
@@ -3031,7 +2886,6 @@ def _file_lock(path: str, wait_seconds: float):
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError as exc:
-                # Only contention is worth waiting out; a non-locking mount answers at once.
                 if exc.errno not in _LOCK_CONTENDED_ERRNOS:
                     raise
                 if time.monotonic() >= deadline:
@@ -3062,9 +2916,7 @@ _REBUILD_LOCK_DIR = ".sidecar-locks"
 
 
 def _rebuild_lock_path(venv_dir: str) -> str:
-    """The tier's lock file, in a directory beside the sidecars rather than beside the
-    tier itself: the sidecar scans (and the tests' sibling listings) key on the tier's
-    name as a prefix, and a lock file has to stay once taken."""
+    """Lock file sits in its own dir, not beside the tier: sidecar scans match the tier's name as a prefix."""
     base = venv_dir.rstrip("/\\")
     parent, stem = os.path.split(base)
     lock_dir = os.path.join(parent or ".", _REBUILD_LOCK_DIR)
@@ -3075,13 +2927,11 @@ def _rebuild_lock_path(venv_dir: str) -> str:
     return os.path.join(lock_dir, stem + ".lock")
 
 
-# A worker that finds another mid-rebuild waits rather than building a second copy.
 _REBUILD_WAIT_SECONDS = 15 * 60.0
 
 
 @contextlib.contextmanager
 def _optional_top_up_lock(venv_dir: str):
-    """Serializes optional top-ups across processes; yields False if the lock is held past the bound or cannot be taken at all."""
     with _file_lock(
         os.path.join(venv_dir, _OPTIONAL_TOP_UP_LOCK), _OPTIONAL_TOP_UP_WAIT_SECONDS
     ) as held:
@@ -3093,12 +2943,11 @@ _UV_OFFLINE_TRUE_VALUES = {"1", "true", "t", "yes", "y", "on"}
 
 _PIP_TRUE_VALUES = frozenset({"1", "true", "t", "yes", "y", "on"})
 
-# pip's precedence: the environment (":env:" in `pip config list`) over [install] over [global].
+# pip's precedence: ":env:" over [install] over [global].
 _PIP_SETTING_SCOPES = (":env:", "install", "global")
 
 
 def _pip_effective_settings() -> dict[str, str] | None:
-    """Pip's config via `pip config list` (config files and PIP_* env); None if pip cannot answer."""
     try:
         result = subprocess.run(
             [sys.executable, "-m", "pip", "config", "list"],
@@ -3140,9 +2989,7 @@ def _pip_setting(settings: dict[str, str], name: str) -> str | None:
 
 
 def _is_local_wheelhouse_dir(entry: str) -> bool:
-    """A --find-links entry that can only hand pip local files: a directory, as a path
-    or a file:// URL. A URL is the network; a FILE (an HTML index) is parsed for links
-    and those may point at the network as well."""
+    """Directories only: a URL or an HTML index file may point pip at the network."""
     lowered = entry.lower()
     if lowered.startswith("file://"):
         from urllib.parse import urlparse
@@ -3160,14 +3007,12 @@ def _is_local_wheelhouse_dir(entry: str) -> bool:
 
 
 def _pip_is_configured_offline() -> bool:
-    """Only a local wheelhouse counts (--no-index, local --find-links): a URL may reach the network."""
     settings = _pip_effective_settings()
     if settings is None:
         settings = {}
         for name, variable in (("no-index", "PIP_NO_INDEX"), ("find-links", "PIP_FIND_LINKS")):
             if variable in os.environ:
                 settings[f":env:.{name}"] = os.environ[variable]
-    # pip's own boolean spellings (strtobool): 1/true/t/yes/y/on.
     no_index = (_pip_setting(settings, "no-index") or "").strip().lower() in _PIP_TRUE_VALUES
     if not no_index:
         return False
@@ -3178,18 +3023,17 @@ def _pip_is_configured_offline() -> bool:
 
 
 def _runtime_repair_is_offline() -> bool:
-    """Only UV_OFFLINE counts, not the HF offline switches; under it a repair would wipe a tree it cannot rebuild."""
+    """Only UV_OFFLINE counts, not the HF offline switches."""
     return os.environ.get("UV_OFFLINE", "").strip().lower() in _UV_OFFLINE_TRUE_VALUES
 
 
 def _sidecar_has_content(venv_dir: str) -> bool:
-    """True if anything besides the ownership marker is present; a marker-only dir is a first install."""
     try:
         return any(name != _STUDIO_OWNED_MARKER for name in os.listdir(venv_dir))
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError:
-        # Unreadable is not empty: the caller's next move on "empty" is to delete the tree.
+        # Unreadable is not empty: the caller deletes an "empty" tree.
         return True
 
 
@@ -3198,14 +3042,13 @@ _OFFLINE_RETIRED_SUFFIX = ".offline-old-"
 
 
 def _sidecar_siblings(venv_dir: str, suffix: str) -> list[str]:
-    """`<venv_dir><suffix>*` beside the sidecar, oldest first by modification time."""
     base = venv_dir.rstrip("/\\")
     parent, stem = os.path.split(base)
     try:
         names = os.listdir(parent or ".")
     except OSError:
         return []
-    # Only `<stem><suffix><pid>` with our marker: callers delete or rename what this returns.
+    # Match only `<stem><suffix><pid>` with our marker: callers delete or rename these.
     found = [
         os.path.join(parent, n)
         for n in names
@@ -3215,7 +3058,6 @@ def _sidecar_siblings(venv_dir: str, suffix: str) -> list[str]:
     ]
 
     def modified(path: str) -> float:
-        # Another worker can remove a sibling between the listing and this read.
         try:
             return os.path.getmtime(path)
         except OSError:
@@ -3225,7 +3067,6 @@ def _sidecar_siblings(venv_dir: str, suffix: str) -> list[str]:
 
 
 def _recover_retired_sidecar(venv_dir: str) -> None:
-    """Restores a retired tree if the live path is empty; otherwise retired copies are removed."""
     retired = _sidecar_siblings(venv_dir, _OFFLINE_RETIRED_SUFFIX)
     if not retired:
         return
@@ -3246,9 +3087,7 @@ def _recover_retired_sidecar(venv_dir: str) -> None:
 
 
 def _ensure_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> bool:
-    """Ensure *venv_dir* exists with all *packages*. Install if missing."""
     if _venv_dir_is_valid_and_undamaged(venv_dir, packages):
-        # A live tree with content makes retired copies leftovers to sweep.
         _recover_retired_sidecar(venv_dir)
         return _top_up_optional_packages(venv_dir, packages)
 
@@ -3263,7 +3102,6 @@ def _ensure_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> bo
                     lock_path,
                 )
                 return False
-            # Another process is still building it: deferred, this activation goes without.
             logger.warning(
                 "%s: the rebuild lock was not obtained; leaving the repair to the process holding it",
                 venv_dir,
@@ -3273,16 +3111,16 @@ def _ensure_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> bo
         if _venv_dir_is_valid_and_undamaged(venv_dir, packages):
             logger.info("%s at %s was completed by another process", label, venv_dir)
             return _top_up_optional_packages(venv_dir, packages)
-        # Offline, never repair in place (it deletes a serving tree); build beside it from the uv cache only, not pip, then swap.
+        # Offline, never repair in place (it deletes a serving tree); build beside it, then swap.
         if _runtime_repair_is_offline() and _sidecar_has_content(venv_dir):
             return _repair_offline_beside(venv_dir, packages, label)
         return _rebuild_venv_dir(venv_dir, packages, label)
 
 
 def _rebuild_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> bool:
-    """Wipe *venv_dir* and install every package into it; the caller holds the tier's lock."""
+    """The caller holds the tier's lock."""
     logger.warning("%s not found or incomplete at %s -- installing at runtime", label, venv_dir)
-    # Docker links sidecars into the app tree and rmtree refuses symlinks; repair the target if ours.
+    # Docker symlinks sidecars into the app tree and rmtree refuses symlinks.
     if os.path.islink(venv_dir) and resolves_into_studio_app_tree(Path(venv_dir)):
         venv_dir = os.path.realpath(venv_dir)
     shutil.rmtree(venv_dir, ignore_errors = True)
@@ -3300,13 +3138,12 @@ def _rebuild_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> b
                 )
                 # Only absent is safe: a half-copied payload fails at tokenization.
                 if _remove_optional_remnants(venv_dir, pkg):
-                    # Recorded so later activations and workers skip the same doomed install.
                     _record_top_up_outcome(venv_dir, pkg, False)
                     _OPTIONAL_TOP_UP_ATTEMPTED.add(
                         (os.path.normcase(os.path.abspath(venv_dir)), pkg)
                     )
                     continue
-            # A partial tree would count as usable later, unless another process rebuilt it meanwhile.
+            # A partial tree would later count as usable; spare one another process completed.
             if _venv_dir_is_valid_and_undamaged(venv_dir, packages):
                 logger.info("%s at %s was completed by another process", label, venv_dir)
                 return True
@@ -3317,7 +3154,6 @@ def _rebuild_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> b
 
 
 def _drop_offline_staging(staging: str) -> None:
-    """The staging tree and the per-process rebuild lock _ensure_venv_dir took for it."""
     shutil.rmtree(staging, ignore_errors = True)
     try:
         os.unlink(_rebuild_lock_path(staging))
@@ -3326,20 +3162,17 @@ def _drop_offline_staging(staging: str) -> None:
 
 
 def _repair_offline_beside(venv_dir: str, packages: tuple[str, ...], label: str) -> bool:
-    """Rebuild from uv's cache beside venv_dir; swap once all land, so a cold cache is a no-op."""
     base = venv_dir.rstrip("/\\")
-    # Per process: a shared staging path would have one worker deleting the other's build.
+    # Per process: a shared staging path lets one worker delete another's build.
     staging = f"{base}{_OFFLINE_STAGING_SUFFIX}{os.getpid()}"
     retired = f"{base}{_OFFLINE_RETIRED_SUFFIX}{os.getpid()}"
     _drop_offline_staging(staging)
-    # Staging trees of processes long gone (a kill mid-build); an hour is beyond any build here.
     for stale in _sidecar_siblings(venv_dir, _OFFLINE_STAGING_SUFFIX):
         try:
             if stale != staging and time.time() - os.path.getmtime(stale) > 3600:
                 shutil.rmtree(stale, ignore_errors = True)
         except OSError:
             pass
-    # An empty directory takes the ordinary path; a failure removes the staging tree.
     if not _ensure_venv_dir(staging, packages, label):
         _drop_offline_staging(staging)
         logger.warning(
@@ -3349,7 +3182,6 @@ def _repair_offline_beside(venv_dir: str, packages: tuple[str, ...], label: str)
             venv_dir,
         )
         return False
-    # Only a tree passing the activation's own predicate replaces the live one.
     if not _venv_dir_is_valid_and_undamaged(staging, packages):
         _drop_offline_staging(staging)
         logger.warning("the offline rebuild of %s did not validate; %s left as is", label, venv_dir)
@@ -3368,7 +3200,6 @@ def _repair_offline_beside(venv_dir: str, packages: tuple[str, ...], label: str)
         _drop_offline_staging(staging)
         return False
     shutil.rmtree(retired, ignore_errors = True)
-    # The staging tree is live now; the lock taken for its build goes with the staging name.
     try:
         os.unlink(_rebuild_lock_path(staging))
     except OSError:
@@ -3378,7 +3209,6 @@ def _repair_offline_beside(venv_dir: str, packages: tuple[str, ...], label: str)
 
 
 def _ensure_venv_t5_530_exists() -> bool:
-    """Ensure .venv_t5_530/ exists with transformers 5.3.0."""
     return _ensure_venv_dir(_VENV_T5_530_DIR, _VENV_T5_530_PACKAGES, "transformers 5.3.0")
 
 
@@ -3411,7 +3241,7 @@ def _ensure_venv_t4_457_exists() -> bool:
     )
 
 
-# PEP 440-ish release strings only (guards the pip install spec against injection).
+# Guards the pip install spec against injection.
 _LATEST_VERSION_RE = r"[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?"
 
 
@@ -3448,7 +3278,6 @@ def _is_safe_pin_spec(spec: str) -> bool:
 
 
 def _recover_stranded_latest_sidecar() -> None:
-    """Restores a stranded .old sidecar only when no live dir exists and no swap is in flight."""
     live = Path(_VENV_T5_LATEST_DIR)
     retired = Path(_VENV_T5_LATEST_DIR + ".old")
     try:
@@ -3461,7 +3290,7 @@ def _recover_stranded_latest_sidecar() -> None:
 
 
 def _latest_pin_data() -> dict | None:
-    """Accepts a plain version string from older writers, expanding it with the default package set."""
+    """Older writers stored a plain version string."""
     _recover_stranded_latest_sidecar()
     marker = Path(_VENV_T5_LATEST_DIR) / _LATEST_PIN_MARKER
     try:
@@ -3489,21 +3318,17 @@ def _latest_pin_data() -> dict | None:
         and packages
         and all(isinstance(p, str) and _is_safe_pin_spec(p) for p in packages)
     ):
-        # The pin is user-writable on disk: malformed specs never reach pip, rebuild instead.
+        # The pin is user-writable: malformed specs must never reach pip.
         packages = list(_venv_t5_latest_packages(version))
     return {"version": version, "packages": packages}
 
 
 def latest_venv_pinned_version() -> str | None:
-    """Exact transformers version pinned in .venv_t5_latest's marker, or None if the
-    sidecar was never provisioned (or the marker is unreadable/invalid)."""
     data = _latest_pin_data()
     return data["version"] if data else None
 
 
 def _venv_t5_latest_packages(version: str, extra_packages: tuple[str, ...] = ()) -> tuple[str, ...]:
-    """Latest sidecar's packages, mirroring fixed .venv_t5_* sidecars; extra_packages are dep-compat
-    shadows (e.g. newer tokenizers) computed by utils.transformers_latest before install."""
     base = (
         f"transformers=={version}",
         "huggingface_hub==1.8.0",
@@ -3515,21 +3340,20 @@ def _venv_t5_latest_packages(version: str, extra_packages: tuple[str, ...] = ())
 
 
 def _pin_spec_name(spec: str) -> str:
-    # PEP 503 name normalization, so huggingface_hub and huggingface-hub collide.
+    # PEP 503 name normalization.
     return re.sub(r"[-_.]+", "-", re.split(r"[<>=!~ @;\[]", spec, maxsplit = 1)[0]).lower()
 
 
-# PyPI never hosts a transformers .devN build, so a dev pin means main (the zip needs no git).
+# PyPI never hosts a transformers .devN build, so a dev pin means main.
 _TRANSFORMERS_MAIN_ARCHIVE = (
     "transformers @ https://github.com/huggingface/transformers/archive/{ref}.zip"
 )
-# The main commit the consented install checked; installs are serialized by the swap reservation.
+# Installs are serialized by the swap reservation, so a module global is safe.
 _main_archive_commit: str | None = None
 
 
 @contextlib.contextmanager
 def transformers_main_at(commit: str):
-    """Install transformers main from *commit* (not the moving branch) inside this block."""
     global _main_archive_commit
     previous, _main_archive_commit = _main_archive_commit, commit
     try:
@@ -3544,12 +3368,12 @@ def _install_source(pkg: str) -> str:
     return pkg
 
 
-# One reservation for any .venv_t5_latest swap, checked by training and export starts so no worker spawns mid-swap; a lock file keeps worker repairs visible.
+# One reservation per .venv_t5_latest swap; training/export starts must check it. A lock file shares it.
 _sidecar_swap_lock = threading.Lock()
 _sidecar_swap_active = False
 _sidecar_swap_token: str | None = None
 _sidecar_swap_kind: str | None = None
-# An install is minutes; a lock this old is a crashed owner, not a live swap.
+# A swap lock this old (seconds) is a crashed owner.
 _SWAP_LOCK_STALE_SECS = 2 * 60 * 60
 
 
@@ -3566,7 +3390,7 @@ def _pid_alive(pid) -> bool:
     except Exception:
         pass
     if os.name == "nt":
-        # os.kill(pid, 0) on Windows sends CTRL_C_EVENT; probe via OpenProcess instead.
+        # os.kill(pid, 0) on Windows sends CTRL_C_EVENT; probe via OpenProcess.
         try:
             import ctypes
             from ctypes import wintypes
@@ -3574,12 +3398,12 @@ def _pid_alive(pid) -> bool:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
             kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
             kernel32.OpenProcess.restype = wintypes.HANDLE
-            # PROCESS_QUERY_LIMITED_INFORMATION: minimal right, granted across integrity levels.
+            # PROCESS_QUERY_LIMITED_INFORMATION
             handle = kernel32.OpenProcess(0x1000, False, pid)
             if handle:
                 kernel32.CloseHandle(handle)
                 return True
-            # ERROR_ACCESS_DENIED means the process exists but we may not query it.
+            # ERROR_ACCESS_DENIED: the process exists.
             return ctypes.get_last_error() == 5
         except Exception:
             return False
@@ -3593,7 +3417,7 @@ def _pid_alive(pid) -> bool:
 
 
 def _swap_lock_is_stale(path: Path) -> bool:
-    """Stale only when the recorded PID is provably dead; an unreadable PID falls back to the age cutoff."""
+    """Stale if the recorded PID is dead; an unreadable PID falls back to age."""
     try:
         age = time.time() - path.stat().st_mtime
     except OSError:
@@ -3622,7 +3446,6 @@ def _read_swap_lock(path: Path) -> dict | None:
 
 
 def try_begin_sidecar_swap(kind: str = "install") -> bool:
-    """Reserve sidecar swap (kind: install or repair); False if held here or by any worker."""
     global _sidecar_swap_active, _sidecar_swap_token, _sidecar_swap_kind
     with _sidecar_swap_lock:
         if _sidecar_swap_active:
@@ -3645,7 +3468,7 @@ def try_begin_sidecar_swap(kind: str = "install") -> bool:
                 except OSError:
                     return False
             except OSError:
-                # Lock file not creatable (odd filesystem): fall back to the process-local reservation.
+                # Lock file not creatable: fall back to the process-local reservation.
                 fd = None
                 break
         if fd is not None:
@@ -3665,11 +3488,10 @@ def try_begin_sidecar_swap(kind: str = "install") -> bool:
 
 
 def end_sidecar_swap() -> None:
-    """Release the reservation taken by :func:`try_begin_sidecar_swap`."""
     global _sidecar_swap_active, _sidecar_swap_token, _sidecar_swap_kind
     with _sidecar_swap_lock:
         if _sidecar_swap_active:
-            # Only remove our own file: a superseded stale reservation must not drop the new owner's lock.
+            # Remove only our own lock file, not a new owner's.
             path = _swap_lock_path()
             data = _read_swap_lock(path)
             if data is not None and data.get("token", _sidecar_swap_token) == _sidecar_swap_token:
@@ -3683,15 +3505,11 @@ def end_sidecar_swap() -> None:
 
 
 def sidecar_swap_in_progress() -> bool:
-    """True while a .venv_t5_latest install or repair holds the reservation,
-    in this process or any other Unsloth process (lock file)."""
     return sidecar_swap_kind() is not None
 
 
 def sidecar_swap_kind() -> str | None:
-    """The active reservation's kind ("install" / "repair"), or None when idle.
-    Lets guards that rely on the install route's own abort-on-active-worker
-    checks keep refusing for repairs, which have no such checks."""
+    """Repairs lack the install route's abort-on-active-worker checks, so guards need the kind."""
     with _sidecar_swap_lock:
         if _sidecar_swap_active:
             return _sidecar_swap_kind or "install"
@@ -3711,13 +3529,12 @@ def _stage_and_swap_latest_venv(
     packages: tuple[str, ...],
     before_swap = None,
 ) -> bool:
-    """Builds the new sidecar beside the live one and swaps only when complete; before_swap runs just before the swap, and if it raises the old one stays."""
+    """If before_swap raises, the old sidecar stays."""
     staging = _VENV_T5_LATEST_DIR + ".staging"
     retired = _VENV_T5_LATEST_DIR + ".old"
     shutil.rmtree(staging, ignore_errors = True)
     try:
         if not _ensure_venv_dir(staging, packages, f"transformers {version} (latest)"):
-            # No exception, so the except cleanup below never runs; drop the partial dir.
             shutil.rmtree(staging, ignore_errors = True)
             return False
         (Path(staging) / _LATEST_PIN_MARKER).write_text(
@@ -3739,14 +3556,13 @@ def _stage_and_swap_latest_venv(
         shutil.rmtree(staging, ignore_errors = True)
         return False
     shutil.rmtree(retired, ignore_errors = True)
-    # CONFIG_MAPPING_NAMES may have changed: drop the cached key set.
+    # CONFIG_MAPPING_NAMES may have changed.
     _config_mapping_cache.pop("latest", None)
     logger.info("Provisioned .venv_t5_latest with transformers %s", version)
     return True
 
 
 def _workers_active_for_repair() -> bool:
-    """Best-effort: live chat/training/export worker; never raises; unavailable counts idle."""
     try:
         from core.training import get_training_backend
         if get_training_backend().is_training_active():
@@ -3770,7 +3586,7 @@ def _workers_active_for_repair() -> bool:
         backend = get_inference_backend()
         if getattr(backend, "active_model_name", None):
             return True
-        # An in-flight load counts too: its worker spawns moments later.
+        # An in-flight load counts: its worker spawns moments later.
         if getattr(backend, "loading_models", None):
             return True
         _alive = getattr(backend, "is_worker_alive", None)
@@ -3782,7 +3598,6 @@ def _workers_active_for_repair() -> bool:
 
 
 def _ensure_venv_t5_latest_exists() -> bool:
-    """Never installs without a pin: no marker returns False, leaving routing and probing unchanged."""
     pin = _latest_pin_data()
     if pin is None:
         return False
@@ -3790,15 +3605,14 @@ def _ensure_venv_t5_latest_exists() -> bool:
     packages = tuple(pin["packages"])
     undamaged, conclusive = _venv_dir_health(_VENV_T5_LATEST_DIR, packages)
     if undamaged and (conclusive or not _latest_repair_requested()):
-        # A clean conclusive scan retires a stale repair request, else self-heal loops forever.
+        # Clear a stale repair request after a conclusive scan, else self-heal loops forever.
         if conclusive:
             _clear_latest_repair_request()
-        # Activation is where a missing tiktoken gets topped up.
         return _top_up_optional_packages(_VENV_T5_LATEST_DIR, packages)
-    # Flag before any bailout so routing withholds the damaged sidecar; a repair clears it.
+    # Flag before any bailout so routing withholds the damaged sidecar.
     _request_latest_repair()
     if ".dev" in version:
-        # A rebuild would install main code nobody consented to; broken -> the dialog offers it again.
+        # Rebuilding would install main code nobody consented to.
         logger.warning(
             ".venv_t5_latest (transformers %s from main) is incomplete; load the model again "
             "to reinstall it.",
@@ -3823,14 +3637,13 @@ def _ensure_venv_t5_latest_exists() -> bool:
             return False
     except Exception:
         pass
-    # Same stage-and-swap and reservation as install; training/export starts (sidecar_swap_in_progress) wait; a failed repair keeps the pin.
     if not try_begin_sidecar_swap(kind = "repair"):
         logger.warning(
             "Cannot repair .venv_t5_latest: another sidecar install or repair is in progress."
         )
         return False
     try:
-        # Check workers under the reservation: worker starts set their markers BEFORE rechecking it, so one side always sees the other.
+        # Check under the reservation: workers set markers before rechecking it, so one side sees the other.
         if _workers_active_for_repair():
             logger.warning(
                 "Cannot repair .venv_t5_latest: active chat/training/export workers "
@@ -3847,7 +3660,6 @@ def ensure_latest_transformers_venv(
     extra_packages: tuple[str, ...] = (),
     before_swap = None,
 ) -> bool:
-    """Opt-in install; the pin marker is written after the --target install so it survives restarts."""
     if not _is_valid_version_string(version):
         logger.error("Refusing to install invalid transformers version %r", version)
         return False
@@ -3870,14 +3682,14 @@ def ensure_latest_transformers_venv(
     return _stage_and_swap_latest_venv(version, packages, before_swap = before_swap)
 
 
-# Exact pins, bump deliberately; validated to FP8-quantize Qwen3.5 / Gemma-4 / Llama.
+# Exact pins, bump deliberately.
 _LLMC_MAIN_TRANSFORMERS = "5.10.2"
 _LLMC_MAIN_SHA = "973c9c539a84dd9efaf74e115ede5ca419704c18"
 _LLMC_MAIN_COMPRESSED_TENSORS = "0.17.2a20260702"
-# Digest of _LLMC_MAIN_SHA (GitHub keeps contents stable, not bytes); plus git describe.
+# Content digest, since GitHub archive bytes are not stable; DESCRIBE is git describe.
 _LLMC_MAIN_ARCHIVE_DIGEST = "63ccb4f99833e3b24602f18a1e386e6c1127c1a84f7fc4e8ff56336c929138f8"
 _LLMC_MAIN_DESCRIBE = "0.12.0-40"
-# --no-deps keeps torch untouched; pins are the full runtime llm-compressor main needs.
+# --no-deps keeps torch untouched, so list the full runtime here.
 _VENV_LLMCOMPRESSOR_SPECS = (
     f"transformers=={_LLMC_MAIN_TRANSFORMERS}",
     f"compressed-tensors=={_LLMC_MAIN_COMPRESSED_TENSORS}",
@@ -3897,7 +3709,7 @@ _VENV_LLMCOMPRESSOR_SPECS = (
     "auto-round==0.13.1",
     "regex==2026.6.28",
 )
-# Fingerprint of the pin set; bump the trailing schema version to force a rebuild on layout changes.
+# Bump the schema number to force a rebuild on layout changes.
 _LLMC_SHADOW_FINGERPRINT = (
     f"{_LLMC_MAIN_SHA}|{_LLMC_MAIN_TRANSFORMERS}|{_LLMC_MAIN_COMPRESSED_TENSORS}|schema=1"
 )
@@ -3905,7 +3717,6 @@ _LLMC_SHADOW_MARKER = ".unsloth_llmc_fingerprint"
 
 
 def _llmcompressor_main_disabled() -> bool:
-    """True if the operator forbids the llm-compressor-main shadow (air-gapped / locked-down)."""
     return os.environ.get("UNSLOTH_DISABLE_LLMCOMPRESSOR_MAIN", "").strip().lower() in {
         "1",
         "true",
@@ -3915,7 +3726,6 @@ def _llmcompressor_main_disabled() -> bool:
 
 
 def _llmcompressor_shadow_is_valid() -> bool:
-    """True if the shadow dir exists with a marker matching the current pin fingerprint."""
     marker = Path(_VENV_LLMCOMPRESSOR_DIR) / _LLMC_SHADOW_MARKER
     try:
         return (
@@ -3927,7 +3737,6 @@ def _llmcompressor_shadow_is_valid() -> bool:
 
 
 def _ensure_venv_llmcompressor_exists() -> bool:
-    """Installs with --no-deps into a --target dir so the workspace torch is never touched."""
     if _llmcompressor_shadow_is_valid():
         return True
     if _llmcompressor_main_disabled():
@@ -3953,14 +3762,14 @@ def _ensure_venv_llmcompressor_exists() -> bool:
     ) as tmp:
         try:
             source = _download_llmcompressor_source(Path(tmp))
-        except Exception as exc:  # network, checksum, bad archive
+        except Exception as exc:
             logger.error("Cannot provision llm-compressor-main shadow: %s", exc)
             return False
         return _install_llmcompressor_shadow(source)
 
 
 def _download_llmcompressor_source(parent: Path) -> Path:
-    """Writes .git_archival.txt for the pinned commit (sha256-checked tarball, no git needed); without it archive builds silently drop files and version."""
+    """Without .git_archival.txt, archive builds silently drop files and version."""
     from utils.llama_cpp_source import safe_extract_tar
 
     url = f"https://github.com/vllm-project/llm-compressor/archive/{_LLMC_MAIN_SHA}.tar.gz"
@@ -3971,7 +3780,7 @@ def _download_llmcompressor_source(parent: Path) -> Path:
 
     proxy = hf_proxy_for_endpoint(url)
     if opener is None and not hf_proxy_usable_by_urllib(proxy):
-        # A socks proxy urllib cannot speak: go through it as the Hub client does, never direct.
+        # A SOCKS proxy urllib cannot speak: use httpx, never go direct.
         import httpx
         try:
             with httpx.stream("GET", url, headers = headers, follow_redirects = True, timeout = 300) as r:
@@ -3979,7 +3788,7 @@ def _download_llmcompressor_source(parent: Path) -> Path:
                 with open(archive, "wb") as out:
                     for chunk in r.iter_bytes(1 << 20):
                         out.write(chunk)
-        except ImportError as exc:  # httpx needs socksio for socks
+        except ImportError as exc:
             raise RuntimeError(
                 f"the configured proxy {proxy} needs SOCKS support: install socksio "
                 "(pip install socksio) or set HTTPS_PROXY to an http(s) proxy"
@@ -4001,7 +3810,7 @@ def _download_llmcompressor_source(parent: Path) -> Path:
 
 
 def _archive_content_digest(archive: Path) -> str:
-    """sha256 of each file's path and contents; compression, order and root dir are ignored."""
+    """Ignores compression, order and root dir."""
     entries = []
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar:
@@ -4021,7 +3830,6 @@ def _archive_content_digest(archive: Path) -> str:
 
 
 def _install_llmcompressor_shadow(source: Path) -> bool:
-    # Prefer uv then pip; every spec at once, --no-deps, prereleases allowed (compressed-tensors).
     base = [
         "--target",
         _VENV_LLMCOMPRESSOR_DIR,
@@ -4079,8 +3887,7 @@ def _install_llmcompressor_shadow(source: Path) -> bool:
 
 
 def llmcompressor_shadow_pythonpath(*, allow_provision: bool = False) -> str | None:
-    """Return the llm-compressor-main shadow's sys.path entry, provisioning a missing one only with
-    allow_provision (the user's consent), or None (disabled, offline, not consented, failed)."""
+    """allow_provision means the user consented to installing the shadow."""
     if _llmcompressor_main_disabled():
         return None
     if _llmcompressor_shadow_is_valid():
@@ -4093,7 +3900,6 @@ def llmcompressor_shadow_pythonpath(*, allow_provision: bool = False) -> str | N
 
 
 def _activate_venv(venv_dir: str, label: str) -> None:
-    """Prepend *venv_dir* to sys.path, purge stale modules, reimport."""
     if venv_dir not in sys.path:
         sys.path.insert(0, venv_dir)
         logger.info("Prepended %s to sys.path", venv_dir)
@@ -4107,7 +3913,6 @@ def _activate_venv(venv_dir: str, label: str) -> None:
 
 
 def _deactivate_5x() -> None:
-    """Remove all .venv_t5_*/ dirs from sys.path, purge stale modules, reimport."""
     for d in (_VENV_T5_530_DIR, _VENV_T5_550_DIR, _VENV_T5_510_DIR, _VENV_T5_LATEST_DIR):
         while d in sys.path:
             sys.path.remove(d)
@@ -4122,15 +3927,15 @@ def _deactivate_5x() -> None:
 
 
 def ensure_transformers_version(model_name: str) -> None:
-    """Export path only; training/inference use subprocess isolation instead. Switches sys.path to the matching .venv_t5_* sidecar, purges modules."""
+    """Export path only; training and inference use subprocess isolation."""
     if _is_lora_adapter_dir(Path(model_name)):
         resolved = _resolve_base_model(model_name)
     else:
-        # A remote adapter's tier is its BASE model's (see activation above).
+        # A remote adapter's tier is its base model's.
         resolved = _remote_lora_base(model_name) or model_name
     tier = get_transformers_tier(resolved)
     if model_name != resolved and _safe_is_file(Path(model_name) / "config.json"):
-        # Gate on a real local config.json: a checkpoint may carry config the base does not surface; path names alone must not upgrade a plain adapter.
+        # Require a local config.json: path names alone must not upgrade a plain adapter.
         tier = _higher_tier(tier, get_transformers_tier(model_name))
 
     if tier == "latest":
@@ -4181,10 +3986,8 @@ def ensure_transformers_version(model_name: str) -> None:
                 model_name,
             )
             return
-        # Different 5.x -> need to switch (e.g. 5.3.0 loaded but need 5.10.x).
         in_memory_major = int(in_memory.split(".")[0])
         if in_memory_major == target_major and venv_dir is None:
-            # Both are default (4.x) - close enough.
             logger.info(
                 "transformers %s already loaded — correct for '%s'",
                 in_memory,

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Text-only training of a multimodal model over two pipeline stages leaves the vision / audio towers out. Their LoRA
-still belongs in optimizer.pt and in the saved adapter: a checkpoint resumes with and without a pipeline in both
-directions, and tower weights trained before the pipeline run are kept. CPU gloo, fp32, tiny random checkpoints."""
-
 import os
 import shutil
 import subprocess
@@ -99,7 +95,6 @@ def _train(
     resume = None,
     tower = 0.0,
 ):
-    """(first rank's result, the saved adapter)."""
     from spawned_exit import rank_command
     from safetensors.torch import load_file
 
@@ -164,7 +159,7 @@ def _train(
     results = [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(stages)]
     result = results[0]
     assert result["pipeline"] == (stages > 1)
-    # What generate and the merged / GGUF exports read: the whole model, back on every rank.
+    # generate and the merged / GGUF exports need the whole model back on every rank.
     for other in results[1:]:
         assert all(torch.equal(v, other["towers"][n]) for n, v in result["towers"].items())
     return result, load_file(os.path.join(f"{out}_saved", "adapter_model.safetensors"))
@@ -199,7 +194,6 @@ def test_checkpoints_resume_with_and_without_a_pipeline(family, tmp_path):
     one, want = _train(tmp, "one", 1, tower = 0.25)
     assert _towers(want), "no tower LoRA: the test proves nothing"
     at_two = os.path.join(tmp, "{}_run", "checkpoint-2")
-    # Written by one process, by a pipeline that resumed that file, and by a pipeline from the start.
     for name, stages, source in (
         ("one_to_two", 2, "one"),
         ("two", 2, None),

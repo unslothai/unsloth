@@ -17,7 +17,7 @@ export type ReasoningEffortLevel =
   | "xhigh"
   | "max";
 
-/** Weakest -> strongest. Keep in sync with _REASONING_EFFORT_SCALE in llama_cpp.py. */
+/** Keep in sync with _REASONING_EFFORT_SCALE in llama_cpp.py. */
 export const REASONING_EFFORT_SCALE = [
   "none",
   "minimal",
@@ -171,7 +171,6 @@ export function modelsDevCatalogFetchedAt(): number | null {
 
 let mergedNamespaces: Map<string, Readonly<Record<string, ModelCatalogSnapshotEntry>>> | null = null;
 
-/** Codex serves OpenAI models under OpenAI ids, so it reuses that namespace. */
 const CATALOG_NAMESPACE_ALIASES: Record<string, string> = {
   openai_codex: "openai",
   qwencloud: "qwen",
@@ -190,13 +189,13 @@ function snapshotNamespace(
   const bundled = MODEL_CATALOG_SNAPSHOT[providerType];
   if (!served) return bundled;
   if (!bundled) return served;
-  // Merge per model so a stale cache cannot hide models the bundled snapshot knows.
+  // Merge per model so a stale cache cannot hide bundled models.
   if (!mergedNamespaces) mergedNamespaces = new Map();
   const cached = mergedNamespaces.get(providerType);
   if (cached) return cached;
   const merged: Record<string, ModelCatalogSnapshotEntry> = { ...bundled };
   for (const [id, entry] of Object.entries(served)) {
-    // Older backends lack the context field, so fall back to the bundled value.
+    // Older backends lack the context field.
     const context = entry.context ?? bundled[id]?.context;
     merged[id] = context == null ? entry : { ...entry, context };
   }
@@ -249,7 +248,7 @@ export function providerLiveCatalogKey(providerType: string, connection?: Catalo
   if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {
     return providerType;
   }
-  // Two credentials on one gateway can see different models. An edited URL is a new target, too.
+  // Keyed by connection and URL: one gateway's credentials can see different models.
   return JSON.stringify([providerType, connection.id, baseUrl]);
 }
 
@@ -306,7 +305,7 @@ function lookupCandidates(providerType: string, modelId: string): string[] {
 
 const OLDER_MODEL_AGE_MS = 365 * 24 * 3600 * 1000;
 
-/** Released over a year ago. Unknown dates (bundled snapshot, self-hosted servers) are never older. */
+/** Unknown release dates are never older. */
 export function isOlderModel(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -354,7 +353,7 @@ export function resolveModelCatalogEntry(
       const entry = live[candidate];
       if (!entry) continue;
       if (!snapshot) return entry;
-      // Fill only missing fields, so an explicit ["text"] still wins, as in _external_takes_mcp_images.
+      // Fill only missing fields so explicit ["text"] wins, as in _external_takes_mcp_images.
       const contextLength =
         entry.contextLength ??
         candidates
@@ -445,8 +444,7 @@ export function resolveModelCatalogEntryByName(
   return entry ? fromSnapshotEntry(entry) : null;
 }
 
-/** llama-server names a `-hf` model after its repo (unsloth/Qwen3-8B-GGUF) and a `-m` one after its
- * path (Windows too), maybe a shard; dated checkpoints (-1017) fall back to their family. Ollama keeps the plain lookup. */
+/** Dated checkpoints (-1017) fall back to their family; Ollama keeps the plain lookup. */
 export function resolveLocalServerCatalogEntry(
   modelId: string | null | undefined,
 ): ModelCatalogEntry | null {

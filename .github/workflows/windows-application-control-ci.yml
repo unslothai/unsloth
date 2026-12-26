@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Regression leg for #8490: Windows Application Control denies the unsigned generated
-# unsloth.exe, so the installer must go through the managed python.exe instead. An
-# AppLocker policy denies ONLY that file for a standard user, and the full installer must
-# succeed. A negative control proves the rule is enforced (error 1260 + event 8004).
-# UNSLOTH_STUDIO_HOME is pinned so the rule covers the file the installer creates.
+# #8490: Application Control denies the unsigned unsloth.exe, so the installer must use python.exe.
 
 name: Windows Application Control CI
 
 on:
   pull_request:
-    # ready_for_review: Windows/macOS jobs below skip draft pull requests, so marking
-    # one ready has to start the run that tests it.
+    # Jobs skip drafts, so marking ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'install.ps1'
@@ -274,8 +269,7 @@ jobs:
             -File .\install.ps1 --no-torch *>&1
           exit $(if ($LASTEXITCODE) { $LASTEXITCODE } else { 0 })
           '@
-          # Two statements: Windows PowerShell 5.1 rejects a trailing-dot continuation.
-          # Apostrophes are doubled for the single-quoted template.
+          # Windows PowerShell 5.1 rejects a trailing-dot continuation.
           $wrapper = $wrapperTemplate.Replace('__REPO__', "$PWD".Replace("'", "''"))
           $wrapper = $wrapper.Replace('__HOME__', $env:UNSLOTH_STUDIO_HOME.Replace("'", "''"))
           $wrapperPath = Join-Path $probeRoot 'invoke-installer.ps1'

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! Loopback proxy for browser-panel pages: resolves hosts itself, refuses private answers and
-//! connects to the checked address, defeating DNS rebinding. Hosts the system proxy covers go to it
-//! by name instead, after the same check, so a poisoned public answer or none at all doesn't matter.
-//! Local tabs use a separate, short-lived proxy; the public proxy never admits local hosts.
+//! Loopback proxy for browser pages; the public one refuses private addresses after DNS, defeating DNS rebinding.
 
 use crate::browser_webview::{host_is_private, ip_is_private, is_private_lan_literal};
 use hyper_util::client::proxy::matcher::Matcher;
@@ -150,8 +147,6 @@ enum Upstream {
         address: String,
         auth: Option<(String, String)>,
     },
-    /// What a Windows PAC script's `SOCKS` names, as WinINet and Chromium read it, or a Linux
-    /// desktop's `socks4(a)` proxy.
     #[cfg(any(windows, target_os = "linux", test))]
     Socks4 { address: String },
 }
@@ -218,8 +213,7 @@ fn parse(head: &str) -> Option<Request> {
 /// How the system routes pages.
 #[derive(Default)]
 struct Proxies {
-    /// A PAC script (on Linux, the desktop's settings), which decides before `fixed` unless it
-    /// can't be found or run.
+    /// A PAC script (Linux: desktop settings) decides before `fixed` unless it can't be found or run.
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     pac: Option<pac::Pac>,
     /// Fixed settings, in order: proxy variables, else macOS or Windows settings.
@@ -253,8 +247,7 @@ struct Settings {
     bypass: String,
 }
 
-/// Proxies for `settings`. As in hyper-util, each proxy variable that is set and not empty
-/// overrides its own setting.
+/// As in hyper-util, each non-empty proxy variable overrides its own setting.
 #[cfg(any(target_os = "macos", windows, test))]
 fn with_variables(settings: Settings, env: &impl Fn(&str) -> Option<String>) -> Matcher {
     let variable = |names| variable(env, names);
@@ -291,8 +284,7 @@ fn linux_proxies(env: impl Fn(&str) -> Option<String>) -> Proxies {
     }
 }
 
-/// macOS' proxy settings, read here rather than by hyper-util, which skips PAC, the SOCKS proxy and
-/// the exceptions and can't parse an IPv6 host. The SOCKS proxy serves what HTTP(S) ones don't cover.
+/// macOS proxy settings are read here: hyper-util skips PAC, SOCKS and exceptions and can't parse an IPv6 host.
 #[cfg(target_os = "macos")]
 fn macos_proxies(env: impl Fn(&str) -> Option<String>) -> Proxies {
     use system_configuration::core_foundation::array::CFArray;
@@ -413,8 +405,7 @@ fn socks_fallback(address: &str, no: &str) -> Matcher {
         .build()
 }
 
-/// hyper-util reads Windows' `ProxyServer` as one address, so its per-protocol form
-/// (`http=a:80;https=b:443`) is split here.
+/// hyper-util reads Windows' per-protocol `ProxyServer` form as one address.
 #[cfg(windows)]
 fn windows_per_protocol() -> Option<Matcher> {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE};
@@ -559,8 +550,7 @@ fn granted_addresses(
     })
 }
 
-/// Connect to a public address of `host`, refusing it if any answer is private. One deadline covers
-/// the lookup and every address, so a host with many dead answers can't hold a task for long.
+/// One deadline covers the lookup and every address; any private answer refuses the host.
 async fn connect(host: &str, port: u16) -> Result<TcpStream, Refusal> {
     tokio::time::timeout(TIMEOUT, connect_within(host, port))
         .await
@@ -652,8 +642,7 @@ async fn dial(addresses: impl IntoIterator<Item = SocketAddr>) -> Result<TcpStre
     Err(Refusal::Unreachable)
 }
 
-/// Open `request` through the system proxy, which gets the name. Never falls back to a direct
-/// connection. Returns what the proxy sent past its answer.
+/// The system proxy gets the name; never fall back to a direct connection.
 async fn connect_via(
     upstream: &Upstream,
     request: &Request,
@@ -714,8 +703,7 @@ async fn connect_via(
     .unwrap_or(Err(Refusal::Unreachable))
 }
 
-/// Refuse a name local DNS answers privately, as the direct path does. One it can't answer in time
-/// (a proxy-only network) is left to the proxy.
+/// A name local DNS can't answer in time is left to the proxy.
 async fn refuse_private_answers(host: &Host<String>, port: u16) -> Result<(), Refusal> {
     let Host::Domain(name) = host else {
         return Ok(());
@@ -832,8 +820,6 @@ async fn socks4_connect(stream: &mut TcpStream, host: &Host<String>, port: u16) 
     Some(())
 }
 
-/// The plain-HTTP request a tunnel carries, made absolute so it is routed and forwarded as one,
-/// with the body read past its head; or no request (a WebSocket upgrade, TLS), with every byte read.
 async fn untunnel(client: &mut TcpStream, tunnel: &Request) -> Option<(Option<Request>, Vec<u8>)> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -966,8 +952,7 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
             }
         }
     }
-    // WebKit on macOS 14+ tunnels plain-HTTP pages too; routed as tunnels they'd count as HTTPS,
-    // and a nested CONNECT to port 80 is refused by many HTTP proxies.
+    // WebKit on macOS 14+ tunnels plain HTTP too; as tunnels it'd count as HTTPS, and proxies may refuse port 80.
     if request.forward.is_none()
         && request.port == 80
         && rest.is_empty()
@@ -1044,10 +1029,6 @@ async fn reply(client: &mut TcpStream, status: &str) -> std::io::Result<()> {
     client.write_all(response.as_bytes()).await
 }
 
-/// PAC scripts, run as the system's own browser runs them: on macOS fetched here (directly, since a
-/// local proxy app or the intranet often serves them) and run by CFNetwork; on Windows found and
-/// run by WinHTTP, which also discovers them (WPAD). On Linux GIO's resolver, which WebKitGTK uses,
-/// answers from the desktop's settings: GNOME's, else libproxy's (KDE, PAC, WPAD).
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod pac {
     use super::{variable, Upstream, ADDRESS_TIMEOUT};
@@ -1760,8 +1741,6 @@ mod tests {
         (proxies, seen)
     }
 
-    /// As `system_proxy_answering`, with a proxy set for `scheme` only, as with System Settings'
-    /// "Web Proxy (HTTP)" or "Secure Web Proxy (HTTPS)" alone.
     async fn proxy_answering_for(
         scheme: &str,
         answer: &'static str,
@@ -2088,8 +2067,7 @@ mod tests {
             tunnels.extend([client, server]);
         }
         drop(owner);
-        // Once any tunnel is gone the port must already refuse new connections. Checked side by
-        // side, because Windows retries a refused connection before it gives up.
+        // Check side by side, because Windows retries a refused connection before giving up.
         let mut checks = tokio::task::JoinSet::new();
         for mut side in tunnels {
             checks.spawn(async move {
@@ -2104,8 +2082,6 @@ mod tests {
         }
     }
 
-    /// A SOCKS5 proxy that wants `u`/`p`, records the CONNECT it gets, answers with a domain-typed
-    /// bound address, sends "hello", then (with `request`) records the request head sent next.
     async fn socks_proxy(request: bool) -> (String, JoinHandle<(String, u16, String)>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();

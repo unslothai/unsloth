@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline parallel, one or more stages per rank (any torch schedule); LoRA first, split before
-parallelizing; order pp, dp, tp; save_adapter collective, rank 0 writes; param names unchanged."""
+"""Pipeline parallel training: LoRA is applied before the split; save_adapter is collective."""
 
 from __future__ import annotations
 
@@ -55,9 +54,7 @@ __all__ = [
 _PP_FLAG = "_unsloth_pp"
 _SCHEDULES = SCHEDULE_NAMES
 _MOE_CONFIG_KEYS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
-# Mixture-of-experts CausalLMs whose router auxiliary loss PipelineParallel carries between stages: every stage
-# adds its layers' load-balancing statistics to the ones it received and the last stage forms the loss
-# (tests/test_pp_moe_aux_gloo.py proves each against one process). Every other MoE family stays refused.
+# The router auxiliary loss is carried between stages only for families with a parity test.
 _PP_MOE_AUX_WRAPPERS = (
     "Qwen3_5MoeForConditionalGeneration",
     "Qwen4ExpForConditionalGeneration",
@@ -67,7 +64,7 @@ _PP_MOE_AUX_FAMILIES = (
     "Qwen3MoeForCausalLM",
     "Qwen4ExpForCausalLM",
     "Qwen4MoeForCausalLM",
-    # Parity per family in test_pp_moe_aux_gloo.py; OLMoE / Qwen2-MoE / GraniteMoE record router logits from 5.x on.
+    # OLMoE, Qwen2-MoE and GraniteMoE record router logits from transformers 5.x on.
     "MixtralForCausalLM",
     "OlmoeForCausalLM",
     "Qwen2MoeForCausalLM",
@@ -77,7 +74,7 @@ _PP_MOE_AUX_FAMILIES = (
     *_PP_MOE_AUX_WRAPPERS,
 )
 _PP_MOE_AUX_SCHEDULES = ("gpipe", "1f1b")
-# MoE models with bias-based router balancing (no aux loss); nothing crosses a stage boundary.
+# MoE models with bias-based router balancing have no aux loss to carry between stages.
 _PP_MOE_NO_AUX_FAMILIES = (
     "DeepseekV41ForCausalLM",
     "Gemma4ForCausalLM",
@@ -104,9 +101,7 @@ _CROSS_LAYER_CONFIG_KEYS = (
 # Post-layer modules that fold the residual streams: run once, on the last stage, like the final norm.
 _POST_LAYER_MODULES = ("hyper_connection_mixer", "streams_read")
 _ATTENTION_LAYER_TYPES = {"full_attention", "sliding_attention", "chunked_attention", "attention"}
-# Hybrid stacks proven by a parity test: gated delta net "linear_attention" and QSA layers keep state only across
-# tokens inside one layer, never across layers, so a stage boundary cuts nothing. transformers names the QSA layer
-# "qwen_sparse_attention" up to 5.2x and "indexed_attention" after.
+# These layers keep state across tokens inside one layer, never across layers, so any cut is safe.
 _PP_HYBRID_FAMILIES = {
     "NemoChonkForCausalLM": {"linear_attention"},
     "Qwen4ExpForCausalLM": {"linear_attention", "qwen_sparse_attention", "indexed_attention"},
@@ -140,8 +135,7 @@ _MEDIA_INPUT_KEYS = (
     "audio_values",
     "mm_encoder_outputs",
 )
-# [micro-batch rows, seq] 0 / 1: tokens the router auxiliary loss counts when no attention_mask says so (a packed
-# row's padding tail is 0). Read by the stage, never passed to the model.
+# 0 / 1 mask of tokens the router aux loss counts when no attention_mask says so; never passed to the model.
 _REAL_TOKENS = "_unsloth_pp_real_tokens"
 _STEP_KWARGS = ("attention_mask", "position_ids", _REAL_TOKENS)
 _STAGE_IDS = "_unsloth_pp_input_ids"  # the batch's token ids, for stages after the first
@@ -150,9 +144,7 @@ _MULTI_STAGE_DP = (
     "(each FSDP2 root must be one stage's module); use one stage per rank (schedule = 'gpipe' / '1f1b') "
     "with a dp mesh, or no dp mesh."
 )
-# Root mesh dimension names FSDP2 shards over (the base `dp`, the launcher's / torchtitan's `dp_shard`). A
-# replicated dp axis (dp_replicate: DDP-style gradient all-reduce) and model parallel axes under any name
-# compose with several stages per rank; FSDP2 under another name is still refused at shard_model.
+# Root mesh dimension names FSDP2 shards over; a replicated dp axis composes with several stages per rank.
 _SHARDED_DP_DIMS = (
     "dp",
     "dp_shard",
@@ -163,33 +155,28 @@ _SIMPLE = (bool, int, float, str, type(None))
 
 @dataclasses.dataclass
 class PPConfig:
-    # Decoder layers per stage, e.g. [10, 6]; None = balanced by weight elements (lm_head on the last stage).
+    # Decoder layers per stage, e.g. [10, 6]; None balances by weight elements.
     layers_per_stage: Optional[list] = None
     # lm_head + loss cost relative to a decoder weight element (split balance only).
     lm_head_cost: float = 1.0
     # dtype of the hidden states sent between stages; None = the input embedding dtype.
     activation_dtype: Optional[torch.dtype] = None
-    # Broadcast trainable parameters from pp rank 0 before splitting (every stage must start from one adapter).
+    # Broadcast trainable parameters from pp rank 0: every stage must start from one adapter.
     sync_trainable: bool = True
     # (micro-batch, seq) shapes kept built; each built schedule holds its stages' P2P receive buffers.
     max_cached_shapes: int = 1
-    # Stages per rank for multi-stage schedules (interleaved1f1b, loopedbfs, ...); None = the schedule's
-    # default (1 for gpipe / 1f1b, 2 otherwise). The decoder is cut into pp x stages_per_rank stages.
+    # Stages per rank for multi-stage schedules; None = the schedule's default (1 for gpipe / 1f1b, else 2).
     stages_per_rank: Optional[int] = None
-    # Keep the layers / embedding / lm_head of the other stages on the CPU (host RAM, not this GPU) instead of
-    # dropping them, so for_inference / generate / exports can rebuild the whole model on each rank after
-    # training (pp_env.py; UNSLOTH_PP_SIZE sets it).
+    # Keep other stages' modules on the CPU so each rank can rebuild the whole model after training.
     keep_replica: bool = False
-    # Frozen table rows kept for checkpoint recomputes; None = this stage's in-flight micro-batches (at least 2).
+    # Frozen table rows kept for checkpoint recomputes; None = in-flight micro-batches (at least 2).
     frozen_table_memo_slots: Optional[int] = None
-    # Multimodal checkpoint trained on text: towers kept out of the pipeline. None refuses such a checkpoint.
+    # Train a multimodal checkpoint on text, without its towers; None refuses such a checkpoint.
     text_only: Optional[bool] = None
 
 
 class _StageOutput(BaseException):
-    """Raised by the pass-through after a non-last stage's last layer: the stage output. A BaseException,
-    so no `except Exception` inside a model forward swallows it. The hidden states ride in `args`:
-    Dynamo cannot trace a custom exception `__init__` (a graph break, an error under fullgraph)."""
+    """BaseException so no `except Exception` swallows it; no custom __init__, which Dynamo cannot trace."""
 
 
 def _unwrap(model):
@@ -222,7 +209,6 @@ def _decoder_of(inner):
 
 
 def _owner(root, target):
-    """(parent module, attribute name) holding `target` inside `root`."""
     for name, module in root.named_modules():
         for attr, child in module._modules.items():
             if child is target:
@@ -231,7 +217,6 @@ def _owner(root, target):
 
 
 def _model_chain(model):
-    """`model` and every wrapper level below it (PeftModel -> LoraModel -> CausalLM -> decoder)."""
     chain, m = [], model
     while isinstance(m, nn.Module) and all(m is not c for c in chain) and len(chain) < 8:
         chain.append(m)
@@ -245,7 +230,6 @@ def _model_chain(model):
 
 
 def is_pipeline_parallel(model) -> bool:
-    """True when apply_pipeline_parallel split `model` or a wrapper level below it."""
     if not isinstance(model, nn.Module):
         return False
     try:
@@ -256,7 +240,6 @@ def is_pipeline_parallel(model) -> bool:
 
 
 def pipeline_stage_of(model):
-    """The PipelineParallel of `model` (any wrapper level below it), else None."""
     if not isinstance(model, nn.Module):
         return None
     for level in _model_chain(model):
@@ -288,7 +271,7 @@ def _free_sent_outputs_enabled():
 
 
 class _SentOutput(torch.autograd.Function):
-    """Identity over a new tensor (same storage) that no autograd node saves: safe to drop its data after the send."""
+    """Identity whose output no autograd node saves, so its data can be dropped after the send."""
 
     @staticmethod
     def forward(ctx, x):
@@ -301,7 +284,7 @@ class _SentOutput(torch.autograd.Function):
 
 @functools.lru_cache(maxsize = None)
 def _freeing_stage_class():
-    """PipelineStage that frees non-last forward outputs once sent, keeping their shape for autograd's check."""
+    """Frees non-last forward outputs once sent, keeping their shape for autograd's check."""
     from torch.distributed.pipelining import PipelineStage
 
     def stand_in(t):
@@ -366,9 +349,7 @@ def _freeing_stage_class():
 
 @functools.lru_cache(maxsize = None)
 def _torch_keeps_sent_outputs():
-    """True on the PipelineStage layout _FreeingStage relies on (torch 2.10 - 2.14): forward outputs kept in
-    fwd_cache until their backward. torch 2.15 frees sent outputs itself (release_fwd_send_outputs) and has no
-    fwd_cache; any other layout keeps torch's own stage."""
+    """Torch 2.10 - 2.14 keep sent outputs in fwd_cache until backward; torch 2.15 frees them itself."""
     from torch.distributed.pipelining import PipelineStage
 
     if hasattr(PipelineStage, "release_fwd_send_outputs"):
@@ -399,7 +380,7 @@ def _stage_class(adjacent, train, schedule_cls):
 
 @functools.lru_cache(maxsize = None)
 def _static_metadata_stage_class(base):
-    """Skip torch's post-metadata cleanup for STATIC stages: it would reshard FSDP2 modules and clear their grads."""
+    """For STATIC stages, torch's post-metadata cleanup would reshard FSDP2 modules and clear their grads."""
     if not hasattr(base, "_post_metadata_inference_cleanup"):
         return base
     try:
@@ -417,10 +398,7 @@ def _static_metadata_stage_class(base):
 
 @functools.lru_cache(maxsize = None)
 def _adjacent_stage_class(forward_only):
-    """A PipelineStage for two adjacent stages on one rank (V schedules, loop schedules at pp 1).
-    torch < 2.12 (no PipelineStage._is_same_rank) warms up with a send / recv to the neighbour stages' rank even
-    when it is this rank; gloo has no pair to itself ("Pair is not connected", 0xC0000005 on Windows), so those
-    are dropped (local stages hand over in process). forward_only: the in-place gradient hand-over is a no-op."""
+    """On torch < 2.12, drop torch's warm-up send / recv to this same rank: gloo has no pair to itself."""
     from torch.distributed.pipelining import PipelineStage
 
     class _AdjacentStage(PipelineStage):
@@ -448,9 +426,6 @@ def _adjacent_stage_class(forward_only):
     return _AdjacentStage
 
 
-# ------------------------------------------------------------------------------- composed meshes
-
-
 def _root_mesh(mesh):
     get = getattr(mesh, "_get_root_mesh", None)
     if callable(get):
@@ -466,9 +441,7 @@ def _root_mesh(mesh):
 
 
 def check_multi_stage_dp(pp_mesh, stages_per_rank):
-    """Several stages per rank do not compose with native FSDP2 data parallel: ValueError when the root mesh
-    of `pp_mesh` has an FSDP2 data parallel dimension (dp, dp_shard, fsdp) of size > 1 besides `pp_mesh`'s own
-    dimension (whatever its name). Run before the model is cut or a checkpoint is read; nothing is changed."""
+    """Must run before the model is cut or a checkpoint is read."""
     if stages_per_rank <= 1 or pp_mesh is None:
         return
     root = _root_mesh(pp_mesh)
@@ -482,8 +455,7 @@ def check_multi_stage_dp(pp_mesh, stages_per_rank):
 
 
 def check_mesh_composition(meshes, what = "pipeline parallel composition"):
-    """meshes ({name: 1-D DeviceMesh}) must be orthogonal dims of one init_device_mesh with sizes
-    multiplying to the world size; returns that size, else ValueError with nothing changed."""
+    """Meshes must be orthogonal dims of one init_device_mesh whose sizes multiply to the world size."""
     import torch.distributed as dist
 
     world = dist.get_world_size() if dist.is_initialized() else 1
@@ -520,10 +492,7 @@ def check_mesh_composition(meshes, what = "pipeline parallel composition"):
 
 
 def check_pp_dp_composition(model, dp_mesh):
-    """shard_model(model, FSDP2Config(mesh = dp_mesh)) on a model split by apply_pipeline_parallel: valid on
-    the model apply_pipeline_parallel was given, once, with dp_mesh orthogonal to the pp mesh (and to the tp
-    mesh, applied before) and pp x dp (x tp) covering the world. Returns the PipelineParallel; ValueError
-    before anything is sharded otherwise."""
+    """Raises before anything is sharded; a tp mesh must be applied before dp."""
     stage = pipeline_stage_of(model)
     if stage is None:
         raise ValueError("Unsloth: this model is not split by apply_pipeline_parallel.")
@@ -541,8 +510,7 @@ def check_pp_dp_composition(model, dp_mesh):
     if stage.ctx.moe is not None:
         raise ValueError(_PP_MOE_COMPOSED)
     if stage.ctx.stage_forward is not None:
-        # The model's own pipeline_stage_forward runs under the stage, not the FSDP root's forward hooks, so the
-        # root-owned embeddings / norm / lm_head (and root-layout LoRA) would stay sharded there.
+        # pipeline_stage_forward bypasses the FSDP root's hooks: root embeddings / norm / lm_head would stay sharded.
         raise ValueError(
             f"Unsloth: native FSDP2 data parallel over a pipeline that runs {type(stage.model).__name__}'s own "
             "pipeline_stage_forward is not supported yet; use a pp-only mesh."
@@ -567,12 +535,9 @@ def check_pp_dp_composition(model, dp_mesh):
     return stage
 
 
-# ----------------------------------------------------------------------------------------------- parts
-
-
 @dataclasses.dataclass
 class _Parts:
-    inner: nn.Module  # the CausalLM
+    inner: nn.Module
     decoder: nn.Module  # the base model holding embed / layers / norm
     layers: nn.ModuleList
     layers_name: str  # attribute of `decoder`
@@ -584,15 +549,13 @@ class _Parts:
     # [(container, name, module)]
     towers: list = dataclasses.field(default_factory = list)
     ple: Optional["_PerLayerInputs"] = None
-    # A model whose decoder forward carries state between layers that the generic split cannot see (Inkling 2's
-    # block attention residuals and looped layers): its cut points, carried tensors and stage forward.
+    # Set when the decoder forward carries state between layers that the generic split cannot see.
     adapter: object = None
 
 
 @dataclasses.dataclass
 class _PerLayerInputs:
-    """Gemma 4 E2B / E4B per-layer inputs: the first stage sends later layers' projection columns with the hidden
-    states; each stage looks up its own layers' table columns."""
+    """Gemma 4 E2B / E4B: the first stage sends later layers' projection columns with the hidden states."""
 
     layers: int
     width: int
@@ -606,8 +569,7 @@ def _has_params(module):
 
 
 def _stage_width(model, hidden):
-    """Width of the hidden states between decoder layers (_residual_width); a model class may set
-    `_unsloth_pp_stage_width(config) -> int` instead."""
+    """A model class may set `_unsloth_pp_stage_width(config) -> int` to override the width."""
     text = _text_config(model)
     for obj in (_unwrap(model), _decoder_of(_unwrap(model))):
         fn = getattr(type(obj), "_unsloth_pp_stage_width", None) if obj is not None else None
@@ -619,11 +581,7 @@ def _stage_width(model, hidden):
 
 
 def _carry_layout(model, n):
-    """Decoders whose layers take and return several tensors (`h, pre_mix = layer(h, pre_mix, ...)`): one
-    (trailing shape, dtype) per carried tensor in call order, dtype None = the activation dtype. Each travels
-    between stages as [micro-batch, seq, prod(trailing shape)]. A model class may set `_unsloth_pp_carry(config) -> [(shape, dtype), ...]`.
-    n = 1 (`h = layer(h, ...)`): None without that method, else its layout, for one tensor of several residual streams
-    [batch, seq, streams, hidden]."""
+    """One (trailing shape, dtype) per carried tensor in call order; dtype None = the activation dtype."""
     text = _text_config(model)
     inner = _unwrap(model)
     layout = None
@@ -647,7 +605,7 @@ def _carry_layout(model, n):
 
 
 def _layer_tables(decoder, layers, layers_name):
-    """Layer-indexed ModuleDicts (DeepSeek-V4.1 engram_tables); owning stage keeps its own."""
+    """Layer-indexed ModuleDicts, e.g. DeepSeek-V4.1 engram_tables."""
     out = []
     n = len(layers)
     for name, child in decoder.named_children():
@@ -659,8 +617,7 @@ def _layer_tables(decoder, layers, layers_name):
 
 
 class _PPTableStub(nn.Module):
-    """A per-layer table of a layer another stage owns: no lookup, nothing kept (the pass-through layer never
-    reads its rows)."""
+    """Stands in for another stage's per-layer table; the pass-through layer never reads its rows."""
 
     def __init__(self, index):
         super().__init__()
@@ -674,13 +631,12 @@ class _PPTableStub(nn.Module):
 
 
 def _model_adapter(decoder):
-    """The pipeline adapter of a decoder whose forward carries state the generic split cannot see, else None."""
     from .inkling2 import inkling2_pipeline_adapter
     return inkling2_pipeline_adapter(decoder)
 
 
 def _defining_module_attr(cls, name):
-    """`name` from `cls`'s module, via its functions' globals if sys.modules lost or replaced it (fail closed)."""
+    """Falls back to the class's function globals if sys.modules lost or replaced its module."""
     import sys
 
     value = getattr(sys.modules.get(cls.__module__), name, None)
@@ -695,9 +651,7 @@ def _defining_module_attr(cls, name):
 
 
 def _cut_points(parts):
-    """Layer indices where a stage may start: where the model's `pipeline_handoff_keys(config, cut)` is empty (no
-    per-forward state of an earlier layer is read after the cut), else its `pipeline_safe_cut_points(config)`,
-    else None (anywhere)."""
+    """Layer indices where a stage may start; None = anywhere."""
     import sys
 
     n = len(parts.layers)
@@ -731,7 +685,7 @@ def _find_parts(model) -> _Parts:
         )
     text = _text_config(model)
     n = getattr(text, "num_hidden_layers", None)
-    # A decoder-only use of an encoder-decoder config (BartForCausalLM): num_hidden_layers is the encoder's.
+    # For a decoder-only use of an encoder-decoder config, num_hidden_layers is the encoder's.
     counts = {n, getattr(text, "decoder_layers", None)} - {None}
     pp_plan = getattr(text, "base_model_pp_plan", None) or getattr(
         getattr(inner, "config", None), "base_model_pp_plan", None
@@ -793,8 +747,7 @@ def _find_parts(model) -> _Parts:
         base = getattr(child, "original_module", child)  # PEFT modules_to_save wraps it
         norm_like = "norm" in name.lower() or "Norm" in type(base).__name__
         too_big = bool(hidden) and sum(p.numel() for p in base.parameters()) > 4 * hidden
-        # Learned position or token-type tables (GPT-2 wpe, OPT/BART/Whisper embed_positions) are
-        # indexed by positions, so later stages need nothing; token-indexed tables stay refused.
+        # Learned position tables are indexed by positions, so later stages need nothing; token-indexed ones are refused.
         positional = (
             isinstance(base, nn.Embedding)
             and isinstance(vocab, int)
@@ -826,7 +779,7 @@ def _find_parts(model) -> _Parts:
             # Decoder wrapper (e.g. OPTModel.decoder): fine when it holds nothing else.
             if all(id(p) in inside for p in child.parameters()):
                 continue
-            # A multimodal wrapper (Qwen3_5Model, Gemma4Model): the decoder plus towers beside it.
+            # A multimodal wrapper: the decoder plus towers beside it.
             extra = [
                 (child, n, c)
                 for n, c in child.named_children()
@@ -906,7 +859,7 @@ def _media_keys(inner):
 
 
 def _takes_media(inner):
-    """Its forward names a media input. Unreadable: assume it does (towers left in place are refused)."""
+    """Unreadable signature: assume it takes media, so towers left in place are refused."""
     try:
         names = inspect.signature(type(inner).forward).parameters
     except (TypeError, ValueError):
@@ -934,7 +887,7 @@ def _refuse_shared_across_stages(parts, bounds):
 
 
 def _forward_candidates(inner):
-    """The forward and the functions it wraps (__wrapped__, and closure cells of wrappers that drop it)."""
+    """Also searches closure cells: some wrappers drop __wrapped__."""
     first = inner.__dict__.get("forward") or type(inner).forward
     out, todo, seen = [], [getattr(first, "__func__", first)], set()
     while todo and len(out) < 12:
@@ -968,10 +921,7 @@ def _is_unsloth_function(fn):
 
 
 def _check_loss_normalization(inner):
-    """PipelineParallel sums the micro-batch losses, each normalised by the token count of the whole batch
-    (num_items_in_batch). A causal LM forward that drops num_items_in_batch takes a per-micro-batch mean, so the
-    sum would be n_microbatches times the one-process loss (BART / Whisper / TrOCR decoders). Unsloth's own
-    forwards (patched / compiled, the gradient accumulation fix) always take it."""
+    """Micro-batch losses are summed, so a forward that drops num_items_in_batch gives n_microbatches times the loss."""
     candidates = _forward_candidates(inner)
     for fn in candidates:
         try:
@@ -996,9 +946,7 @@ def _check_loss_normalization(inner):
 
 
 def check_pipeline_model(model):
-    """The checks apply_pipeline_parallel makes on the model's structure, without splitting it: a ValueError
-    for a model it would refuse. Run right after loading (UNSLOTH_PP_SIZE), before LoRA freezes the base, so
-    the tied embedding trainability check waits for the split."""
+    """Runs before LoRA freezes the base, so the tied embedding trainability check waits for the split."""
     parts = _find_parts(model)
     _refuse_unsupported(model, parts, at_load = True)
     return parts
@@ -1006,8 +954,6 @@ def check_pipeline_model(model):
 
 @dataclasses.dataclass
 class _MoEAux:
-    """How a stage collects its routers' logits and forms the load-balancing loss (_moe_aux_plan)."""
-
     owner: nn.Module
     config: object  # a wrapper's text_config, else the CausalLM's config
     router_class: type  # the module whose output[index] is a layer's router logits
@@ -1018,7 +964,6 @@ class _MoEAux:
 
 
 def _moe_marker(text, layers):
-    """Why the model counts as mixture-of-experts (a config key / an experts module), else None."""
     for key in _MOE_CONFIG_KEYS:
         value = getattr(text, key, None)
         if isinstance(value, int) and value > 0:
@@ -1031,8 +976,7 @@ def _moe_marker(text, layers):
     return None
 
 
-# Router probabilities handled at once (8 MiB in bfloat16, 8 layers of 2,048 tokens and 256 experts). One layer at a
-# time, 40 layers cost 10 ms more per step on a slow CPU; all at once needs more memory for no gain.
+# Router probabilities handled at once, in elements; bounds memory.
 _ROUTER_CHUNK = 1 << 22
 
 
@@ -1053,9 +997,7 @@ def _same_shape_runs(logits):
 
 
 class _LayerStatistics(torch.autograd.Function):
-    """Sums of one run of layers: top-k counts per expert, routing probabilities per expert, both weighted by `flat`.
-    Saves the router logits only, which the layers hold anyway: 40 layers of 8,192 tokens and 256 experts would hold
-    320 MB of float32 probabilities (autocast runs softmax in float32) until the backward."""
+    """Saves only the router logits, which the layers hold anyway, not float32 probabilities."""
 
     @staticmethod
     def forward(ctx, flat, num_experts, top_k, *gates):
@@ -1098,9 +1040,7 @@ def _router_statistics(
     top_k,
     attention_mask = None,
 ):
-    """float32 [2 E + 1]: per-expert top-k assignments, per-expert routing probability sums (differentiable)
-    and the row count over `logits` (router logits of several layers), weighted by the 2-D attention mask as
-    transformers' load_balancing_loss_func weights them. Summed over all layers, they give that loss."""
+    """float32 [2 E + 1]: per-expert top-k counts, per-expert probability sums (differentiable), row count."""
     device = (
         logits[0].device
         if logits
@@ -1132,11 +1072,9 @@ def _router_statistics(
 
 
 def _load_balancing_from_statistics(stats, num_experts):
-    """The loss from `_router_statistics`, with a gradient that survives bfloat16: a token's router probabilities sum
-    to 1, so a constant in every expert's share changes no gradient, but the bfloat16 softmax backward subtracts it
-    badly (19% off on a Radeon with 40 layers). The mean share is taken out first."""
+    """Take the mean share out first: the bfloat16 softmax backward subtracts a constant share badly."""
     counts, probs, rows = stats[:num_experts], stats[num_experts : 2 * num_experts], stats[-1]
-    # An all-masked micro-batch has no routed rows (counts and probs are 0 too): 0, not 0 / 0 = NaN.
+    # An all-masked micro-batch has no routed rows: return 0, not 0 / 0 = NaN.
     rows = rows.clamp_min(1)
     share, probs = counts / rows, probs / rows
     mean = share.mean()
@@ -1144,14 +1082,8 @@ def _load_balancing_from_statistics(stats, num_experts):
 
 
 class _CarriedRouterAux:
-    """One step's router auxiliary loss over the whole batch when the pipeline splits it into micro-batches.
-
-    The load-balancing loss E * sum_e (C_e / R) (P_e / R) is a product of whole-batch sums (C, R carry no
-    gradient), so it is not the sum of the micro-batch losses. Under GPipe every forward runs before any backward:
-    the last stage records each micro-batch's statistics and adds a zero-valued term whose backward, run after all
-    forwards, hands its routing probabilities the whole-batch gradient W * E * C / R ** 2. The value W * aux is
-    added to the reported loss once (finish). Filler micro-batches (rows beyond `real`) are left out, as one
-    process never sees them."""
+    """One step's router aux loss over the whole batch, which is not the sum of the micro-batch losses. GPipe only:
+    every forward must run before any backward, which needs the whole-batch statistics."""
 
     def __init__(self, n_microbatches, real_microbatches, num_experts):
         self.m = int(n_microbatches)
@@ -1174,7 +1106,7 @@ class _CarriedRouterAux:
         return sum(self.weights) if self.additive else self.weights[0]
 
     def value(self):
-        """(aux over the whole batch, without its coefficient), or None."""
+        """Router aux loss over the whole batch, without its coefficient, or None."""
         stats = self.total()
         return None if stats is None else _load_balancing_from_statistics(stats, self.num_experts)
 
@@ -1199,8 +1131,7 @@ class _CarriedRouterAux:
 
 
 class _CarriedRouterAuxTerm(torch.autograd.Function):
-    """0 in the forward; the whole-batch load-balancing gradient for this micro-batch's statistics in the
-    backward (_CarriedRouterAux)."""
+    """0 in the forward; the backward gives this micro-batch's statistics the whole-batch load-balancing gradient."""
 
     @staticmethod
     def forward(ctx, stats, carried, dtype):
@@ -1220,9 +1151,7 @@ def _statistics_match_transformers(
     top_k,
     reference = None,
 ):
-    """The family's own load_balancing_loss_func equals the loss formed from per-stage statistics on random
-    router logits (with and without a padding mask): a transformers change to the formula refuses instead of
-    training on a different loss. `reference` checks that function instead of the module's."""
+    """Refuse when transformers changes its load-balancing formula, rather than train on a different loss."""
     if reference is None:
         reference = getattr(sys.modules.get(module), "load_balancing_loss_func", None)
     if not callable(reference):
@@ -1245,7 +1174,6 @@ def _statistics_match_transformers(
 
 
 def _router_logits_recorder(parts):
-    """(router class, output index) of the decoder's transformers OutputRecorder for router_logits, else None."""
     recorder = (getattr(type(parts.decoder), "_can_record_outputs", None) or {}).get(
         "router_logits"
     )
@@ -1261,8 +1189,7 @@ def _router_logits_recorder(parts):
 
 
 def _moe_aux_plan(parts):
-    """_MoEAux for a family in _PP_MOE_AUX_FAMILIES whose decoder records router logits with a transformers
-    OutputRecorder and whose load_balancing_loss_func is the statistics form; None otherwise (refused)."""
+    """None means the family's router aux loss cannot be carried, and the model is refused."""
     inner = parts.inner
     if type(inner).__name__ not in _PP_MOE_AUX_FAMILIES:
         return None
@@ -1310,8 +1237,7 @@ def _router_aux_coef(moe):
 
 
 def _scaler_called_by(fn, depth = 1):
-    """`unsloth_ga_scale_aux_loss` if `fn`, a function it wraps, or (depth) a module-level *_forward it calls
-    (Unsloth Zoo's compiled `<Class>_forward`) calls it, else None."""
+    """Follows __wrapped__ and, up to `depth`, module-level *_forward calls (Unsloth Zoo's compiled forwards)."""
     seen = 0
     while fn is not None and seen < 8:
         seen += 1
@@ -1334,7 +1260,7 @@ def _scaler_called_by(fn, depth = 1):
 
 
 def _forward_aux_scaler(owner):
-    """The scaler the installed forward calls, or None; read from the forward, not a version check."""
+    """The aux loss scaler the installed forward calls, or None; read from the forward, not a version check."""
     scaler = _scaler_called_by(owner.__dict__.get("forward"))
     return (
         scaler if scaler is not None else _scaler_called_by(getattr(type(owner), "forward", None))
@@ -1392,7 +1318,6 @@ def _router_aux_off(
     text,
     output_router_logits = None,
 ):
-    """True when output_router_logits is off (call's value, else config's) or the coefficient is zero."""
     if not hasattr(text, "output_router_logits"):
         return False  # no transformers switch for it: not known to be off
     on = output_router_logits
@@ -1428,8 +1353,7 @@ def _uncarried_router_aux_message(inner, what):
 
 
 def _refuse_uncarried_router_aux(ctx, kwargs):
-    """Stage forward: a mixture-of-experts model allowed with its auxiliary loss off refuses once it is turned on
-    (a Trainer that enables it after the split); with a zero coefficient the stages skip the router logits."""
+    """A Trainer may enable the auxiliary loss after the split, so every stage forward checks again."""
     inner = ctx.uncarried_moe
     if inner is None:
         return
@@ -1466,8 +1390,7 @@ def _refuse_unsupported(
     at_load = False,
     text_only = None,
 ):
-    """Refusals before anything is cut (at_load: structural only, text-only decided at the split). Returns the
-    _MoEAux whose router aux loss PipelineParallel carries, else None."""
+    """at_load: structural checks only; text-only is decided at the split."""
     text = _text_config(model)
     inner = parts.inner
     media = _media_keys(inner)
@@ -1569,7 +1492,7 @@ def _refuse_unsupported(
             "Unsloth: pipeline parallelism v1 cannot train tied input / output embeddings (the first and "
             "last stage would each update their own copy). Freeze them, or untie them before splitting."
         )
-    # parts.tied misses PEFT trainable tokens on tied embeddings (.weight is re-merged per read); match params by id.
+    # parts.tied misses PEFT trainable tokens on tied embeddings (.weight is re-merged per read); match by id.
     embed_trainables = {id(p) for p in parts.embed.parameters() if p.requires_grad}
     if (
         not at_load
@@ -1586,9 +1509,6 @@ def _refuse_unsupported(
     return moe
 
 
-# ---------------------------------------------------------------------------------- layer call format
-
-
 def _forward_function(module):
     forward = module.__dict__.get("forward") or type(module).forward
     forward = getattr(forward, "__func__", forward)
@@ -1600,7 +1520,7 @@ def _forward_function(module):
 
 
 def _layer_loop_source(decoder, layers_name):
-    """Layer-loop forward source; also searches closures (Unsloth Zoo's Gemma 4 wrapper drops __wrapped__)."""
+    """Also searches closures: Unsloth Zoo's Gemma 4 wrapper drops __wrapped__."""
     first = _forward_function(decoder)
     for fn in [first, *_forward_candidates(decoder)]:
         try:
@@ -1613,8 +1533,7 @@ def _layer_loop_source(decoder, layers_name):
 
 
 def _layer_call_format(decoder, layers_name):
-    """'tuple' when the decoder forward reads `out = layer(...); hidden = out[0]` (Unsloth fast forwards,
-    transformers 4.x), 'tensor' when it reads `hidden = layer(...)` (transformers 5.x)."""
+    """'tuple': hidden = layer(...)[0] (Unsloth fast forwards, transformers 4.x); 'tensor': hidden = layer(...) (5.x)"""
     try:
         source = _layer_loop_source(decoder, layers_name)
         tree = ast.parse(source)
@@ -1687,9 +1606,6 @@ def _layer_call_format(decoder, layers_name):
     return formats.pop()
 
 
-# ----------------------------------------------------------------------------------------- the split
-
-
 def _weight_elements(p, owner = None):
     # Logical elements, not storage: bitsandbytes 4-bit, packed expert stacks and GGUF blocks hold fewer.
     shape = getattr(getattr(p, "quant_state", None), "shape", None)
@@ -1707,7 +1623,7 @@ def _weight_elements(p, owner = None):
         and isinstance(getattr(owner, "ggml_type", None), int)
         and owner._parameters.get("weight") is p
     ):
-        # transformers' GgufLinear / GgufEmbedding store packed uint8: count the logical elements instead.
+        # transformers' GgufLinear / GgufEmbedding store packed uint8, so count the logical elements instead.
         if isinstance(getattr(owner, "in_features", None), int):
             shape = (owner.out_features, owner.in_features)
         elif isinstance(getattr(owner, "num_embeddings", None), int):
@@ -1735,8 +1651,7 @@ def split_layers(
     first_extra = 0.0,
     cut_points = None,
 ):
-    """Contiguous [start, end) ranges (>= 1 layer each) minimizing the largest stage cost; with `cut_points`,
-    every stage after the first starts at one of them."""
+    """Contiguous [start, end) ranges minimizing the largest stage cost; later stages start at `cut_points` if given."""
     n = len(costs)
     allowed = None if cut_points is None else set(cut_points)
     if num_stages < 1 or num_stages > n:
@@ -1823,9 +1738,6 @@ def derive_pp_split(
     return split_layers(costs, num_stages, last_extra = last_extra, cut_points = _cut_points(parts))
 
 
-# ------------------------------------------------------------------------------- stage replacements
-
-
 def _simple_attrs(module):
     out = {}
     for key, value in module.__dict__.items():
@@ -1847,8 +1759,7 @@ except (
 
 
 class _PPPassThrough(_CheckpointLayer):
-    """A decoder layer another stage owns. Never checkpointed (GradientCheckpointingLayer with the flag
-    pinned off), so the hidden states it hands out stay in this stage's autograd graph."""
+    """Stand-in for another stage's decoder layer; never checkpointed, so its outputs stay in this stage's graph."""
 
     gradient_checkpointing = property(lambda self: False, lambda self, value: None)
     # Read by _frozen_prefix: previous-stage hidden states carry gradient; never detach them.
@@ -1902,7 +1813,7 @@ def _refuse_media_inputs(kwargs, what):
 
 
 def _tower_adapter_state(model, parts):
-    """{adapter: {saved key: the live parameter}} of the towers' PEFT entries (never trained under text-only)."""
+    """{adapter: {saved key: live parameter}} of the towers' PEFT entries (never trained under text-only)."""
     adapters = list(getattr(model, "peft_config", {}) or {})
     if not adapters or not parts.towers:
         return None
@@ -1921,7 +1832,7 @@ def _tower_adapter_state(model, parts):
 
 
 def _tower_trainables(model, parts):
-    """[(name, module order key)] of the towers' trainables; call before the stubs replace the towers."""
+    """Call before the stubs replace the towers."""
     from .portable_resume import _trainables, _tree_keys
 
     inside = {id(p) for _, _, module in parts.towers for p in module.parameters()}
@@ -1931,8 +1842,8 @@ def _tower_trainables(model, parts):
 
 
 class _PPLayerTableSlice(nn.Module):
-    """This rank's layers' columns of embed_tokens_per_layer; lookups zero-fill the other layers. Rows come out in
-    the dtype the table itself returns: forced float32 (float16 weights) upcasts before the scale, as one GPU does."""
+    """This rank's layers' columns of embed_tokens_per_layer; lookups zero-fill the other layers. Rows keep the dtype
+    the table itself returns: forced float32 upcasts before the scale, as one GPU does."""
 
     def __init__(self, source, owned, layers, width):
         super().__init__()
@@ -2014,12 +1925,11 @@ def _ple_project(
         ctx.ple_output = projection[:, :, ctx.end :]
     if per_layer_inputs is None:
         return projection
-    # As the model's own project_per_layer_inputs: no cast, so float16 projections meet forced float32 per-layer
-    # inputs in float32 (a float16 sum rounds every layer's input and moved Gemma-4 T4 step-1 gradients 2x).
+    # No cast, as in the model: a float16 sum rounds every layer's input and distorts gradients.
     mixed = projection + per_layer_inputs
     scale = decoder.per_layer_input_scale
     if type(scale) in (int, float) and mixed.is_floating_point():
-        # A plain number scales the fresh sum in place (one slab less); `projection` itself is still sent unscaled.
+        # In place on the fresh sum only: `projection` itself is still sent unscaled.
         return mixed.mul_(scale)
     return mixed * scale
 
@@ -2053,8 +1963,7 @@ def _placeholder(weight):
 
 
 class _PPEmbeddingStub(nn.Module):
-    """The input embedding on stages > 0: zeros in its place (replaced before the first owned layer), in the
-    dtype the real embedding returns (model-level masks and rotary tables are built in that dtype)."""
+    """Input embedding on stages > 0: zeros in the real embedding's output dtype, which masks and rotary tables use."""
 
     def __init__(self, source):
         super().__init__()
@@ -2089,7 +1998,7 @@ def _embedding_output_dtype(embedding):
 
 
 class _PPHeadStub(nn.Module):
-    """lm_head on stages before the last (never called: those stages stop after their last layer)."""
+    """lm_head on stages before the last; never called, those stages stop after their last layer."""
 
     def __init__(self, source):
         super().__init__()
@@ -2119,24 +2028,20 @@ class _StageContext:
         )
         # carry_at(boundary): layout before a layer when it depends on the cut; None = carry.
         self.carry_at = None
-        # (decoder, causal LM, sequence_segments or None) when the model runs one stage's layers itself
-        # (pipeline_stage_forward), else None: the whole model forward with pass-through layers.
+        # (decoder, causal LM, sequence_segments or None) when the model has pipeline_stage_forward, else None.
         self.stage_forward = None
         self.active = False
         self.stage_input = None
         # Token count on ctx: non-tensor kwargs become split-backward inputs on torch < 2.13.
         self.num_items_in_batch = None
-        # The step's enabled GradScaler: the last stage's fused CE saves its gradients at this scale (as the loss
-        # the schedule backpropagates is scaled), so float16 gradients do not underflow.
+        # The fused CE saves its gradients at this GradScaler's scale, so float16 gradients do not underflow.
         self.loss_scaler = None
-        # Mixture-of-experts router auxiliary loss carry (_MoEAux), the router logits of the running stage
-        # forward, and the last stage's per-micro-batch auxiliary losses of the step.
+        # Router aux loss carry (_MoEAux), the running forward's router logits, per-micro-batch aux losses.
         self.moe = None
         self.router_logits = None
         self.aux_losses = []
         self.trainer_aux = None  # (coef, divisor): pp_env._trainer_router_aux
-        # pp_env (Trainer): the real rows of the step's batch when the aux loss must be the one-process loss over
-        # the whole batch (summed statistics), not one per micro-batch; None keeps the per-micro-batch loss.
+        # Real rows of the step's batch when the aux loss must cover the whole batch; None: per micro-batch.
         self.aux_batch_rows = None
         self.carried_aux = None  # _CarriedRouterAux of the running step (more than one micro-batch)
         # Per-step request (None: config decides); pp_env._router_aux_request.
@@ -2161,7 +2066,7 @@ class _StageContext:
         return self.carry if self.carry_at is None else self.carry_at(boundary)
 
     def configure(self, start, end, is_first, is_last):
-        """The stage about to run (several stages of one rank share this context, one runs at a time)."""
+        """Several stages of one rank share this context; one runs at a time."""
         self.start, self.end = start, end
         self.is_first, self.is_last = is_first, is_last
 
@@ -2199,11 +2104,8 @@ _WIRE_DTYPE_KEYS = itertools.count()
 
 
 class _WireDtypes:
-    """Pre-wire-cast dtypes of a stage's carried tensors, so the next stage can cast back.
-
-    Forced float32 sends a float32 wire, but some families (Qwen3.5) keep 16-bit hidden states; float32 input
-    against 16-bit weights fails ("expected mat1 and mat2 to have the same dtype"). Published in the store per
-    (boundary, mode) before the send, read after the receive, so it is always there."""
+    """Carried dtypes before the wire cast, so the next stage can cast back: float32 input fails on 16-bit weights.
+    Published before the send and read after the receive, so they are always there."""
 
     def __init__(self, group_ranks):
         import torch.distributed as dist
@@ -2235,9 +2137,9 @@ class _WireDtypes:
         return dtypes
 
 
-# Last-stage loss routes: "fused" = chunked lm_head + CE (no [mb, seq, vocab] logits), "logits" = lm_head then
-# loss_function. UNSLOTH_PP_FUSED_CE=0 keeps the logits route.
-PP_FUSED_CE_STATS = {"fused": 0, "logits": 0}
+# Last-stage loss: "fused" = chunked lm_head + CE, "logits" = full logits, "own" = the model's own forward;
+# UNSLOTH_PP_FUSED_CE=0 turns "fused" off.
+PP_FUSED_CE_STATS = {"fused": 0, "logits": 0, "own": 0}
 
 
 def _is_causal_lm_loss(fn):
@@ -2249,8 +2151,7 @@ def _is_causal_lm_loss(fn):
 
 
 def _fusable_head_weight(head, h):
-    """lm_head's weight when the head is a plain bias-free nn.Linear (or a PEFT layer over one with no live
-    adapter), else None: the fused CE projects with the weight alone."""
+    """lm_head's weight if the weight alone gives the logits (no bias, no live adapter), else None."""
     base = getattr(head, "base_layer", head)
     if type(base) is not nn.Linear or base.bias is not None:
         return None
@@ -2286,10 +2187,8 @@ def _fused_stage_loss(
     num_items_in_batch,
     loss_scaler = None,
 ):
-    """The causal LM loss of lm_head(h) without materializing the logits, or None when it does not apply.
-
-    The fused CE computes its gradients in the forward: with an enabled GradScaler (`loss_scaler`) they are saved at
-    its scale, and the backward divides the scaled incoming gradient by it, as the trainer's fused CE path does."""
+    """Fused CE computes gradients in the forward, at loss_scaler's scale, which the backward divides out again; None
+    when it does not apply."""
     if os.environ.get("UNSLOTH_PP_FUSED_CE", "1").strip().lower() in ("0", "false", "no", "off"):
         return None
     head = getattr(inner, "lm_head", None)
@@ -2330,11 +2229,7 @@ def _requires_grad_output(module, args, output):
 
 
 class _PPStageModule(nn.Module):
-    """What PipelineStage runs: the whole model's forward on this stage's slice.
-
-    With several stages per rank, `stage` = (start, end, is_first, is_last, swaps): the context is set to this
-    stage and, for the duration of the forward, `swaps` [(container, key, stand-in)] replace this rank's
-    modules that belong to its other stages (their layers by pass-throughs, the embedding by its stub)."""
+    """`swaps` [(container, key, stand-in)] replace this rank's modules of its other stages during the forward."""
 
     def __init__(
         self,
@@ -2368,9 +2263,7 @@ class _PPStageModule(nn.Module):
                 container._modules[key] = original
 
     def _model_stage_forward(self, input_ids, kwargs):
-        """This stage's layers through the model's own pipeline_stage_forward (DeepSeek-V4.1): only the owned
-        layers run and only their engram tables are read. The last stage forms the causal LM loss as the model's
-        forward does (lm_head, loss_function with num_items_in_batch), through the chunked fused CE when it applies."""
+        """Runs this stage's layers through the model's own pipeline_stage_forward (DeepSeek-V4.1)."""
         ctx = self._pp_ctx
         decoder, inner, segments = ctx.stage_forward
         mask = kwargs.get("attention_mask")
@@ -2378,7 +2271,7 @@ class _PPStageModule(nn.Module):
         if (
             positions is not None
             if segments is None
-            # ordinary 0, 1, 2, ... positions are the stage's own; packed / left-padded rows are segmented
+            # ordinary 0, 1, 2, ... positions give None; packed / left-padded rows are segmented
             else segments(positions, mask, *input_ids.shape[:2]) is not None
         ):
             raise ValueError(
@@ -2523,10 +2416,7 @@ class _PPStageModule(nn.Module):
         past = None,
         routers = None,
     ):
-        """pp_driver: this stage's layers of one micro-batch through the decoder's own forward. Returns the tensors
-        for the next stage, or on the last stage the decoder's output. `embeds`: the caller embeds the tokens
-        itself, as multimodal wrappers do. `past`: this stage's KV cache (generate). `routers`: a list that gets
-        the router logits of this stage's layers."""
+        """Returns the tensors for the next stage, or the decoder's output on the last stage."""
         ctx = self._pp_ctx
         kwargs = dict(kwargs, use_cache = past is not None, return_dict = True)
         kwargs.update(output_attentions = False, output_hidden_states = False)
@@ -2537,8 +2427,7 @@ class _PPStageModule(nn.Module):
             and torch.is_grad_enabled()
             and getattr(decoder, "gradient_checkpointing", False)
         ):
-            # Reentrant checkpointing needs an input that requires grad. Trainers that switch checkpointing off and
-            # on around a rollout do so on the driver only, and transformers 4.x forgets its own hook there.
+            # Reentrant checkpointing needs an input that requires grad; transformers 4.x may drop its own hook here.
             hook = decoder.get_input_embeddings().register_forward_hook(_requires_grad_output)
         try:
             if received is not None:
@@ -2569,8 +2458,7 @@ class _PPStageModule(nn.Module):
         return out
 
     def _router_statistics(self, captured, carry, attention_mask, device):
-        """This stage's load-balancing statistics added to the received ones (`carry`, from the previous
-        stage), or None when the auxiliary loss is off (output_router_logits: the step's, else the config's)."""
+        """This stage's load-balancing statistics plus the received `carry`, or None when the aux loss is off."""
         ctx = self._pp_ctx
         moe = ctx.moe
         if not _router_aux_requested(ctx, moe.config):
@@ -2590,22 +2478,20 @@ class _PPStageModule(nn.Module):
         return stats + carry[0] if carry else stats
 
     def _carried_router_aux(self, loss, stats, kwargs):
-        """Last stage, a step whose aux loss is over the whole batch (_CarriedRouterAux): record this micro-batch's
-        statistics and its weight, and add the zero-valued term that carries the whole-batch gradient."""
+        """Records this micro-batch's statistics and adds a zero-valued term carrying the whole-batch gradient."""
         ctx = self._pp_ctx
         moe, carried = ctx.moe, ctx.carried_aux
         index = carried.seen
         carried.seen += 1
         if index >= carried.real:
-            # A filler micro-batch: no part of the one-process loss, but its received carry stays in the graph.
+            # A filler micro-batch adds no loss, but its received carry must stay in the graph.
             return loss + 0 * stats.sum().to(loss.device)
         if ctx.trainer_aux is not None:
             # TRL's compute_loss adds coef x aux / divisor once per batch.
             coef, divisor = ctx.trainer_aux
             weight, additive = coef / divisor, False
         else:
-            # The rewritten forward weights the aux term by the batch's token share: linear in tokens, so the
-            # micro-batch shares add up to the batch's. Without a share it is the coefficient alone, once.
+            # The token share is linear in tokens, so micro-batch weights add up; without a share the coefficient counts once.
             one = torch.ones((), device = loss.device, dtype = torch.float32)
             share = _forward_aux_weighting(moe.owner, one, kwargs, ctx.num_items_in_batch)
             additive = share is not one
@@ -2687,7 +2573,7 @@ class _PPStageModule(nn.Module):
                 kwargs.get("attention_mask") if real_tokens is None else real_tokens,
                 device,
             )
-            if stats is None:  # auxiliary loss off: nothing to carry (a zero placeholder)
+            if stats is None:
                 if carry:
                     # torch 2.10/2.11 pipelining needs a grad per received input; zero here.
                     stats = carry[0].to(device) * 0
@@ -2730,12 +2616,9 @@ class _PPStageModule(nn.Module):
                         moe.owner, term, kwargs, ctx.num_items_in_batch
                     )
             elif carry:
-                # Auxiliary loss off: a zero term keeps the received carry in the graph (see the stage return).
+                # Auxiliary loss off: a zero term keeps the received carry in the graph.
                 loss = loss + 0 * carry[0].sum().to(loss.device)
         return loss
-
-
-# ---------------------------------------------------------------------------------- 1F1B safety
 
 
 def _gradient_checkpointing_on(model):
@@ -2748,8 +2631,7 @@ def _gradient_checkpointing_on(model):
 
 
 def _zoo_slot_lease_present():
-    """unsloth_zoo smart gradient checkpointing leases host offload slots per checkpoint (zoo PR #2071):
-    without it, interleaved forwards / backwards (1F1B) overwrite offloaded activations."""
+    """Without unsloth_zoo PR #2071's slot leases, smart checkpointing under 1F1B overwrites offloaded activations."""
     module = sys.modules.get("unsloth_zoo.gradient_checkpointing")
     if module is None:
         return None  # smart gradient checkpointing not loaded
@@ -2757,9 +2639,7 @@ def _zoo_slot_lease_present():
 
 
 def _check_torch_pipelining():
-    """The schedule calls pass scale_grads (torch >= 2.7) and step(return_outputs = ...) (torch >= 2.10).
-    Probe the signatures, not the version string: on older torch the first step fails (2.6) or passes
-    return_outputs into the model as a keyword (2.7 - 2.9) after this rank's stage was already cut out."""
+    """Probe signatures before the split: older torch fails only after this rank's stage was cut out."""
     try:
         from torch.distributed.pipelining import Schedule1F1B, ScheduleGPipe
     except ImportError as e:
@@ -2796,7 +2676,6 @@ def _refuse_aux_with_reentrant_checkpointing(
 
 
 def _check_schedule(model, spec, props):
-    """Refusals for the schedule `spec` whose compute order has `props` (pp_schedules.validate_schedule)."""
     if (
         props["interleaved"]
         and _gradient_checkpointing_on(model)
@@ -2840,9 +2719,6 @@ def _check_schedule(model, spec, props):
         )
 
 
-# ------------------------------------------------------------------------------------- the stage
-
-
 def _refuse_generate(*args, **kwargs):
     raise RuntimeError(
         "Unsloth: generation is not supported on a pipeline parallel model in v1; save the adapter "
@@ -2851,7 +2727,7 @@ def _refuse_generate(*args, **kwargs):
 
 
 def _refuse_peft_unload(level, name):
-    """Refuse PEFT's merge_and_unload / unload on a PP level (each rank holds only its stage's LoRA) unless _ACTIVE."""
+    """Each rank holds only its stage's LoRA, so PEFT's merge / unload is refused unless _ACTIVE."""
 
     def refused(*args, **kwargs):
         from . import tp_replica
@@ -2890,7 +2766,6 @@ def _batch_kwargs(kwargs, bsz, device, what):
 
 
 def _restore_grads(kept):
-    """Add gradients set aside by PipelineParallel._take_fsdp_grads back onto the step's own."""
     for p, grad in kept:
         p.grad = grad if p.grad is None else p.grad + grad
 
@@ -2938,7 +2813,7 @@ class PipelineParallel:
         self.start, self.end = bounds[self.local_stages[0]]
         self.n_microbatches = n_microbatches
         self.schedule = self.spec.name
-        # Steps (on the last stage) whose router aux loss was formed over the whole split batch: engagement count.
+        # Steps (on the last stage) whose router aux loss was formed over the whole split batch.
         self.carried_router_aux_steps = 0
         self.schedule_auto = False  # pp_env: the default 1F1B (UNSLOTH_PP_SCHEDULE unset)
         self.config = config
@@ -2971,11 +2846,10 @@ class PipelineParallel:
         self._mb_losses = []
         self._loss_multiplier = 1
         self.last_aux_loss = None  # mixture-of-experts models: the step's router auxiliary loss
-        # Frozen lookup tables on this stage: {"memo_hits", "memo_misses"} of the last step (None: no tables).
+        # {"memo_hits", "memo_misses"} of the last step's frozen lookup tables; None: no tables.
         self.last_table_memo = None
         self.dp_mesh = None  # set by shard_model (FSDP2 over the data parallel dimension)
-        # DDP-style data parallel (UNSLOTH_PP_SIZE without UNSLOTH_FSDP2): replicated stage weights, the loss
-        # normalised over the dp replicas' tokens, gradients averaged over this mesh by the caller.
+        # DDP-style dp: the loss is normalised over all replicas' tokens; the caller averages gradients.
         self.ddp_mesh = None
         self._kept = (
             None  # PPConfig.keep_replica: [(container, key, module, stub)] of the other stages
@@ -2988,7 +2862,6 @@ class PipelineParallel:
         self._tower_trainables = []
         self.owned_layers = None
 
-    # composition with FSDP2 (dp) / tensor parallelism (tp): every other mesh dimension must be applied
     @property
     def tp_mesh(self):
         for level in _model_chain(self.model):
@@ -3042,8 +2915,8 @@ class PipelineParallel:
         dp_mesh,
         mp_policy = None,
     ):
-        """After shard_model, make the PipelineStage the outer FSDP2 root with no own parameters so
-        reduce-scatter defers to perform_reduce_grad, as torchtitan does."""
+        """Call after shard_model: an outer FSDP2 root without own parameters defers reduce-scatter to
+        perform_reduce_grad, as torchtitan does."""
         from torch.distributed.fsdp import MixedPrecisionPolicy, fully_shard
 
         if self.stages_per_rank > 1:
@@ -3062,20 +2935,15 @@ class PipelineParallel:
 
     @property
     def is_first(self):
-        """This rank holds the first stage (the input embedding)."""
         return 0 in self.local_stages
 
     @property
     def is_last(self):
-        """This rank holds the last stage (final norm, lm_head and the loss)."""
         return self.total_stages - 1 in self.local_stages
 
     @property
     def device(self):
-        for p in self.module.parameters():
-            if p.device.type != "meta":
-                return p.device
-        return torch.device("cpu")
+        return _stage_device(self.module)
 
     def parameters(self):
         """This stage's trainable parameters (disjoint across stages)."""
@@ -3095,7 +2963,6 @@ class PipelineParallel:
             f"{self.end}), {self.schedule}, n_microbatches = {self.n_microbatches})"
         )
 
-    # schedule per (micro-batch size, sequence length): static stage metadata
     def _loss_fn(self, output, target):
         self._mb_losses.append(output.detach())
         if self._loss_multiplier != 1:
@@ -3143,7 +3010,7 @@ class PipelineParallel:
                 (mb, seq, width), dtype = self.activation_dtype, device = "meta", requires_grad = True
             )
 
-        # Adjacent stages on this rank (V schedules, loop schedules at pp 1): see _adjacent_stage_class.
+        # Adjacent stages on one rank occur in V schedules and in loop schedules at pp 1.
         adjacent = any(k + 1 in self.local_stages for k in self.local_stages)
         cls = torch_schedule_class(self.spec)
         if not self.spec.multi and (not train or self.step_schedule(m) == "gpipe"):
@@ -3202,7 +3069,7 @@ class PipelineParallel:
         )
         self._shapes[key] = schedule
         self._shapes.move_to_end(key)
-        # Older schedules are dropped (freeing their receive buffers); their keys stay for in_flight_profile.
+        # Dropping older schedules frees their receive buffers; their keys stay for in_flight_profile.
         built = [k for k, v in self._shapes.items() if not isinstance(v, _DroppedSchedule)]
         for k in built[: max(0, len(built) - max(1, int(self.config.max_cached_shapes)))]:
             self._shapes[k] = _DroppedSchedule(self._shapes[k])
@@ -3302,7 +3169,7 @@ class PipelineParallel:
                 num_items_in_batch
             )  # a non-tensor kwarg is replicated per micro-batch
         num_items_in_batch = max(num_items_in_batch, 1)
-        # FSDP2 / DDP-style dp average the gradients over dp: dp x (this replica's token loss sum / global tokens).
+        # Gradients are averaged over dp, so scale by dp x (this replica's loss sum / global tokens).
         self._loss_multiplier = (dp_mesh.size() if dp_mesh is not None else 1) * float(loss_scale)
         fresh = not self._built(self._shape_key(bsz // m, seq, m, True))
         schedule = self._schedule_for(bsz // m, seq, m)
@@ -3335,9 +3202,7 @@ class PipelineParallel:
         args = (input_ids.to(device),) if self.is_first else ()
         target = step_kwargs["labels"] if self.is_last else None
         tables = self._size_frozen_table_memo(m)
-        # torch >= 2.12 sets every FSDP2 parameter's grad to None when a schedule runs its first step
-        # (_post_metadata_inference_cleanup): a new shape mid accumulation window would drop the earlier
-        # steps' gradients. Keep them aside and add them back.
+        # torch >= 2.12 clears FSDP2 grads on a schedule's first step: keep accumulated ones and add them back.
         kept = self._take_fsdp_grads() if fresh and self.dp_mesh is not None else None
         try:
             with split_backward_scope(getattr(self, "split_backward", False)):
@@ -3367,9 +3232,7 @@ class PipelineParallel:
         return kept
 
     def step_schedule(self, m):
-        """The schedule a training step with `m` micro-batches runs: the default 1F1B (schedule_auto) falls back
-        to GPipe when m < stages, or when a split batch forms the router aux loss over the whole batch (only
-        GPipe runs every forward before the first backward); an explicit schedule is always kept."""
+        """The default 1F1B becomes GPipe if m < stages or the aux loss is whole-batch; an explicit schedule is kept."""
         if (
             self.schedule_auto
             and self.schedule == "1f1b"
@@ -3379,8 +3242,7 @@ class PipelineParallel:
         return self.schedule
 
     def whole_batch_router_aux(self, m):
-        """This step splits its batch into micro-batches and its router aux loss is the one over the whole batch
-        (pp_env set aux_batch_rows), with the auxiliary loss on."""
+        """True when a split batch forms its router aux loss over the whole batch (pp_env set aux_batch_rows)."""
         ctx = self.ctx
         moe = ctx.moe
         if int(m) <= 1 or moe is None or ctx.aux_batch_rows is None:
@@ -3400,7 +3262,6 @@ class PipelineParallel:
         return (mb, seq, m, train, self.step_schedule(m) if train else None)
 
     def _start_carried_router_aux(self, bsz, m):
-        """A _CarriedRouterAux for this step when its router aux loss is over the whole batch, else None."""
         self.ctx.carried_aux = None
         if not self.whole_batch_router_aux(m):
             return
@@ -3417,8 +3278,7 @@ class PipelineParallel:
         return m  # GPipe: every forward before any backward; multi-stage schedules: bounded by m
 
     def in_flight_profile(self):
-        """Per local stage, the micro-batches in flight after each forward (torch's pipeline_order, no collective).
-        None if unsized (no step yet, overlapped F + B); a split backward frees at its weight step."""
+        """Micro-batches in flight after each forward, per local stage; None if unsized (no step yet, overlapped F + B)."""
         if self.stages_per_rank <= 1:
             return None
         try:
@@ -3483,8 +3343,7 @@ class PipelineParallel:
         return {"stages": stages, "profile": profile, "microbatches": most}
 
     def _size_frozen_table_memo(self, m):
-        """One memo slot per in-flight micro-batch (reset each step) so checkpoint recomputes find
-        rows; returns table module, None if no tables or unsloth_zoo lacks bounded memos."""
+        """One memo slot per in-flight micro-batch, so checkpoint recomputes find their rows."""
         tables = sys.modules.get("unsloth_zoo.frozen_table_store")
         if tables is None or not hasattr(tables, "set_frozen_table_memo_slots"):
             return None
@@ -3512,11 +3371,10 @@ class PipelineParallel:
             )
 
     def _needs_stage_ids(self):
-        """A local stage after the first one runs here: it gets the batch's real token ids (_STAGE_IDS)."""
         return any(k != 0 for k in self.local_stages)
 
     def _batch_loss(self, m, device, dp_group):
-        """The sum of the last stage's micro-batch losses, on every rank of the pp group (summed over dp)."""
+        """Sum of the last stage's micro-batch losses, on every rank of the pp group (summed over dp)."""
         import torch.distributed as dist
 
         if self.is_last:
@@ -3548,8 +3406,7 @@ class PipelineParallel:
         if dp_group is not None:
             dist.all_reduce(total, group = dp_group)  # each replica's sum / global tokens
         if self.ctx.moe is not None:
-            # Sum over micro-batches of the router load-balancing loss (unscaled by router_aux_loss_coef;
-            # 0 with output_router_logits off). The returned loss already holds coef x this.
+            # Summed over micro-batches, without router_aux_loss_coef; the returned loss already includes coef x this.
             self.last_aux_loss = total[1]
         return total[0]
 
@@ -3562,9 +3419,7 @@ class PipelineParallel:
         n_microbatches = None,
         **kwargs,
     ):
-        """Forward only (no gradients) of one batch through the pipeline: the token mean loss of this batch
-        (sum over its shifted labels / their count, as the model's own loss on one GPU) on every rank of the
-        pp group. Each dp replica evaluates its own batch."""
+        """Forward only: this batch's token mean loss on every pp rank; each dp replica evaluates its own batch."""
         if self.replica is not None:
             from .pp_env import release_replica
             release_replica(self)
@@ -3616,8 +3471,7 @@ class PipelineParallel:
             self.ctx.carried_aux = None
 
     def _average_replicated_grads(self):
-        """Averages FSDP2-replicated grads over dp once: the schedule runs backwards with gradient
-        sync off; re-averaging equal values is a no-op."""
+        """The schedule runs backwards with gradient sync off, so FSDP2-replicated grads are averaged over dp here."""
         params = self.model.__dict__.get("_unsloth_replicated_grad_params")
         if not params:
             return
@@ -3635,7 +3489,6 @@ class PipelineParallel:
         )
 
     def _grad_copies(self, grad):
-        """Returns (local tensor, copy count): world/pp copies; DTensor divides by shard dims."""
         stage_ranks = torch.distributed.get_world_size() // self.num_stages if self.composed else 1
         try:
             from torch.distributed.tensor import DTensor, Replicate
@@ -3720,7 +3573,7 @@ class PipelineParallel:
                 pp._agree_found_inf(scaler, optimizer)
 
         def check_inf_per_device_(optimizer):
-            # scaler.step on a fused optimizer (adamw_torch_fused) checks here instead of calling unscale_.
+            # scaler.step on a fused optimizer checks here instead of calling unscale_.
             found = check_inf(optimizer)
             pp = pipeline()
             if pp is not None and scaler.is_enabled():
@@ -3735,9 +3588,7 @@ class PipelineParallel:
                     scaler.__dict__.pop(name, None)
                 pp = pipeline()
                 if pp is not None and pp._step_scaler is scaler:
-                    pp._step_scaler = (
-                        None  # this step's gradients were unscaled (update follows step)
-                    )
+                    pp._step_scaler = None
 
         scaler.unscale_ = unscale_
         scaler.update = update_
@@ -3746,7 +3597,6 @@ class PipelineParallel:
         scaler._unsloth_pp_agree = pipeline
 
     def _check_unscaled(self):
-        """clip_grad_norm_ on gradients still multiplied by the loss scale clips the wrong norm."""
         scaler = self._step_scaler
         if scaler is None or not scaler.is_enabled():
             return
@@ -3775,7 +3625,7 @@ class PipelineParallel:
         for t in found.values():
             total = torch.maximum(total, t.reshape(1).float().to(device))
         if self.composed:
-            dist.all_reduce(total, op = dist.ReduceOp.MAX)  # every stage of every dp / tp replica
+            dist.all_reduce(total, op = dist.ReduceOp.MAX)
         elif self.num_stages > 1:
             dist.all_reduce(total, op = dist.ReduceOp.MAX, group = self.group)
         if not found:
@@ -3792,8 +3642,7 @@ class PipelineParallel:
         return list(adapters)
 
     def adapter_state_dict(self, **kwargs):
-        """{adapter: PEFT adapter state dict (save_pretrained keys)} of every stage, merged on pp rank 0
-        (collective). None on the other ranks."""
+        """Every stage's PEFT adapter state, merged on pp rank 0 (collective); None on the other ranks."""
         import torch.distributed as dist
         from peft import get_peft_model_state_dict
 
@@ -3801,8 +3650,7 @@ class PipelineParallel:
         raw = gather = None
         back = {}
         if self.composed or self.dp_mesh is not None or self.tp_mesh is not None:
-            # FSDP2 / tensor parallel DTensors: gathered whole (collective over the stage's dp / tp ranks, the
-            # same keys in the same order on each), fused tp layouts back in their 1-GPU order.
+            # Gathering DTensors is collective: every dp / tp rank must visit the same keys in the same order.
             from .tp_native import _full, _is_dtensor, _param_layouts
 
             full = self.model.state_dict(keep_vars = True)
@@ -3817,7 +3665,6 @@ class PipelineParallel:
 
         with torch.no_grad():
             for adapter in self._adapters(kwargs):
-                # PEFT selects per stage: only this stage's tuner layers exist here.
                 selected = get_peft_model_state_dict(
                     self.model,
                     state_dict = raw,
@@ -3847,8 +3694,7 @@ class PipelineParallel:
         return merged
 
     def restore_tower_adapter(self, checkpoint):
-        """Towers may be trained by an earlier image run: restore the checkpoint's values for saves, generate and
-        exports. pp rank 0 reads; all ranks raise on error."""
+        """Restores the checkpoint's tower values (saves, generate, exports); pp rank 0 reads, all ranks raise on error."""
         from .portable_resume import _all_gather_object
 
         error, read = None, {}
@@ -3908,7 +3754,6 @@ class PipelineParallel:
         def write():
             nonlocal merged
             if merged is not None and cast_lora:
-                # model.save_lora: the LoRA tensors in the input embedding dtype (the writer is the first stage).
                 dtype = self.model.get_input_embeddings().weight.dtype
                 merged = {
                     adapter: {k: (v.to(dtype) if "lora_" in k else v) for k, v in tensors.items()}
@@ -3929,7 +3774,7 @@ class PipelineParallel:
 
                 kwargs.pop("state_dict", None)
                 kwargs.setdefault("is_main_process", True)
-                # PEFT's own writer (files, config, card), fed the merged selection of every stage.
+                # PEFT's own writer, fed the merged selection of every stage.
                 peft_model.get_peft_model_state_dict = gathered
                 try:
                     peft_model.PeftModel.save_pretrained(self.model, save_directory, **kwargs)
@@ -3940,8 +3785,7 @@ class PipelineParallel:
                     selected = kwargs.get("selected_adapters")
                     written = merged if selected is None else selected
                     write_fast_pissa_markers(save_directory, fast.intersection(written))
-                    # Every stage's tables, next to each adapter PEFT wrote ("default" here, others in <name>/),
-                    # replacing the writer stage's own record that PEFT's save wrote there.
+                    # Write every stage's tables, replacing the writer stage's own record that PEFT's save wrote there.
                     provenance.write_adapter_provenance(
                         self.model, save_directory, tables, kwargs.get("selected_adapters")
                     )
@@ -3958,9 +3802,7 @@ class PipelineParallel:
 
 
 def _default_activation_dtype(model, parts):
-    """The input embedding dtype, except for a model Unsloth trains in float32 because its activations overflow
-    float16 (Gemma 3, gpt-oss: UNSLOTH_FORCE_FLOAT32, stamped `_unsloth_forced_float32` by from_pretrained): its
-    hidden states are float32 while the embedding may stay 16-bit, and a float16 send would turn them to inf."""
+    """Input embedding dtype, but float32 for models forced to float32: their activations overflow float16."""
     dtype = parts.embed.weight.dtype
     if dtype not in (torch.float16, torch.bfloat16):
         return dtype
@@ -3971,7 +3813,6 @@ def _default_activation_dtype(model, parts):
 
 
 def _local_stage_modules(pp_stage, parts, owned):
-    """Per local stage: other stages' layers pass through, the embedding stubs unless first."""
     layers = parts.layers
     # Real modules of this rank's layers: `layers` has pass-throughs for other local stages during a forward.
     pp_stage.owned_layers = {i: layers[i] for i in owned}
@@ -4003,10 +3844,8 @@ def _sync_trainable(
     src,
     owners = None,
 ):
-    """Broadcast every trainable parameter from `src`. With `owners` ({id: pp ranks that loaded it}, from a
-    pipeline_sharded_loading model) a parameter listed there is synced only among its owners (from pp rank 0 if
-    it is one, else the lowest): a non-owner's copy may be built from a zero placeholder, and the split drops it
-    anyway. A single owner keeps its own copy."""
+    """Broadcast trainable parameters from `src`; those in `owners` ({id: pp ranks}) sync only among their owners, since
+    another rank's copy may be built from a zero placeholder."""
     import torch.distributed as dist
 
     me = dist.get_rank(group) if owners is not None else None
@@ -4030,6 +3869,12 @@ def _sync_trainable(
             dist.broadcast(buf, src = dist.get_global_rank(group, root), group = group)
 
 
+def _stage_device(module):
+    from ._compute_device import compute_device
+    device = compute_device(module)
+    return torch.device("cpu") if device is None or device.type == "meta" else device
+
+
 def _default_mesh(model):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
@@ -4038,8 +3883,9 @@ def _default_mesh(model):
         raise RuntimeError(
             "Unsloth: apply_pipeline_parallel needs an initialized process group (torchrun) or a pp_mesh."
         )
-    device = next(model.parameters()).device
-    return init_device_mesh(device.type, (dist.get_world_size(),), mesh_dim_names = ("pp",))
+    return init_device_mesh(
+        _stage_device(model).type, (dist.get_world_size(),), mesh_dim_names = ("pp",)
+    )
 
 
 def apply_pipeline_parallel(
@@ -4049,8 +3895,7 @@ def apply_pipeline_parallel(
     schedule = "gpipe",
     config: Optional[PPConfig] = None,
 ) -> PipelineParallel:
-    """Keep this rank's stage of `model` (in place: other stages' layers are dropped) and return its
-    PipelineParallel. Apply LoRA first; every rank must hold the same model."""
+    """Keep this rank's stage of `model` in place. Apply LoRA first; every rank must hold the same model."""
     import torch.distributed as dist
 
     existing = None
@@ -4080,8 +3925,7 @@ def apply_pipeline_parallel(
         raise ValueError("Unsloth: apply_pipeline_parallel takes a 1-D pp mesh (pass mesh['pp']).")
     pp = pp_mesh.size()
     if dist.is_initialized() and pp != dist.get_world_size():
-        # pp x dp / pp x tp: the pp mesh must be one dimension of a mesh covering every rank; the other
-        # dimensions are applied after the split (apply_tensor_parallel, shard_model), checked again by step.
+        # The pp mesh must be one dimension of a mesh covering every rank; dp / tp are applied after the split.
         root = _root_mesh(pp_mesh)
         if (
             root is None
@@ -4106,14 +3950,14 @@ def apply_pipeline_parallel(
     parts = _find_parts(model)
     moe = _refuse_unsupported(model, parts, text_only = config.text_only)
     aux_off_route = False
-    # pp x dp / pp x tp: the aux loss is carried on a pp-only mesh only (the stage context refuses composing).
+    # The aux loss is carried on a pp-only mesh only.
     composed = dist.is_initialized() and pp != dist.get_world_size()
     if (
         moe is not None
         and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1 or composed)
         and _router_aux_off(parts.inner, _text_config(model))
     ):
-        # Aux off: nothing to carry here; the stage forward refuses if it is turned on after the split.
+        # Aux off: nothing to carry; the stage forward refuses if it is turned on after the split.
         moe, aux_off_route = None, True
     if moe is not None and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1):
         raise ValueError(
@@ -4126,11 +3970,10 @@ def apply_pipeline_parallel(
     total_stages = pp * stages_per_rank
     rank = pp_mesh.get_local_rank()
     check_multi_stage_dp(pp_mesh, stages_per_rank)
-    # The torch schedule's own checks, on placeholder stages: before anything is cut.
+    # Run the torch schedule's own checks before anything is cut.
     props = validate_schedule(spec, pp_mesh.get_group(), pp, stages_per_rank, n_microbatches, rank)
     _check_schedule(model, spec, props)
     if parts.adapter is not None:
-        # The model's own stage forward (installed below) runs the layers and hands over its carried tensors.
         call_format, tuple_format, carry = "adapter", False, None
     else:
         call_format = _layer_call_format(parts.decoder, parts.layers_name)
@@ -4222,7 +4065,7 @@ def apply_pipeline_parallel(
             setattr(container, name, stub)
             stubs.append((container, name, stub))
         if kept is None:
-            # Dropped: hold only the stubs, so the towers' GPU memory is freed.
+            # Hold only the stubs, so the towers' GPU memory is freed.
             parts = pp_stage.parts = dataclasses.replace(parts, towers = stubs)
     if moe is None:
         pp_stage.ctx.uncarried_moe = (
@@ -4231,7 +4074,6 @@ def apply_pipeline_parallel(
         pp_stage.ctx.uncarried_schedule = schedule if aux_off_route else None
         pp_stage.ctx.uncarried_composed = bool(aux_off_route and composed)
     if moe is not None:
-        # This stage's routers report their logits into the context while its forward runs.
         pp_stage.ctx.moe = moe
         from ._block_compile import ROUTER_COLLECTORS
 
@@ -4273,8 +4115,7 @@ def apply_pipeline_parallel(
         if kept is not None:
             kept.append((parent, attr, parts.lm_head, lm_head))
         setattr(parent, attr, lm_head)
-    # A norm registered before the layer list (Bloom's word_embeddings_layernorm) feeds the first stage; one
-    # after it (the final norm) the last. Other stages keep it frozen, so it trains on its owner only.
+    # Norms before the layer list feed the first stage, later ones the last; frozen on non-owner stages.
     order = list(parts.decoder._modules)
     foreign = list(ple_foreign)
     for name, norm in parts.norms:
@@ -4290,11 +4131,11 @@ def apply_pipeline_parallel(
             for p in norm.parameters():
                 p.requires_grad_(False)
             foreign.append(norm)
-    # Adapter keys of norms another stage trains (modules_to_save): that stage's copy is the one saved.
+    # Adapter keys of norms another stage trains: that stage's copy is the one saved.
     pp_stage._foreign_prefixes = tuple(
         name + "." for name, module in model.named_modules() if any(module is f for f in foreign)
     )
-    # The stage object must not pin a dropped embedding / lm_head (vocabulary-sized) alive.
+    # The stage object must not keep a dropped embedding / lm_head alive.
     parts = pp_stage.parts = dataclasses.replace(parts, embed = embed, lm_head = lm_head)
     if stages_per_rank > 1:
         pp_stage.stage_modules = _local_stage_modules(pp_stage, parts, owned)
@@ -4328,10 +4169,10 @@ def apply_pipeline_parallel(
     if kept is not None:
         from .pp_env import offload_kept
         pp_stage._kept = kept
-        offload_kept(pp_stage)  # the other stages' weights to the CPU (host RAM)
+        offload_kept(pp_stage)
     import gc
 
-    gc.collect()  # the dropped layers sit in reference cycles: free their weights now, not at a later collection
+    gc.collect()  # The dropped layers sit in reference cycles: free their weights now.
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     if (dist.get_rank() if dist.is_initialized() else rank) == 0:

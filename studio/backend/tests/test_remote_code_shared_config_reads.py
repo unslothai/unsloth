@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The remote-code-scan route reads each Hub config once per request; nothing else changes. Only a
-downloaded path or the Hub's own 404 is shared, only inside one scope, one context, one token
-and one endpoint, and the load-time gates in the workers never share at all."""
+"""Only a downloaded path or the Hub's 404 is shared, per scope, context, token and endpoint."""
 
 import asyncio
 import json
@@ -33,8 +31,6 @@ _CONFIG = json.dumps(
 
 
 class _Hub:
-    """In-process Hub: files per repo, a log of every probe and download, scripted failures."""
-
     def __init__(self, tmp_path, monkeypatch):
         self.root = tmp_path
         self.repos = {
@@ -111,7 +107,7 @@ def hub(tmp_path, monkeypatch):
 
 
 def _three_passes(token = None):
-    """What the route runs per target: external refs, the auto_map check, then the scan."""
+    """The calls the route makes per target."""
     refs = external_auto_map_repos("org/model", token)
     configs = _load_remote_code_configs("org/model", token)
     files = repo_remote_code_files("org/model", hf_token = token)
@@ -129,7 +125,6 @@ def test_one_scope_reads_each_config_once(hub):
     # Present: one probe + one download; absent: one probe.
     assert len(shared_reads) == per_file + 2
     assert len(hub.config_reads()) == 3 * len(shared_reads)
-    # The code itself is still downloaded and listed fresh by the scan.
     assert [c for c in hub.calls if c[0] == "list"] == [
         ("list", "org/model", None, None),
         ("list", "ext/repo", None, None),
@@ -145,14 +140,13 @@ def test_outside_a_scope_nothing_is_shared(hub):
 
 
 def test_a_failed_read_is_never_kept(hub):
-    """Transient, auth and local cache-miss failures are not kept, so the next pass retries them."""
     hub.fail[("org/model", "config.json")] = [
         RuntimeError("503"),
         LocalEntryNotFoundError("timeout, nothing cached"),
     ]
     with shared_config_reads():
-        assert external_auto_map_repos("org/model") == set()  # best effort: skips the failure
-        # The auto_map check sees the local miss as absence, as it always has.
+        assert external_auto_map_repos("org/model") == set()
+        # The auto_map check treats a local cache miss as absence.
         assert _load_remote_code_configs("org/model") == [{}]
         files = repo_remote_code_files("org/model")
     downloads = [c for c in hub.config_reads("download") if c[2] == "config.json"]

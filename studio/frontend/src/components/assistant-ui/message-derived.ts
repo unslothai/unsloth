@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Computed once per revision (#12552): assistant-ui rebuilds `parts` / `content` / `messages` on
-// any change and keeps the same array otherwise, so the array identity is the revision key.
+// assistant-ui keeps arrays until changed, so array identity is the revision key (#12552).
 
 import { isRenderableRenderHtmlToolPart } from "../../features/chat/artifacts/html-fences.ts";
 import { placedImageTokens, searchImagesSignature } from "../../features/chat/search-images/search-images.ts";
@@ -73,7 +72,7 @@ export const partsSearchImagesSignature = memoOnArray(
   ) => searchImagesSignature(parts),
 );
 
-// Slices of one joined string (as answerTextFromParts joins); a string per part was quadratic.
+// Slices of one joined string; a string per part was quadratic.
 const precedingTextLayout = memoOnArray(
   (parts: ReadonlyArray<{ type: string; text?: unknown }>) => {
     const texts: string[] = [];
@@ -193,11 +192,10 @@ function replyDividers(
   return { byCall, row, count, boundary: previousBoundary };
 }
 
-/** Request-start fits go above their prompt, in-loop fits after the tool call each followed. */
 const compactionDividers = memoOnArray(
   (messages: readonly MessageLike[]): CompactionDividers => {
     const notices = compactionNoticeMessageIds(messages);
-    // streamed tokens create new arrays, so reuse this result until a thread compacts.
+    // Reuse the empty result: streamed tokens create new arrays.
     if (notices.size === 0) return NO_COMPACTION_DIVIDERS;
     const rows = new Map<string, ContextTruncation>();
     const afterToolCalls = new Map<string, ToolDividers>();

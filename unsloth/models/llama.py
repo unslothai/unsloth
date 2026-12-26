@@ -1,16 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .._lora_init_seed import seed_default_lora_init
 import torch
@@ -26,6 +15,7 @@ from ._accelerate_onload import (
     release_offloaded,
 )
 from ._utils import *
+from ._utils import TORCHAO_SWAP_NEEDS_ZOO, block_swap_takes_torchao
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
 from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
@@ -129,6 +119,7 @@ from .loader_utils import (
 from .fsdp2_qlora import prepare_fsdp2_qlora, set_fsdp2_quant_storage
 from .float8_training import (
     enable_fp8_lora,
+    enable_fp8_lora_for_training,
     fp8_checkpoint_before_peft,
     fp8_lora_attached,
     reattach_fp8_lora_on_train,
@@ -181,7 +172,6 @@ from ..device_type import (
 )
 
 transformers_version = Version(transformers_version)
-# Transformers moved rotary embeddings out of all attention layers.
 IS_ATTENTION_REFACTOR = transformers_version > Version("4.47.1")
 try:
     from transformers.modeling_layers import GradientCheckpointingLayer
@@ -232,7 +222,6 @@ from transformers.models.llama.modeling_llama import (
     LlamaForCausalLM,
 )
 
-# For Pytorch 2.1.1
 try:
     from transformers.models.llama.modeling_llama import (
         LlamaSdpaAttention,
@@ -257,7 +246,6 @@ from peft import PeftModel, PeftModelForCausalLM, PeftModelForSequenceClassifica
 
 
 def patch_saving_functions(*args, **kwargs):
-    """Hand off to ``unsloth.save.patch_saving_functions``, imported on first call."""
     from ..save import patch_saving_functions as _impl
     return _impl(*args, **kwargs)
 
@@ -279,7 +267,7 @@ try:
 except ImportError:  # AMD Windows wheels ship no Triton
     triton_version = None
 
-# Not xformers is not None: HAS_XFORMERS is off when no kernel runs here, and then Mistral skips its sliding-window mask
+# HAS_XFORMERS, not xformers is not None: it is also off when no xformers kernel runs here.
 BlockDiagonalCausalMask = xformers.attn_bias.BlockDiagonalCausalMask if HAS_XFORMERS else None
 
 
@@ -299,8 +287,7 @@ except Exception:
 
 
 def trainable_tokens_head_chunked(lm_head_module):
-    """True when unsloth_zoo scores this trainable_token_indices head chunk by chunk from its frozen base weight
-    and delta rows: no merged [V, H] weight, full logits or dense merged-weight gradient."""
+    """True when unsloth_zoo scores this head in chunks from its frozen base weight and delta rows."""
     return (
         _zoo_trainable_tokens_head_parts is not None
         and type(lm_head_module).__name__ == "TrainableTokensWrapper"
@@ -398,8 +385,7 @@ def output_head_device(lm_head_meta, hidden_states):
 
 
 def lm_head_needs_forward(lm_head_module):
-    # NVFP4 / MX QAT linears fake-quantize inside forward() with no quantizer children: fused CE cannot mirror them.
-    # modules() also reaches the copy inside a PEFT modules_to_save wrapper, which isinstance alone misses.
+    # NVFP4 / MX QAT linears fake-quantize inside forward(), which fused CE cannot mirror.
     forward_fake_quant_linears = _fast_lora._forward_fake_quant_linears()
     return bool(forward_fake_quant_linears) and any(
         isinstance(module, forward_fake_quant_linears) for module in lm_head_module.modules()
@@ -407,8 +393,7 @@ def lm_head_needs_forward(lm_head_module):
 
 
 def original_apply_o(self, X):
-    # run_attention downcasts fp32 Q/K/V to bf16 / fp16 for kernels without fp32 support (FlashAttention,
-    # xformers on sm_100+), so an fp32 model outside autocast hands a half-precision X to an fp32 o_proj.
+    # run_attention may downcast fp32 Q/K/V to bf16 / fp16, handing a half-precision X to an fp32 o_proj.
     if X.dtype in (torch.float16, torch.bfloat16) and not torch.is_autocast_enabled():
         o_weight = getattr(getattr(self.o_proj, "base_layer", self.o_proj), "weight", None)
         if o_weight is not None and o_weight.dtype == torch.float32:
@@ -436,15 +421,8 @@ def _offload_frozen_module_for_training(
     offload_device: Optional[str] = "cpu",
     original_device = None,
 ) -> None:
-    """Move the trainable copy to ``device_type`` and offload the frozen original.
-
-    float16 is promoted to float32 for GPU compatibility (e.g. Tesla T4).
-    ``offload_device`` currently only supports "cpu"; None leaves the frozen
-    module in place. ``original_device`` is the placement recorded before any
-    disk offload rebuilt the module, used when the copy no longer carries one.
-    Modifies ``module`` in-place.
-    See https://github.com/unslothai/unsloth/pull/1200 (Tesla T4 float32).
-    """
+    """Move the trained copy to device_type, fp16 as fp32; offload the frozen original (cpu only; None: stays)."""
+    # https://github.com/unslothai/unsloth/pull/1200 (float32 on a Tesla T4)
     if not hasattr(module, "modules_to_save"):
         return None
 
@@ -453,8 +431,7 @@ def _offload_frozen_module_for_training(
         # Tesla T4 must use float32 and not float16; see #1200.
         new_dtype = torch.float32
 
-    # Bare .to("cuda") resolves to the current device and moves a split model's copy off its card,
-    # so prefer the copy's own index, then the placement recorded before GC rebuilt it on CPU.
+    # Bare .to("cuda") resolves to the current device and moves a split model's copy off its card.
     wanted_type = torch.device(device_type).type
     target_device = device_type
     for candidate in (module.modules_to_save.default.weight.device, original_device):
@@ -518,9 +495,7 @@ def _match_promoted_copies(model) -> None:
 
 
 def _unfreeze_modules_to_save(model) -> None:
-    """Re-train each ModulesToSaveWrapper's active copy, as PEFT and FastModel do: kbit prep
-    froze it, so a reloaded adapter dropped embed_tokens / lm_head and resume_from_checkpoint
-    failed (#3108). Dtype only, never device."""
+    """kbit prep freezes the active copies, which breaks reloaded adapters and resume_from_checkpoint (#3108)."""
     for module in model.modules():
         if not isinstance(module, ModulesToSaveWrapper) or getattr(
             module, "disable_adapters", False
@@ -570,8 +545,7 @@ def _ensure_cache_is_dynamic(past_key_values):
 
 
 def _cache_as_legacy_tuple(past_key_values):
-    # Unsloth's forwards index past_key_values[layer][0|1]; transformers 5 caches are not subscriptable.
-    # A pipeline's cache holds no keys here: every stage keeps those of its own layers (pp_driver.py).
+    # transformers 5 caches are not subscriptable by layer.
     if not isinstance(past_key_values, Cache) or getattr(past_key_values, "_unsloth_pp", False):
         return past_key_values
     past_len = past_key_values.get_seq_length()
@@ -631,8 +605,7 @@ def _fast_prepare_inputs_for_generation(
     cache = None,
     **kwargs,
 ):
-    # transformers 5.24 generate passes the cache as `cache` and rejects it unless a signature names it.
-    # Named here, not in the forwards: Trainer would keep a dataset column called `cache`.
+    # transformers 5.24 generate passes `cache` and rejects it unless a signature names it.
     past_key_values = pop_cache_kwarg(kwargs)
     if cache is not None:
         past_key_values = cache
@@ -847,9 +820,7 @@ torch_matmul = torch.matmul
 
 
 def _gqa_decode_scores(Qn, Kn, out):
-    """Q @ K^T for one decode token without repeating K per query head. Q (bsz, n_heads, 1, hd)
-    is viewed as (bsz, n_kv_heads, n_groups, hd) so each KV head is read in place; the scores
-    land in out's (bsz, n_heads, 1, cached_len) layout."""
+    """Q is viewed as (bsz, n_kv_heads, n_groups, head_dim), so each KV head is read without repeating K."""
     bsz, n_heads, _, head_dim = Qn.shape
     _, n_kv_heads, cached_len, _ = Kn.shape
     n_groups = n_heads // n_kv_heads
@@ -865,9 +836,7 @@ def _gqa_decode_scores(Qn, Kn, out):
 
 
 def _gqa_decode_values(A, Vn, out):
-    """softmax(QK^T) @ V for one decode token, grouped like _gqa_decode_scores; writes out.
-    cuBLAS drops to a slow kernel when the reduction over the cache is not a multiple of 8, so
-    the aligned prefix is one bmm and the last few positions are accumulated on top."""
+    """cuBLAS is slow when the reduction over the cache is not a multiple of 8, so the tail is added separately."""
     bsz, n_heads, _, cached_len = A.shape
     _, n_kv_heads, _, head_dim = Vn.shape
     n_groups = n_heads // n_kv_heads
@@ -887,19 +856,11 @@ def _gqa_decode_values(A, Vn, out):
     return out
 
 
-# Batched decode (bsz > 1) also reads the KV heads in place (the bsz == 1 route) once the batch's KV
-# cache is large enough to beat SDPA on this card. UNSLOTH_GROUPED_DECODE: "auto" (default) = the
-# measured per-card crossover below, "1" = every batch, "0" = batch 1 only (the old behaviour).
+# UNSLOTH_GROUPED_DECODE reads KV heads in place: auto = crossover below, 1 = every batch, 0 = bsz 1 only.
 GROUPED_DECODE = os.environ.get("UNSLOTH_GROUPED_DECODE", "auto")
 # Grouped-route decode calls, counted in eager only; a captured CUDA graph counts once.
 GROUPED_DECODE_CALLS = [0]
-# Per card: the smallest bsz * cached_len that takes the grouped route in place of (SDPA GQA without
-# a mask, SDPA GQA with a padding mask, K / V expanded per query head); None = never. Measured end to
-# end (HF generate, LoRA attached, CUDA-graph decode) on Qwen3-0.6B / Qwen3-4B / Llama-3.2-1B, batch
-# 2-16, prompts 128-2048: below these some model ran slower. Other cards keep SDPA. Unmasked SDPA GQA
-# (equal-length rows, e.g. one GRPO prompt per batch) is faster than the grouped route on L4 / A100;
-# on an A100 short caches lose too (the grouped route's extra launches are not hidden). On a T4 grouped
-# won every cell measured (unmasked by 1.1x - 4x), so it starts at the smallest cache measured.
+# Min bsz * cached_len for grouped decode to replace (SDPA GQA, masked SDPA GQA, expanded K / V); None = never.
 _GROUPED_DECODE_MIN_TOKENS = {
     "T4": (256, 256, 256),
     "L4": (None, 2048, 1024),
@@ -927,9 +888,7 @@ def _grouped_decode_rule(device):
 
 
 def _grouped_decode_batched(bsz, cached_len, expand, masked, device):
-    """Whether a bsz > 1 one-token decode step takes the in-place grouped route instead of the route
-    it would take: K / V expanded per query head (expand: no SDPA GQA, or Qwen3's batched mask), else
-    SDPA GQA with or without a padding mask."""
+    """Whether a bsz > 1 decode step takes the grouped route; expand: it replaces expanded K / V, else SDPA GQA."""
     mode = GROUPED_DECODE
     if mode == "0":
         return False
@@ -969,34 +928,8 @@ def LlamaAttention_fast_forward_inference(
     attention_mask = None,
     rotary_seq_len = None,
 ):
-    """
-    https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/modeling_llama.py#L406
-    Fast inference using KV cache.
-    QK^T can be computed in 4 chunks
-
-    [Q, q] @ [K, k].T where q, k are the new tokens.
-    [QK^T, Qk^T]
-    [qK^T, qk^T]
-
-    Since the attention mask wipes Qk^T, we just get
-    [QK^T,    0]
-    [qK^T, qk^T]
-
-    Since softmax is row-wise, we get
-    softmax([QK^T,    0])
-    softmax([qK^T, qk^T])
-
-    We then multiply by   [V]
-                          [v]
-    softmax([QK^T,    0]) [softmax(QK^T)V] *
-    softmax([qK^T, qk^T]) [softmax([qK^T, qk^T]) @ [V, v]]
-
-    But notice * [softmax(QK^T)V] is just the last attention.
-    We just need to compute the last final row.
-
-    This means we can pass in a row of Q, but we need to
-    remember K and V, which are called the KV cache.
-    """
+    """One-token decode: only the last row of softmax(QK^T)V is needed, so pass one row of Q and cache K, V."""
+    # https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/modeling_llama.py#L406
     Xn = hidden_states
     bsz, _, hd = hidden_states.size()
     K1, V1 = past_key_value
@@ -1026,8 +959,7 @@ def LlamaAttention_fast_forward_inference(
         )
 
     Qn = fast_linear_forward(self.q_proj, Xn, out = self.temp_QA[0])
-    # K / V land straight in this step's cache slot (contiguous [bsz, n_kv_heads, head_dim]) and K
-    # is rotated there in place; graph mode writes scratch, copied into the slot after RoPE.
+    # K / V are written straight into this step's cache slot; graph mode writes scratch and copies after RoPE.
     if static is None:
         K_slot = self.paged_attention_K[seq_len].view(bsz, 1, n_kv_heads * head_dim)
         V_slot = self.paged_attention_V[seq_len].view(bsz, 1, n_kv_heads * head_dim)
@@ -1046,7 +978,7 @@ def LlamaAttention_fast_forward_inference(
     # Must be done 2 steps before hitting full on a short KV cache, or it errors.
     if position_ids.dim() == 1:
         position_ids = position_ids[:, None]
-    # Transformers 5.x accumulates position_ids as [batch, full_seq_len] across decode steps, so keep only the last position.
+    # Transformers 5.x accumulates position_ids as [batch, full_seq_len] across decode steps.
     if position_ids.shape[-1] > 1:
         position_ids = position_ids[:, -1:]
     position_ids = position_ids.to(Qn.device)
@@ -1078,9 +1010,7 @@ def LlamaAttention_fast_forward_inference(
         Kn.addcmul_(RH_K, sin)
 
     if static is not None:
-        # Captured step: the slot is on device and attention runs eagerly between two captured
-        # segments over the true length; K/V scratch [2, bsz, 1, n_kv_heads * head_dim] and cache
-        # rows [rows, 2, bsz, n_kv_heads, head_dim] are adjacent, so one index_copy_ writes both.
+        # K/V scratch [2, bsz, 1, n_kv_heads * head_dim] matches a cache row, so one index_copy_ writes both.
         self.paged_attention.index_copy_(
             0, static.slot, self.temp_KV.view(1, 2, bsz, n_kv_heads, head_dim)
         )
@@ -1166,11 +1096,7 @@ def LlamaAttention_fast_forward_inference(
 
 
 def _decode_attention_core(self, Qn, kv_seq_len, attention_mask, bsz, sdpa_gqa_with_batch_mask):
-    """softmax(Q K^T) V of one decode token over the first kv_seq_len cache rows; returns
-    (A [bsz, n_heads, 1, head_dim], K, V). The captured step calls it between its graph segments.
-    It is op for op the attention inlined in the Llama / Qwen3 decode functions (kept inline there
-    so the eager step pays no extra call), so both compute bit for bit the same.
-    sdpa_gqa_with_batch_mask=False (Qwen3) expands K / V instead of SDPA GQA for a masked batch."""
+    """Must stay op for op the attention inlined in the Llama / Qwen3 decode functions."""
     n_heads = self.__dict__.get("_unsloth_tp_heads", self.config.num_attention_heads)
     n_groups = self.num_key_value_groups
     n_kv_heads = self.__dict__.get("_unsloth_tp_kv_heads", self.config.num_key_value_heads)
@@ -1178,7 +1104,7 @@ def _decode_attention_core(self, Qn, kv_seq_len, attention_mask, bsz, sdpa_gqa_w
     Kn = self.paged_attention_K[:kv_seq_len].permute(1, 2, 0, 3)
     Vn = self.paged_attention_V[:kv_seq_len].permute(1, 2, 0, 3)
 
-    # Handle sliding windows, from transformers models/mistral/modeling_mistral.py#L193
+    # From transformers models/mistral/modeling_mistral.py#L193
     sliding_window = getattr(self.config, "sliding_window", None)
     if sliding_window is not None and kv_seq_len > sliding_window:
         start = kv_seq_len - sliding_window
@@ -1256,9 +1182,7 @@ def _decode_attention_core(self, Qn, kv_seq_len, attention_mask, bsz, sdpa_gqa_w
 
 
 def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
-    """softmax(Q K^T) V of one decode token inside a whole-step graph: over the first static.span
-    cache rows, rows past the true length masked by the device-side static.keep. The same ops as
-    _decode_attention_core on a longer (masked) row, so only the reduction order differs."""
+    """Attention over the first static.span cache rows; static.keep masks rows past the true length."""
     if static.drop is None:
         # A padded batch: the kernel reads the length and the padding on the GPU, one graph for every length.
         from ..kernels.decode_attention import decode_attention
@@ -1397,7 +1321,6 @@ def fast_rms_layernorm_inference_gemma(
     return XX.to(X.dtype)
 
 
-# Normal layernorm with mean removal.
 @torch.compile(fullgraph = False, dynamic = True, options = torch_compile_options)
 def fast_layernorm_compiled(layernorm, X):
     old_dtype = X.dtype
@@ -1485,7 +1408,6 @@ def LlamaAttention_fast_forward(
         SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
     )
 
-    # Should dropout be hardcoded to 0.0?
     config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
@@ -1493,7 +1415,7 @@ def LlamaAttention_fast_forward(
         flash_dense_kwargs = {"causal": True},
         flash_varlen_kwargs = {"dropout_p": 0.0, "causal": True},
     )
-    # PrefixGrouper seg table rides in kwargs; None is the default path, and KV cache or padding mask misuse raises
+    # Raises when a PrefixGrouper seg table is combined with a KV cache or padding mask.
     _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
     context = AttentionContext(
         bsz = bsz,
@@ -1532,19 +1454,6 @@ def LlamaDecoderLayer_fast_forward(
     _unsloth_skip_down = False,
     **kwargs,
 ) -> Tuple[torch.FloatTensor, Optional[Tuple[torch.FloatTensor, torch.FloatTensor]]]:
-    """
-    Args:
-        hidden_states (`torch.FloatTensor`): input to the layer of shape `(batch, seq_len, embed_dim)`
-        attention_mask (`torch.FloatTensor`, *optional*): attention mask of size
-            `(batch, 1, tgt_len, src_len)` where padding elements are indicated by very large negative values.
-        output_attentions (`bool`, *optional*):
-            Whether or not to return the attentions tensors of all attention layers. See `attentions` under
-            returned tensors for more detail.
-        use_cache (`bool`, *optional*):
-            If set to `True`, `past_key_values` key value states are returned and can be used to speed up decoding
-            (see `past_key_values`).
-        past_key_value (`Tuple(torch.FloatTensor)`, *optional*): cached past key and value projection states
-    """
     if use_cache and hasattr(self, "_flag_for_generation"):
         residual = hidden_states
         hidden_states = fast_rms_layernorm_inference(self.input_layernorm, hidden_states)
@@ -1589,8 +1498,7 @@ def LlamaDecoderLayer_fast_forward(
         hidden_states = fast_rms_layernorm(
             self.post_attention_layernorm, hidden_states, save_output = True, reuse_grad = True
         )
-        # residual + mlp(x) is this layer's output, so a checkpoint replay of it can skip the down projection.
-        # A compiled block replay of exactly this layer passes _unsloth_skip_down (block_skip_down_eligible).
+        # The MLP output only feeds residual + mlp(x), so a checkpoint replay can skip the down projection.
         if _unsloth_skip_down:
             hidden_states = self.mlp(hidden_states, _unsloth_skip_down = True)
         else:
@@ -1610,7 +1518,7 @@ def LlamaDecoderLayer_fast_forward(
     return outputs
 
 
-# Its training MLP output only feeds residual + mlp(x): block compile may skip the down projection in a replay.
+# Block compile may skip the down projection in a replay: the MLP output only feeds residual + mlp(x).
 LlamaDecoderLayer_fast_forward._unsloth_mlp_output_unread = True
 
 
@@ -1634,9 +1542,7 @@ def _has_padding_before_tokens(attention_mask):
 
 
 def _pad_queries_attend_self(mask_4d, mask_2d):
-    # A fully masked pad query is unmasked to every key (transformers' _unmask_unattended, and the SDPA
-    # dispatch), so the label it predicts (the first real token, kept by DataCollatorForSeq2Seq) would
-    # see later tokens. In training, pad queries attend only themselves: causal and never fully masked.
+    # In training, pad queries attend only themselves: a fully masked row would be unmasked to every key.
     if mask_4d is None or mask_4d.dim() != 4 or mask_2d.dim() != 2:
         return mask_4d
     q_len = mask_2d.shape[-1]
@@ -1683,14 +1589,13 @@ def _scale_inputs_embeds(inputs_embeds, factor, from_caller):
 
 
 def _split_layer_rope_tables(model, device, position_embeddings, rope_len, rows):
-    """Per-layer cos / sin under device_map, or None on one card: each layer reads its own card's
-    (bit-identical) table instead of accelerate copying the first card's on every call."""
+    """Per-layer cos / sin under device_map, so accelerate does not copy the first card's; None on one card."""
     layers = model.layers
     if len(layers) < 2 or getattr(layers, "_unsloth_block_swap", None) is not None:
         return None
 
     def device_of(layer):
-        # A layer with no published device would be answered with cuda:0, the wrong card for every rank but the first.
+        # A layer with no published device would be answered with cuda:0, the wrong card for later ranks.
         if (
             "_per_layer_device" not in layer.__dict__
             and "_per_layer_device_index" not in layer.__dict__
@@ -1783,7 +1688,6 @@ def LlamaModel_fast_forward(
         if seq_info is not None:
             kwargs["packed_seq_lengths"] = seq_info[0]
 
-    # Fix out of bounds tokenization unless we were given packed metadata
     allow_overlength = (
         getattr(self, "_unsloth_allow_packed_overlength", False)
         or ("packed_seq_lengths" in kwargs)
@@ -1846,7 +1750,7 @@ def LlamaModel_fast_forward(
         normalizer = torch.tensor(math_sqrt(self.config.hidden_size), dtype = inputs_embeds.dtype)
         inputs_embeds = _scale_inputs_embeds(inputs_embeds, normalizer, embeds_from_caller)
 
-    # Fix up the attention mask by setting elements to 0, specifically for DPO.
+    # For DPO: zero the embeddings of padded positions.
     if (
         getattr(self, "_has_no_labels", False) is True
         and (attention_mask is not None)
@@ -1855,8 +1759,8 @@ def LlamaModel_fast_forward(
         and (not train_embed_tokens)
         and self.training
     ):
-        # Careful: for inference the attention_mask is size (1, kv_seq_len) while input_embeds is (1, 1, 4096).
-        attention_mask = attention_mask[:, : self.max_seq_length]  # Must resize!
+        # In inference attention_mask is (1, kv_seq_len) while inputs_embeds is (1, 1, hidden_size).
+        attention_mask = attention_mask[:, : self.max_seq_length]
         # Cast so a float mask cannot promote bf16 embeddings to fp32.
         embeds_mask = attention_mask.unsqueeze(-1).to(inputs_embeds.dtype)
         inputs_embeds = _scale_inputs_embeds(inputs_embeds, embeds_mask, embeds_from_caller)
@@ -1911,7 +1815,7 @@ def LlamaModel_fast_forward(
         # Must NOT convert to bool; that weirdly causes errors.
 
     hidden_states = inputs_embeds
-    if IS_GRANITE or IS_FALCON_H1:  # granite has embedding multiplier
+    if IS_GRANITE or IS_FALCON_H1:
         hidden_states = self.config.embedding_multiplier * hidden_states
 
     if past_key_values is None and self.training:
@@ -1929,7 +1833,6 @@ def LlamaModel_fast_forward(
         and _decode_graphs.graphable(self)
     )
 
-    # Gradient checkpointing methods (ie sqrt).
     if hasattr(self, "_gradient_checkpointing_boundaries"):
         boundaries = self._gradient_checkpointing_boundaries
     else:
@@ -1940,7 +1843,6 @@ def LlamaModel_fast_forward(
     if self.gradient_checkpointing and self.training and not use_cache:
         gradient_checkpointing = True
 
-    # Gemma2 has alternating SWA and global attn.
     use_static_mask = True
     dynamic_SWA_mask = None
     dynamic_GA_mask = None
@@ -1985,7 +1887,6 @@ def LlamaModel_fast_forward(
             else:
                 n = self.max_seq_length
                 # On the embeddings' card: the current device is cuda:0 for a model placed on cuda:1.
-                # masked_fill makes things slower.
                 self.SWA_mask = (
                     Gemma2AttentionMaskConverter(
                         is_causal = True,
@@ -2022,15 +1923,11 @@ def LlamaModel_fast_forward(
         IS_ATTENTION_REFACTOR
         and (hasattr(self, "rotary_emb") or not hasattr(self.layers[0].self_attn, "rotary_emb"))
     ) or IS_GRANITE:
-        # position_embeddings is mandatory on main (huggingface/transformers#34858), and granite always
-        # had the attention refactor, so it always takes this path.
-        # max_position_embeddings still sets the cache size and dtype as before, but only the rows
-        # this batch (or the declared max_seq_length) can index are built, on this device only.
+        # position_embeddings is mandatory on transformers main (#34858); granite always takes this path.
         rope_len = max(seq_length_with_past, getattr(self, "max_seq_length", None) or 0)
         rope_rows = rope_len
         if position_ids is not None:
-            # Explicit positions (offsets, generate, packing) can index any row below
-            # max_position_embeddings; bounding them needs a host sync, so build them all as before.
+            # Explicit positions can index any row below max_position_embeddings; bounding them needs a host sync.
             rope_rows = max(rope_rows, self.config.max_position_embeddings)
         self.rotary_emb.extend_rope_embedding(
             hidden_states,
@@ -2083,8 +1980,7 @@ def LlamaModel_fast_forward(
             kwargs["use_sliding_window"] = use_sliding_window
 
         if gradient_checkpointing and not isinstance(decoder_layer, GradientCheckpointingLayer):
-            # Bind this layer's values: the reentrant replay runs after the loop, when kwargs
-            # (Gemma2 use_sliding_window) and past_key_value hold the last layer's.
+            # Bind per layer: the reentrant replay runs after the loop, when kwargs / past_key_value are the last layer's.
             def create_custom_forward(
                 module, past_key_value, layer_kwargs, layer_position_embeddings
             ):
@@ -2138,7 +2034,7 @@ def LlamaModel_fast_forward(
             all_self_attns += (layer_outputs[1],)
         del layer_outputs
 
-    # The fused norms skip the norm's accelerate hook, so a split map's last layer and norm can sit on different cards.
+    # The fused norms skip the norm's accelerate hook, so a split map can leave the norm on another card.
     _final_norm = self.final_layernorm if IS_FALCON_H1 else self.norm
     _final_norm_weight = getattr(_final_norm, "weight", None)
     if (
@@ -2185,7 +2081,6 @@ def LlamaModel_fast_forward(
     )
 
 
-# Ported from transformers models/llama/modeling_llama.py#L825
 def _decode_step_mask(self, attention_mask, bsz, q_len, X, seq_len):
     """The decode step's attention mask: None, or a bool keep mask for every layer."""
     if attention_mask is None:
@@ -2197,7 +2092,6 @@ def _decode_step_mask(self, attention_mask, bsz, q_len, X, seq_len):
         seq_len,
         sliding_window = getattr(self.config, "sliding_window", None),
     )
-    # Pre-convert to bool once for all layers, avoiding a per-layer .eq(0).
     if attention_mask is not None and attention_mask.dtype != torch.bool:
         attention_mask = attention_mask.eq(0)
     return attention_mask
@@ -2207,7 +2101,6 @@ def _LlamaModel_fast_forward_inference(
     attention_fast_forward_inference = LlamaAttention_fast_forward_inference,
     mlp_fast_forward_inference = fast_swiglu_inference,
 ):
-    # Makes attention and MLP customisable for models like qwen3/cohere.
     def LlamaModel_fast_forward_inference_custom(
         self,
         input_ids,
@@ -2243,7 +2136,7 @@ def _LlamaModel_fast_forward_inference(
         seq_len = past_key_values[0][0].shape[-2]
         kv_seq_len = seq_len + 1
         if static is not None:
-            # Captured step: the runner builds this mask per step (_decode_step_mask), outside the graph.
+            # The runner builds a captured step's mask per step (_decode_step_mask), outside the graph.
             attention_mask = None
         elif attention_mask is not None:
             attention_mask = _decode_graphs.step_sdpa_mask(
@@ -2253,13 +2146,12 @@ def _LlamaModel_fast_forward_inference(
                 seq_len,
                 sliding_window = getattr(self.config, "sliding_window", None),
             )
-            # Pre-convert to bool once for all layers, avoiding a per-layer .eq(0).
             if attention_mask is not None and attention_mask.dtype != torch.bool:
                 attention_mask = attention_mask.eq(0)
         else:
             attention_mask = None
 
-        # Compute rotary_seq_len once to avoid a per-layer GPU-CPU sync from .item().
+        # Computed once to avoid a per-layer GPU-CPU sync from .item().
         if static is not None:
             rotary_seq_len = static.rope_len
         else:
@@ -2355,7 +2247,7 @@ def _LlamaModel_fast_forward_inference(
     return LlamaModel_fast_forward_inference_custom
 
 
-# LlamaModel_fast_forward_inference exists for backwards compatibility and is consumed by other models.
+# Kept for backwards compatibility: other models use it.
 LlamaModel_fast_forward_inference = _LlamaModel_fast_forward_inference()
 
 
@@ -2366,8 +2258,7 @@ _FALLBACK_TRANSFORM_FIELDS = (
     ("logit_scale_divide", ("logits_scaling",)),
 )
 _FALLBACK_TRANSFORM_BUCKETS = tuple(bucket for bucket, _ in _FALLBACK_TRANSFORM_FIELDS)
-# `logits_scaling` differs per model: Granite divides, HyperCLOVA X multiplies, and MiniCPM3
-# scales hidden states before the head, so it is not a logit transform there.
+# Granite divides by `logits_scaling`, HyperCLOVA X multiplies, MiniCPM3 scales hidden states before the head.
 _FALLBACK_BUCKET_OVERRIDES = {
     ("logits_scaling", "hyperclovax"): "logit_scale_multiply",
     ("logits_scaling", "minicpm3"): None,
@@ -2375,11 +2266,7 @@ _FALLBACK_BUCKET_OVERRIDES = {
 
 
 def resolve_logit_transforms(config):
-    """What the loss must do to the logits, as (softcapping, multiply, divide).
-
-    Every loss branch reads it from here so they cannot drift apart. 0 means off, so an
-    absent field must read as 0 and not as 1.
-    """
+    """Returns (softcapping, multiply, divide) for the logits; 0 means off, so an absent field must read as 0."""
     if detect_logit_transforms is not None:
         transforms = detect_logit_transforms(config)
         return (
@@ -2417,8 +2304,7 @@ def resolve_logit_scaling(config):
 
 
 def apply_logit_transforms(logits, logit_softcapping, logit_scaling):
-    """Scale, then soft cap, the order the kernels and the reference both use. Only for
-    branches that return the logits; the loss paths let the kernel apply them."""
+    """Scale, then soft cap, as the kernels do. Only for returned logits: the loss kernels apply them themselves."""
     if logit_scaling != 0:
         if logits.requires_grad:
             logits = logit_scaling * logits
@@ -2437,7 +2323,6 @@ def apply_logit_transforms(logits, logit_softcapping, logit_scaling):
 
 
 def logits_to_keep_tensor(num_logits_to_keep, logits_to_keep):
-    """Tensor logits_to_keep (positions or bool mask), else None."""
     for keep in (logits_to_keep, num_logits_to_keep):
         if isinstance(keep, torch.Tensor):
             return keep
@@ -2455,19 +2340,14 @@ def slice_hidden_to_keep(hidden_states, keep):
 
 
 def _scoring_output_hidden_states(config):
-    """The decoder's output_hidden_states when the caller passed none. Scoring (UNSLOTH_RETURN_HIDDEN_STATES=1) reads
-    only the head input, so config.output_hidden_states must not keep every layer's state alive until the forward
-    returns; an explicit request (GRPO's fallback wrapper, when it wraps this forward) is honoured as is."""
+    """Default output_hidden_states: off under UNSLOTH_RETURN_HIDDEN_STATES=1, as scoring reads only the head input."""
     if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
         return False
     return config.output_hidden_states
 
 
 def _run_backbone(self, **kwargs):
-    # The CausalLM forward feeds the final norm's output to lm_head or the fused CE loss, which
-    # return a fresh grad, so the norm may write dX over it. Hidden states handed back to the
-    # caller (output_hidden_states, or as .logits under UNSLOTH_RETURN_HIDDEN_STATES) let the
-    # caller own or share that grad, so they keep the norm's own buffer.
+    # The final norm may write dX over its incoming grad unless the caller gets hidden states and may share it.
     model = self.model
     returns_hidden_states = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1"
     model._unsloth_head_reads_final_norm = (
@@ -2534,7 +2414,7 @@ def CausalLM_fast_forward(fast_forward_inference):
             past_key_values = None
         if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
             position_ids = _cached_decode_position_ids(past_key_values, input_ids, position_ids)
-            # As in the prefill branch below: else a decode step without return_dict returns a tuple.
+            # Without this, a decode step called without return_dict returns a tuple.
             if return_dict is None:
                 return_dict = config_return_dict(self.config)
             if labels is None and shift_labels is None and _decode_graphs.enabled():
@@ -2543,7 +2423,6 @@ def CausalLM_fast_forward(fast_forward_inference):
                     past_key_values, position_ids, attention_mask,
                 )  # fmt: skip
                 if graphed is not None:
-                    # The same output the eager decode branch below returns.
                     if not return_dict:
                         return (graphed[0], graphed[1], [], [])
                     return CausalLMOutputWithPast(
@@ -2656,13 +2535,10 @@ def CausalLM_fast_forward(fast_forward_inference):
             RETURN_LOGITS = os.environ.get("UNSLOTH_RETURN_LOGITS", "0") == "1" or (
                 lm_head_needs_forward(self.lm_head)
             )
-            # Below 1024 normal Unsloth uses less VRAM.
             if bsz * q_len <= 1024 and not RETURN_LOGITS:
-                # unsloth_fused_ce_loss calculates the best chunk size to reduce VRAM usage.
                 RETURN_LOGITS = False
 
-            # A head bias or a live adapter on the head (the fused CE reads lm_head.weight alone) takes the
-            # logits branch. Checked only with labels, so inference never pays for it.
+            # The fused CE reads lm_head.weight alone, so a head bias or live adapter takes the logits branch.
             if (
                 not RETURN_LOGITS
                 and (labels is not None or shift_labels is not None)
@@ -2684,10 +2560,10 @@ def CausalLM_fast_forward(fast_forward_inference):
                 if self.config.model_type == "falcon_h1" and logit_scale_multiply:
                     # Via the resolver, so a nullable lm_head_multiplier reads as "off".
                     hidden_states = hidden_states * logit_scale_multiply
-                    # Now folded into the hidden states, so the kernel must not scale again.
+                    # Folded into the hidden states, so the kernel must not scale again.
                     logit_scale_multiply = 0
 
-                # Raw-label boundary guard; this return leaves mask_packed_sequence_boundaries() dead on packed paths (needs UNSLOTH_RETURN_LOGITS=1)
+                # Raw-label boundary guard: this branch returns before mask_packed_sequence_boundaries() below.
                 if shift_labels is None:
                     labels = mask_packed_boundary_labels(
                         labels,
@@ -2729,7 +2605,7 @@ def CausalLM_fast_forward(fast_forward_inference):
                         **({"lm_head_module": self.lm_head} if lm_head is None else {}),
                     )
                 if not return_dict:
-                    # Fused CE never materializes logits; use EMPTY_LOGITS like the return_dict branch below (#2068).
+                    # Fused CE never materializes logits, so return EMPTY_LOGITS (#2068).
                     output = (EMPTY_LOGITS,) + outputs[1:]
                     return (loss,) + output if loss is not None else output
 
@@ -2746,7 +2622,6 @@ def CausalLM_fast_forward(fast_forward_inference):
 
         logits = logits.to(_get_dtype(dtype_from_config(self.config)))
         loss = None
-        # Same answer the fused branch above reads, so the two branches cannot drift apart.
         logit_softcapping, logit_scaling = resolve_logit_scaling(self.config)
 
         if labels is not None or shift_labels is not None:
@@ -2783,12 +2658,9 @@ def CausalLM_fast_forward(fast_forward_inference):
             attentions = outputs.attentions,
         )
 
-    # Audited: reads only outputs[0] and hands outputs.hidden_states on untouched, so under context
-    # parallelism GRPO's hidden-state forward may gather the decoder's last state alone.
+    # Reads only outputs[0], so under context parallelism GRPO may gather the decoder's last state alone.
     _CausalLM_fast_forward._unsloth_cp_hidden_states_passthrough = True
-    # The UNSLOTH_RETURN_HIDDEN_STATES branch above hands back the head's own input, so GRPO's
-    # hidden-state fallback wrapper (unsloth/models/rl.py) must not wrap this forward. The marker is the
-    # function itself: a replacement that copied it with functools.wraps does not inherit the capability.
+    # GRPO's fallback wrapper (rl.py) must not wrap this; a self reference so functools.wraps copies don't match.
     _CausalLM_fast_forward.__UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__ = _CausalLM_fast_forward
     _CausalLM_fast_forward._unsloth_decode_step = fast_forward_inference
     return _CausalLM_fast_forward
@@ -2879,7 +2751,6 @@ def _llama3_inv_freq_from_config(
 
 
 def _vanilla_inv_freq_from_config(config, device = "cpu"):
-    """Unscaled RoPE inv_freq (rope_type 'default'/None), matching the constructor's fallback."""
     base = _get_rope_theta(config, default = 10000.0)
     dim = getattr(config, "head_dim", None)
     if dim is None:
@@ -2888,21 +2759,18 @@ def _vanilla_inv_freq_from_config(config, device = "cpu"):
 
 
 def _compute_config_rope_inv_freq(config, rope_scaling):
-    """(inv_freq, attention_scaling) per config.rope_scaling via transformers'
-    ROPE_INIT_FUNCTIONS, with an inline llama3 fallback; (None, 1.0) on failure."""
+    """Returns (inv_freq, attention_scaling), or (None, 1.0) on failure."""
     original_rope_scaling = rope_scaling
     rope_scaling = _rope_scaling_as_dict(rope_scaling)
     rope_type = rope_scaling.get("rope_type", None) or rope_scaling.get("type", None)
-    # transformers >= 5 reports rope_type="default" for plain configs and dropped it from
-    # ROPE_INIT_FUNCTIONS, so compute unscaled RoPE directly.
+    # transformers >= 5 reports rope_type="default" for plain configs and dropped it from ROPE_INIT_FUNCTIONS.
     if rope_type in (None, "default"):
         return _vanilla_inv_freq_from_config(config).to(dtype = torch.float32, device = "cpu"), 1.0
     try:
         from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 
         rope_init_fn = ROPE_INIT_FUNCTIONS[rope_type]
-        # Under the meta-device load context yarn's inner aranges land on meta and the copy to CPU fails;
-        # the device mode is only entered then, as it slows every op inside it.
+        # Under the meta-device load context yarn's inner aranges land on meta and the copy to CPU fails.
         with (
             torch.device("cpu")
             if torch.get_default_device().type != "cpu"
@@ -2939,11 +2807,7 @@ def _round_rope_size(seq_len):
 
 
 def _decode_rotary_seq_len(rotary_emb, kv_seq_len, position_ids):
-    """RoPE rows one decode step reads, for decode loops that pass it to every layer.
-
-    Explicit positions can run past the KV length, and the lazy cache only builds the rows asked
-    for. Costs one host sync per step (as LlamaModel_fast_forward_inference), skipped when the
-    cache always holds every position the model supports."""
+    """RoPE rows one decode step reads: explicit positions can run past the KV length. May cost a host sync."""
     if position_ids is None:
         return kv_seq_len
     max_position_embeddings = getattr(rotary_emb, "max_position_embeddings", None)
@@ -2985,13 +2849,12 @@ class _PerDeviceRopeCache:
                     getattr(self, "scaling_factor", 1.0), dtype = torch.float32, device = "cpu"
                 )
             )
-        # Bumped whenever the eager code rebuilt every device (growth), so stale devices rebuild.
+        # Bumped whenever growth rebuilds the cache, so stale devices rebuild.
         self._rope_cache_version = 0
         self._rope_cache_versions = [None] * (DEVICE_COUNT + 1)
-        # Rows each device can serve without bookkeeping; reset on growth. Read per layer per decode step.
+        # Rows each device can serve without bookkeeping; reset on growth.
         self._rope_rows_ready = [0] * (DEVICE_COUNT + 1)
-        # A compiled grad-off build may hold inference tensors (AOTAutograd drops
-        # inference_mode(False)); rebuilt on the next grad-enabled read, off the fast path.
+        # A compiled grad-off build may hold inference tensors, so it is rebuilt on the next grad-enabled read.
         self._rope_rebuild_for_grad = [False] * (DEVICE_COUNT + 1)
         # Never fewer rows than the eager cache started with, so those positions stay valid.
         self._rope_cache_floor = self.current_rope_size
@@ -3003,8 +2866,7 @@ class _PerDeviceRopeCache:
 
     @staticmethod
     def _rope_build_mode():
-        # The first build often runs inside generate's inference_mode; inference tensors cannot be
-        # saved for backward, so the compiled training block failed and fell back to eager.
+        # The first build may run in generate's inference_mode, whose tensors cannot be saved for backward.
         import contextlib
 
         # Dynamo cannot trace is_inference_mode_enabled; _mark_rope_build covers compiled builds.
@@ -3073,7 +2935,7 @@ class _PerDeviceRopeCache:
         seq_len = None,
     ):
         if position_ids is not None and seq_len is None:
-            # Stock transformers call (a plain model built after the patch): per-position cos/sin.
+            # Stock transformers call: per-position cos/sin.
             if torch.compiler.is_compiling() and not self._rope_rows_pick_factors:
                 return self._compiled_position_embeddings(x, position_ids)
             rows = int(position_ids.max()) + 1
@@ -3130,8 +2992,7 @@ class _PerDeviceRopeCache:
         seq_len,
         materialize_len = None,
     ):
-        # seq_len moves current_rope_size and the dtype as before; materialize_len (default seq_len)
-        # is how many rows x's device needs now.
+        # seq_len moves current_rope_size; materialize_len (default seq_len) is how many rows x's device needs now.
         rows = seq_len if materialize_len is None else materialize_len
         if seq_len <= self.current_rope_size:
             device_index = x.device.index
@@ -3146,7 +3007,7 @@ class _PerDeviceRopeCache:
 # Static KV Cache landed in 4.38.0 and made training much slower (#168,
 # huggingface/transformers#27931), so the old rotary embeddings are retained.
 class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
-    # RoPE buffer precision is wrong, so cast to int64; see huggingface/transformers#28837 and microsoft/DeepSpeed#4932.
+    # int64 arange works around wrong RoPE buffer precision; see huggingface/transformers#28837.
     def __init__(
         self,
         dim = None,
@@ -3158,7 +3019,6 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         super().__init__()
         # cos/sin multiplier (1.0 except yarn / longrope); set before any cache build.
         self.attention_scaling = 1.0
-        # Config inv_freq keeps rope_scaling; scaled subclasses are skipped (double-scaling).
         if config is not None:
             base = _get_rope_theta(config, default = base)
             partial_rotary_factor = (
@@ -3175,7 +3035,6 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         self.base = base
         # Kept so the v5 rope repair can rebuild the scaled inv_freq (#2405).
         self._unsloth_rope_config = config
-        # Dynamic RoPE starts at a max of 4 * 8192 tokens and grows iteratively in increments of 8192.
         self.current_rope_size = min(4 * 8192, self.max_position_embeddings)
         self.multi_gpu_cos_cached = [None] * (DEVICE_COUNT + 1)
         self.multi_gpu_sin_cached = [None] * (DEVICE_COUNT + 1)
@@ -3185,7 +3044,6 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         self._unsloth_inv_freq_cpu = inv_freq.detach().clone()
         self.register_buffer("inv_freq", inv_freq, persistent = False)
 
-        # Built per device on first use, not for every visible GPU here.
         self._init_rope_cache_state(torch.get_default_dtype())
 
         self.cos_cached = torch.empty(
@@ -3205,11 +3063,9 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         return cos.to(x.dtype), sin.to(x.dtype)
 
     def _apply_inv_freq_scaling(self, inv_freq):
-        """Override to apply custom inv_freq scaling (e.g., extended RoPE)."""
         return inv_freq
 
     def _unsloth_recompute_inv_freq(self):
-        # Config scaling (llama3/yarn) first, else vanilla plus subclass scaling; shared with the v5 rope repair
         config = getattr(self, "_unsloth_rope_config", None)
         config_inv_freq = None
         rope_scaling = getattr(config, "rope_scaling", None) if config is not None else None
@@ -3228,24 +3084,18 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         return self._apply_inv_freq_scaling(inv_freq)
 
     def _apply_time_scaling(self, t):
-        """Override to apply custom time scaling (e.g., linear scaling)."""
         return t
 
     _rope_build_chunk_rows = 32768
 
     def _set_cos_sin_cache(self, seq_len, device, dtype):
-        # Rebuild inv_freq instead of reading the buffer: transformers v5 refills it with uninitialized
-        # memory on models _fix_rope_inv_freq never sees, e.g. a PPO value / reward model loaded after
-        # Unsloth patched the classes, so extend_rope_embedding built NaN or garbage cos/sin (#884).
+        # Do not read the buffer: transformers v5 may refill it with uninitialized memory, giving NaN cos/sin (#884).
         inv_freq = self._unsloth_recompute_inv_freq()
         self.inv_freq = inv_freq.to(self.inv_freq.device)
-        # Same device as before lazy building: the starting size (every device's copy) is computed on
-        # CPU like the eager __init__ build, any grown size on inv_freq's device like the eager
-        # extend_rope_embedding. Computing a grown cache (e.g. 131072 rows when max_position_embeddings
-        # exceeds 4 * 8192) on CPU instead takes 100s of ms to seconds and changes cos/sin rounding.
+        # Grown sizes are computed on inv_freq's device: CPU is slow for them and changes cos/sin rounding.
         if getattr(self, "_rope_cache_version", 0) != 0:
             inv_freq = self.inv_freq
-        # The original Llama codebase creates these on the target device in FP32 and multiplies in FP32.
+        # The original Llama codebase also computes these in FP32.
         self.current_rope_size = seq_len
         t = torch.arange(self.current_rope_size, device = inv_freq.device, dtype = torch.int64).float()
         t = self._apply_time_scaling(t)
@@ -3257,7 +3107,6 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
             freqs = torch.outer(t[start : start + rows], inv_freq)
             # Different from the paper, but it uses a different permutation to obtain the same calculation.
             emb = torch.cat((freqs, freqs), dim = -1)
-            # Applied so attention_scaling survives extend_rope_embedding; 1.0 is a no-op.
             cos_rows = (emb.cos() * self.attention_scaling).to(
                 dtype = dtype, device = device, non_blocking = True
             )
@@ -3278,9 +3127,8 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
 
 
 class LlamaLinearScalingRotaryEmbedding(LlamaRotaryEmbedding):
-    """LlamaRotaryEmbedding extended with linear scaling. Credits to the Reddit user /u/kaiokendev"""
+    """Linear scaling RoPE. Credits to the Reddit user /u/kaiokendev"""
 
-    # RoPE buffer precision is wrong, so cast to int64; see huggingface/transformers#28837 and microsoft/DeepSpeed#4932.
     def __init__(
         self,
         dim = None,
@@ -3300,7 +3148,6 @@ class LlamaLinearScalingRotaryEmbedding(LlamaRotaryEmbedding):
         )
 
     def _apply_time_scaling(self, t):
-        """Apply linear scaling to time indices."""
         return t / self.scaling_factor
 
 
@@ -3389,7 +3236,6 @@ class LongRopeRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         self.max_position_embeddings = max_position_embeddings
         self.original_max_position_embeddings = original_max_position_embeddings
         self.base = base
-        # Dynamic RoPE starts at a max of 4 * 8192 tokens and grows iteratively.
         self.current_rope_size = min(original_max_position_embeddings, self.max_position_embeddings)
         self.multi_gpu_short_cos_cached = [None] * (DEVICE_COUNT + 1)
         self.multi_gpu_short_sin_cached = [None] * (DEVICE_COUNT + 1)
@@ -3420,8 +3266,7 @@ class LongRopeRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         self.register_buffer("short_inv_freq", short_inv_freq, persistent = False)
         self.register_buffer("long_inv_freq", long_inv_freq, persistent = False)
 
-        # The short-sequence cache is computed here, on CPU, and copied to a device on first use. Kept
-        # off the buffers so a later load refilling short_inv_freq cannot reach it (#884).
+        # Short-sequence cache stays off the buffers so a later load refilling short_inv_freq cannot reach it (#884).
         dtype = torch.bfloat16 if is_bfloat16_supported() else torch.float16
         t = torch.arange(
             original_max_position_embeddings,
@@ -3451,7 +3296,6 @@ class LongRopeRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         )
 
     def _set_cos_sin_cache(self, seq_len, device, dtype):
-        # The original Llama codebase creates these on the target device in FP32 and multiplies in FP32.
         self.current_rope_size = seq_len
 
         t = torch.arange(
@@ -3494,10 +3338,7 @@ class LongRopeRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         return device_index
 
     def _slice_rope_cache(self, device_index, seq_len):
-        # transformers' _compute_longrope_parameters takes the long factor only on
-        # `seq_len and seq_len > original_max_position_embeddings`, so an unknown length is
-        # short too. Long stays None until something asks for a longer sequence, so routing
-        # None here would read it.
+        # Unknown length is short, as in transformers' _compute_longrope_parameters; the long cache may be None.
         if seq_len is None or seq_len <= self.original_max_position_embeddings:
             return (
                 self.multi_gpu_short_cos_cached[device_index][:seq_len],
@@ -3544,8 +3385,7 @@ def _generation_max_len(self, args, kwargs):
 
 
 def _generation_plan_len(self, args, kwargs):
-    """_generation_max_len, or a max_length the caller's own GenerationConfig sets explicitly (the call can grow
-    to it; the model's default config is not a request). Sizes both the plan and the cache growth cap."""
+    """_generation_max_len, or a max_length that the caller's own GenerationConfig sets explicitly."""
     max_len = _generation_max_len(self, args, kwargs)
     if max_len or kwargs.get("max_new_tokens", None) is not None:
         return max_len
@@ -3568,8 +3408,7 @@ def _generation_input_ids(args, kwargs):
 
 
 def unsloth_fast_generate(self, *args, **kwargs):
-    # accelerate FSDP2: gather every unit for the call (the fast decode reads weights directly) and
-    # decode eagerly, since a captured graph would replay storage the reshard after it frees.
+    # FSDP2: decode eagerly, since a captured graph would replay storage the reshard after it frees.
     _fsdp2 = sys.modules.get(__package__ + ".fsdp2")
     if (
         _fsdp2 is not None
@@ -3586,15 +3425,12 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 finally:
                     self.__dict__.pop("_unsloth_fsdp2_generate", None)
     restore_training_mode = self.training
-    # Snapshot the real GC mode (e.g. unsloth) before for_inference clears it, so restore does not collapse it to a bool
+    # Snapshot the real GC mode (e.g. unsloth) before for_inference clears it.
     use_gradient_checkpointing = generation_checkpointing_mode(self)
     if restore_training_mode and not use_gradient_checkpointing:
         # Restoring the wrong mode would turn checkpointing off for training: confirm on every module.
         use_gradient_checkpointing = generation_checkpointing_mode(self, refresh = True)
-    # model.eval() before generate() (an eval callback) keeps checkpointing on: restore it and use_cache after, but
-    # leave every module in the eval / train mode it had.
-    # Only what for_inference changed and training needs is put back (a full for_training costs a generate loop in
-    # an eval callback about 25 ms a call); the GGUF int8 codes are kept through the generate instead.
+    # After model.eval(), restore checkpointing and use_cache but leave every module in its eval / train mode.
     eval_state = (
         eval_generate_state(self)
         if not restore_training_mode and use_gradient_checkpointing
@@ -3640,10 +3476,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
                     "You will need to do long context extension by increasing the `max_seq_length` in `FastLanguageModel.from_pretrained`."
                 )
 
-    # Must patch accelerate for Xformers.
-
-    # transformers raises if cache_implementation is set beside a user-supplied cache
-    # (transformers 5.24 spells it cache=, past_key_values= is its deprecated alias).
+    # transformers raises if cache_implementation is set beside a user-supplied cache.
     _cache_key = next((k for k in CACHE_KWARG_NAMES if kwargs.get(k, None) is not None), None)
     if _cache_key is not None:
         # FalconH1 keeps its own input preparation for its hybrid Mamba/attention cache.
@@ -3670,7 +3503,6 @@ def unsloth_fast_generate(self, *args, **kwargs):
         _has_new = "logits_to_keep" in _fwd_params
         _has_old = "num_logits_to_keep" in _fwd_params
     except (TypeError, ValueError):
-        # Opaque forward: keep the caller's spelling, defaulting to the new one.
         _has_old = _provided_num is not None and _provided_logits is None
         _has_new = not _has_old
     if _has_new:
@@ -3722,7 +3554,6 @@ def unsloth_fast_generate(self, *args, **kwargs):
         beams = kwargs.get("num_beams") or getattr(generation, "num_beams", None) or 1
         stage_prefill = graphs and _cache_key is None and beams == 1
         redos = _decode_graphs.EAGER_REDOS
-        # Mixed precision autocast.
         try:
             with (
                 _decode_graphs.eager_scope() if plan == "eager" else contextlib.nullcontext(),
@@ -3732,8 +3563,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 _get_inference_mode_context_manager(self),
                 torch.autocast(device_type = DEVICE_TYPE_TORCH, dtype = dtype),
             ):
-                # Inside eager_scope: the fold's graphs-on threshold follows this call's plan. Per attempt:
-                # an OOM restores the weights before the eager redo, which runs unfolded.
+                # An OOM restores the weights before the eager redo, which runs unfolded.
                 output = _decode_graphs.generate_with_fallback(
                     self, self._old_generate, graphs, args, kwargs,
                     fold = lambda retry: _lora_fold_generate(self, args, kwargs, retry = retry),
@@ -3744,8 +3574,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
         if graphs and _decode_graphs.EAGER_REDOS == redos:
             _decode_graphs.record_need(self, token)
     if graphs and restore_training_mode:
-        # Back to training: free the graphs and decode buffers for it, unless they fit beside it
-        # (keep_for_training; they replay the updated adapters after the optimizer step).
+        # Free the graphs and decode buffers for training, unless they fit beside it.
         _decode_graphs.release_for_training(self)
     elif graphs and output_cache(output) is not None:
         # Cache views decode buffers: release them or generate() overwrites the caller's cache.
@@ -3777,12 +3606,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
 
 
 def _vllm_will_load_weights(fast_inference, num_labels = None):
-    """Whether vLLM, which takes no revision, ends up owning the weight load.
-
-    The loader has to answer this before it probes the config, since that probe's ref
-    decides which architecture class the load is dispatched to. Mirrors the checks at the
-    top of from_pretrained below, which calls this too so the two cannot drift.
-    """
+    """Whether vLLM, which takes no revision, loads the weights; mirrors the checks in from_pretrained."""
     if not fast_inference or num_labels is not None:
         return False
     # from_pretrained clears fast_inference when vLLM is missing but re-enables it on hip.
@@ -3796,7 +3620,6 @@ def _vllm_will_load_weights(fast_inference, num_labels = None):
 
 
 def _lora_variant_note(model, adapter) -> str:
-    """Summary note when the adapter is a PEFT LoRA variant: its layers run PEFT's forward at runtime."""
     for module in model.modules():
         variants = module.__dict__.get("lora_variant")
         if variants and adapter in variants:
@@ -3815,11 +3638,7 @@ def _fused_lora_skip_reason(
     bias,
     fsdp = False,
 ) -> str:
-    """Why patch_peft_model skipped the fused LoRA kernels, for the patched layers summary.
-
-    Returns "" when nothing disabled them, so the common summary line is unchanged. The
-    conditions mirror the fused-kernel gate in patch_peft_model.
-    """
+    """Why patch_peft_model skipped the fused LoRA kernels (empty if it did not); mirrors its fused-kernel gate."""
     reasons = []
     if lora_dropout != 0 and not _fast_lora.FUSED_LORA_DROPOUT:
         reasons.append(f"lora_dropout = {lora_dropout} with UNSLOTH_FUSED_LORA_DROPOUT=0")
@@ -3844,7 +3663,7 @@ def _layered_request_matches_adapter(
     exclude_modules = None,
     target_parameters = None,
 ):
-    """Whether a str target with layers, which the first call stored as exact names without a layer filter, wraps exactly the modules and expert tensors wrapped now."""
+    """Whether a str target with layers, which the first call stored as exact names, matches the wrapped modules."""
     from peft.tuners.tuners_utils import BaseTunerLayer
     from .vision import _regex_targets_as_names, _target_parameters_in_layers
 
@@ -3906,7 +3725,7 @@ def _resolve_all_linear(
     base = model.get_base_model()
     config = LoraConfig(target_modules = target_modules, exclude_modules = exclude_modules)
     config = _maybe_include_all_linear_layers(config, base)
-    # A trained lm_head sits in a modules_to_save wrapper whose copies are Linear too; PEFT excluded it at creation.
+    # A trained lm_head's modules_to_save copies are Linear too; PEFT excluded it at creation.
     resolved = {
         name
         for name in config.target_modules
@@ -3928,7 +3747,7 @@ _DEFAULT_TARGET_MODULES = [
     "down_proj",
 ]
 
-# LFM2 names its projections out_proj / in_proj / w1-w3, so the Llama default trains only q / k / v; use the notebook list.
+# LFM2 names its projections out_proj / in_proj / w1-w3, so the Llama default trains only q / k / v.
 _LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
 _LFM2_DEFAULT_TARGET_MODULES = [
     "q_proj",
@@ -4008,7 +3827,7 @@ def _snapshot_transformers_modules(model_patcher):
 
 
 def _record_pre_patch_changes(snapshot):
-    """Record the originals of whatever pre_patch changed; the first load wins, so later loads never record patches."""
+    """The first load wins, so later loads never record patches as originals."""
     for modeling, (module_globals, class_dicts) in snapshot.items():
         record = vars(modeling).get("_unsloth_pre_patch_originals")
         if record is None:
@@ -4025,8 +3844,7 @@ def _record_pre_patch_changes(snapshot):
 
 
 def _gate_pre_patch_to_unsloth_models(snapshot):
-    """pre_patch edits transformers classes; run patched methods only on Unsloth-marked modules, else
-    the pre-patch original (a plain model built later lacks the state the fast paths need)."""
+    """Run patched methods only on Unsloth-marked modules: a plain model lacks the state the fast paths need."""
     for modeling in snapshot:
         record = vars(modeling).get("_unsloth_pre_patch_originals")
         if record is None:
@@ -4045,7 +3863,7 @@ def _gate_pre_patch_to_unsloth_models(snapshot):
 def _gated_method(cls, name, fast, original):
     from ._block_compile import _checkpointing, _is_hf_checkpoint_wrapper
 
-    # transformers >= 5.23 checkpoints only while its wrapper is type(self).forward; replacing it dropped checkpointing.
+    # transformers >= 5.23 checkpoints only while its wrapper is type(self).forward.
     checkpoint = name == "forward" and _is_hf_checkpoint_wrapper(original)
     if checkpoint:
         original = original.__wrapped__
@@ -4059,7 +3877,7 @@ def _gated_method(cls, name, fast, original):
         return original(self, *args, **kwargs)
 
     gated._unsloth_gated = True
-    # The checkpoint wrapper goes outside the gate (its __wrapped__), as transformers' was outside forward.
+    # The checkpoint wrapper goes outside the gate, as transformers' was outside forward.
     return _checkpointing(gated) if checkpoint else gated
 
 
@@ -4068,13 +3886,12 @@ def runs_fast_forward(
     fast,
     name = "forward",
 ):
-    """True when `module` runs Unsloth's `fast` as its class `name`: directly, or through the gate that
-    pre_patch installs (which runs `fast` only on modules marked by mark_unsloth_fast_path)."""
+    """True when `module` runs `fast` as its class `name`, directly or through the pre_patch gate."""
     return fast is not None and running_forward(module, name) is fast
 
 
 def running_forward(module, name = "forward"):
-    """The function `module` runs as `name`; for pre_patch's gate, the wrapped fast forward only on marked modules."""
+    """The function `module` runs as `name`; for pre_patch's gate, the fast forward on marked modules, else None."""
     method = getattr(type(module), name, None)
     method = getattr(method, "__func__", method)
     if getattr(method, "_unsloth_gated", False):
@@ -4097,9 +3914,7 @@ def mark_unsloth_fast_path(model):
 
 
 def restore_transformers_family(model_types):
-    """Undo pre_patch before FastModel compiles a family: the compiler copies whatever forwards the classes hold.
-
-    Returns the gated methods it took off."""
+    """Undo pre_patch before FastModel compiles a family: the compiler copies whatever forwards the classes hold."""
     removed = {}
     for model_type in model_types:
         modeling = sys.modules.get(f"transformers.models.{model_type}.modeling_{model_type}")
@@ -4124,7 +3939,7 @@ def restore_transformers_family(model_types):
 
 @contextlib.contextmanager
 def stock_transformers_family(model_types):
-    """transformers' own classes while FastModel compiles a family; then the gated methods return if a loaded model uses them."""
+    """transformers' own classes while FastModel compiles; gated methods return if a loaded model uses them."""
     removed = restore_transformers_family(model_types)
     try:
         yield
@@ -4144,7 +3959,7 @@ def _base_weight_dtype(proj):
     if getattr(cls, "_unsloth_mxfp4_packed_linear", False) and getattr(
         cls, "mxfp4_quant_state", None
     ):
-        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read; this is its dtype.
+        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read.
         return base.compute_dtype
     weight = getattr(base, "weight", None)
     if not isinstance(weight, torch.Tensor):
@@ -4154,8 +3969,7 @@ def _base_weight_dtype(proj):
 
 
 def _has_packed_base(*projs):
-    # GPTQ / AWQ bases hold packed qweight and no dense .weight, LLM.int8 bases int8 codes, so PEFT's own forward runs
-    # instead of the fused kernels.
+    # The fused kernels cannot read GPTQ / AWQ qweight or LLM.int8 codes, so PEFT's own forward runs.
     bases = [getattr(p, "base_layer", p) for p in projs]
     return any(
         is_llm_int8_linear(base)
@@ -4171,7 +3985,6 @@ _FUSED_LORA_MLPS = (apply_lora_mlp_swiglu, apply_lora_mlp_geglu_exact, apply_lor
 
 
 def _fused_lora_modules(model) -> list:
-    """The modules patch_peft_model gave a fused LoRA kernel (attention for QKV / O, MLPs)."""
     if model is None:
         return []
     fused = []
@@ -4218,8 +4031,7 @@ def _install_fused_lora_mlp(mlp_module, kernel):
         slot = "forward"
     current = d.get(slot)
     if _PRE_FUSED_FORWARD not in d and not _is_fused_lora_mlp(current):
-        # Class forward is recorded as None: restored unbound into `forward` it would drop `self`. A plain
-        # instance function already takes x: partial() stops a tiled inner slot binding `self` again.
+        # None for the class forward (unbound it drops `self`); partial() stops a tiled slot binding `self` again.
         if current is type(mlp_module).forward:
             previous = None
         elif slot == "forward" and isinstance(current, types.FunctionType):
@@ -4232,12 +4044,7 @@ def _install_fused_lora_mlp(mlp_module, kernel):
 
 
 def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
-    """Put peft's forwards back on layers patch_peft_model gave a fused LoRA kernel.
-
-    `TrainingArguments(fsdp=...)` only reaches the Accelerator inside `Trainer.__init__`, after
-    patch_peft_model ran with no launcher env to see, so the Trainer calls this once it knows.
-    Under FSDP2 the check after accelerate shards the model calls it too, with its `reason`.
-    """
+    """Put PEFT's forwards back: patch_peft_model runs before the Trainer enables FSDP."""
     if model is None or os.environ.get("UNSLOTH_FORCE_FUSED_LORA", "0") == "1":
         return 0
     n = 0
@@ -4268,8 +4075,7 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
                     else previous
                 )
             n += 1
-    # FSDP shards the packed GGUF bases, which their full int8 codes (fused kernels or forward) would outlive: free
-    # them, also on models with no fused layer (FastModel under UNSLOTH_GGUF_LORA_INT8=1). A no-op when unprepared.
+    # Full int8 codes would outlive the GGUF bases FSDP shards: free them, also on models with no fused layer.
     try:
         from .gguf_packed import drop_gguf_int8_codes, mark_gguf_int8_fsdp
         mark_gguf_int8_fsdp(model)
@@ -4289,7 +4095,6 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
 
 
 def _fused_lora_layers(layers, mlp_function):
-    """Decoder layers with a fused LoRA kernel installed (QKV, O or MLP)."""
     return [
         layer
         for layer in layers
@@ -4306,8 +4111,13 @@ def _fused_lora_layers(layers, mlp_function):
 
 
 def _legacy_block_compile(model):
-    """Per-block compile for FastLanguageModel LoRA. Off before torch 2.11 unless =1: untraced
-    fused LoRA (fast_lora.TRACE_LORA_FUNCTIONS) splits each block."""
+    """Off before torch 2.11 unless UNSLOTH_BLOCK_COMPILE_LEGACY=1: untraced fused LoRA splits each block."""
+    try:
+        # Before the returns below: zoo compiles the norms even without regions.
+        from ._block_compile import norm_sums_in_fixed_blocks
+        norm_sums_in_fixed_blocks()
+    except Exception as e:
+        logger.warning(f"Unsloth: norms keep Inductor's block sizes: {e}")
     mode = os.environ.get("UNSLOTH_BLOCK_COMPILE_LEGACY", "auto")
     if mode == "0":
         return []
@@ -4405,7 +4215,7 @@ class FastLlamaModel:
 
         _unsloth_load_begins()
         os.environ["UNSLOTH_USE_NEW_MODEL"] = "0"
-        # loader.py sends full finetuning to FastModel, so this load is always LoRA. Say so, or load-time readers (packed experts, MXFP4, expert quantization) inherit an earlier full finetuning load's "1".
+        # loader.py sends full finetuning to FastModel; clear the "1" an earlier full finetuning load left.
         os.environ["UNSLOTH_ENABLE_FULL_FINETUNING"] = "0"
         if trust_remote_code:
             if fast_inference:
@@ -4512,7 +4322,7 @@ class FastLlamaModel:
 
         assert dtype == torch.float16 or dtype == torch.bfloat16 or dtype == torch.float32
 
-        # Pop a user config so HF does not receive it again via **kwargs beside our config= (duplicate kwarg).
+        # Pop a user config so HF does not receive it twice, via **kwargs and our config=.
         user_config = kwargs.pop("config", None)
         offload_layers = legacy_offload_layers(kwargs, kwargs.pop("offload_layers", None))
         _offload_layers_requested = offload_layers
@@ -4579,7 +4389,6 @@ class FastLlamaModel:
             model_config, fast_inference = _vllm_will_load_weights(fast_inference, num_labels)
         )
 
-        # Check if RoPE Scaling is even allowed
         model_function = MODEL_FOR_CAUSAL_LM_MAPPING[model_config.__class__]
         IS_FALCON_H1 = model_config.model_type.startswith("falcon_h1")
 
@@ -4587,7 +4396,7 @@ class FastLlamaModel:
             model_function, model_config, dtype = dtype
         )
 
-        # Prefetch after the model-class check so bad repos fail early, and at the load revision or it downloads twice
+        # After the model-class check so bad repos fail early; at the load revision or it downloads twice.
         _prefetched = maybe_prefetch_hf_snapshot(
             model_name,
             token = token,
@@ -4628,7 +4437,7 @@ class FastLlamaModel:
                 _tokenizer_cache_dir = "huggingface_tokenizers_cache"
             elif IS_KAGGLE_ENVIRONMENT:
                 _tokenizer_cache_dir = os.path.join(KAGGLE_TMP, "huggingface_tokenizers_cache")
-        # Warm the tokenizer repo into the load's cache when the base warm missed it: a distinct repo, fast_inference, or a differing cache_dir.
+        # Warm the tokenizer repo into the cache its load will use when the base warm missed it.
         _warm_tokenizer_repo = (
             isinstance(_tokenizer_repo, str)
             and bool(_tokenizer_repo)
@@ -4656,7 +4465,6 @@ class FastLlamaModel:
             pass
         has_rope_scaling = True
 
-        # If max_seq_length is not specified, use the maximum from the config.
         if max_seq_length is None:
             max_seq_length = model_max_seq_length
 
@@ -4664,8 +4472,7 @@ class FastLlamaModel:
         if caller_rope_scaling:
             _rope = _rope_scaling_as_dict(rope_scaling)
             _rope_type = _rope.get("rope_type") or _rope.get("type")
-            # Only static types Unsloth's rotary reproduces exactly (no seq_len-dependent dynamic or
-            # longrope switch; Gemma's rotary ignores config scaling), else vLLM and training disagree.
+            # Only static types Unsloth's rotary reproduces exactly, else vLLM and training disagree.
             if model_config.model_type in ("gemma", "gemma2") or _rope_type not in (
                 "linear",
                 "yarn",
@@ -4677,8 +4484,7 @@ class FastLlamaModel:
                 )
                 rope_scaling = None
         if rope_scaling is not None:
-            # On the config for the in-process load and in kwargs for load_vllm, else vLLM keeps the
-            # checkpoint's RoPE and indexes past its cos/sin cache (#3083).
+            # Without rope_scaling in kwargs, vLLM keeps the checkpoint's RoPE and indexes past its cos/sin cache (#3083).
             rope_scaling = _user_rope_scaling(model_config, rope_scaling)
             assign_rope_scaling(model_config, rope_scaling)
             kwargs["rope_scaling"] = rope_scaling
@@ -4692,8 +4498,7 @@ class FastLlamaModel:
                     f"explicitly (for example YaRN) to use max_seq_length = {max_seq_length}."
                 )
 
-            # A Llama 3 GGUF keeps its scaling in rope_freqs.weight, which model_config never saw: read it first so
-            # the window is widened over the native llama3 scaling (restored after the load), not linear.
+            # A Llama 3 GGUF keeps its scaling in rope_freqs.weight, which model_config never saw.
             gguf_native_type = None
             if kwargs.get("gguf_file"):
                 from .gguf_packed import gguf_native_rope_type
@@ -4724,7 +4529,6 @@ class FastLlamaModel:
                     )
                 kwargs["rope_scaling"] = linear_scaling
             else:
-                # Native llama3 scaling already handles long context; just widen the window.
                 logger.warning_once(
                     f"Unsloth: extending {model_name} to {max_seq_length} using its native "
                     f"{native_type} RoPE scaling."
@@ -4783,7 +4587,9 @@ class FastLlamaModel:
             # The host tail is rebuilt as dense or bnb 4-bit layers; packed formats would not survive it.
             offload_layers = refuse_block_swap_load(
                 offload_layers,
-                f"does not support {_ckpt_quant_method} checkpoints; use a bitsandbytes or 16-bit checkpoint.",
+                TORCHAO_SWAP_NEEDS_ZOO
+                if _ckpt_quant_method == "torchao" and not block_swap_takes_torchao()
+                else f"does not support {_ckpt_quant_method} checkpoints; use a bitsandbytes or 16-bit checkpoint.",
             )
         from .modelopt_fp8 import (
             keep_fp8_scale_names_on_save,
@@ -4810,7 +4616,7 @@ class FastLlamaModel:
         if _modelopt_rewritten and num_labels is not None:
             keep_task_heads_unquantized(model_config, AutoModelForSequenceClassification)
         pop_modelopt_key_mapping(model_config, kwargs)
-        # Correct UNSLOTH_MODEL_NAME's bnb tokens once the effective bnb state is known; the per-load env predates remap or disable. gpt-oss only.
+        # The per-load env predates the bnb remap or disable, so correct its bnb tokens (gpt-oss only).
         sync_unsloth_model_name_bnb_flags(load_in_4bit, load_in_8bit)
 
         # num_labels swaps lm_head for `score`, so dispatch_model would refuse the planner's map.
@@ -4832,8 +4638,7 @@ class FastLlamaModel:
                 or "num_labels loads a task head the repo config does not describe"
             )
 
-        # Prequantized bnb checkpoints are sized by their own config.json, which the plan cannot see; only
-        # mamba out_proj stacks are large enough to refuse over (MoE routers fit the 256 MiB margin).
+        # Prequantized bnb checkpoints are sized by their own config.json, which the plan cannot see.
         if _planner_skip_reason is None and IS_FALCON_H1 and _ckpt_quant_method == "bitsandbytes":
             _bundled = getattr(model_config, "quantization_config", None)
             _bundled_skip = (
@@ -4902,7 +4707,7 @@ class FastLlamaModel:
             fast_inference = fast_inference,
             planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
             skip_reason = _planner_skip_reason,
-            # Re-quantized packed checkpoint: config.json would size it as compressed-tensors and refuse bnb flags.
+            # config.json would size a re-quantized packed checkpoint as compressed-tensors and refuse bnb flags.
             planner_config = compressed_tensors_prepared_config(model_config),
             planner_config_reason = "this unsloth_zoo cannot plan from the prepared config of a re-quantized checkpoint",
             # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
@@ -4930,7 +4735,7 @@ class FastLlamaModel:
             revision = revision,
             # The dtype the load gets, not the checkpoint's; planning the wrong one mis-sizes weights 2x.
             **add_dtype_kwargs(dtype),
-            # The caller's own config, still untouched in kwargs, overrides these flags; loader.py clears them whenever it forwards one.
+            # The caller's own config, still untouched in kwargs, overrides these flags.
             **planner_quantization_kwargs(
                 **compressed_tensors_planner_quantization(
                     model_config,
@@ -4967,9 +4772,7 @@ class FastLlamaModel:
             if fsdp2_requested():
                 # FSDP2 packed 4-bit needs float storage; compute dtype makes its cast a no-op.
                 set_fsdp2_quant_storage(bnb_config, dtype)
-            # Pre-quantized checkpoints use the quantization_config baked into config.json, ignoring our
-            # runtime BitsAndBytesConfig, so merge our skip list into it to keep task heads like `score` in
-            # compute dtype (#5027).
+            # Pre-quantized checkpoints ignore our BitsAndBytesConfig, so merge our skip list into theirs (#5027).
             if _ckpt_quant_method == "bitsandbytes" and _ckpt_qcfg is not None:
                 if isinstance(_ckpt_qcfg, dict):
                     _ckpt_skip = list(_ckpt_qcfg.get("llm_int8_skip_modules") or [])
@@ -4989,9 +4792,9 @@ class FastLlamaModel:
 
         # RoPE Scaling's max_position_embeddings must be updated; see togethercomputer/LLaMA-2-7B-32K discussion 12.
         max_position_embeddings = max(max_seq_length, model_max_seq_length)
-        kwargs.pop("attn_implementation", None)  # No need since we auto call it
+        kwargs.pop("attn_implementation", None)
 
-        # Must not be None (HF now checks for the config); a BitsAndBytesConfig passed by the caller stays authoritative
+        # A BitsAndBytesConfig passed by the caller stays authoritative.
         if load_in_4bit and not _explicit_bnb_4bit:
             kwargs["quantization_config"] = bnb_config
 
@@ -5016,7 +4819,6 @@ class FastLlamaModel:
                 set_task_config_attr(model_config, "num_labels", num_labels)
                 if max_position_embeddings is not None:
                     model_config.max_position_embeddings = max_position_embeddings
-                # Pop config-level attrs that would be rejected by @strict model init.
                 for _cfg_key in ("id2label", "label2id", "rope_scaling"):
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
@@ -5044,7 +4846,7 @@ class FastLlamaModel:
                         )
                 finally:
                     disarm_fp8_to_nf4(model_config)
-                # Task head must be a floating dtype; guard against any load path that leaves it in integer storage.
+                # Task head must be a floating dtype; a load path may leave it in integer storage.
                 for _head_name in ("score", "classifier", "qa_outputs"):
                     _head = getattr(model, _head_name, None)
                     if (
@@ -5057,9 +4859,7 @@ class FastLlamaModel:
                     model, kwargs.get("quantization_config", None), model_name
                 )
                 check_mixed_gpu_placement(model, dtype)
-                # Attach dispatch hooks for bnb multi-device loads. The hooks stand aside only when vLLM
-                # owns the weights, which it never does here: vLLM has no classification head, so this
-                # branch loaded the weights in-process even though the caller asked for fast_inference.
+                # vLLM has no classification head, so these weights loaded in-process even with fast_inference.
                 from unsloth.models.vision import _attach_bnb_multidevice_hooks
                 from unsloth.models._remote_code_buffers import (
                     restore_remote_code_non_persistent_buffers,
@@ -5104,7 +4904,7 @@ class FastLlamaModel:
                     # Backfilled modules_to_convert lives only on model_config.
                     or _fp8_backfilled
                 ):
-                    # Transformers 5.x @strict init rejects extra kwargs alongside config=, so set overrides on the config instead.
+                    # Transformers 5.x @strict init rejects extra kwargs alongside config=.
                     if max_position_embeddings is not None:
                         model_config.max_position_embeddings = max_position_embeddings
                     _rope_scaling = kwargs.pop("rope_scaling", None)
@@ -5179,7 +4979,6 @@ class FastLlamaModel:
                     offload_embedding = False,
                     fast_inference = False,
                 )
-                # Re-apply block-fp8 weight_scale_inv tensors transformers dropped on load, from the same revision.
                 _restore_dropped_fp8_scales(
                     model,
                     model_name,
@@ -5313,7 +5112,6 @@ class FastLlamaModel:
 
         # Counteract saved tokenizers.
         tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
-        # Route the tokenizer load to the custom cache_dir the prefetch warmed.
         _tokenizer_cache_kwargs = {}
         if kwargs.get("cache_dir") is not None:
             _tokenizer_cache_kwargs["cache_dir"] = kwargs["cache_dir"]
@@ -5370,12 +5168,11 @@ class FastLlamaModel:
             and not _is_distributed()
             and getattr(model, "_unsloth_block_swap", None) is None
         ):
-            # "auto" planned no layer; the trainer still re-plans for its real batch (get_peft_model drops this
-            # mark when gradient checkpointing is off).
+            # "auto" planned no layer; the trainer still re-plans for its real batch unless gradient checkpointing is off.
             model._unsloth_offload_layers_auto = planned_prefetch_depth(
                 device_map_planner_kwargs, _auto_depth
             )
-        # "auto" moves it only when memory is tight (block swap plan or free VRAM vs the step reserve); True always does.
+        # "auto" moves the embedding only when memory is tight; True always does.
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
         )
@@ -5466,7 +5263,7 @@ class FastLlamaModel:
             "is_torch_tpu_available()",
             "False",
         )
-        # Plain Trainer.train() lacks the stray-forward cache reset; a grad-enabled probe would poison the Dynamo cache
+        # Plain Trainer.train() lacks the stray-forward reset; a grad-enabled probe would poison the Dynamo cache.
         inner_training_loop = inner_training_loop.replace(
             "self.accelerator.free_memory()",
             "self.accelerator.free_memory()\n"
@@ -5517,15 +5314,13 @@ class FastLlamaModel:
                 name = name[: len(name) - len("-bnb-4bit")]
                 model.config.update({"_name_or_path": name})
 
-        # Log the Unsloth version for future inference fastpaths.
         model.config.update({"unsloth_version": __version__})
 
         patch_saving_functions(model)
-        # The GGUF export keeps its converter to this consent, as FastBaseModel's stamp does.
+        # The GGUF export reads this as the user's consent to run remote code.
         model._unsloth_trust_remote_code = trust_remote_code
         Trainer._inner_training_loop = namespace["_fast_inner_training_loop"]
 
-        # Fix gradient accumulation; see #4982.
         apply_accepts_loss_kwargs_fix(model)
         patch_gradient_accumulation_fix(Trainer)
 
@@ -5536,7 +5331,6 @@ class FastLlamaModel:
 
             internal_model = internal_model.model
         internal_model._saved_temp_tokenizer = tokenizer
-        # Prevent Transformers Trainer from auto-wrapping Unsloth LoRA models in DP.
         _mark_unsloth_disable_data_parallel(model)
 
         # For transformers > 4.47.1, rotary_emb must be added to all attention layers.
@@ -5593,7 +5387,7 @@ class FastLlamaModel:
 
         zero_pad_embedding_rows(model, tokenizer)
 
-        # LAST: post_patch and the QKV/MLP patching below replace what a hook wraps, so an earlier attach is lost.
+        # Must run last: post_patch replaces what a hook wraps, so an earlier attach is lost.
         if not _vllm_will_load_weights(fast_inference, num_labels):
             try:
                 from unsloth.models.vision import _repair_dispatch_hooks
@@ -5656,10 +5450,9 @@ class FastLlamaModel:
         refuse_training_all_cpu_load(model)
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
-        # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
+        # Unsloth's own option, never a LoraConfig field.
         qat_distill = kwargs.pop("qat_distill", None)
-        # QAT + LoRA mode (models/_qat_lora_merged.py): "merged" / "base" / "auto"; None reads
-        # UNSLOTH_QAT_LORA_MODE, else "auto" (merged). Not a LoraConfig field.
+        # None reads UNSLOTH_QAT_LORA_MODE, else "auto" (merged). Not a LoraConfig field.
         qat_lora_mode = kwargs.pop("qat_lora_mode", None)
         if "qat_lora_merged" in kwargs:  # the earlier opt-in spelling
             from ._qat_lora_merged import qat_lora_mode_from_legacy
@@ -5684,8 +5477,7 @@ class FastLlamaModel:
             ):
                 if peft_arg not in kwargs:
                     kwargs[peft_arg] = flag
-            # Identity, not equality: only an omitted argument is replaced; the causal default names no T5 leaf, and
-            # a remapping model reads None as its own full default.
+            # Identity, not equality: only an omitted argument is replaced.
             if target_modules is _DEFAULT_TARGET_MODULES and (_text_seq2seq or _has_lora_remap):
                 target_modules = None
             return FastBaseModel.get_peft_model(
@@ -5721,7 +5513,6 @@ class FastLlamaModel:
             # Full finetuning still compiles, so a stray pre-train forward can poison the cache.
             _unsloth_install_pretrain_detector(model)
             install_frozen_prefix_skip(model)
-            # checkpoint_skip_layers / UNSLOTH_GC_KEEP_LAYERS apply to full finetuning too.
             skip_checkpointing(model, checkpoint_skip_layers)
             return model
         if random_state is not None:
@@ -5797,7 +5588,7 @@ class FastLlamaModel:
             for param in check_parameters:
                 check_all = check_all and (peft_config[param] == eval(param))
 
-            # use_dora arrives via kwargs, so it cannot go in check_parameters; else a DoRA request silently passes as plain LoRA
+            # use_dora arrives via kwargs; without this check a DoRA request silently passes as plain LoRA.
             check_all = check_all and (
                 bool(peft_config.get("use_dora", False)) == bool(kwargs.get("use_dora", False))
             )
@@ -5810,7 +5601,7 @@ class FastLlamaModel:
             def _as_list(targets):
                 return [targets] if isinstance(targets, str) else list(targets or [])
 
-            # The new side must be this call's request, run through the same redirect; built from stored lists, a narrowed request compares equal.
+            # Use this call's request, not the stored lists, or a narrowed request compares equal.
             requested_targets, requested_saved, _ = _redirect_embedding_targets(
                 target_modules,
                 requested_modules_to_save,
@@ -5835,7 +5626,7 @@ class FastLlamaModel:
             if isinstance(model, PeftModelForSequenceClassification):
                 # PeftModelForSequenceClassification always adds these to modules_to_save, so mirror it.
                 new_target_modules += ["classifier", "score"]
-            # Tying is missed by check_parameters and leaves both lists looking alike, so compare its effective state separately.
+            # check_parameters misses tying and both lists can look alike, so compare its effective state.
             _requested_ties = _effective_weight_tying(
                 model,
                 requested_saved,
@@ -5844,12 +5635,12 @@ class FastLlamaModel:
             _stored_ties = bool(getattr(model.peft_config["default"], "modules_to_tie", None))
             check_all = check_all and (_requested_ties == _stored_ties)
             if _requested_ties:
-                # PEFT files the counterpart under modules_to_tie, which the old side counts, so name it here even when the caller listed only one side.
+                # PEFT files the tied counterpart under modules_to_tie, so name both here even if the caller listed only one.
                 new_target_modules += list(EMBEDDING_MODULES)
             # Per-expert Linear MoE experts were auto-added at creation; recompute them to stay idempotent.
             new_target_modules += get_moe_target_modules(model, target_modules)
 
-            # Fold only PEFT's model.embed_tokens alias; a real target such as layers.0.q_proj must not merge with layers.1.q_proj.
+            # Fold only PEFT's model.embed_tokens alias: layers.0.q_proj must not merge with layers.1.q_proj.
             def _leaf_name(module):
                 return _embedding_leaf(module) or module
 
@@ -5880,7 +5671,7 @@ class FastLlamaModel:
                         model.get_output_embeddings(), DEVICE_TYPE_TORCH
                     )
 
-                # Pre-wrapped PEFT models pass through here too; still arm the pretrain detector so RL trainers can reset a poisoned compile cache.
+                # Pre-wrapped PEFT models need the detector too, so RL trainers can reset a poisoned compile cache.
                 _unsloth_install_pretrain_detector(model)
                 install_frozen_prefix_skip(model)
                 # This branch returns before patch_peft_model, so record the GC mode here too.
@@ -6018,7 +5809,6 @@ class FastLlamaModel:
                 model, kwargs["trainable_token_indices"], modules_to_save, final_modules
             )
         elif hasattr(model, "_need_to_train_embeddings"):
-            # embed_tokens and lm_head may already be trained, as LoRA targets in final_modules or via modules_to_save.
             _embed_already_trained = train_embed_tokens or "embed_tokens" in final_modules
             _lm_head_already_trained = train_lm_head or "lm_head" in final_modules
             if not _lm_head_already_trained or not _embed_already_trained:
@@ -6027,7 +5817,6 @@ class FastLlamaModel:
                     "train the lm_head and embed_tokens.\nWe must turn it on for you."
                 )
 
-                # Only add to modules_to_save if not already a LoRA target.
                 if not _embed_already_trained:
                     train_embed_tokens = True
                     if modules_to_save is None:
@@ -6042,7 +5831,7 @@ class FastLlamaModel:
                     elif "lm_head" not in modules_to_save:
                         modules_to_save.append("lm_head")
 
-        # After the add_new_tokens appends, as FastBaseModel does, so a tied pair they complete trains one copy.
+        # Must run after the add_new_tokens appends, so a tied pair they complete trains one copy.
         ensure_weight_tying = _effective_weight_tying(
             model,
             modules_to_save,
@@ -6092,13 +5881,11 @@ class FastLlamaModel:
                     "Unsloth: Currently fast inference does not work with using biases for LoRA."
                 )
 
-        # Does not get lora yet, so take the name from model, not base model.
         is_classification = "Classification" in str(type(model))
 
-        # Per-expert Linear expert layouts (gpt-oss bnb-4bit) are Linear modules, so use target_modules.
+        # Per-expert Linear experts (gpt-oss bnb-4bit) are Linear modules, so they use target_modules.
         _moe_module_targets = get_moe_target_modules(model, target_modules)
 
-        # Auto-detect MoE models and populate target_parameters for expert layers.
         _user_target_parameters = target_parameters is not None
         if target_parameters is None:
             target_parameters = get_moe_target_parameters(
@@ -6147,7 +5934,7 @@ class FastLlamaModel:
             model, target_parameters, layers_to_transform, layers_pattern
         )
         if _expanded:
-            # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
+            # The names pin the layers; PEFT < 0.20 would re-filter them by the expert index.
             layers_to_transform = layers_pattern = None
         else:
             layers_pattern = _outer_layers_pattern(model, layers_to_transform, layers_pattern)
@@ -6290,7 +6077,7 @@ class FastLlamaModel:
         model = FastLlamaModel.patch_peft_model(
             model, use_gradient_checkpointing, _defer_fp8_lora = True
         )
-        # UNSLOTH_NF4_EMBEDDING=1: frozen untied token tables in NF4 (before the auto offload looks at them).
+        # UNSLOTH_NF4_EMBEDDING=1 puts frozen untied token tables in NF4; must run before the auto offload sees them.
         quantize_frozen_embeddings_nf4(model)
         offload_embedding_if_tight(model)
         install_block_swap(
@@ -6378,7 +6165,6 @@ class FastLlamaModel:
             internal_model = internal_model.model
         if hasattr(internal_model, "_saved_temp_tokenizer"):
             internal_model._saved_temp_tokenizer.padding_side = "right"
-        # Prevent Transformers Trainer from auto-wrapping Unsloth LoRA models in DP.
         _mark_unsloth_disable_data_parallel(model)
 
         collect_garbage(after = clean_gpu_cache)
@@ -6392,7 +6178,7 @@ class FastLlamaModel:
             m.for_training = functools.partial(FastBaseModel.for_training, m)
             m.for_inference = functools.partial(FastBaseModel.for_inference, m)
             m = m.model
-        # Detect a stray pre-train forward so train() can drop the torch.compile graph cache it would poison (see prepare_for_training_mode).
+        # Detects a stray pre-train forward so train() can drop the torch.compile cache it would poison.
         _unsloth_install_pretrain_detector(model)
         install_frozen_prefix_skip(model)
         model = _exclude_rope_inv_freq_from_ddp(model)
@@ -6406,8 +6192,7 @@ class FastLlamaModel:
         use_gradient_checkpointing = "unsloth",
         _defer_fp8_lora = False,
     ):
-        # Persist the GC mode: for_inference() clears it every GRPO step and TrainingArguments defaults
-        # it to False, which would silently disable it at train time.
+        # for_inference() clears the GC mode and TrainingArguments defaults it to False, so persist it.
         model._unsloth_gradient_checkpointing = use_gradient_checkpointing
         reject_alora(model)
         if _is_new_model_path(model) or _is_text_seq2seq_config(getattr(model, "config", None)):
@@ -6486,27 +6271,21 @@ class FastLlamaModel:
         lora_dropout = model.peft_config[active_adapter].lora_dropout
         bias = model.peft_config[active_adapter].bias
 
-        # Parallel blocks feed one normed input to two branches. The branch that runs later in the forward
-        # has its backward first, so it must not write dX into the input: Cohere's MLP uses inplace = False.
-        # FalconH1's QKV gets _QKV_INPUT_SHARED. Prefix match as IS_COHERE: Cohere2 shares the input too.
+        # In parallel blocks, the branch that runs later has its backward first: it must not write dX into the input.
         _parallel_mlp = model_type.startswith("cohere")
         _qkv_input_shared = model_type.startswith("falcon_h1")
         _apply_lora_mlp = (
             functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
 
-        # float32 bases fuse only under bfloat16 autocast, with X and the bases cast as autocast would; float32
-        # training keeps PEFT's own forward (fast_lora._autocast_master_dtype). PEFT under autocast adds the
-        # LoRA term to an already rounded bfloat16 base output and loses small LoRA updates.
+        # float32 bases fuse only under bfloat16 autocast; float32 training keeps PEFT's own forward.
         float32_base = (
             _base_weight_dtype(model.model.model.layers[0].self_attn.q_proj) == torch.float32
         )
-        # Fused kernels read `.weight` directly, bypassing FSDP's unshard hook, so under FSDP1 they see shard
-        # views (#409). FSDP2 unshards each block before its forward; the wrap is re-checked once built.
+        # Fused kernels read `.weight` directly, bypassing FSDP1's unshard hook, so they would see shard views (#409).
         fused_lora_declined_for_fsdp = fsdp_will_wrap() and not fsdp2_keeps_fused_lora()
 
-        # PEFT's bias = "all" / "lora_only" only unfreezes existing base biases; the per-projection checks below
-        # keep any projection with a base bias on PEFT's forward, so the rest stay fused.
+        # PEFT's bias only unfreezes existing base biases; projections with one stay on PEFT's forward.
         if (
             lora_dropout == 0 or _fast_lora.FUSED_LORA_DROPOUT
         ) and not fused_lora_declined_for_fsdp:
@@ -6617,14 +6396,12 @@ class FastLlamaModel:
             )
         patch_saving_functions(model)
 
-        # Patch cross entropy loss labels; fixes #10.
         max_seq_length = model.max_seq_length
         internal_model = model
         while hasattr(internal_model, "model"):
             internal_model.max_seq_length = max_seq_length
             internal_model = internal_model.model
         internal_model.max_seq_length = max_seq_length
-        # Since transformers 4.53, must turn on explicitly and must turn off explicitly
         for module in model.modules():
             module.max_seq_length = max_seq_length
         mark_unsloth_fast_path(model)
@@ -6695,7 +6472,7 @@ class FastLlamaModel:
             if hasattr(embeddings, "training"):
                 embeddings.training = False
 
-        # Restore use_cache that prepare_model_for_training disabled for gradient checkpointing; older unsloth_zoo lacks restore_use_cache.
+        # Older unsloth_zoo lacks restore_use_cache.
         try:
             from unsloth_zoo.training_utils import restore_use_cache
             restore_use_cache(model)
@@ -6741,7 +6518,7 @@ class FastLlamaModel:
             m = m.model
         _for_training(m)
         apply_training_mode()
-        enable_fp8_lora(model)
+        enable_fp8_lora_for_training(model)
         # Since transformers 4.53, this must be turned on explicitly.
         for module in checkpointing:
             set_module_gradient_checkpointing(module, use_gradient_checkpointing)

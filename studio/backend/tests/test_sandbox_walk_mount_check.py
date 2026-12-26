@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The host-channel walk asks ismount only where a directory's own stat can show a mount, and answers as before."""
-
 from __future__ import annotations
 
 import os
@@ -19,7 +17,6 @@ from core.inference import os_sandbox  # noqa: E402
 
 
 def _reference_walk(root, max_entries, witness):
-    """The walk as it was: ismount for every directory, a fresh stat for every witness entry."""
     entries = 0
     links = {}
     unreadable = []
@@ -70,7 +67,7 @@ def _walk(
 
 
 class _Mounts:
-    """Fake mounts keyed by inode, as the kernel keys them: the root shows its own device, path/.. the parent's."""
+    """Fake mounts keyed by inode: the root shows its own device, path/.. the parent's."""
 
     def __init__(self, monkeypatch):
         self.points: dict[tuple[int, int], tuple[int, int | None]] = {}
@@ -157,7 +154,7 @@ def test_a_child_that_is_its_parent_again_is_a_nested_mount(tmp_path, monkeypatc
 
 
 def test_a_same_device_bind_is_walked_as_ismount_walks_it(tmp_path, monkeypatch):
-    # ismount cannot see it either; the mount table check in front of the walk refuses it.
+    # ismount cannot see it either; the mount table check before the walk refuses it.
     root = _tree(tmp_path / "root")
     _Mounts(monkeypatch).mount(str(root / "c"), device = os.stat(root).st_dev, inode = 987654321)
     witness, expected = [], []
@@ -271,8 +268,7 @@ def test_the_filesystem_root_finds_a_real_nested_mount():
 
 
 def test_a_directory_swapped_before_it_is_listed_answers_as_the_ismount_walk(tmp_path, monkeypatch):
-    # G/B is swapped for B2 after G's loop stat'ed B and before B is listed; B2 carries a bind of
-    # itself onto B2/C, which a recorded stat of the old B would not reveal.
+    # B is swapped for self-bound B2 after it is stat'ed, so a recorded stat would miss the mount.
     def run(walker):
         work = tmp_path / f"race_{len(results)}"
         root, out = work / "root", work / "out"

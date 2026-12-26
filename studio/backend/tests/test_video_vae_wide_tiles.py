@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wide Wan VAE tiles: the fewest tiles whose estimate fits free memory, used only when the untiled decode does not."""
-
 import types
 
 import pytest
@@ -30,7 +28,7 @@ def test_plan_covers_the_frame_with_fewer_tiles_than_stock():
     plan = U.wide_tile_plan(FIVE_B, (1, 48, 11, 44, 80), 16, 10 * GiB)
     assert plan is not None
     rows, cols, tile_h, tile_w = _tiles(44, 80, 16, plan)
-    assert rows * cols < 4 * 7  # stock 256 / 192 px tiles at 1280x704
+    assert rows * cols < 4 * 7
     min_h, stride_h, min_w, stride_w = plan
     assert (rows - 1) * stride_h + min_h >= 704 and (cols - 1) * stride_w + min_w >= 1280
     if cols > 1:
@@ -87,11 +85,8 @@ def test_gate_decodes_wide_when_untiled_does_not_fit(monkeypatch, oom):
     vae.decode(z)
     assert vae.seen[0][2] is True and vae.seen[0][0] == 704
     if oom:
-        assert vae.seen[-1][:2] == (256, 256)  # the retry runs at the stock size
-    assert (vae.tile_sample_min_height, vae.tile_sample_stride_height) == (
-        256,
-        192,
-    )  # restored either way
+        assert vae.seen[-1][:2] == (256, 256)
+    assert (vae.tile_sample_min_height, vae.tile_sample_stride_height) == (256, 192)
 
 
 def test_kill_switch_keeps_stock_tiles(monkeypatch):
@@ -119,8 +114,6 @@ def _gate(
 
 
 def test_a_shape_keeps_its_first_decode_plan_when_free_memory_drops(monkeypatch):
-    """T4: the first render's decode saw 11.5 GiB free (704x704 tiles); the second, with more of the denoiser kept
-    resident, saw 7.4 GiB and picked 704x496 tiles, so the same seed gave other frames. The plan is kept now."""
     free = [10.0]
     vae = _gate(monkeypatch, free)
     z = torch.zeros(1, 48, 11, 44, 80)
@@ -128,7 +121,6 @@ def test_a_shape_keeps_its_first_decode_plan_when_free_memory_drops(monkeypatch)
     free[0] = 6.0
     vae.decode(z)
     assert vae.seen[0] == vae.seen[1] == (704, 704, True)
-    # another shape picks its own plan from the free memory it sees
     vae.decode(torch.zeros(1, 48, 11, 44, 64))
     assert vae.seen[2] != (704, 704, True)
 
@@ -140,13 +132,13 @@ def test_a_kept_plan_carries_to_a_new_process(monkeypatch, tmp_path):
     z = torch.zeros(1, 48, 11, 44, 80)
     first.decode(z)
     free[0] = 6.0
-    second = _gate(monkeypatch, free)  # a fresh VAE wrapper, as after a restart
+    second = _gate(monkeypatch, free)
     second.decode(z)
     assert second.seen == [(704, 704, True)]
     monkeypatch.setenv(U.PLAN_STORE_ENV, "0")
     third = _gate(monkeypatch, free)
     third.decode(z)
-    assert third.seen[0] != (704, 704, True)  # no store: picked from free memory
+    assert third.seen[0] != (704, 704, True)
 
 
 def test_a_kept_plan_that_runs_out_of_memory_falls_back_and_is_replaced(monkeypatch):
@@ -159,7 +151,7 @@ def test_a_kept_plan_that_runs_out_of_memory_falls_back_and_is_replaced(monkeypa
     assert vae.seen[1:] == [(704, 704, True), (256, 256, True)]
     vae.oom_wide = False
     vae.decode(z)
-    assert vae.seen[3] == (256, 256, True)  # the stock tiles it fell back to are the kept plan now
+    assert vae.seen[3] == (256, 256, True)
 
 
 def test_the_sticky_switch_picks_from_free_memory_every_decode(monkeypatch):
@@ -174,8 +166,6 @@ def test_the_sticky_switch_picks_from_free_memory_every_decode(monkeypatch):
 
 
 def test_more_free_memory_no_longer_upgrades_a_latched_plan(monkeypatch):
-    """L4, Wan 2.2 TI2V-5B: a decode at 8.8 GiB free picked 704x496 tiles, one at 10.7 GiB 704x704, so the same seed
-    gave other frames from one render (or process) to the next. The first plan is latched for the shape on the card."""
     free = [6.0]
     vae = _gate(monkeypatch, free)
     z = torch.zeros(1, 48, 11, 44, 80)
@@ -201,14 +191,12 @@ def test_the_latch_switch_restores_the_upgrade(monkeypatch):
 
 @pytest.mark.parametrize("readings", [(13.5, 8.6, 10.5, 9.0, 12.0), (8.6, 13.5, 9.0, 10.5)])
 def test_latched_tile_is_stable_across_free_memory_readings(monkeypatch, tmp_path, readings):
-    """Fresh processes on one card (one plan store) see 8.6-13.5 GiB free at the decode: every one decodes the tiles
-    the first decode of the shape picked, as long as that plan's unmargined estimate fits."""
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     z = torch.zeros(1, 48, 31, 44, 80)
     free = [readings[0]]
     seen = []
     for free[0] in readings:
-        vae = _gate(monkeypatch, free)  # a fresh wrapper per reading, as in a new process
+        vae = _gate(monkeypatch, free)
         vae.decode(z)
         vae.decode(z)
         seen += vae.seen
@@ -230,8 +218,7 @@ def test_a_different_shape_gets_its_own_latch(monkeypatch):
 
 
 def test_graph_pools_count_as_room_for_the_first_plan(monkeypatch):
-    """The CUDA graph speed check keeps or drops the denoiser graph per process (0.07-1% timing gaps); its pool
-    (~3 GiB on an L4) must not decide the tiles, so it counts as room for the latch."""
+    """The CUDA graph pool varies per process, so it counts as room and must not decide tiles."""
     z = torch.zeros(1, 48, 31, 44, 80)
     pool = int(3.1 * GiB)
     monkeypatch.setattr(U, "_graph_room", lambda pipe, device: pool if pipe.graphs else 0)
@@ -260,13 +247,11 @@ def test_a_latched_plan_that_no_longer_fits_falls_back_for_that_decode_only(monk
     free[0] = 10.0
     vae.decode(z)
     assert vae.seen[0] == vae.seen[2] == (704, 704, True)
-    assert vae.seen[1] != vae.seen[0]  # smaller, never the plan that does not fit
+    assert vae.seen[1] != vae.seen[0]
     assert vae._unsloth_tile_latch_stats["fallback"] == 1
 
 
 def test_two_fresh_stores_pick_the_same_first_plan_from_the_card_budget(monkeypatch, tmp_path):
-    """The first plan comes from a budget fixed by the card and placement, so two fresh plan stores whose first
-    decodes read 7.6 and 15.2 GiB free (graph kept vs dropped, another app holding memory) latch the same tiles."""
     z = torch.zeros(1, 48, 31, 44, 80)
     monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 12 * GiB)
     seen = []
@@ -290,7 +275,7 @@ def test_a_card_budget_plan_that_does_not_fit_the_first_decode_is_still_latched(
     need = U.wide_tile_bytes(FIVE_B, tuple(z.shape), 16, (704, 704, 704, 640))
     free = [(need - 1) / GiB]
     vae = _gate(monkeypatch, free)
-    vae.decode(z)  # the 704x704 card plan does not fit: smaller tiles this decode, no OOM
+    vae.decode(z)
     free[0] = 10.0
     vae.decode(z)
     assert vae.seen[0] != (704, 704, True) and vae.seen[1] == (704, 704, True)
@@ -312,9 +297,6 @@ def test_card_budget_counts_resident_weights_not_free_memory(monkeypatch):
 
 
 def test_resident_weights_skip_offload_hooked_modules_but_keep_the_vae(monkeypatch):
-    """A non-VAE module under an accelerate / diffusers offload hook is room (model offload moves it off before the
-    decode, group offload streams it); the VAE always counts."""
-
     class _Dev:
         type = "cuda"
         index = 0
@@ -354,8 +336,6 @@ class _CudaDev:
 
 
 class _Leaf:
-    """A plain device tensor: one storage of ``n`` bytes."""
-
     def __init__(self, n):
         self.device, self.n = _CudaDev(), n
 
@@ -364,8 +344,6 @@ class _Leaf:
 
 
 class _Int8Weight:
-    """A torchao-style int8 weight: no storage of its own, a logical bf16 size, packed inner tensors."""
-
     def __init__(self, logical):
         self.device, self.logical = _CudaDev(), logical
         self.qdata, self.scale, self.zero_point = _Leaf(logical // 2), _Leaf(logical // 512), None
@@ -396,9 +374,7 @@ class _Mod(torch.nn.Module):
 
 
 def test_resident_quantized_denoiser_counts_its_int8_bytes_not_its_bf16_size():
-    """L4, offload_policy group with an int8 Wan 2.2 5B denoiser: the plan keeps the transformer resident and streams
-    only the text encoder, so nothing is hooked. Its torchao weights report the bf16 size (9558 MiB), which put the card
-    budget at 10351 MiB and latched 704x704 tiles where the int8 bytes (~4.8 GiB) leave room for the untiled decode."""
+    """torchao int8 weights report their bf16 size, which must not inflate the card budget."""
     vae = _Mod(_Leaf(1 * GiB))
     transformer = _Mod(_Int8Weight(8 * GiB), _Leaf(GiB // 4))
     pipe = types.SimpleNamespace(vae = vae, transformer = transformer)
@@ -443,8 +419,7 @@ def _fresh_decode(
 
 
 def test_an_oom_fallback_is_not_stored_for_later_processes(monkeypatch, tmp_path):
-    """Real bug: one transient out-of-memory inside the latched plan stored the stock fallback for every later
-    process, after the pressure was gone."""
+    """A transient OOM must not store the stock fallback for later processes."""
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     z = torch.zeros(1, 48, 11, 44, 80)
     assert _fresh_decode(monkeypatch, z, 10.0) == [(704, 704, True)]
@@ -458,7 +433,7 @@ def test_an_oom_fallback_is_not_stored_for_later_processes(monkeypatch, tmp_path
 
 
 def test_the_latch_switch_does_not_seed_the_latched_plan(monkeypatch, tmp_path):
-    """Real bug: a decode with the latch off stored its free-memory plan under the latch's key."""
+    """A decode with the latch off must not store its plan under the latch's key."""
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 12 * GiB)
     z = torch.zeros(1, 48, 31, 44, 80)
@@ -472,7 +447,7 @@ def test_the_latch_switch_does_not_seed_the_latched_plan(monkeypatch, tmp_path):
 
 
 def test_a_wide_tile_override_does_not_seed_the_default_plan(monkeypatch, tmp_path):
-    """Real bug: a load with wide tiles off stored stock tiles that the default load then kept."""
+    """A load with wide tiles off must not store stock tiles that a default load keeps."""
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     z = torch.zeros(1, 48, 11, 44, 80)
     monkeypatch.setenv(U.WIDE_TILES_ENV, "0")
@@ -482,7 +457,7 @@ def test_a_wide_tile_override_does_not_seed_the_default_plan(monkeypatch, tmp_pa
 
 
 def test_a_new_card_budget_gets_its_own_plan(monkeypatch, tmp_path):
-    """Real bug: a plan latched under one placement / VRAM Budget reserve was kept after the budget grew."""
+    """A plan latched under one card budget must not be kept after the budget grows."""
     monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     z = torch.zeros(1, 48, 31, 44, 80)
     budget = [6 * GiB]

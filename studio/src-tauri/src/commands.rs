@@ -10,14 +10,11 @@ use tauri::{AppHandle, Emitter};
 const BACKEND_STARTUP_GRACE_PERIOD: Duration = Duration::from_secs(5 * 60);
 const HEALTH_WATCHDOG_INTERVAL: Duration = Duration::from_secs(15);
 const HEALTH_WATCHDOG_MAX_FAILURES: u32 = 3;
-/// Busy budget: a timed-out strike costs ~25s (sleep + probe), so 12 strikes is ~300s.
-/// Only stalls after a busy answer get it; refused connections use the plain budget.
+/// Only stalls after a busy answer get this budget (~300s); refused connections use the plain one.
 const HEALTH_WATCHDOG_MAX_FAILURES_BUSY: u32 = 12;
-/// Generous: warm-thread imports hold the GIL for seconds. Must stay below HEALTH_WATCHDOG_INTERVAL.
-/// Not the preflight budget, which stays 2s (test_health_answers_within_probe_budget.py).
+/// Must stay below HEALTH_WATCHDOG_INTERVAL; warm-thread imports hold the GIL for seconds.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a loopback connect gets to be refused. Windows retransmits the SYN (~2030ms first),
-/// so its window is (2030, 2500], capped at a quarter of HEALTH_PROBE_TIMEOUT.
+/// Windows refuses only after SYN retransmits (~2030ms); cap is a quarter of HEALTH_PROBE_TIMEOUT.
 #[cfg(windows)]
 const REFUSAL_PROBE_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(not(windows))]
@@ -63,8 +60,7 @@ fn watchdog_confirm_keeps_backend(confirmed: &BackendLiveness) -> bool {
     confirmed.alive || (confirmed.inference_active && confirmed.probe_timed_out)
 }
 
-/// One long last-chance probe before a kill, for a generation that started between probes.
-/// Only on a stall; a refused port still dies at three strikes.
+/// Confirm only on a stall; a refused port still dies at three strikes.
 fn watchdog_should_confirm_before_death(
     consecutive_failures: u32,
     budget: u32,
@@ -73,8 +69,7 @@ fn watchdog_should_confirm_before_death(
     consecutive_failures >= budget && probe_timed_out
 }
 
-/// Probes await up to ~40s; a restart (new generation) or stop may land meanwhile, so recheck
-/// before killing or the replacement gets killed.
+/// Recheck after the probes: a restart or stop may have landed meanwhile.
 fn watchdog_may_still_act(
     current_generation: u64,
     watched_generation: u64,
@@ -326,7 +321,6 @@ struct BackendLiveness {
     answered: bool,
 }
 
-/// Check if an Unsloth backend is running on the given port.
 /// Expects JSON with status=="alive" (or "healthy") AND service=="Unsloth UI Backend".
 #[tauri::command]
 pub async fn check_health(port: u16) -> Result<bool, String> {
@@ -431,8 +425,7 @@ fn we_manage_a_backend_on(state: &BackendState, port: u16) -> bool {
     process::owned_backend_on_port_is_running(state, port)
 }
 
-/// Deliberately wider than presence: a live backend of ours that has not reported a port yet
-/// may be about to bind THIS one, and a refusal about it is not proof of anything.
+/// Wider than presence: our backend with no port yet may be about to bind this one.
 fn we_could_be_bringing_up(state: &BackendState, port: u16) -> bool {
     process::owned_backend_could_bind_port(state, port)
 }
@@ -442,8 +435,6 @@ fn backend_is_present(liveness: &BackendLiveness, we_manage_it: bool) -> bool {
     liveness.alive || ((liveness.probe_timed_out || liveness.answered) && we_manage_it)
 }
 
-/// Uses /api/liveness (health awaits hardware detection), falling back to /api/health on 404.
-/// The budget is a parameter so the last-chance probe can use a wider one.
 async fn check_health_inner(
     port: u16,
     budget: Duration,
@@ -501,8 +492,7 @@ async fn check_health_inner(
         .get("torch_warm_in_progress")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    // Fallback for older backends. A deferred warm sets hardware_detection_deferred and must not count
-    // as warming, or the grace would never end.
+    // A deferred warm must not count as warming, or the grace would never end.
     let detecting = json
         .get("hardware_detecting")
         .and_then(|v| v.as_bool())
@@ -583,11 +573,9 @@ fn adopted_backend_liveness(
     BackendLiveness {
         alive: verified,
         warming_up: verified && served.warming_up,
-        // Not gated on verification: the pre-probe busy marker is the evidence the confirm probe needs.
-        // A takeover (different_owner) still clears it.
+        // Not gated on verification: the confirm probe needs the pre-probe busy marker.
         inference_active: served.inference_active && !different_owner,
-        // Ownership's extra requests can time out on a saturated backend; the pre-probe answer
-        // makes it a stall.
+        // Ownership requests can time out on a saturated backend; the pre-probe answer makes it a stall.
         probe_timed_out: adopted_failure_is_a_stall(verified, served.alive, different_owner),
         answered: served.answered || served.alive,
     }
@@ -625,7 +613,6 @@ pub fn open_models_dir(webview: tauri::Webview, path: String) -> Result<(), Stri
     open_existing_dir(std::path::Path::new(&path))
 }
 
-/// Run the platform installer with --tauri, streaming progress.
 /// Returns "NEEDS_ELEVATION" if system packages need elevated install (Linux only).
 #[tauri::command]
 pub async fn start_install(
@@ -729,8 +716,7 @@ fn backend_update_confirmed(
     }
 }
 
-/// Before stopping the attached server to update: the conflict check with `port` ignored, then, last,
-/// that `port` still serves this install's backend, since the stop sends it the desktop secret.
+/// The port check must come last: the stop sends that port the desktop secret.
 #[tauri::command]
 pub async fn attached_update_blocker(port: u16) -> Option<String> {
     if let Some(conflict) = crate::preflight::mutation_blocking_backend_ignoring(&[port]).await {
@@ -811,8 +797,7 @@ pub async fn start_backend_update(
         .map_err(|e| format!("Update task panicked: {e}"))?
 }
 
-/// Whether a native path lease this app signs can be verified: the key is per process, so only a
-/// backend THIS process spawned holds it; adopted ones advertise support with another key.
+/// Only a backend this process spawned holds the per-process lease key.
 #[tauri::command]
 pub async fn native_path_leases_usable(
     backend_state: tauri::State<'_, BackendState>,
@@ -823,7 +808,6 @@ pub async fn native_path_leases_usable(
     )
 }
 
-/// Repair a stale managed Unsloth install.
 /// `force_installer` skips `studio update`, which keeps a CPU-only torch; only the installer re-selects it.
 #[tauri::command]
 pub async fn start_managed_repair(
@@ -918,8 +902,7 @@ pub async fn start_managed_repair(
             }
         },
         Err(msg) => {
-            // A stop is the user quitting, not a broken install; running the installer would
-            // half-build the venv.
+            // A stop is the user quitting; running the installer would half-build the venv.
             if msg == update::UPDATE_STOPPED {
                 info!("Managed repair update stopped; skipping installer fallback");
                 diagnostics::finish_repair_group(
@@ -1038,8 +1021,6 @@ mod tests {
         } else {
             String::new()
         };
-        // Only an owned backend can advertise lease support; ready_health(false)
-        // stands in for a terminal-started server, which never can.
         let leases = if include_owner {
             r#""native_path_leases_supported":true,"#
         } else {
@@ -1619,8 +1600,6 @@ mod tests {
 
     #[test]
     fn the_adopted_ownership_probe_uses_the_watchdog_budget() {
-        // The ownership probe must use HEALTH_PROBE_TIMEOUT or the warm-up read never runs.
-        // Normalise CRLF: include_str! embeds Windows checkouts verbatim.
         let src = include_str!("commands.rs").replace("\r\n", "\n");
         let start = src
             .find("async fn check_watchdog_health")
@@ -2012,8 +1991,7 @@ mod tests {
     async fn a_port_with_nothing_on_it_reads_as_death_not_a_stall() {
         let client = crate::loopback_http::client(Duration::from_secs(5)).unwrap();
 
-        // Draw from below the ephemeral range: a freed port-0 port can be rebound by a sibling test,
-        // and retrying a port that answered would consume another test's one-shot connection.
+        // Below the ephemeral range, so a sibling test can't rebind the freed port.
         let port = {
             let mut free = None;
             for candidate in 20_000..20_064u16 {
@@ -2217,8 +2195,6 @@ mod tests {
         }
     }
 
-    /// Mirrors health_watchdog's failure accounting (it needs an AppHandle and real sleeps) using the
-    /// same helpers; returns the second the backend was declared dead.
     fn simulate_watchdog(probes: &[Probe], confirms: &[Probe]) -> Option<u64> {
         let interval = super::HEALTH_WATCHDOG_INTERVAL.as_secs();
         let probe_budget = super::HEALTH_PROBE_TIMEOUT.as_secs();
@@ -2495,8 +2471,6 @@ mod tests {
 
     #[test]
     fn the_watchdog_rereads_the_generation_after_the_confirm_probe() {
-        // Up to 40s separates the generation check from the kill; without the re-read a restart gets killed.
-        // Normalise CRLF: include_str! embeds CRLF on the Windows runner.
         let src = include_str!("commands.rs").replace("\r\n", "\n");
         let start = src
             .find("async fn health_watchdog")
@@ -2520,8 +2494,6 @@ mod tests {
     }
 }
 
-/// Periodic check for hung backends. Failures are ignored during the startup grace; afterwards 3
-/// failures (12 when last seen generating and probes time out) emit `server-crashed`.
 async fn health_watchdog(
     app: AppHandle,
     state: BackendState,

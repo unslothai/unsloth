@@ -329,10 +329,7 @@ export function DiscoverFetchMoreFooter({
           Some results may be hidden by your filters.
         </p>
       )}
-      {/* Rows stay on screen when the feed fails, so without this the outage is
-          invisible and there is nothing left to click once the toast goes. The
-          cause goes here too: naming it is the whole point, and the toast is
-          transient, so reducing this to "out of date" threw it away again. */}
+      {/* Rows stay on screen when the feed fails, so show the cause here; the toast is transient. */}
       {failed && (
         <p className="max-w-md text-ui-11p5 leading-4 text-muted-foreground">
           {failureText || "These results may be out of date."}

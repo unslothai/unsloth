@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""unsloth/models/_method_to_wrap.py loaded by path, under its full name: tests that lift parts of rl.py do not import
-the unsloth package."""
 
 import importlib.util
 import sys

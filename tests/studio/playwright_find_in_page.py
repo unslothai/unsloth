@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Find-in-page in real browsers, plus degraded modes without highlight or visibility API."""
-
 import json
 import os
 import sys
@@ -58,7 +56,7 @@ Element.prototype.checkVisibility = function (options) {
 };
 """
 
-# Safari < 17.4 and desktop WebKitGTK lack checkVisibility; an undefined answer must not read as visible.
+# Safari < 17.4 and WebKitGTK lack checkVisibility; undefined must not read as visible.
 NO_CHECK_VISIBILITY = """
 delete Element.prototype.checkVisibility;
 """
@@ -104,7 +102,6 @@ def settle(
     timeout: int = 10000,
     arg = None,
 ) -> None:
-    """Waits on the condition rather than a flat sleep, so a slow runner is not failed by timing."""
     try:
         page.wait_for_function(condition, arg = arg, timeout = timeout)
     except PlaywrightTimeout:
@@ -112,14 +109,12 @@ def settle(
 
 
 def frames(page) -> None:
-    """Let the commit that just changed state reach layout and paint (two animation frames)."""
     page.evaluate(
         "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
     )
 
 
-# The counter is empty while a query is pending and reads `active/count` (`0/0` for no match)
-# once it has settled, so a non-empty counter is the bar's own "search done" signal.
+# The counter is empty while a query is pending, so non-empty means the search is done.
 COUNTED = "() => !!window.__findSmoke.counter()"
 COUNTER_IS = "expected => window.__findSmoke.counter() === expected"
 SEARCH_HAS = "text => (document.querySelector('[role=\"search\"]')?.innerText ?? '').includes(text)"
@@ -127,8 +122,7 @@ COUNTER_MOVED = "prev => { const c = window.__findSmoke.counter(); return !!c &&
 
 
 def settled_counter(page) -> str | None:
-    """Wait for the query to settle and paint; the first settled render can show the previous
-    results, so two more frames let the search effect land."""
+    """The first settled render can show the previous results, so wait two more frames."""
     settle(page, COUNTED)
     frames(page)
     frames(page)
@@ -149,7 +143,6 @@ def close_bar(page) -> None:
 
 
 def check_chord(page, engine: str, mode: str, mod: str) -> None:
-    """The chord opens the bar, and does so from a text field too."""
     open_bar(page, mod)
     check(engine, mode, "the chord opens the bar", state(page).get("open") is True)
     check(
@@ -230,7 +223,6 @@ def check_close_preserves_position(page, engine: str, mode: str, mod: str) -> No
                 start = search_page.evaluate("() => window.__findSmoke.counter()")
                 for _ in range(10):
                     field.press("Enter")
-                # Wait for all ten steps to land: the active match ten places on, wrapping.
                 settle(
                     search_page,
                     """start => {
@@ -284,7 +276,6 @@ def check_walk(page, engine: str, mode: str, mod: str) -> None:
         f"scrollTop {start} -> {moved}",
     )
 
-    # Shift+Enter walks back.
     step(page, "Shift+Enter")
     check(
         engine,
@@ -306,7 +297,6 @@ def check_streaming(page, engine: str, mode: str, mod: str) -> None:
     before_count = counter(page)
     reply = "a streamed unsloth reply"
     page.evaluate("text => window.__findSmoke.stream(text, 5)", reply)
-    # Done streaming, and the reindex that counts the new match has landed.
     settle(
         page,
         """([text, prev]) => {
@@ -317,8 +307,7 @@ def check_streaming(page, engine: str, mode: str, mod: str) -> None:
         }""",
         arg = [reply, before_count],
     )
-    # Observation window, not a readiness guess: one more reindex interval (300 ms) must pass
-    # without the reader being scrolled, since a later reindex is where a jump would come from.
+    # Fixed wait: one more 300 ms reindex must pass without scrolling the reader.
     page.wait_for_timeout(350)
     frames(page)
     check(
@@ -339,7 +328,6 @@ def check_streaming(page, engine: str, mode: str, mod: str) -> None:
 
 
 def check_paint_and_teardown(page, engine: str, mode: str, mod: str) -> None:
-    """Whichever way this engine shows a match, opening paints and closing clears."""
     has_api = page.evaluate("() => typeof CSS !== 'undefined' && !!CSS.highlights")
     open_bar(page, mod)
     page.keyboard.type("unsloth")
@@ -358,7 +346,7 @@ def check_paint_and_teardown(page, engine: str, mode: str, mod: str) -> None:
             str(painted),
         )
     else:
-        # Engines differ on keeping the fallback selection; the invariant is that the field keeps accepting input.
+        # Engines differ on keeping the fallback selection; the field must stay typable.
         typed = page.evaluate("() => document.querySelector('[role=\"search\"] input')?.value")
         check(
             engine,
@@ -392,15 +380,13 @@ def check_paint_and_teardown(page, engine: str, mode: str, mod: str) -> None:
 
 
 def check_modal_gate(page, engine: str, mode: str, mod: str) -> None:
-    """A modal backgrounds the scope, and the chord must go back to the browser."""
     page.evaluate("() => window.__findSmoke.setModal(true)")
     settle(
         page,
         "() => document.querySelector('[data-find-scope]')?.getAttribute('aria-hidden') === 'true'",
     )
     page.keyboard.press(f"{mod}+f")
-    # Observation window, not a readiness guess: the bar must NOT open, so give it the time an
-    # open would take (its chunk is already loaded by the earlier probes).
+    # Fixed wait: the bar must NOT open, so allow the time an open would take.
     page.wait_for_timeout(250)
     check(
         engine,
@@ -421,7 +407,6 @@ def check_modal_gate(page, engine: str, mode: str, mod: str) -> None:
 
 
 def check_hidden_text(page, engine: str, mode: str, mod: str) -> None:
-    """Verify display-none, hidden visibility, and hidden contents text are excluded."""
     page.evaluate(
         """() => {
       const scope = document.querySelector('[data-find-scope]') ?? document.body;
@@ -470,7 +455,6 @@ def check_hidden_text(page, engine: str, mode: str, mod: str) -> None:
 
 
 def check_content_visibility_reveal(page, engine: str, mode: str, mod: str) -> None:
-    """Verify a match below a `content-visibility: auto` placeholder is revealed."""
     planted = page.evaluate(
         """() => {
       const conversation = document.querySelector('[data-find-scope] .mx-auto');
@@ -507,7 +491,6 @@ def check_content_visibility_reveal(page, engine: str, mode: str, mod: str) -> N
                real: Math.round(document.getElementById('cv-probe').getBoundingClientRect().height),
                inViewport: r.top >= 0 && r.bottom <= window.innerHeight };
     }"""
-    # Wait for exactly what is asserted below: the block rendered and its match on screen.
     settle(page, f"() => {{ const w = ({where_js})(); return w.real > 1000 && w.inViewport; }}")
     frames(page)
     where = page.evaluate(where_js)
@@ -530,7 +513,6 @@ def check_content_visibility_reveal(page, engine: str, mode: str, mod: str) -> N
 
 
 def check_spelling_variants(page, engine: str, mode: str, mod: str) -> None:
-    """Verify composed and decomposed spellings share a correctly mapped range."""
     planted = page.evaluate(
         """() => {
       const scope = document.querySelector('[data-find-scope]') ?? document.body;
@@ -577,7 +559,6 @@ def check_spelling_variants(page, engine: str, mode: str, mod: str) -> None:
 
 
 def check_typing_burst(page, engine: str, mode: str, mod: str) -> None:
-    """A word typed quickly searches once, without stalling each following key."""
     open_bar(page, mod)
     field = page.locator('[role="search"] input')
     field.fill("")
@@ -624,7 +605,6 @@ def check_typing_burst(page, engine: str, mode: str, mod: str) -> None:
 
 
 def check_reverted_query_repaints(page, engine: str, mode: str, mod: str) -> None:
-    """Restoring the settled query inside the debounce window must restore its paint."""
     if not page.evaluate("() => typeof CSS !== 'undefined' && !!CSS.highlights"):
         return
     open_bar(page, mod)
@@ -668,7 +648,6 @@ def check_reverted_query_repaints(page, engine: str, mode: str, mod: str) -> Non
 
 
 def check_pending_query_stays_unpainted(page, engine: str, mode: str, mod: str) -> None:
-    """Keeps old highlights from repainting during a typing burst."""
     if not page.evaluate("() => typeof CSS !== 'undefined' && !!CSS.highlights"):
         return
     open_bar(page, mod)
@@ -711,7 +690,6 @@ def check_pending_query_stays_unpainted(page, engine: str, mode: str, mod: str) 
 
 
 def check_katex_mutation_reindexes(page, engine: str, mode: str, mod: str) -> None:
-    """A text mutation in KaTeX's painted aria-hidden tree invalidates the index."""
     page.evaluate(
         """() => {
       const scope = document.querySelector('[data-find-scope]') ?? document.body;
@@ -749,7 +727,6 @@ def check_katex_mutation_reindexes(page, engine: str, mode: str, mod: str) -> No
 
 
 def check_skip_attribute(page, engine: str, mode: str, mod: str) -> None:
-    """Marking a region skippable has to take it out of the count."""
     page.evaluate(
         """() => {
       const scope = document.querySelector('[data-find-scope]') ?? document.body;
@@ -766,7 +743,7 @@ def check_skip_attribute(page, engine: str, mode: str, mod: str) -> None:
     before = settled_counter(page)
     check(engine, mode, "the planted panel is counted", bool(before), f"{before!r}")
 
-    # Adding the attribute used to be filtered out of the observer's own batch.
+    # The observer once filtered this attribute change out of its own batch.
     page.evaluate("() => document.getElementById('probe-skip')?.setAttribute('data-find-skip', '')")
     settle(page, COUNTER_MOVED, arg = before)
     frames(page)
@@ -827,7 +804,6 @@ def new_page(context):
 
 
 def run_entry_chunk_failure(browser, engine: str) -> None:
-    """A first-use find chunk failure degrades locally instead of unmounting the shell."""
     context = browser.new_context(user_agent = PLATFORMS["Linux"][1])
 
     def block_find_entry(route):
@@ -887,7 +863,6 @@ def run_entry_chunk_failure(browser, engine: str) -> None:
 
 
 def run_entry_chunk_delay(browser, engine: str) -> None:
-    """Keeps query, focus, selection, and commands through a delayed entry handoff."""
     context = browser.new_context(user_agent = PLATFORMS["Linux"][1])
     page = new_page(context)
     composer = page.locator('textarea[placeholder="Message"]')
@@ -1060,7 +1035,7 @@ def run_entry_chunk_delay(browser, engine: str) -> None:
     loading.wait_for(state = "visible", timeout = 5000)
     field = loading.locator("input")
     field.dispatch_event("compositionstart", {"data": "u"})
-    # Observation window, not readiness: the input must stay mounted across the entry delay.
+    # Fixed wait: the input must stay mounted across the entry delay.
     page.wait_for_timeout(ENTRY_DELAY_MS + 500)
     check(
         engine,
@@ -1113,7 +1088,7 @@ def run_entry_chunk_delay(browser, engine: str) -> None:
             "cancelable": True,
         },
     )
-    # Observation window: a composing Escape must NOT close the session.
+    # Fixed wait: a composing Escape must NOT close the session.
     page.wait_for_timeout(100)
     check(
         engine,

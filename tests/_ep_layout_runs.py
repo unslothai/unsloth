@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Runs of small MoE models over one or more CPU processes (gloo) for the expert parallel layout tests: a script
-trained with UNSLOTH_PARALLEL set, its losses, gradient norms and experts per rank, and the saved adapters."""
 
 from __future__ import annotations
 
@@ -35,13 +33,21 @@ from datasets import Dataset
 from transformers import TrainerCallback
 
 rank = int(os.environ.get("RANK", "0"))
+from unsloth.models import tp_env
 if "loaded" in mode:  # the GPU loaders' wrappers: experts are cut while they load, the rest at get_peft_model
-    from unsloth.models import tp_env
     FastModel.from_pretrained = tp_env.tensor_parallel_env_load(FastModel.from_pretrained)
     FastModel.get_peft_model = tp_env.tensor_parallel_env_peft(FastModel.get_peft_model)
+asked, low = {}, "fp8" if "fp8" in mode else "int8" if "int8" in mode else None
+if low:
+    sys.path.insert(0, os.path.join(root, "tests"))
+    import _low_precision_on_cpu
+    FastModel.from_pretrained, asked = _low_precision_on_cpu.loader(FastModel.from_pretrained, low)
+    FastModel.get_peft_model = tp_env.tensor_parallel_env_peft(FastModel.get_peft_model)
+if "gguf" in mode:
+    asked = dict(gguf_file = "model.gguf", gguf_packed = True)
 model, tok = FastModel.from_pretrained(
     str(out / fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = "qlora" in mode,
-    use_gradient_checkpointing = "gc" in mode, local_files_only = True,
+    use_gradient_checkpointing = "gc" in mode, local_files_only = True, **asked,
 )
 from unsloth.models.tp_native import _holds_unapplied_shards
 cut = bool(_holds_unapplied_shards(model))  # only this rank's experts were read
@@ -98,6 +104,7 @@ if "auto" in mode:  # UNSLOTH_EP_KEEP_ROWS unset, on a GPU with 64 GiB free
         device = SimpleNamespace(type = "cuda"), shape = x.shape, element_size = x.element_size))
     torch.cuda.max_memory_allocated = torch.cuda.memory_reserved = lambda device: 0
     torch.cuda.mem_get_info = lambda device: (64 << 30, 64 << 30)
+kind, low = low, _low_precision_on_cpu.before_training(model, low) if low else 0  # layers that hold the format
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 if "vocab" in mode:
@@ -125,6 +132,8 @@ from unsloth.models import ep_native
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
     cut = cut, wrapped = wrapped, sums = sums, tokens = sorted(tokens), logits = logits,
+    low = low, low_calls = _low_precision_on_cpu.CALLS[kind] if kind else 0,
+    packed = sum(type(m).__name__ == "UnslothGGUFLinear" for m in model.modules()),
     fsdp = any(type(m).__name__.startswith("FSDP") for m in trainer.model_wrapped.modules()),
     loss = [float(h["loss"]) for h in trainer.state.log_history if "loss" in h],
     norm = [float(h.get("grad_norm") or 0.0) for h in trainer.state.log_history if "loss" in h],
@@ -149,7 +158,7 @@ def _needs_fused_experts():
 
 
 def _router_loss():
-    """Whether TRL can switch the router loss on; an older one trains without it."""
+    """An older TRL cannot switch the router loss on and trains without it."""
     import trl
     return hasattr(trl.SFTConfig, "router_aux_loss_coef")
 
@@ -159,8 +168,7 @@ def _wrapper_fixture(
     family,
     wide = False,
 ):
-    """A small random checkpoint of a published multimodal MoE class, trained on text. wide: half of every
-    projection is still whole 4-bit blocks (tensor parallel over two ranks), and four ranks get two experts each."""
+    """wide: half of each projection stays whole 4-bit blocks for two-rank TP; four ranks get two experts each."""
     _needs_fused_experts()
     if (out / family / "config.json").exists():
         return
@@ -268,7 +276,7 @@ def _run(
 
 
 def _launch(out, name, world, layout, args):
-    """(exit codes, end of the logs) of one process per rank; the first failure ends the others."""
+    """(exit codes, end of logs) per rank; the first failure ends the others."""
     port = free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
     env.update(
@@ -336,9 +344,7 @@ def _same_adapter(out, a, b, tolerance):
 
 
 def _close_adapter(out, a, b):
-    """4-bit runs: AdamW turns bfloat16 rounding of a near-zero expert gradient into a whole step, so compare each
-    trained tensor's norm. The experts' lora_B differ by up to 5% with or without expert parallel, the rest hardly; the
-    losses and gradient norms are what shows a wrong base weight."""
+    """4-bit AdamW magnifies bfloat16 rounding of near-zero expert gradients, so compare tensor norms."""
     from safetensors.torch import load_file
 
     x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))

@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 tensor parallel (gloo CPU, 2 ranks, fp32) vs one process: Inkling-2-Mini (inkling2_loop, layers
-6-11 looped three times with message gates) and Inkling-2-Small (inkling2), LoRA on the attention wrapper
-Linears (q / k / v / o .linear, o_proj.gate_proj) and on the routed experts (PEFT target_parameters).
-
-The attention shards by heads through the wrapper projections: query / key / value / output gate / sink /
-relative position bias rows, the per-head clip scales, the key / value short convolution channels (static and
-dynamic), o_proj.linear row parallel; the relative bias profiles stay replicated. Routed experts shard by index
-(UNSLOTH_TP_MOE_SHARD, default) or stay replicated. Also: bitsandbytes 4-bit attention Linears, full finetuning,
-a fault injection (key / value inputs without their tp gradient reduce must break parity), the whole state dict
-gathered back, and generate on the gathered replica."""
 
 import multiprocessing
 import os
@@ -17,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -36,7 +26,7 @@ EXPERTS = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
 ATTENTION = ("q_proj.linear", "k_proj.linear", "v_proj.linear", "o_proj.linear", "o_proj.gate_proj")
 
 
-_load = load_models_module  # tests/_shared/unsloth_models_loader.py
+_load = load_models_module
 
 
 def _bnb():
@@ -48,9 +38,7 @@ def _bnb():
 
 
 def _quantize_attention(model):
-    """Every Linear inside the language attention -> a bitsandbytes NF4 Linear4bit (same bytes in every process)."""
     import bitsandbytes as bnb
-
     for name, module in list(model.named_modules()):
         if ".language_model.layers." not in f".{name}." or not name.endswith("self_attn"):
             continue
@@ -94,8 +82,7 @@ def build(
     from transformers.models.inkling2.configuration_inkling2 import Inkling2Config
     from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig
 
-    # 4 query / 2 key-value heads: tp 2 keeps 2 / 1 per rank (GQA grouping kept). 4-bit: head_dim 32, so the
-    # row-parallel o_proj.linear reads 2 x 32 = 64 features per rank (one bitsandbytes block).
+    # 4 query / 2 KV heads keep GQA at tp 2; 4-bit head_dim 32 gives o_proj one 64-wide bnb block per rank.
     head_dim = 32 if four_bit else 16
     text = dict(
         vocab_size = 256,
@@ -143,9 +130,7 @@ def build(
             ):
                 p.copy_(torch.randn(p.shape, generator = g) * 0.05)
             elif name.endswith(".scale"):
-                p.add_(
-                    torch.randn(p.shape, generator = g) * 0.3
-                )  # per head: a wrong head split shows
+                p.add_(torch.randn(p.shape, generator = g) * 0.3)
             elif name.endswith(("sink_proj.weight", "relative_position_bias.linear.weight")):
                 p.normal_(0, 0.3, generator = g)
     model.config._attn_implementation = "eager"
@@ -200,7 +185,7 @@ def _train(
             }
         opt.step()
         opt.zero_grad(set_to_none = True)
-        if step == 0:  # the update itself: every shard / replica moved as on one GPU
+        if step == 0:
             after = {
                 n: (full(p, p) if full else p).detach().clone().double()
                 for n, p in model.named_parameters()
@@ -331,14 +316,12 @@ def _worst(
     got,
     norm = True,
 ):
-    """Worst relative gradient error over the parameters: ||diff|| / ||ref|| per tensor (norm), or
-    max |diff| / max |ref| per tensor."""
     assert set(got) == set(ref), sorted(set(got) ^ set(ref))[:6]
     worst = 0.0
     for name, want in ref.items():
         scale = float(want.norm() if norm else want.abs().max())
         diff = got[name] - want
-        if scale == 0:  # a parameter with no gradient on one GPU must get none here either
+        if scale == 0:
             assert float(diff.abs().max()) == 0, name
             continue
         worst = max(worst, float(diff.norm() if norm else diff.abs().max()) / scale)
@@ -346,9 +329,7 @@ def _worst(
 
 
 def _check(ref, got, tol):
-    # Step-1 loss bit-for-bit up to fp32 reduction order, step-0 gradients and the parameters after one SGD
-    # step within tol. The step-2 loss only loosely: an fp32 rounding difference after the update can flip a
-    # top-k expert choice on these tiny random models (lr 1e-3 makes them equal again).
+    # The step-2 loss is loose: fp32 rounding after the update can flip a top-k expert on these tiny models.
     assert got["losses"][0] == pytest.approx(ref["losses"][0], rel = 1e-6, abs = 1e-6)
     assert got["losses"][1] == pytest.approx(ref["losses"][1], rel = 1e-3)
     assert _worst(ref["grads"], got["grads"]) <= tol
@@ -394,7 +375,6 @@ def test_tp_full_finetune_matches_one_process():
     assert r["moe_sharded"] == 12
     _check(r["ref"], r["tp"], 1e-5)
     grads = r["ref"]["grads"]
-    # Per-head scales, short convolution channels, sinks and the replicated bias profiles all train.
     for leaf in (
         "q_proj.norm.scale",
         "sconv.static_weight",
@@ -414,8 +394,7 @@ def test_tp_four_bit_attention_matches_one_process():
 
 
 def test_tp_fault_injection_breaks_parity():
-    # Without the gradient all-reduce on key_hidden_states / value_hidden_states, every rank's earlier layers see
-    # only its own heads' share of the key / value input gradient.
+    # Without this all-reduce, earlier layers see only this rank's heads' share of the k / v input gradient.
     results = _spawn(loop = True, fault = True)
     assert all(r is not None and "error" not in r for r in results), results
     r = results[0]

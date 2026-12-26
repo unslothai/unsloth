@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`gguf_packed = True` models under DDP, native FSDP2, pipeline parallel and (MoE) expert parallel, gloo world
-of 2 on the CPU: the
-packed weights (UnslothGGUFLinear uint8 blocks, GgufExpertParam expert stacks) stay packed and run, and the loss
-and LoRA gradients of one step match the same model in one process.
-
-Two models: a GGUF file written here and loaded through Unsloth's packed loader (transformers' llama), and a
-Qwen3-MoE built in memory whose attention Linears are UnslothGGUFLinear and whose expert stacks are
-GgufExpertParam (the expert hook runs them packed, LoRA on the stacks included)."""
+"""gguf_packed loads under DDP, native FSDP2, pipeline parallel and expert parallel."""
 
 import multiprocessing
 import os
@@ -21,9 +14,7 @@ if multiprocessing.parent_process() is not None or getattr(
     hide_accelerators()
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
-    os.environ.setdefault(
-        "UNSLOTH_GGUF_KERNELS", "reference"
-    )  # the pure torch decode: faster on the CPU
+    os.environ.setdefault("UNSLOTH_GGUF_KERNELS", "reference")
 
 import importlib.machinery  # noqa: E402
 import sys  # noqa: E402
@@ -44,7 +35,7 @@ _SEQ = (9, 7)
 
 
 def _stub_packages():
-    """unsloth / unsloth.kernels / unsloth.models as bare packages: a spawned rank must not run unsloth/__init__."""
+    """Bare packages: a spawned rank must not run unsloth/__init__."""
     for name, path in (
         ("unsloth", os.path.join(_REPO, "unsloth")),
         ("unsloth.kernels", os.path.join(_REPO, "unsloth", "kernels")),
@@ -64,9 +55,6 @@ def _gp():
     return gguf_packed
 
 
-# ------------------------------------------------------------------------------------------ the two models
-
-
 def _llama_from_gguf(path, **kwargs):
     from transformers import AutoModelForCausalLM
     gp = _gp()
@@ -82,7 +70,6 @@ def _llama_from_gguf(path, **kwargs):
 
 
 def _moe_backend():
-    """unsloth_zoo's MoE backend on the transformers 5 Qwen3-MoE experts, as Unsloth installs it."""
     from transformers.models.qwen3_moe import modeling_qwen3_moe as mod
     from unsloth_zoo.temporary_patches import moe_utils as mu
     from unsloth_zoo.temporary_patches import mxfp4 as mx
@@ -95,7 +82,7 @@ def _moe_backend():
         return mu.forward_moe_backend(self, hidden_states, top_k_index, top_k_weights)
 
     mod.Qwen3MoeExperts.forward = forward
-    try:  # the Qwen3.6 (qwen35moe) GGUF file case
+    try:
         from transformers.models.qwen3_5_moe import modeling_qwen3_5_moe as mod35
         mod35.Qwen3_5MoeExperts.forward = forward
     except ImportError:
@@ -109,7 +96,6 @@ def _blocks(type_name, lead, rows, cols, seed):
 
 
 def _packed_moe():
-    """Qwen3-MoE with packed GGUF attention projections (Q4_K / Q8_0) and packed GGUF expert stacks."""
     from test_gguf_packed_lora import ref
     from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
@@ -165,8 +151,7 @@ _BUILT = {}
 
 
 def _build(kind, path):
-    """A fresh LoRA model per call: the first is built, later ones are deep copies of it (PEFT's wrap reads every
-    packed base weight, a dequantization each, which is most of a CPU build)."""
+    """Later builds deep copy the first, since PEFT's wrap dequantizes every packed base weight."""
     import copy
 
     if kind not in _BUILT:
@@ -179,7 +164,6 @@ def _build_new(
     path,
     model = None,
 ):
-    """`model`: a base already loaded (expert parallel loading's per-rank model), wrapped like the others."""
     from peft import LoraConfig, get_peft_model
 
     gp = _gp()
@@ -191,7 +175,7 @@ def _build_new(
     elif kind == "moe_file":
         _moe_backend()
         if model is None:
-            model = _llama_from_gguf(path)  # the packed loader, here on a qwen35moe GGUF
+            model = _llama_from_gguf(path)
         lora = LoraConfig(
             r = 4,
             lora_alpha = 8,
@@ -220,7 +204,6 @@ def _build_new(
 
 
 def _packed_census(model):
-    """(packed GGUF Linears still holding uint8 blocks, GgufExpertParam stacks) on this rank."""
     gp = _gp()
     Expert = gp.gguf_expert_param_class()
     linears = sum(
@@ -235,7 +218,6 @@ _CALLS = {"linear": 0, "experts": 0}
 
 
 def _count_packed_calls():
-    """Engagement: forwards of a packed GGUF Linear, and packed GGUF expert stack calls (hook or decode)."""
     gp = _gp()
     if not getattr(gp.UnslothGGUFLinear.forward, "_counted", False):
         forward = gp.UnslothGGUFLinear.forward
@@ -258,15 +240,10 @@ def _count_packed_calls():
     calls = dict(_CALLS)
     try:
         from unsloth_zoo.packed_experts import PACKED_EXPERT_STATS
-        calls["experts"] += PACKED_EXPERT_STATS[
-            "calls"
-        ]  # the zoo's packed grouped linear (expert hook)
+        calls["experts"] += PACKED_EXPERT_STATS["calls"]
     except ImportError:
         pass
     return calls
-
-
-# ------------------------------------------------------------------------------------------------ the routes
 
 
 def _rows(vocab, rank):
@@ -317,7 +294,6 @@ def _compare(got, want):
 
 
 def _data_parallel_reference(kind, path, world):
-    """One process over both ranks' rows: summed loss / all supervised tokens."""
     ref = _build(kind, path)
     vocab = ref.config.vocab_size
     rows = [_rows(vocab, r) for r in range(world)]
@@ -335,9 +311,7 @@ def _run_ddp(kind, path, rank, world, rows, n):
 
     model = _build(kind, path)
     census = _packed_census(model)
-    wrapped = DistributedDataParallel(
-        model
-    )  # broadcasts every parameter, the frozen packed ones included
+    wrapped = DistributedDataParallel(model)
     before = _count_packed_calls()
     loss = _sum_loss(wrapped, *rows[rank]) * world / n
     loss.backward()
@@ -397,7 +371,7 @@ def _run_fsdp2_packed(kind, path, rank, world, rows, n):
     local = sum(p.to_local().numel() for p in sharded_codes)
     full = sum(p.numel() for p in sharded_codes)
     linears, stacks, sharded = census
-    # Sharded expert stacks are DTensors on this rank: count them as the packed stacks they hold.
+    # Sharded expert stacks are DTensors on this rank; count them as packed stacks.
     stacks = max(stacks, sum(p.dim() == 3 for p in sharded_codes))
     return (
         model,
@@ -410,13 +384,11 @@ def _run_fsdp2_packed(kind, path, rank, world, rows, n):
 
 
 def _run_fsdp2_default(kind, path, rank, world, rows, n):
-    """UNSLOTH_FSDP2_SHARD_PACKED unset on a CPU mesh: no device memory to judge, so GGUF blocks stay whole."""
     os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
     return _run_fsdp2_codes(kind, path, rank, world, rows, n)
 
 
 def _run_fsdp2_capacity(kind, path, rank, world, rows, n):
-    """UNSLOTH_FSDP2_SHARD_PACKED unset with only rank 0 short of memory: the agreed decision shards on every rank."""
     from unsloth_models_loader import load_models_module
 
     native = load_models_module("fsdp2_native")
@@ -459,9 +431,6 @@ def _run_ep(
     n,
     model = None,
 ):
-    """Expert parallel: each rank keeps its half of every packed GGUF expert stack (still packed), DDP over the
-    rest; expert gradients are gathered back to the full stack for the comparison. `model`: a LoRA model to use
-    instead of a fresh copy."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.nn.parallel import DistributedDataParallel
@@ -498,8 +467,6 @@ def _run_ep(
 
 
 def _run_ep_load(kind, path, rank, world, rows, n):
-    """Expert parallel loading (UNSLOTH_EP_SIZE's from_pretrained): each rank reads only its experts' rows of every
-    packed GGUF expert stack, bitwise the whole stack's rows, then trains as the ep route."""
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
 
@@ -523,9 +490,7 @@ def _run_ep_load(kind, path, rank, world, rows, n):
         exact,
         sorted({getattr(p, tpn._EXPERT_PRELOAD, None) for _, p in loaded}),
     )
-    lora = _build_new(
-        kind, path, model = base
-    )  # not a deep copy: that drops the load's per-rank marks
+    lora = _build_new(kind, path, model = base)  # A deep copy would drop the load's per-rank marks.
     model, value, got, census, before, after = _run_ep(kind, path, rank, world, rows, n, model = lora)
     return model, value, got, census + (read,), before, after
 
@@ -614,8 +579,7 @@ def _run_tp(
     model = None,
     swapped = False,
 ):
-    """Tensor parallel: every rank reads all rows and runs its own blocks (whole rows of q / k / v / gate / up,
-    whole blocks of each row of o / down) in a stand-in UnslothGGUFLinear."""
+    """Every rank reads all rows and runs its own blocks in a stand-in UnslothGGUFLinear."""
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth.models import tp_native as tpn
 
@@ -668,8 +632,7 @@ def _run_pp(kind, path, rank, world):
     vocab = ref.config.vocab_size
     ids = torch.cat([_rows(vocab, r)[0][:, :7] for r in range(world)])
     labels = torch.cat([_rows(vocab, r)[1][:, :7] for r in range(world)])
-    # The reference runs pp.step's two micro-batches (rows 0-1, 2-3) itself: the packed expert grouped GEMM
-    # rounds like bf16 even in float32, so a whole-batch reference would differ from any micro-batched run.
+    # The reference uses pp.step's micro-batches: the packed expert GEMM rounds like bf16 even in float32.
     n = int((labels[:, 1:] != -100).sum())
     ref_loss = 0.0
     for half in (slice(0, 2), slice(2, 4)):
@@ -685,7 +648,7 @@ def _run_pp(kind, path, rank, world):
     loss = float(pp.step(ids, labels))
     after = _count_packed_calls()
     got = _grads(model)
-    want = {k: v for k, v in want.items() if k in got}  # this stage's parameters
+    want = {k: v for k, v in want.items() if k in got}
     return ref_loss, loss, got, want, census + (tuple(pp.bounds),), before, after
 
 
@@ -737,8 +700,6 @@ def _case_routes(rank, world, tmp, kind, path, routes):
 
 
 def _case_offload_maps(rank, world, tmp, path, maps):
-    """Expert parallel loading under each device map: how many GGUF expert stacks this rank read for its experts
-    only (sharded_expert_stacks), the experts' leading dims, and whether a forward matches the whole load."""
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
 
@@ -768,14 +729,12 @@ def _case_offload_maps(rank, world, tmp, path, maps):
 
 
 def _case_int8_codes_on_shard(rank, world, tmp, path):
-    """int8 codes prepared before shard_model (get_peft_model runs before the Trainer shards): sharding the blocks
-    frees them, so the next prepare decides again and refuses the DTensor."""
     from unsloth_models_loader import load_models_module
 
     gp = _gp()
     native = load_models_module("fsdp2_native")
     model = _build("llama", path)
-    # LoRA bases only, as prepare_gguf_int8 picks them: shard_model decodes a packed output head.
+    # LoRA bases only, since shard_model decodes a packed output head.
     bases = [
         m._modules["base_layer"]
         for m in model.modules()
@@ -810,7 +769,6 @@ def _case_int8_codes_on_shard(rank, world, tmp, path):
 
 
 def _case_replicated_offload_on_shard(rank, world, tmp, path):
-    """Offloaded blocks kept replicated (UNSLOTH_FSDP2_SHARD_PACKED=0) leave the offload in shard_model."""
     from unsloth_models_loader import load_models_module
 
     gp = _gp()
@@ -850,7 +808,6 @@ def _tiny_packed_lora_model(
     layers = 2,
     dim = 64,
 ):
-    """UnslothGGUFLinear blocks under a LoRA-style wrapper, built in memory (no GGUF loader / transformers)."""
     q8_0 = gp._ref.GGML_TYPE_IDS["Q8_0"]
     row_bytes = gp._ref.row_bytes(q8_0, dim)
 
@@ -892,9 +849,6 @@ def _tiny_packed_lora_model(
 
 
 def _case_replicated_offload_other_home(rank, world, tmp):
-    """Blocks offloaded from another device (home cuda:0) and kept replicated on a CPU mesh go straight to the shard
-    device: nothing is copied to home, the int8 codes keyed on home are dropped, and a host copy kept by an earlier
-    rollout (no home) is released."""
     from unsloth_models_loader import load_models_module
 
     gp = _gp()
@@ -908,7 +862,7 @@ def _case_replicated_offload_other_home(rank, world, tmp):
     offloaded, kept = bases[::2], bases[1::2]
     home = torch.device("cuda", 0)
     for m in offloaded:
-        # As _offload_gguf_packed leaves a layer prepared on cuda:0: blocks in host RAM, codes keyed on home.
+        # As _offload_gguf_packed leaves a cuda:0 layer: blocks in host RAM, codes keyed on home.
         packed = m._parameters["weight_packed"]
         m.__dict__["_unsloth_gguf_packed_home"] = home
         m.__dict__["_unsloth_gguf_int8_codes"] = (
@@ -919,7 +873,7 @@ def _case_replicated_offload_other_home(rank, world, tmp):
         m.__dict__["_unsloth_gguf_int8_ok"] = True
         gp._GGUF_OFFLOADED_LAYERS.add(m)
     for m in kept:
-        # As restore_offloaded_gguf_packed(keep_host = True) leaves a layer: no home, the host copy kept.
+        # As restore_offloaded_gguf_packed(keep_host=True) leaves a layer: no home, host copy kept.
         packed = m._parameters["weight_packed"]
         m.__dict__["_unsloth_gguf_packed_host"] = (packed.data.clone(), packed._version)
     targets = []
@@ -961,10 +915,7 @@ def _case_replicated_offload_other_home(rank, world, tmp):
 
 
 def _case_replicated_int8_rank_parity(rank, world, tmp):
-    """Every replicated packed layer leaves shard_model in the same int8 state on every rank. Layer 0: offloaded,
-    home is the shard device on rank 0 only (as a model prepared on cuda:0 and sharded onto cuda:LOCAL_RANK).
-    Layer 1: not offloaded (rollout with keep_host, or UNSLOTH_GGUF_LORA_INT8_OFFLOAD=0), its codes made on another
-    device ("meta" stands for cuda:0). Layer 2: codes on the shard device on every rank, nothing moves."""
+    """Layer 0: offloaded, home differs by rank. Layer 1: codes on another device. Layer 2: nothing moves."""
     from unsloth_models_loader import load_models_module
 
     gp = _gp()
@@ -1019,7 +970,6 @@ def _case_replicated_int8_rank_parity(rank, world, tmp):
 
 
 def _case_any_rank_mesh_scope(rank, world, tmp):
-    """Pipeline x data parallel: each rank is its own data parallel group (a "pp" x "dp" = 2 x 1 mesh)."""
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
 
@@ -1033,9 +983,7 @@ def _case_any_rank_mesh_scope(rank, world, tmp):
 
 
 def _case_replicated_int8_refusal_reset(rank, world, tmp):
-    """Rank 0 made int8 codes on the shared device and stays there; rank 1 refused int8 there (no room on a
-    shared cuda:0) and moves to its own device ("cuda:1" here: a layer without home moves no data in the restore).
-    The layer changes device on one rank, so every rank must end undecided, the refusal included."""
+    """A layer without home moves no data in the restore, so "cuda:1" works here."""
     from unsloth_models_loader import load_models_module
 
     gp = _gp()
@@ -1086,7 +1034,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -1117,9 +1065,6 @@ def _spawn(
     return out
 
 
-# --------------------------------------------------------------------------------------------------- tests
-
-
 def _requirements(kind):
     pytest.importorskip("peft")
     from unsloth.models import gguf_packed as gp
@@ -1144,8 +1089,7 @@ def _requirements(kind):
 
 
 def _routes():
-    """FSDP2 keeps packed weights replicated through fully_shard(ignored_params) (torch 2.7+); pipeline parallel
-    needs torch.distributed.pipelining. A route this torch cannot run is checked elsewhere (its refusal)."""
+    """FSDP2 needs fully_shard(ignored_params); pipeline parallel needs torch.distributed.pipelining."""
     import inspect
 
     routes = ["ddp"]
@@ -1172,8 +1116,7 @@ def _check(results, routes, kind):
             r = res[route]
             assert "error" not in r, (rank, route, r["error"] if "error" in r else r)
             got, want = r["loss"]
-            # Packed expert stacks compute in bf16 (W4A16, never float32), and expert parallel regroups each
-            # expert's rows over both ranks: bf16-level agreement there, float32-level everywhere else.
+            # Packed experts compute in bf16 and expert parallel regroups rows, so ep routes are looser.
             loose = route in ("ep", "ep_load")
             assert got == pytest.approx(want, rel = 1e-4 if loose else 1e-5, abs = 1e-6), (
                 rank,
@@ -1190,7 +1133,6 @@ def _check(results, routes, kind):
                 r["worst_scale"],
             )
             linears, stacks = r["census"][:2]
-            # The packed weights stay packed on every rank (pp: on this rank's stage) and run.
             assert linears > 0 and r["linear_calls"] > 0, (
                 rank,
                 route,
@@ -1236,8 +1178,6 @@ def _check(results, routes, kind):
                 assert held < held_whole, (rank, read)
                 assert sharded_codes == codes > 0, (rank, r["census"])
             if route == "ep_load":
-                # Read at load: half of every stack's packed bytes, bitwise the whole stack's rows of this rank,
-                # marked for apply_expert_parallel (4 experts over ranks (0, 1)).
                 stacks_read, experts, kept, full, exact, marks = r["census"][5]
                 assert stacks_read > 0 and experts == [2] and 2 * kept == full, (
                     rank,
@@ -1283,9 +1223,7 @@ def test_packed_gguf_linears_and_expert_stacks_match_one_process():
 
 
 def test_packed_gguf_moe_file_under_expert_parallel_matches_one_process(tmp_path):
-    """A Qwen3.6 (qwen35moe) GGUF written here, loaded packed, then cut by expert: every packed GGUF stack has an
-    empty per-expert scale companion, which expert parallel used to refuse. ep_load: expert parallel loading reads
-    only each rank's experts of the GGUF (half the expert bytes per rank), and still matches one process."""
+    """Packed stacks have an empty per-expert scale companion, which expert parallel must accept."""
     _requirements("moe")
     pytest.importorskip("transformers.models.qwen3_5_moe")
     pytest.importorskip("gguf")
@@ -1352,8 +1290,6 @@ def test_fsdp2_replicated_blocks_leave_the_host_ram_offload(tmp_path):
 
 
 def test_fsdp2_replicated_offload_from_another_device_goes_to_the_shard_device():
-    """home != shard device (prepared on cuda:0, sharded on a CPU mesh or onto cuda:LOCAL_RANK): the offloaded blocks
-    go straight to the shard device, never through home, and the codes keyed on home are dropped."""
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
@@ -1368,15 +1304,11 @@ def test_fsdp2_replicated_offload_from_another_device_goes_to_the_shard_device()
         assert res["home_copies"] == [], res
         assert res["devices"] == ["cpu"], res
         assert res["offloaded"] == 0 and res["codes"] == 0, res
-        # Undecided again: the next prepare_gguf_int8 (for_training) decides on the shard device.
         assert res["int8_ok"] == [None, None], res
         assert res["host_copies"] == 0 and res["rollout_copies"] == 0, res
 
 
 def test_fsdp2_replicated_int8_state_matches_on_every_rank():
-    """A layer whose codes or blocks change device on any rank drops its codes and int8 decision on every rank
-    (rank 0 kept int8 and both copies of the weight while the other ranks ran the packed path); codes made on
-    another device without an offload are dropped too; codes already on the shard device everywhere stay."""
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
@@ -1396,8 +1328,7 @@ def test_fsdp2_replicated_int8_state_matches_on_every_rank():
 
 
 def test_fsdp2_replicated_restore_leaves_non_gguf_packed_layers_alone():
-    """An MXFP4 packed Linear also holds a uint8 `weight_packed` (kept replicated) but has no ggml_type: the GGUF
-    restore / retag never touches it, so placing it on another device does not raise."""
+    """An MXFP4 packed Linear also holds a uint8 weight_packed, but has no ggml_type."""
     from unsloth_models_loader import load_models_module
 
     native = load_models_module("fsdp2_native")
@@ -1415,8 +1346,6 @@ def test_fsdp2_replicated_restore_leaves_non_gguf_packed_layers_alone():
 
 
 def test_fsdp2_replicated_int8_any_rank_stays_in_the_shard_mesh():
-    """The int8 drop decision is OR-ed over the shard mesh only: a pipeline stage's layers never follow another
-    stage's (its replicated layer list differs, so a world-wide reduction would mismatch)."""
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
@@ -1443,9 +1372,6 @@ def test_fsdp2_replicated_int8_refusal_on_one_rank_resets_every_rank():
 
 
 def test_fsdp2_replicated_cpu_refusal_is_decided_again_after_the_move():
-    """A CPU prepare_gguf_int8 refuses int8 (weight not on CUDA); shard_model moving the layer to the GPU must leave
-    it undecided so for_training can enable int8 there. Offloaded blocks restored onto a CPU mesh land on the CPU
-    also under another default device."""
     _stub_packages()
     from unsloth_models_loader import load_models_module
 
@@ -1498,9 +1424,7 @@ def test_packed_gguf_fsdp2_sharded_load_matches_one_process(kind, tmp_path):
 
 
 def test_ep_load_gguf_cut_follows_the_per_module_offload_predicate(tmp_path):
-    """A dict device map is decided per experts module: an all-CPU map dispatches nothing, so each rank still reads
-    only its experts' GGUF rows (it used to read every expert). The accelerator + offloaded head / expert maps are
-    unit-checked in test_ep_gguf_cut_offload_predicate (GGUF refuses disk offload, so a CPU world cannot load them)."""
+    """GGUF refuses disk offload, so a CPU world cannot load accelerator plus offload maps."""
     _requirements("moe")
     pytest.importorskip("transformers.models.qwen3_5_moe")
     pytest.importorskip("gguf")
@@ -1522,8 +1446,6 @@ def test_ep_load_gguf_cut_follows_the_per_module_offload_predicate(tmp_path):
 
 
 def test_ep_gguf_cut_offload_predicate():
-    """_offloads_experts: an offloaded lm_head / embedding (beside an accelerator) keeps the cut; an offloaded
-    experts module, its ancestor, or the root refuses it; string maps keep _keeps_experts_on_device's answer."""
     from unsloth_models_loader import load_models_module
 
     tpn = load_models_module("tp_native")

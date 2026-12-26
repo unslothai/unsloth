@@ -41,18 +41,16 @@ def _bg_planned_replay_enabled() -> bool:
 CUDA_GRAPH_DISABLE_ENV = "UNSLOTH_DISABLE_CUDA_GRAPH"
 # Master switch for every diffusion CUDA graph (whole-forward and per-block): "0" turns them all off.
 CUDA_GRAPHS_ENV = "UNSLOTH_DIFFUSION_CUDA_GRAPHS"
-# =0: an offloaded denoiser never records its whole step with the copies inside (per-block graphs still may).
 OFFLOAD_CUDA_GRAPH_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_CUDA_GRAPH"
-# =0: a block-streamed whole-step graph records its copies into the graph pool instead of the prefetcher's slot ring.
+# =0 records a block-streamed step's copies into the graph pool, not the prefetcher's slot ring.
 STEP_SLOTS_ENV = "UNSLOTH_DIFFUSION_STEP_GRAPH_SLOTS"
 MODEL_OFFLOAD_CUDA_GRAPH_ENV = "UNSLOTH_DIFFUSION_MODEL_OFFLOAD_CUDA_GRAPH"
-# =1 adds stock onloads (costly re-records); default: stable range (diffusion_stable_arena).
 MODEL_OFFLOAD_REASON = (
     "model offload re-uploads the denoiser every render at new addresses, so its step graph would record again on "
     "every render; set " + MODEL_OFFLOAD_CUDA_GRAPH_ENV + "=1 to record it anyway"
 )
 
-# Per module. Legitimate second keys exist, but each costs a pool-sized slice of VRAM.
+# Each extra graph costs a pool-sized slice of VRAM.
 MAX_GRAPHS_PER_MODULE = 4
 
 # Calls that carry several requests' images (image_request_batching): only these sizes record a graph of their own,
@@ -60,13 +58,13 @@ MAX_GRAPHS_PER_MODULE = 4
 # idle warm-up, never a user's request). A full cache never evicts for them; an OOM recording one drops only them.
 BATCH_GRAPH_SIZES = (2, 4)
 MAX_BATCHED_GRAPHS = 2
-# Extra pool a batched graph may take, in MiB; unset = what the card has free beyond BATCH_GRAPH_MARGIN_MB.
+# MiB; unset = the card's free memory beyond BATCH_GRAPH_MARGIN_MB.
 BATCH_GRAPH_POOL_ENV = "UNSLOTH_DIFFUSION_BATCH_GRAPH_POOL_MB"
 BATCH_GRAPH_MARGIN_MB = 1024
 
 
 def _refuse_race_recording(module: Any, what: str) -> None:
-    """The idle batch race never records or warms a graph: a request arriving then would wait for the recording."""
+    """A request arriving during the idle race would wait for the recording."""
     try:
         from .diffusion_batch_idle_race import racing
     except Exception:  # noqa: BLE001
@@ -77,7 +75,6 @@ def _refuse_race_recording(module: Any, what: str) -> None:
 
 
 def _pass_after_load() -> bool:
-    """This step belongs to the pass after a load (``DiffusionBackend.after_load_pass``), not to an image."""
     try:
         from .diffusion_batch_idle_race import may_compile
     except Exception:  # noqa: BLE001
@@ -102,9 +99,7 @@ def batch_rows(
     capture: bool = False,
     canvas: Optional[str] = None,
 ):
-    """Calls in this context carry ``rows`` requests; ``capture`` allows a new batched graph to record. ``canvas`` (the
-    batch race's shape token) labels every batched graph this context records or replays, so a verdict raced at one
-    canvas is never satisfied by a same-size graph of another (graphs key on tensor shapes)."""
+    """canvas keeps a verdict raced at one canvas from being satisfied by a same-size graph of another."""
     token = _BATCH_ROWS.set((int(rows), bool(capture)))
     canvas_token = _BATCH_CANVAS.set(None if canvas is None else str(canvas))
     try:
@@ -125,8 +120,7 @@ _FORCED_EAGER: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def forced_eager():
-    """Every graph handle runs eager in this context, whatever a caller's ``set_bypass(False)`` says (the batch race's
-    eager arm: generate() re-arms the graphs before each chunk)."""
+    """Overrides set_bypass(False): generate() re-arms the graphs before each chunk."""
     token = _FORCED_EAGER.set(True)
     try:
         yield
@@ -149,7 +143,6 @@ def _batch_pool_budget_bytes() -> Optional[int]:
 
 
 def _free_device_bytes(index: Optional[int] = None) -> Optional[int]:
-    """Free bytes on card ``index`` (the call's operands), else the current card."""
     try:
         torch = _torch()
         free, _total = (
@@ -161,7 +154,6 @@ def _free_device_bytes(index: Optional[int] = None) -> Optional[int]:
 
 
 def _has_reference(kwargs: Any) -> bool:
-    """A call carrying edit reference states (an edit's image scope), as opposed to plain text-to-image."""
     return isinstance(kwargs, dict) and any(
         kwargs.get(name) is not None for name in _REFERENCE_KWARGS
     )
@@ -175,15 +167,9 @@ def _is_oom(exc: BaseException) -> bool:
         return "out of memory" in str(exc).lower()
 
 
-# Three per the PyTorch docs. The warmup forces lazy allocations OUTSIDE the capture.
+# The warmup forces lazy allocations outside the capture.
 WARMUP_ITERS = 3
-# A resident key's first real steps are its warm-ups, so no forward is run and thrown away before the recording (three
-# per key on the first render of a load); its WARMUP_ITERS-th + 1 step records. 0 keeps the side-stream warm-ups.
-# Only where the render runs the key on at least WARMUP_ITERS + 1 steps (note_render_steps: a render of more steps than
-# WARMUP_ITERS, one denoiser, a key that follows no step-dependent branch); any other key records on its first call
-# with side-stream warm-ups, as before, so a 1-3 step render replays from the next render on.
-# Exact while no first-call decision changes an output after a used step: INT8 attention keeps the sink path a used
-# call ran on for the load (diffusion_int8_attention._choose_path), NVFP4 tunes before the first step (below).
+# A resident key's first real steps are its warm-ups if the render has enough steps; 0 = side-stream warm-ups.
 REAL_WARMUP_ENV = "UNSLOTH_DIFFUSION_GRAPH_REAL_WARMUP"
 
 
@@ -200,18 +186,17 @@ _TRUE_TOKENS = ("1", "true", "yes", "on")
 
 
 def _torch():
-    """The torch module, imported lazily so this file imports on a torch-free host."""
     import torch
     return torch
 
 
-# Comma list of family names (or "all") armed whatever the family declares: for measuring a family before it opts in.
+# Comma list of family names, or "all", armed whatever the family declares.
 FORCE_FAMILIES_ENV = "UNSLOTH_DIFFUSION_CUDA_GRAPH_FAMILIES"
-# A module attribute: zero-arg callable returning hashable per-call state that the forward branches on.
+# Module attribute: zero-arg callable returning hashable state the forward branches on.
 GRAPH_KEY_EXTRA_ATTR = "_unsloth_graph_key_extra"
-# On an exception that hook raises to decline a call: the status reason (else the exception type names it).
+# On an exception that declines a call: the status reason.
 GRAPH_DECLINE_ATTR = "graph_decline"
-# =1: a denoiser whose text length follows the prompt records every new prompt length, on any render (the old way).
+# =1 records every new prompt length.
 EVERY_LENGTH_ENV = "UNSLOTH_DIFFUSION_CUDA_GRAPH_EVERY_LENGTH"
 
 
@@ -220,7 +205,6 @@ def _every_length() -> bool:
 
 
 def _length_varies(module: Any) -> bool:
-    """Whether ``module``'s graphs key on the prompt length (diffusion_dynamic_text.PROMPT_LENGTH_POLICY)."""
     if _every_length():
         return False
     try:
@@ -233,8 +217,7 @@ def _length_varies(module: Any) -> bool:
 _REFERENCE_KWARGS = ("image_cond_hidden_states", "image_cond_ids")
 
 
-# A denoiser whose ``hidden_states`` packs [conditioning][image] (Ideogram 4.6) carries its render's canvas label
-# (diffusion_ideogram4_6.track_packed_scopes): the packed length alone also carries the prompt.
+# The packed [conditioning][image] length also carries the prompt, so a canvas label is needed.
 PACKED_CANVAS_ATTR = "_unsloth_packed_canvas"
 
 
@@ -258,7 +241,7 @@ def _image_scope(
     kwargs: dict,
     module: Any = None,
 ) -> tuple:
-    """Latents key plus reference images: the call's non-text shape (prompt length excluded)."""
+    """Graph key of the latents and any reference images; the prompt length is excluded."""
     first = args[0] if args else next(iter(kwargs.values()), None)
     packed = _packed_scope(module, first)
     if packed is not None:
@@ -289,7 +272,6 @@ def model_offload_graphs_requested() -> bool:
 
 
 def cuda_graph_disabled() -> bool:
-    """Whether an env kill switch is set. Read before any torch or pipe inspection."""
     if os.environ.get(CUDA_GRAPHS_ENV, "").strip().lower() in ("0", "off", "false", "no"):
         return True
     return os.environ.get(CUDA_GRAPH_DISABLE_ENV, "").strip().lower() in _TRUE_TOKENS
@@ -301,20 +283,15 @@ def _disabled_reason() -> str:
     return f"disabled by {CUDA_GRAPH_DISABLE_ENV}"
 
 
-# ``thread_local`` capture mode: global mode lets any thread's unsafe call break the recording. A device sync or a
-# second capture still breaks it, so captures are mutually exclusive and syncs use ``synchronize_outside_capture``.
-# ``hold_off_capture`` holds the lock ACROSS the call (a flag read first is a TOCTOU); depth is raised under the lock
-# and is a count because one thread's captures can nest.
+# Capture is thread_local, but a device sync or second capture still breaks it, so captures are exclusive.
 _CAPTURE_LOCK = threading.Lock()
 _CAPTURE_DEPTH = 0
-# CFG-parallel replica work is counted from queueing until its inputs drop; a capture waits for the count to drain.
+# CFG-parallel replica work counts from queueing until its inputs drop; a capture waits for the drain.
 _CAPTURE_IDLE = threading.Condition(_CAPTURE_LOCK)
 _OUTSIDE_JOBS = 0
 
 
 class _ThreadGateState(threading.local):
-    """Per-thread gate counters; class defaults keep hot-path reads cheap."""
-
     depth = 0
     recording = 0
     lock_held = 0
@@ -322,23 +299,20 @@ class _ThreadGateState(threading.local):
     device_card = None
 
 
-# Single-card work (deferred int8 CUTLASS race) holds only its card; a None card blocks all.
 _DEVICE_HOLDS: dict = {}
 _DEVICE_DEPTH: dict = {}
 
 
 _OUTSIDE_LOCAL = _ThreadGateState()
-# A count that never drains (dead worker) must not hang captures: after this long the capture is refused and the step
-# runs eager. Symmetrically, replica work that waits this long on a recording is refused and its branch runs on the source.
+# Seconds; a count that never drains (dead worker) must not hang captures.
 OUTSIDE_WAIT_S = 120.0
-# Set by a refusal, cleared once the replica-side count drains: while it stands, captures refuse without waiting again.
+# Set by a refusal until the count drains: captures then refuse without waiting again.
 _OUTSIDE_STUCK = [False]
 # Holds of threads parked in _capturing make no CUDA calls, so other held threads may record.
 _OUTSIDE_PARKED = [0]
 
 
 def _graph_unsafe(module: Any) -> Optional[str]:
-    """Why ``module`` must never be recorded (``_unsloth_cuda_graph_unsafe``, set by a per-step route), or None."""
     reason = (getattr(module, "__dict__", None) or {}).get("_unsloth_cuda_graph_unsafe")
     return str(reason) if reason else None
 
@@ -348,27 +322,25 @@ class CaptureExclusionTimeout(RuntimeError):
 
 
 class CaptureRefused(CaptureExclusionTimeout):
-    """Raised by ``_capturing`` BEFORE the depth is raised and before any recording begins: nothing to clean up."""
+    """Raised before any recording begins: nothing to clean up."""
 
 
 class OutsideWorkRefused(CaptureExclusionTimeout):
-    """Raised by ``held_work`` before the replica-side work runs: none of its CUDA calls were made."""
+    """Raised before the replica-side work runs."""
 
 
 def _other_holds(own: int, parked: int) -> int:
-    """Replica holds to wait for, less own held work and (if own) parked holds of others."""
     return _OUTSIDE_JOBS - own - (parked if own else 0)
 
 
 def capture_refused_now() -> bool:
-    """Whether a capture would be refused without waiting (a stale replica-side count is still standing)."""
     with _CAPTURE_IDLE:
         own = getattr(_OUTSIDE_LOCAL, "depth", 0)
         return _OUTSIDE_STUCK[0] and _other_holds(own, _OUTSIDE_PARKED[0]) > 0
 
 
 def _wait_outside_drained(own: int) -> None:
-    """Under ``_CAPTURE_IDLE``: wait for other threads' held work to drain, else raise ``CaptureRefused``."""
+    """Call under _CAPTURE_IDLE."""
     drained = _other_holds(own, _OUTSIDE_PARKED[0]) <= 0
     if not drained and not _OUTSIDE_STUCK[0]:
         if own:
@@ -391,14 +363,13 @@ def _wait_outside_drained(own: int) -> None:
 
 
 def await_outside_drained() -> None:
-    """Wait as a capture does, for the warm-ups: they may compile, and up to torch 2.13 FX tracing is flagged process-wide."""
+    """Warm-ups may compile, and up to torch 2.13 FX tracing is flagged process-wide."""
     own = getattr(_OUTSIDE_LOCAL, "depth", 0)
     with _CAPTURE_IDLE:
         _wait_outside_drained(own)
 
 
 def _capture_card(device: Any) -> Optional[int]:
-    """The card a capture records on: ``device`` if given, else the current one; None when unreadable."""
     try:
         if device is None:
             return int(_torch().cuda.current_device())
@@ -409,8 +380,7 @@ def _capture_card(device: Any) -> Optional[int]:
 
 
 def _device_holds(card: Optional[int]) -> int:
-    """Under ``_CAPTURE_IDLE``: other threads' single-card holds a capture on ``card`` must wait for (this thread's
-    own hold is discounted: its capture runs serially with the held work)."""
+    """Call under _CAPTURE_IDLE; this thread's own hold is discounted, as its capture runs serially with it."""
     held = sum(_DEVICE_HOLDS.values()) if card is None else _DEVICE_HOLDS.get(card, 0)
     own = _OUTSIDE_LOCAL.device_held
     if own and (card is None or card == _OUTSIDE_LOCAL.device_card):
@@ -419,7 +389,7 @@ def _device_holds(card: Optional[int]) -> int:
 
 
 def _wait_device_holds(card: Optional[int]) -> None:
-    """Under ``_CAPTURE_IDLE``: wait for the single-card work on ``card``, else raise ``CaptureRefused``."""
+    """Call under _CAPTURE_IDLE."""
     if _device_holds(card) <= 0:
         return
     if not _CAPTURE_IDLE.wait_for(lambda: _device_holds(card) <= 0, timeout = OUTSIDE_WAIT_S):
@@ -430,16 +400,13 @@ def _wait_device_holds(card: Optional[int]) -> None:
 
 @contextlib.contextmanager
 def _capturing(device: Any = None):
-    """Depth must rise before torch.cuda.graph is entered so this stays outermost; raises
-    CaptureRefused (depth untouched) if replica work did not drain; every capture settles retired
-    pools; device (default current) waits out only its card's hold_device_off_capture."""
+    """Depth must rise before torch.cuda.graph is entered, so this stays outermost."""
     global _CAPTURE_DEPTH
     own = getattr(_OUTSIDE_LOCAL, "depth", 0)
     mine = getattr(_OUTSIDE_LOCAL, "recording", 0)
     card = _capture_card(device)
     seen = _retired_pools_seen()
     with _CAPTURE_IDLE:
-        # Background device reads let a waiting capture enter first.
         _CAPTURES_WAITING[0] += 1
         try:
             for _ in range(_ENTRY_SETTLE_TRIES):
@@ -449,9 +416,8 @@ def _capturing(device: Any = None):
                 _wait_outside_drained(own)
                 _wait_device_holds(card)
                 if _CAPTURE_DEPTH - mine > 0 or _device_holds(card) > 0:
-                    continue  # a capture or a card hold entered while this one waited (the lock was released): again
-                # Retirement takes _RETIRE_LOCK, so one is either counted before this check (flush again, still under
-                # the capture lock) or lands once the depth is up (due for the next capture): never in between.
+                    continue  # the lock was released while waiting, so check again
+                # _RETIRE_LOCK: a retirement lands before this check or after the depth is up, never in between.
                 with _RETIRE_LOCK:
                     if _RETIRED_POOLS[1] >= _RETIRED_POOLS[0]:
                         _CAPTURE_DEPTH += 1
@@ -483,7 +449,7 @@ def _capturing(device: Any = None):
 
 
 def _wait_recordings_ended(mine: int) -> None:
-    """Under ``_CAPTURE_IDLE``: wait for other threads' recordings, else raise ``CaptureRefused``."""
+    """Call under _CAPTURE_IDLE."""
     if _CAPTURE_DEPTH - mine <= 0:
         return
     if not _CAPTURE_IDLE.wait_for(lambda: _CAPTURE_DEPTH - mine <= 0, timeout = RETIRED_FLUSH_WAIT_S):
@@ -497,7 +463,6 @@ def recording_here() -> bool:
 
 
 def device_held_here() -> bool:
-    """Whether THIS thread is inside ``hold_device_off_capture`` (only its card is held off captures)."""
     return _OUTSIDE_LOCAL.device_held > 0
 
 
@@ -509,12 +474,7 @@ def _sync_device(torch: Any, device: Any) -> None:
 
 
 def synchronize_outside_capture(device: Any = None, *, refuse: bool = False) -> None:
-    """Device sync that waits out another thread's recording and holds captures off while it runs.
-
-    After ``RETIRED_FLUSH_WAIT_S`` it raises ``CaptureRefused`` if ``refuse`` (nothing recorded yet), else syncs anyway.
-    Under ``hold_off_capture`` / ``hold_device_off_capture`` (whose card no capture records on) or this thread's own
-    recording it syncs at once, so it never self-deadlocks.
-    Not for finalizers: one can run while its thread holds the (non-reentrant) capture lock."""
+    """Not for finalizers: one can run while its thread holds the non-reentrant capture lock."""
     torch = _torch()
     if _OUTSIDE_LOCAL.recording or _OUTSIDE_LOCAL.lock_held or _OUTSIDE_LOCAL.device_held:
         _sync_device(torch, device)
@@ -537,15 +497,13 @@ def synchronize_outside_capture(device: Any = None, *, refuse: bool = False) -> 
     drain_deferred_releases()
 
 
-# Captures waiting in ``_capturing``: reads yield to them, so back-to-back reads cannot starve a capture.
+# Device reads yield to waiting captures, so back-to-back reads cannot starve one.
 _CAPTURES_WAITING = [0]
 
 
 @contextlib.contextmanager
 def device_read_outside_capture(device: Any = None):
-    """Hold captures off for a background thread's whole device read (sync, side-stream copy, stream sync): a copy
-    beside a recording invalidated it on sm120 Windows. Raises ``CaptureRefused`` before any CUDA call when a
-    recording outlasts ``RETIRED_FLUSH_WAIT_S``, so the caller drops the read; inside ``held_work`` waiting would deadlock."""
+    """A copy beside a recording invalidated it on sm120 Windows; on CaptureRefused the caller must drop the read."""
     torch = _torch()
     if (
         _OUTSIDE_LOCAL.recording
@@ -575,18 +533,16 @@ def device_read_outside_capture(device: Any = None):
     drain_deferred_releases()
 
 
-# Releases a finalizer could not run at once (the capture lock was taken, possibly by its own thread, or a capture was
-# recording). A deque: append / popleft run no Python code, so a finalizer firing mid-call cannot re-enter them.
+# A deque: append / popleft run no Python code, so a finalizer firing mid-call cannot re-enter them.
 _DEFERRED_RELEASES: "collections.deque" = collections.deque()
 
 
 def run_if_capture_idle(fn: Any) -> bool:
-    """Runs fn under the capture lock unless recording (then False); never blocks, as finalizers may
-    run under the non-reentrant lock; fn may sync and free memory: no capture can enter."""
+    """Never blocks: finalizers may run while their thread holds the non-reentrant lock."""
     if _OUTSIDE_LOCAL.recording:
         return False
     if _OUTSIDE_LOCAL.lock_held:
-        # Under this thread's own hold_off_capture: the lock is held here, so the depth cannot change under fn.
+        # This thread holds the lock, so the depth cannot change under fn.
         if _CAPTURE_DEPTH != 0:
             return False
         fn()
@@ -603,14 +559,12 @@ def run_if_capture_idle(fn: Any) -> bool:
 
 
 def release_when_capture_idle(fn: Any) -> None:
-    """For finalizers: run ``fn`` as ``run_if_capture_idle`` does, else queue it for the next gated point (an explicit
-    ``synchronize_outside_capture`` or a capture's exit). Never blocks."""
+    """For finalizers: queues fn for the next gated point when it cannot run at once."""
     if not run_if_capture_idle(fn):
         _DEFERRED_RELEASES.append(fn)
 
 
 def drain_deferred_releases() -> None:
-    """Run the queued finalizer releases the gate allows now; the rest stay queued. Never blocks."""
     for _ in range(len(_DEFERRED_RELEASES)):
         try:
             fn = _DEFERRED_RELEASES.popleft()
@@ -642,9 +596,7 @@ def capture_release() -> None:
 
 @contextlib.contextmanager
 def held_work():
-    """Waits for another thread's recording; this thread may then record without waiting on its own hold.
-
-    Raises ``OutsideWorkRefused`` (the body never runs) when a recording is still going after ``OUTSIDE_WAIT_S``."""
+    """Waits out another thread's capture (else OutsideWorkRefused); this thread's own hold won't block its recording."""
     with _CAPTURE_IDLE:
         if not _CAPTURE_IDLE.wait_for(lambda: _CAPTURE_DEPTH == 0, timeout = OUTSIDE_WAIT_S):
             raise OutsideWorkRefused(
@@ -669,7 +621,7 @@ def outside_capture():
 
 @contextlib.contextmanager
 def hold_off_capture():
-    """Non-blocking acquire: yields True while CUDA calls are safe; on False a capture is recording or entering, so the caller must skip its CUDA call."""
+    """On False a capture is recording or entering, so the caller must skip its CUDA call."""
     if not _CAPTURE_LOCK.acquire(blocking = False):
         yield False
         return
@@ -686,11 +638,7 @@ def hold_off_capture():
 
 @contextlib.contextmanager
 def hold_device_off_capture(index: int):
-    """``hold_off_capture`` for long work on one card (the deferred int8 CUTLASS timing race): yields True while no
-    capture records or enters on card ``index``, without holding the process-wide lock, so a capture on another card
-    records meanwhile; a capture on this card waits for it (``OUTSIDE_WAIT_S``, then runs eager). On False a capture
-    is recording on this card (or one whose card is unknown): skip the CUDA work. The body may launch and sync on
-    ``index`` only; a process-wide call (``empty_cache``) goes through ``run_if_capture_idle``. Never blocks."""
+    """The body may launch and sync on ``index`` only; on False, skip the CUDA work."""
     card = int(index)
     if not _CAPTURE_LOCK.acquire(blocking = False):
         yield False
@@ -721,21 +669,18 @@ def hold_device_off_capture(index: int):
             _CAPTURE_IDLE.notify_all()
 
 
-# Retired pools stay cached until empty_cache, which cannot run mid-capture (OOM risk): no capture
-# records until earlier retirements are flushed; counted, so mid-flush retirements stay due.
+# Retired pools stay cached until empty_cache, which can't run mid-capture: flush them before a capture records.
 _RETIRE_LOCK = threading.Lock()
 _RETIRED_POOLS = [0, 0]  # [retirements counted, retirements flushed]
-_POOL_FLUSHES = [0]  # retired-pool flushes performed (diagnostics, tests)
-# A deferred release owes a cuBLAS workspace clear; the next entry flush does it.
+_POOL_FLUSHES = [0]
 _CUBLAS_CLEAR_DUE = [False]
-# Wait (not eager fallback) for another thread's recording to end: eager CUDA work mid-capture can invalidate it.
+# Wait, not eager fallback: eager CUDA work mid-capture can invalidate the recording.
 RETIRED_FLUSH_WAIT_S = OUTSIDE_WAIT_S
-# Entry flush attempts before the capture is refused.
 _ENTRY_SETTLE_TRIES = 8
 
 
 def note_pool_retired() -> None:
-    """Count a retired graph pool. Call once the graphs that held it are dropped, never before."""
+    """Call once the graphs that held the pool are dropped, never before."""
     with _RETIRE_LOCK:
         _RETIRED_POOLS[0] += 1
 
@@ -750,7 +695,7 @@ _OTHER_CARD_SYNCS = [0]
 
 
 def sync_other_cards(torch: Any = None, sync: Any = None) -> int:
-    """Sync other cards: expandable-segment empty_cache unmaps memory others may read (NVIDIA/Model-Optimizer#3499)."""
+    """Expandable-segment empty_cache unmaps memory other cards may read (NVIDIA/Model-Optimizer#3499)."""
     if (os.environ.get(EMPTY_CACHE_SYNC_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
         return 0
     torch = torch if torch is not None else _torch()
@@ -781,7 +726,6 @@ def empty_cache_synced(torch: Any = None) -> None:
 
 
 def _retired_pools_seen() -> Optional[int]:
-    """Retirement count a flush covers (None if none due); read before gc.collect frees them."""
     with _RETIRE_LOCK:
         seen = _RETIRED_POOLS[0]
         if seen == _RETIRED_POOLS[1]:
@@ -791,8 +735,6 @@ def _retired_pools_seen() -> Optional[int]:
 
 
 def _flush_retired_locked(seen: int) -> bool:
-    """Under ``_CAPTURE_LOCK`` with no capture recording: synchronize, clear the cuBLAS workspaces a deferred release
-    owed, flush, acknowledge up to ``seen``."""
     with _RETIRE_LOCK:
         clear_cublas, _CUBLAS_CLEAR_DUE[0] = _CUBLAS_CLEAR_DUE[0], False
     try:
@@ -822,26 +764,23 @@ def _flush_retired_locked(seen: int) -> bool:
 
 
 def _settle_retired_pools(seen: int) -> None:
-    """Under ``_CAPTURE_IDLE``, from ``_capturing``: flush the pools retired up to ``seen`` before this capture records.
-    Waits (lock released) for another thread's recording to end, since that one prohibits the flush; raises
-    ``CaptureRefused`` (depth untouched, nothing recorded) when it does not end in time or the flush failed."""
+    """Call under ``_CAPTURE_IDLE``; raises ``CaptureRefused`` on failure."""
     with _RETIRE_LOCK:
         if _RETIRED_POOLS[1] >= seen:
-            return  # another capture flushed them already: no wait on its recording
+            return
     if not _CAPTURE_IDLE.wait_for(lambda: _CAPTURE_DEPTH == 0, timeout = RETIRED_FLUSH_WAIT_S):
         raise CaptureRefused(
             "a retired graph pool could not be flushed (another capture is recording); capture deferred"
         )
     with _RETIRE_LOCK:
         if _RETIRED_POOLS[1] >= seen:
-            return  # another capture flushed them while this one waited
+            return
     if not _flush_retired_locked(seen):
         raise CaptureRefused("a retired graph pool could not be flushed; capture deferred")
 
 
 def flush_now_locked(clear_cublas: bool = False) -> bool:
-    """For a caller already holding ``hold_off_capture()`` (True): flush now, and acknowledge every retirement counted
-    before it, so the next capture's entry does not flush again."""
+    """The caller must already hold ``hold_off_capture()`` (True)."""
     with _RETIRE_LOCK:
         seen = _RETIRED_POOLS[0]
         if clear_cublas:
@@ -851,9 +790,7 @@ def flush_now_locked(clear_cublas: bool = False) -> bool:
 
 
 def release_cached_outside_capture(clear_cublas: bool = False) -> bool:
-    """Empty_cache and cuBLAS clear run under the capture lock, else owed to the next capture."""
-    # Owed first, in one step with the cuBLAS debt: a capture entering from here on sees it due, whether or not this
-    # flush gets the lock; a successful flush below acknowledges it.
+    # Mark the flush owed first: a capture entering from now on sees it due even if this flush misses the lock.
     with _RETIRE_LOCK:
         _RETIRED_POOLS[0] += 1
         seen = _RETIRED_POOLS[0]
@@ -867,7 +804,6 @@ def release_cached_outside_capture(clear_cublas: bool = False) -> bool:
 
 
 def _note_dropped_pools(tokens: list) -> None:
-    """Dropped pools count as retired unless a live graph still records into them."""
     try:
         if not tokens:
             return
@@ -882,7 +818,6 @@ def _note_dropped_pools(tokens: list) -> None:
         note_pool_retired()
 
 
-# Raised while a whole step warms up or records: per-block graphs then run their compute, not nested replays.
 _STEP_RECORDING = [0]
 
 
@@ -900,7 +835,7 @@ def step_recording() -> bool:
 
 
 def capture_in_progress() -> bool:
-    """Snapshot for reporting only; can be stale by the time the caller acts, so never gate a CUDA call on it; use hold_off_capture instead."""
+    """Can be stale when the caller acts: gate CUDA calls with hold_off_capture."""
     with _CAPTURE_LOCK:
         return _CAPTURE_DEPTH > 0
 
@@ -920,8 +855,7 @@ _CAPTURE_STREAMS: dict = {}
 
 
 def _capture_stream(index: int) -> Any:
-    """One capture stream per card: torch's default capture stream lives on the first card that captured, so a
-    capture for another card recorded none of its kernels. Pool blocks are reused only from the recording stream."""
+    """torch's default capture stream lives on the first card that captured: other cards would record nothing."""
     torch = _torch()
     stream = _CAPTURE_STREAMS.get(index)
     if stream is None:
@@ -940,7 +874,6 @@ def card_graph(
     index: int,
     pool: Any = None,
 ):
-    """Records on a card's own stream; bare torch.cuda.graph on a second card is empty."""
     torch = _torch()
     index = int(index)
     with torch.cuda.device(index):
@@ -954,7 +887,6 @@ def _graph_without_flush(
     pool: Any = None,
     stream: Any = None,
 ):
-    """torch.cuda.graph minus empty_cache and host emptyCache; same stream, CAPTURE_MODE, pool."""
     torch = _torch()
     torch.cuda.synchronize()
     if stream is None:
@@ -996,8 +928,7 @@ def _rebuild(spec: tuple, tensors: list) -> Any:
 
 
 def graph_key(obj: Any) -> tuple:
-    """Hashable identity of a call: shape AND stride AND dtype AND device, because a graph replays
-    into the exact buffers it recorded against. Scalars key by VALUE, constants at capture time."""
+    """A graph replays into the exact buffers it recorded; scalars are constants at capture time."""
     if _torch().is_tensor(obj):
         return (
             "t",
@@ -1034,7 +965,6 @@ def _uncapturable(key: tuple) -> bool:
 
 
 def _has_float(key: tuple) -> bool:
-    """True when the key holds a float, ie a per-step timestep meaning one graph per step."""
     kind = key[0]
     if kind == "v":
         return isinstance(key[1], float)
@@ -1045,11 +975,9 @@ def _has_float(key: tuple) -> bool:
     return False
 
 
-# Private pools per graph OOM a dual-DiT family; the graphs never replay concurrently, so share.
+# Private pools per graph OOM a dual-DiT family; the graphs never replay concurrently, so they share one.
 _POOL_BOX: list = [None]
-# Batch-size graphs (batch_rows > 1) record into their own pool, shared by every batched graph (both DiTs of a dual-DiT
-# family included): torch frees a pool's blocks only once no graph uses it, so in the size-1 graphs' pool dropping the
-# batched graphs would give back nothing. "shared" (env) records them beside the size-1 graphs instead.
+# torch frees a pool only once no graph uses it: batched graphs get their own unless the env says "shared".
 BATCH_POOL_ENV = "UNSLOTH_DIFFUSION_BATCH_GRAPH_POOL"
 _BATCH_POOL_BOX: list = [None]
 
@@ -1059,7 +987,6 @@ def _batch_pool_split() -> bool:
 
 
 def _pool_box() -> list:
-    """The pool box a capture in this context records into."""
     rows = _BATCH_ROWS.get()
     if rows is not None and rows[0] > 1 and _batch_pool_split():
         return _BATCH_POOL_BOX
@@ -1071,7 +998,6 @@ _LIVE_WRAPPERS: "weakref.WeakSet" = weakref.WeakSet()
 
 
 def _drop_pool_if_unused() -> None:
-    """Drop each shared pool id once no live graph uses it (else use_count assert); check per graph."""
     for box in (_POOL_BOX, _BATCH_POOL_BOX):
         try:
             pool = box[0]
@@ -1103,7 +1029,7 @@ def reclaim_batch_pool(reason: Optional[str] = None, device: Optional[int] = Non
             None,
             device,
         ):
-            continue  # graph pools are per device: dropping another card's frees nothing here
+            continue
         try:
             batched = getattr(wrapper, "_batched", {})
             keys = [
@@ -1140,12 +1066,10 @@ _FAILED_LOCK = threading.Lock()
 
 
 def captures_exhausted() -> bool:
-    """True once MAX_FAILED_CAPTURES recordings failed in this process; every later capture then runs eager."""
     return len(_FAILED_GRAPHS) >= MAX_FAILED_CAPTURES
 
 
 def capture_device() -> Optional[int]:
-    """The CUDA ordinal a capture records on (the current device), or None when unreadable."""
     try:
         return int(_torch().cuda.current_device())
     except Exception:  # noqa: BLE001
@@ -1153,34 +1077,29 @@ def capture_device() -> Optional[int]:
 
 
 def live_graph_count(device_index: Optional[int]) -> int:
-    """Live graphs on device (whole-step and per-block); pools stay allocated until reset."""
     total = sum(
         len(w.cache)
         for w in tuple(_LIVE_WRAPPERS)
         if getattr(w, "_unsloth_capture_device", None) == device_index
     )
     from .diffusion_block_graph import live_block_graph_count
-
     return total + live_block_graph_count(device_index)
 
 
 _CAPTURES: dict = {}
-# image and video render threads capture concurrently: an unserialized read-modify-write could lose an increment
 _CAPTURES_LOCK = threading.Lock()
 
 
 def note_capture(device_index: Optional[int]) -> None:
-    """Count a recorded graph (whole-step or per-block) on ``device_index``; see ``capture_generation``."""
     with _CAPTURES_LOCK:
         _CAPTURES[device_index] = _CAPTURES.get(device_index, 0) + 1
 
 
-# input shapes the denoiser ran on since ``seen_keys_begin`` (the INT8 render check compares renders that ran alike)
+# The INT8 render check compares renders that ran on alike input shapes.
 _SEEN_KEYS: list = [None]
 
 
 def seen_keys_begin() -> bool:
-    """False inside an outer render's recording (a nested pass): only the outermost ends it."""
     if _SEEN_KEYS[0] is not None:
         return False
     _SEEN_KEYS[0] = set()
@@ -1188,7 +1107,7 @@ def seen_keys_begin() -> bool:
 
 
 def note_seen_key(key: Any) -> None:
-    """Read ``_SEEN_KEYS`` once: a render ending on another thread clears it between the check and the add."""
+    """Read once: a render ending on another thread may clear it before the add."""
     seen = _SEEN_KEYS[0]
     if seen is not None:
         seen.add(key)
@@ -1202,18 +1121,14 @@ def seen_keys_end(began: bool = True) -> Optional[int]:
 
 
 def capture_generation(device_index: Optional[int]) -> int:
-    """Graphs ever recorded on ``device_index``. A full cache evicts before it captures, so a replacement leaves
-    ``live_graph_count`` unchanged; this count still moves."""
     return _CAPTURES.get(device_index, 0)
 
 
 def failed_capture_count() -> int:
-    """Failed captures, absorbed OOMs included; a render that saw one overstates its need."""
     return len(_FAILED_GRAPHS)
 
 
 def refuse_if_exhausted(logger: Any = None) -> None:
-    """Raise (the caller's failed-capture path then runs eager) once the failure budget is spent; log that once."""
     global _EXHAUSTED_LOGGED
     if not captures_exhausted():
         return
@@ -1234,7 +1149,6 @@ _EXHAUSTED_LOGGED = False
 
 
 def _stream_capturing(stream: Any) -> Optional[bool]:
-    """None when unreadable."""
     try:
         torch = _torch()
         with torch.cuda.stream(stream):
@@ -1244,13 +1158,12 @@ def _stream_capturing(stream: Any) -> Optional[bool]:
 
 
 def capture_stream_idle(stream: Any) -> bool:
-    """Read before a capture begins: only then may its failure end the stream's capture, else it is another one's."""
+    """Read before a capture begins, else its failure could end another capture."""
     return stream is not None and _stream_capturing(stream) is False
 
 
 def end_open_capture(graph: Any, stream: Any) -> bool:
-    """End a failed recording still open on ``stream`` (capture_end refused: another stream was current), else every
-    later launch and device sync fails. True when the stream no longer captures."""
+    """An open recording left on ``stream`` makes every later launch and device sync fail."""
     if stream is None:
         return False
     if (
@@ -1266,15 +1179,13 @@ def end_open_capture(graph: Any, stream: Any) -> bool:
 
 
 def settle_after_failed_capture(device: Any = None) -> Optional[str]:
-    """Before the eager retry: surface and clear an error the failed recording left pending. Returns why the card
-    still fails, else None."""
     if recording_here():
         return None
     torch = _torch()
     last: Optional[BaseException] = None
     for _ in range(3):
         try:
-            # Captures held off for the whole probe: its syncs must not land in another thread's recording.
+            # The probe's syncs must not land in another thread's recording.
             with device_read_outside_capture(device):
                 probe = torch.zeros(1, device = torch.device("cuda", _capture_card(device) or 0))
                 probe.add_(1)
@@ -1283,7 +1194,7 @@ def settle_after_failed_capture(device: Any = None) -> Optional[str]:
             return None
         except CaptureRefused:
             return None
-        except RuntimeError as exc:  # the first failing check clears a pending CUDA error
+        except RuntimeError as exc:
             last = exc
         except Exception:  # noqa: BLE001
             return None
@@ -1303,7 +1214,7 @@ def retire_failed_capture(
     if stream is not None and not begun_elsewhere:
         end_open_capture(graph, stream)
     ended_here = False if begun_elsewhere else _abandon_capture_pool(pool)
-    if not begun_elsewhere:  # the generators then belong to the other thread's live capture
+    if not begun_elsewhere:
         _heal_generators()
     if not ended_here and not begun_elsewhere:
         try:
@@ -1311,13 +1222,13 @@ def retire_failed_capture(
         except Exception:  # noqa: BLE001
             pass
     with _FAILED_LOCK:
-        # A collision with another recording left nothing behind: kept alive, but not a failure the budget counts.
+        # A graph that collided with another recording is kept alive but not counted against the failure budget.
         (_COLLIDED_GRAPHS if begun_elsewhere else _FAILED_GRAPHS).append(graph)
     for box in (_POOL_BOX, _BATCH_POOL_BOX):
         if pool is not None and box[0] == pool:
             box[0] = None
     if not begun_elsewhere:
-        note_pool_retired()  # whatever the failed recording took stays cached until the next capture's entry flush
+        note_pool_retired()
 
 
 def _nvfp4_flashinfer_linears(module: Any) -> list:
@@ -1336,7 +1247,6 @@ def _nvfp4_flashinfer_linears(module: Any) -> list:
 
 
 def _protect_keyed(module: Any) -> bool:
-    """Whether the graph key needs the precision branch: lever armed AND the module holds NVFP4 layers."""
     try:
         from .diffusion_nvfp4_protect import module_controller
         if not module_controller(module).armed:
@@ -1356,7 +1266,6 @@ def _unbaked_nvfp4_layers(layers: list) -> list:
 
 
 def _prewarm_token_counts(live: list) -> tuple:
-    """Candidate GEMM row counts (M) from the warm-up's shapes, smallest first; bounded."""
     counts = {1}
     for tensor in live:
         try:
@@ -1387,7 +1296,6 @@ def _allocator_segments() -> list:
 
 
 def _pool_id_bytes(pool: Any) -> int:
-    """Device bytes pool id ``pool`` holds now, 0 if unreadable or None."""
     if pool is None:
         return 0
     try:
@@ -1409,13 +1317,12 @@ def _first_device_index(args: tuple, kwargs: dict) -> Optional[int]:
             if torch.is_tensor(value)
             else None
         )
-        if index is not None:  # a CPU operand says nothing about the card
+        if index is not None:
             return index
     return None
 
 
 def _pool_bytes(graph: Any) -> int:
-    """Device bytes the graph's private pool holds (shared by every graph of the load), 0 if unreadable."""
     try:
         pool = tuple(graph.pool())
         total = 0
@@ -1446,7 +1353,7 @@ def _restore_stream(stream: Any) -> None:
 
 
 def _abandon_capture_pool(pool: Any) -> bool:
-    """Ends a pool capture a failed capture left open (else torch 2.6 asserts on empty_cache); only when this call ended it, never twice."""
+    """A capture left open makes torch 2.6 assert on empty_cache; never end it twice."""
     torch = _torch()
     end = getattr(torch._C, "_cuda_endAllocateToPool", None) or getattr(
         torch._C, "_cuda_endAllocateCurrentStreamToPool", None
@@ -1466,7 +1373,7 @@ def _abandon_capture_pool(pool: Any) -> bool:
 
 
 def _heal_generators() -> None:
-    """Clears capture mode on the CUDA generators after a failed capture, or later eager RNG draws fail."""
+    """Capture mode left on the generators makes later eager RNG draws fail."""
     try:
         torch = _torch()
         for gen in getattr(torch.cuda, "default_generators", ()) or ():
@@ -1478,14 +1385,13 @@ def _heal_generators() -> None:
         pass
 
 
-# Offloaded: each key's first SPEED_SAMPLES replays are judged against its own eager steps (_judge_keys).
 SPEED_SAMPLES = 3
-# Timed eager steps before a key's capture; the capture's own warm-ups would measure the replay.
+# Eager steps are timed before a key's capture: the capture's own warm-ups would measure the replay.
 SPEED_EAGER_SAMPLES = 2
-# A key's replay this much slower than its eager step (and by at least SPEED_MIN_MS) drops that key's graph.
+# Fraction slower than eager (and at least SPEED_MIN_MS) that drops a key's graph.
 SPEED_MARGIN = 0.03
 SPEED_MIN_MS = 2.0
-# Streamed: the recording holds a ring and a pool the eager step does not, so it must be at least this much faster.
+# Streamed recordings hold a ring and a pool, so they must be at least this much faster.
 SPEED_GAIN = 0.01
 SPEED_CHECK_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_GRAPH_SPEED_CHECK"
 
@@ -1505,7 +1411,6 @@ def _timing_events() -> tuple:
 
 
 def live_pool_bytes() -> int:
-    """Bytes the shared graph pool holds while any graph lives (the status number)."""
     try:
         return max(
             [int(w.stats.get("pool_bytes", 0)) for w in tuple(_LIVE_WRAPPERS) if w.cache] or [0]
@@ -1515,7 +1420,7 @@ def live_pool_bytes() -> int:
 
 
 def live_pool_free_bytes() -> int:
-    """Every pool a live graph recorded into: a failed capture retires the box pool while earlier graphs keep it."""
+    """Counts every pool a live graph holds: a failed capture retires the box pool while earlier graphs keep it."""
     pools = {
         tuple(entry.pool_token)
         for w in tuple(_LIVE_WRAPPERS)
@@ -1539,8 +1444,6 @@ def live_pool_free_bytes() -> int:
 
 
 def releasable_pool_bytes(handles: Any, device: Optional[int] = None) -> int:
-    """Graph-pool bytes reset_all(handles) frees on device (current when None): whole-step pools
-    these handles record into (shared ones stay), plus their block pools; 0 if unreadable."""
     handles = tuple(handles or ())
     # reset() also frees a whole-step graph's per-block fallback, so its block pools count too
     nested = []
@@ -1562,7 +1465,7 @@ def releasable_pool_bytes(handles: Any, device: Optional[int] = None) -> int:
     others: set = set()
     for w in tuple(_LIVE_WRAPPERS):
         if id(w) not in own and getattr(w, "_unsloth_capture_device", device) not in (None, device):
-            continue  # graph pools are per device: a recording on another card keeps nothing here alive
+            continue
         tokens = {
             tuple(entry.pool_token)
             for entry in tuple(w.cache.values())
@@ -1598,7 +1501,6 @@ def _warn(logger: Any, what: str, exc: Any) -> None:
 
 
 def _outer_layer(module: Any) -> Any:
-    """The ``_unsloth_outer_forward`` layer in ``module``'s forward slot (its ``inner`` None = class forward)."""
     try:
         slot = module.__dict__.get("forward")
     except Exception:  # noqa: BLE001 - no instance dict, nothing layered
@@ -1626,8 +1528,7 @@ def _offload_hooked(module: Any) -> bool:
 
 
 def _weights_token(module: Any) -> Any:
-    """Where a resident denoiser's weights sit: their leaf data pointers, ``_STREAMED`` while an offload group added
-    after the graphs were armed (``diffusion_memory.hook_resident_denoiser``) streams, None when unreadable."""
+    """Where a resident denoiser's weights sit; None when unreadable."""
     try:
         if _offload_hooked(module):
             from .diffusion_memory import _offload_groups
@@ -1642,8 +1543,6 @@ def _weights_token(module: Any) -> Any:
 
 
 class _Entry:
-    """One captured graph plus the static buffers it replays into."""
-
     __slots__ = (
         "graph",
         "static",
@@ -1663,8 +1562,7 @@ def _layer_split(module: Any) -> bool:
 
 
 def _rehome_after_layer_split(pipe: Any, logger: Any) -> None:
-    """Before any recording or first forward: the int8 / fused records the speed layer built on one card follow the
-    split's blocks to their cards (``diffusion_int8_gemm.after_layer_split``)."""
+    """Must run before any recording or first forward."""
     try:
         from .diffusion_int8_gemm import after_layer_split
         for module in _denoiser_modules(pipe):
@@ -1683,11 +1581,6 @@ def _layer_split_pipe(pipe: Any) -> bool:
 
 
 class GraphedForward:
-    """A callable that replaces one denoiser module's ``forward`` with a CUDA-graph replay.
-
-    It walks the ``(args, kwargs)`` tree rather than naming positions, so every family goes through
-    the identical object. A capture that raises poisons the wrapper rather than half-graphing."""
-
     def __init__(
         self,
         module: Any,
@@ -1699,9 +1592,7 @@ class GraphedForward:
         placement: Optional["OffloadPlacement"] = None,
     ) -> None:
         self.module = module
-        # How the weights reach the GPU (None = resident); see OffloadPlacement.
         self.placement = placement
-        # CLASS forward; a stock forward that syncs the host gets its capture-safe rewrite. `call` overrides.
         safe = None
         if call is None or placement is not None:
             try:
@@ -1710,13 +1601,10 @@ class GraphedForward:
             except Exception:  # noqa: BLE001 - the stock forward is still a correct eager callable
                 safe = None
         self.capture_safe = safe is not None
-        # Planner maps non-tensor args (KV cache) to tensors-only or None (eager); new sticky tensors copy.
         self.plan = getattr(safe, "__unsloth_graph_plan__", None) if safe is not None else None
         self.sticky = frozenset(getattr(safe, "__unsloth_graph_sticky__", ()) or ())
-        # How a planned step enters through the offload hooks (offload_placement refuses a placement without it).
         self.placed = getattr(safe, "__unsloth_graph_placed__", None) if safe is not None else None
         if placement is not None:
-            # Model offload: weights are on GPU, so the slot may hold a rewrite; block offload uses _placed_step.
             rewrite = safe is not None and self.plan is None and placement.mode == "model"
             call = safe.__get__(module) if rewrite else placement.eager
         if call is not None:
@@ -1725,13 +1613,13 @@ class GraphedForward:
             self.orig = (safe if safe is not None else type(module).forward).__get__(module)
         try:
             update_wrapper(self, self.orig, updated = ())
-            # Copy wrapped attrs but never over ours: under block offload orig may be the step skip (plan/stats).
+            # Never copy over our attributes: under block offload orig may be the step skip.
             for name, value in dict(getattr(self.orig, "__dict__", None) or {}).items():
                 self.__dict__.setdefault(name, value)
         except Exception:  # noqa: BLE001
             pass
         try:
-            # LOAD-BEARING: H3's pipeline filters kwargs by forward's signature; bare **kwargs drops tensors.
+            # H3's pipeline filters kwargs by forward's signature; bare **kwargs drops tensors.
             self.__signature__ = inspect.signature(self.orig)
         except Exception:  # noqa: BLE001
             pass
@@ -1742,28 +1630,21 @@ class GraphedForward:
         self.bypassed = False
         self.poisoned = False
         self.capture_error: Optional[dict] = None
-        # Set when the module's branch-key hook declines a call (_branch_declined): the status names it.
         self.branch_refusal: Optional[str] = None
         self.branch_refusals: dict = {}
         self.cache: dict = {}
         self.cap_hit = False
         self._warmed: dict = {}
-        # Resident only, per graph key: real steps run eagerly on capture-layout copies before the recording.
         self._real_warm: dict = {}
-        # Keys whose real warm-ups did not finish inside one render: they record the side-stream way on their next
-        # appearance, so renders 2+ replay as before.
+        # Keys whose real warm-ups did not finish inside one render.
         self._real_warm_closed: set = set()
-        # The denoiser steps of the render under way (note_render_steps), None when unknown: real warm-ups need more
-        # than WARMUP_ITERS of them, else the key records on its first call as before.
         self._render_steps: Optional[int] = None
-        # Keys recorded before: a placement change re-records them with no warm-up (same shapes, new addresses).
+        # A placement change re-records these keys with no warm-up.
         self._recorded: dict = {}
-        # Offloaded only, per graph key: seen count, eager/graph spans, verdict ('' kept, else drop reason).
         self._judge: dict = {}
         self._dropped: set = set()  # keys that run eager for the load
         self._cverdict: dict = {}
         self._slower: Optional[str] = None
-        # Per-block fallback for the calls this graph leaves eager: its arming callable and the handle it returned.
         self.fallback: Any = None
         self.fallback_handle: Any = None
         self.protect_keyed: Optional[bool] = None
@@ -1792,31 +1673,25 @@ class GraphedForward:
             "batch_capture_failures": 0,
             "solo_oom_reclaims": 0,
         }
-        # Graph keys recorded inside a coalesced call -> its request count (batch_rows); every other key is size 1.
+        # Batched graph key -> its request count; every other key is size 1.
         self._batched: dict = {}
-        # Batched graph key -> the race canvas tokens it served (batch_rows ``canvas``); read only beside _batched.
+        # Batched graph key -> the race canvas tokens it served.
         self._batched_canvas: dict = {}
-        # Why this load records no more batched graphs (an OOM recording one), else None.
         self._batched_off: Optional[str] = None
         self.valid_token: Any = None
-        # Resident only (no placement): the weight addresses the cached graphs recorded, re-read on a placement epoch
-        # change. Offload hooks added after arming move the weights, and a replay would read the old addresses.
+        # Offload hooks added after arming move the weights; a replay would read the old addresses.
         self._weights_epoch: Any = None
         self._weights_at: Any = None
         self._weights_streamed = False
-        # Set once the module has offload hooks.
         self._weights_hooked = False
-        # Keys dropped because the weights moved: they re-record (same shapes) instead of running length-eager.
+        # Keys dropped because the weights moved: they re-record.
         self._moved_keys: set = set()
-        # A text-length-keyed denoiser would record a graph per prompt; each image scope records
-        # lengths only in its first render, sealed once a graph replays or the render ends, then
-        # unseen lengths run ungraphed (same image); a new scope gets its own window.
+        # Text-length keys would record a graph per prompt: each image scope seals, then unseen lengths run ungraphed.
         self.length_varies = _length_varies(module)
         self._sealed_scopes: set = set()
         self._scope_captures: dict = {}
         self._render_scopes: set = set()
-        # Keys warmed since the last render end/reset may still record after a seal (true CFG's other-length
-        # negative). Not ``_warmed``: it outlives resets, so would reopen sealed scopes.
+        # Keys warmed since the last render end or reset may still record after a seal.
         self._open_warmups: set = set()
         _LIVE_WRAPPERS.add(self)
 
@@ -1825,7 +1700,7 @@ class GraphedForward:
         return bool(getattr(self, "_sealed_scopes", None))
 
     def install(self) -> "GraphedForward":
-        """Set ``forward`` via ``__dict__`` (``__setattr__`` would inspect it), under any step-skip layer or CFG router."""
+        """Set via ``__dict__``: ``__setattr__`` would inspect the wrapper."""
         if self.placement is not None:
             self.placement.install(self)
             return self
@@ -1856,7 +1731,7 @@ class GraphedForward:
         if self.module.__dict__.get("forward") is self:
             self.module.__dict__.pop("forward", None)
             return self
-        # Offload hooks installed after this wrapper wrap it: unwrap it inside their chain, keeping the hooks.
+        # Offload hooks installed after this wrapper wrap it: unwrap it, keeping the hooks.
         stock = type(self.module).forward.__get__(self.module)
         registry = getattr(self.module, "_diffusers_hook", None)
         for ref in list(getattr(registry, "_fn_refs", None) or ()):
@@ -1869,14 +1744,12 @@ class GraphedForward:
         self._unlink_wrapper_metadata(stock)
         return self
 
-    # What ``update_wrapper`` copies from the class forward through this wrapper: kept on a hook wrapper.
     _WRAPPER_METADATA = frozenset(
         {*WRAPPER_ASSIGNMENTS, "__wrapped__", "__signature__", "__dict__"}
     )
 
     def _unlink_wrapper_metadata(self, stock: Any) -> None:
-        """update_wrapper leaves __wrapped__ naming this retired wrapper; the CFG replica builder
-        refuses an unknown override, so relink to the class forward and drop the copies."""
+        """The CFG replica builder refuses an unknown override left in ``__wrapped__``."""
         chain: list = []
         link = self.module.__dict__.get("forward")
         while link is not None and link is not self and len(chain) < 16:
@@ -1904,31 +1777,27 @@ class GraphedForward:
         return self
 
     def disable(self) -> "GraphedForward":
-        """Disarm AND uninstall, so the call path matches a load that never built a wrapper."""
         self.enabled = False
         self.uninstall()
         return self
 
     def set_bypass(self, on: bool) -> "GraphedForward":
-        """Run eager without dropping the captured graphs (a chunk under a step cache)."""
         self.bypassed = bool(on)
         if getattr(self, "fallback_handle", None) is not None:
             self.fallback_handle.set_bypass(on)
         return self
 
     def _release(self) -> None:
-        """Return the dropped graphs' pool segments to the device; ``gc.collect`` alone leaves them in the private pool."""
         # the recordings ran on their own capture stream, whose cuBLAS workspace outlives them
         release_cached_outside_capture(clear_cublas = getattr(self, "placement", None) is not None)
 
     def _invalidate_for_placement(self, token: Any) -> None:
-        """The recorded graphs replay the weight addresses of the placement they saw; a new placement records anew."""
         if self.cache:
             self.stats["invalidations"] += 1
-            # Not reset(): empty_cache re-pays cudaMallocs; pool stays with allocator.
+            # Not reset(): empty_cache would re-pay the cudaMallocs.
             dropped = [getattr(e, "pool_token", None) for e in self.cache.values()]
             self.cache.clear()
-            _note_dropped_pools(dropped)  # the next capture flushes it before it records
+            _note_dropped_pools(dropped)
             _drop_pool_if_unused()  # the next capture must not record into a pool no graph holds
         getattr(self, "_batched", {}).clear()
         getattr(self, "_edit_keys", set()).clear()
@@ -1936,7 +1805,6 @@ class GraphedForward:
         self.valid_token = token
 
     def _resident_weights_streamed(self) -> bool:
-        """Resident graphs: drop them once the weights sit elsewhere than where they recorded; True while streamed."""
         epoch = _placement_epoch()
         if epoch == self._weights_epoch:
             return self._weights_streamed
@@ -1946,7 +1814,6 @@ class GraphedForward:
                 self._weights_hooked = _offload_hooked(self.module)
             except Exception:  # noqa: BLE001 - unreadable: the graphs keep replaying as before
                 return False
-            # A failed resident hook install moves the weights without the hooks ever being seen.
             if not self._weights_hooked and self._weights_at is None:
                 return False
         token = _weights_token(self.module)
@@ -1974,8 +1841,7 @@ class GraphedForward:
         return sum(1 for k in self.cache if k not in batched)
 
     def _eviction_victim(self, incoming_edit: bool) -> Any:
-        """The least recently replayed size-1 graph a full planned cache may drop for a new size-1 key, else None: an
-        edit's first; an edit never drops a text-to-image graph. Batched graphs have their own budget."""
+        """An edit never drops a text-to-image graph; batched graphs have their own budget."""
         batched = getattr(self, "_batched", {})
         edits = getattr(self, "_edit_keys", set())
         victim = next((k for k in self.cache if k in edits and k not in batched), None)
@@ -1988,21 +1854,19 @@ class GraphedForward:
         rows: tuple,
         device: Optional[int] = None,
     ) -> Optional[str]:
-        """Why a call carrying ``rows`` requests may not record a new graph here, else None."""
         count, capture = rows
         if getattr(self, "_batched_off", None):
             return self._batched_off
         if not capture:
             return "no recording on a user's request"
         if getattr(self, "placement", None) is not None:
-            # A failed recording under an offload placement poisons the whole load; only resident loads record them.
+            # A failed recording under an offload placement poisons the whole load.
             return "offloaded denoiser: batched calls run eager"
         if count not in BATCH_GRAPH_SIZES:
             return f"batch size {count} has no graph"
         batched = getattr(self, "_batched", {})
         if sum(1 for k in batched if k in self.cache) >= MAX_BATCHED_GRAPHS:
             return "batched graph cap reached"
-        # Priced from the size-1 graph's own pool growth, not the whole shared pool.
         need = int(self.stats.get("size1_graph_bytes", 0) or 0) * count
         budget = _batch_pool_budget_bytes()
         if budget is not None and need > budget:
@@ -2017,9 +1881,7 @@ class GraphedForward:
         size: Optional[int] = None,
         keys: Optional[Any] = None,
     ) -> int:
-        """Drop the batched graphs (of ``size`` only, when given; only ``keys`` among them, when given); the size-1
-        graphs stay. Returns how many. Their memory goes back only from their own pool (the default): with
-        ``BATCH_POOL_ENV=shared`` the size-1 graphs keep the one pool alive and nothing returns to the card."""
+        """With BATCH_POOL_ENV=shared the size-1 graphs keep the one pool alive and no memory returns to the card."""
         batched = getattr(self, "_batched", {})
         keys = [
             k
@@ -2048,20 +1910,18 @@ class GraphedForward:
             _drop_pool_if_unused()
 
     def reset(self) -> "GraphedForward":
-        """Drop every captured graph (weights changed under us: LoRA load, unload, adapter switch)."""
         dropped = bool(self.cache)
         self.cache.clear()
         getattr(self, "_batched", {}).clear()
         getattr(self, "_edit_keys", set()).clear()
         if dropped:
-            note_pool_retired()  # counted where it drops; the _release below flushes and acknowledges it
+            note_pool_retired()
         self._recorded.clear()
-        # Nothing recorded is left to replay: every scope's first render starts over (captures counted afresh).
         self._sealed_scopes.clear()
         self._scope_captures.clear()
         self._render_scopes.clear()
         self._open_warmups.clear()
-        self._real_warm.clear()  # new weights may compile a new variant: its first real steps warm it again
+        self._real_warm.clear()
         self._real_warm_closed.clear()
         identity = self.__dict__.get("_cv_identity")
         if identity is not None:
@@ -2083,11 +1943,10 @@ class GraphedForward:
         return self
 
     def forget_first_step(self) -> None:
-        """Stop ended the load's first step between two blocks. Left as the warm-up, the next image's first step, which
-        compiles the rest, would be timed as the eager reference."""
+        """A kept partial first step would make the next image's compiling step the eager reference."""
         if self.cache:
             return
-        # not ``reset``: with nothing recorded it only empties the card's cache, up to 0.8 s that Stop would wait
+        # Not reset(): with nothing recorded it only empties the card's cache, which Stop would wait for.
         for books in (
             self._judge,
             self._warmed,
@@ -2102,17 +1961,14 @@ class GraphedForward:
             books.clear()
 
     def _reclaim_for_solo_oom(self, what: str) -> bool:
-        """Out of memory on a size-1 call: give the batched graphs' pool back first; True when it held any (the caller
-        retries once). Never twice per load: the reclaim turns batched graphs off, so the pool stays empty."""
         if self.placement is not None:
             return False
         device = getattr(self, "_unsloth_capture_device", None)
         if device is None:
-            device = capture_device()  # before this wrapper's first capture: the card it runs on
+            device = capture_device()
         gone = reclaim_batch_pool("out of memory on a single-user call", device = device)
         if not gone:
             return False
-        # A sibling's batched graph went: this wrapper records none either, so the pool stays empty.
         self._batched_off = "out of memory on a single-user call"
         self.stats["solo_oom_reclaims"] = self.stats.get("solo_oom_reclaims", 0) + 1
         if self.logger is not None:
@@ -2126,7 +1982,6 @@ class GraphedForward:
         return True
 
     def _warmup_failed(self, exc: BaseException, eager_args: tuple, eager_kwargs: dict) -> Any:
-        """The real warm-up failed (copies OOM or fail): this load runs eager like after a failed capture."""
         self.poison(exc)
         self.stats["fallbacks"] += 1
         if self.logger is not None:
@@ -2152,11 +2007,9 @@ class GraphedForward:
             getattr(self, "fallback", None) is None
             and getattr(self, "fallback_handle", None) is None
         ):
-            # A pending or armed per-block fallback still keys its graphs on the resident groups' addresses: the
-            # stable re-pin stays until it is known to be gone (``_engage_fallback`` / ``free``).
+            # Keep the stable re-pin while a per-block fallback is pending or armed: its graphs key on those addresses.
             _retire_stable_placement(self.placement)
-        # Poisoned entries are unreachable (__call__ goes eager first) yet pin statics, outputs,
-        # pool slices; caller's _release frees both once the failed capture's frames are gone.
+        # Poisoned entries are unreachable yet pin statics, outputs and pool slices.
         dropped = [getattr(e, "pool_token", None) for e in self.cache.values()]
         self.cache.clear()
         getattr(self, "_batched", {}).clear()
@@ -2182,7 +2035,6 @@ class GraphedForward:
         return self
 
     def describe(self) -> dict:
-        """A JSON-safe summary for the status payload, without the capture traceback."""
         error = self.capture_error
         return {
             "module": type(self.module).__name__,
@@ -2213,16 +2065,15 @@ class GraphedForward:
         }
 
     def _judge_keys(self) -> None:
-        """Drop a key graph if its timed replays run slower than its own eager steps here; events are read only after completion (no host wait)."""
         for key, state in list(self._judge.items()):
             if state["verdict"] is not None or len(state["graph"]) < SPEED_SAMPLES:
                 continue
-            # Event queries and the drop's syncs / frees are prohibited while another thread records: judge later.
+            # Event queries, syncs and frees are prohibited while another thread records.
             with hold_off_capture() as safe:
                 if not safe or not all(end.query() for _, end in state["graph"]):
                     continue
                 try:
-                    # Best of each, so a stall on a shared card in either window cannot tip the verdict alone.
+                    # A stall on a shared card must not tip the verdict.
                     eager = min(start.elapsed_time(end) for start, end in state["eager"])
                     graph = min(start.elapsed_time(end) for start, end in state["graph"])
                 except Exception:  # noqa: BLE001
@@ -2249,7 +2100,6 @@ class GraphedForward:
                 state["verdict"] = reason
                 ring = False
                 if streams:
-                    # One placement, one verdict: its other keys stream the same copies.
                     ring = bool(placement.decline(reason))
                     for other in list(self.cache):
                         if other != key:
@@ -2259,9 +2109,7 @@ class GraphedForward:
                         getattr(self, "fallback", None) is None
                         and getattr(self, "fallback_handle", None) is None
                     ):
-                        _retire_stable_placement(
-                            placement
-                        )  # no per-block graphs either: nothing records again
+                        _retire_stable_placement(placement)
                 self._slower = reason
                 self._dropped.add(key)
                 if self.logger is not None:
@@ -2277,13 +2125,13 @@ class GraphedForward:
                     except Exception:  # noqa: BLE001
                         pass
                     gone = getattr(dropped_entry, "pool_token", None)
-                    del dropped_entry  # counted once the graph is gone, never before
+                    del dropped_entry
                     _note_dropped_pools([gone])
                     _drop_pool_if_unused()
                 if not self.cache:
                     self.capture_error = {"type": "Refused", "msg": reason}
                     if not ring:
-                        # (with a ring, its drop at the end of this forward flushes once: a mid-forward flush fragments the cache)
+                        # With a ring, its drop at the end of this forward flushes; a mid-forward flush fragments the cache.
                         self._release()
 
     def _verdict_applies(self) -> bool:
@@ -2396,7 +2244,6 @@ class GraphedForward:
                 if not safe or not all(end.query() for _, end in spans):
                     continue
                 try:
-                    # Best of each: one stall on a shared card cannot tip the verdict.
                     eager = min(s.elapsed_time(e) for s, e in state["eager"])
                     compiled = min(s.elapsed_time(e) for s, e in state["compiled"])
                 except Exception:  # noqa: BLE001
@@ -2434,7 +2281,6 @@ class GraphedForward:
                 )
 
     def _drop_for_eager(self, key: Any, state: dict) -> None:
-        """Free only the graphs this eager-verdict shape replayed (caller holds hold_off_capture)."""
         table = getattr(self, "_cverdict", {})
         shared: set = set()
         for other_key, other in table.items():
@@ -2451,7 +2297,7 @@ class GraphedForward:
         if not gone:
             return
         try:
-            _torch().cuda.current_stream().synchronize()  # no replay still running on what is freed
+            _torch().cuda.current_stream().synchronize()
         except Exception:  # noqa: BLE001
             pass
         _note_dropped_pools(gone)
@@ -2467,7 +2313,7 @@ class GraphedForward:
         return out
 
     def _timed_eager(self, call: Any, args: tuple, kwargs: dict, key: Any) -> Any:
-        """Eager reference step on fresh copies of the caller tensors; a key first call may autotune and is not timed; next SPEED_EAGER_SAMPLES are timed."""
+        """A key's first call may autotune, so it is not timed."""
         self.stats["eager_calls"] += 1
         self.stats["speed_eager"] += 1
         # Copies laid out like the capture statics: compiled code guards on strides and offsets.
@@ -2485,7 +2331,6 @@ class GraphedForward:
         if state["seen"] == 1:
             self._warmed[key] = None
             return call(*args, **kwargs)
-        # Event records are prohibited while another thread records a graph: such a step goes untimed.
         start = end = None
         with hold_off_capture() as safe:
             if safe:
@@ -2502,10 +2347,7 @@ class GraphedForward:
     def _rehearse(
         self, call: Any, args: tuple, kwargs: dict, eager_args: tuple, eager_kwargs: dict
     ) -> Any:
-        """A step of the pass after a load: compiles what an image's warm-up steps would (copies laid out like the
-        capture statics) and leaves no trace. Counted as a timed eager step, it left the first image's slow first
-        step as the reference: klein int8 on an RTX 4090 held to 8 GB kept a recording that is no faster than its eager
-        step, and later images took 0.88 s instead of 0.80 s."""
+        """Not counted as a timed eager step: that left the first image's slow first step as the reference."""
         live: list = []
         spec = _flatten((args, kwargs), live)
         try:
@@ -2535,7 +2377,6 @@ class GraphedForward:
     ) -> Any:
         self.stats["eager_calls"] += 1
         if inherit and self._verdict_says_eager(args, kwargs):
-            # Every unrecorded path (return_dict, step cache, cap hit) lands here: the plain call is the compiled one.
             self.stats["compile_eager"] = self.stats.get("compile_eager", 0) + 1
             with _bg_force_eager():
                 return self.orig(*args, **kwargs)
@@ -2551,13 +2392,11 @@ class GraphedForward:
             key = graph_key((args, kwargs))
             state = None if table is None else table.get(key)
             if state is None and _cverdict.cache_enabled():
-                # A bypass before this shape's first recorded call: a verdict stored by an earlier load still applies.
                 state = self._verdict_state(args, kwargs)
                 table = self.__dict__.get("_cverdict") or {}
             if state is not None and (
                 state["verdict"] is not None or state["eager_seen"] or state["eager"]
             ):
-                # Own verdict, or its eager side is being timed: today's path until decided.
                 return state["verdict"] == "eager"
             image = _image_scope(args, kwargs, self.module)
         except Exception:  # noqa: BLE001
@@ -2572,7 +2411,7 @@ class GraphedForward:
         return bool(same) and all(v == "eager" for v in same)
 
     def _eager_as_recorded(self, args: tuple, kwargs: dict) -> Any:
-        """Eager step makes plain copies of inference leaves, else dispatch guards recompile."""
+        """Copies inference leaves to plain tensors, else dispatch guards recompile."""
         if self.plan is not None:
             return self._eager(args, kwargs)
         live: list = []
@@ -2589,9 +2428,7 @@ class GraphedForward:
             return self._eager(args, kwargs)
         try:
             copies = self._statics([live[i] for i in picks])
-        except (
-            _torch().cuda.OutOfMemoryError
-        ):  # no room for the copies: run as before, at the cost of a recompile
+        except _torch().cuda.OutOfMemoryError:
             return self._eager(args, kwargs)
         for i, fresh in zip(picks, copies):
             live[i] = fresh
@@ -2599,7 +2436,7 @@ class GraphedForward:
         return self._eager(args, kwargs)
 
     def _background_call(self, args: tuple, kwargs: dict) -> Any:
-        """Replay through the call a render captures: otherwise the render's compiled code guards on other layouts and recompiles."""
+        """Use the call a render captures, else its compiled code guards on other layouts and recompiles."""
         if (
             self.plan is not None
             and self.enabled
@@ -2620,11 +2457,10 @@ class GraphedForward:
         return self.orig(*args, **kwargs)
 
     def _placement_declined(self) -> bool:
-        # A declined placement refuses every later recording for the load (a merely dropped key does not).
         return getattr(getattr(self, "placement", None), "_declined", None) is not None
 
     def _engage_fallback(self) -> None:
-        """Arm per-block graphs on a key drop or failure, between forwards (slot ring moves)."""
+        """Call between forwards: arming moves the slot ring."""
         fallback, self.fallback = self.fallback, None
         try:
             self.fallback_handle = fallback()
@@ -2632,7 +2468,7 @@ class GraphedForward:
             _warn(self.logger, "per-block fallback", exc)
             self.fallback_handle = None
         if self.fallback_handle is None and (self.poisoned or self._placement_declined()):
-            _retire_stable_placement(self.placement)  # nothing left that records over the placement
+            _retire_stable_placement(self.placement)
         if self.fallback_handle is not None and self.logger is not None:
             self.logger.info(
                 "diffusion.cuda_graph: %s records per block for the steps its whole-step graph leaves eager",
@@ -2640,8 +2476,6 @@ class GraphedForward:
             )
 
     def _branch_declined(self, exc: BaseException) -> None:
-        """The module's branch-key hook (GRAPH_KEY_EXTRA_ATTR) raised: a deliberate decline (Krea 2's per-prompt key
-        start) or an unreadable flag. Counted apart from non-tensor arguments, named in the status, logged once."""
         self.stats["refused_branch"] = self.stats.get("refused_branch", 0) + 1
         reason = branch_decline_reason(exc)
         counts = self.__dict__.setdefault("branch_refusals", {})
@@ -2664,7 +2498,6 @@ class GraphedForward:
             not self.enabled
             or self.bypassed
             or _FORCED_EAGER.get()
-            # Belt to the caller's per-chunk bypass: one step's cond and uncond share a key.
             or getattr(self.module, "_unsloth_step_cache", None)
             or _layer_split(self.module)
         ):
@@ -2677,7 +2510,6 @@ class GraphedForward:
             return self._plain_call(args, kwargs)
 
         if self.placement is not None:
-            # The recorded graphs replay the weight addresses of the placement they saw; a new placement records anew.
             token = self.placement.token()
             if token != self.valid_token:
                 self._invalidate_for_placement(token)
@@ -2689,7 +2521,6 @@ class GraphedForward:
                 refusal = self.placement.refusal(self.stats)
             skip = getattr(self.placement, "skip", None)
             if refusal is None and skip is not None and _skips_planned(skip):
-                # Skip steps need every call eager; per-block graphs, where armed, still record below the hooks.
                 self.stats["skip_eager"] = self.stats.get("skip_eager", 0) + 1
                 if getattr(self, "fallback", None) is not None:
                     self._engage_fallback()
@@ -2709,7 +2540,7 @@ class GraphedForward:
             ):
                 self.capture_error = None
         elif self._resident_weights_streamed():
-            # Part of the weights is on the host copy: neither a replay nor a capture can see the hooks' onloads.
+            # Neither a replay nor a capture can see the hooks' onloads.
             self.stats["streamed_eager"] = self.stats.get("streamed_eager", 0) + 1
             return self._eager(args, kwargs)
 
@@ -2718,7 +2549,6 @@ class GraphedForward:
             return self._verdict_eager(args, kwargs)
 
         call = self.orig
-        # Every eager fallback below runs the caller's own call, never the planned one.
         eager_args, eager_kwargs = args, kwargs
         if self.plan is not None:
             planned = self.plan(self.module, args, kwargs)
@@ -2754,11 +2584,10 @@ class GraphedForward:
                             self.max_graphs,
                         )
             if self.protect_keyed:
-                # One graph per branch: a W4A4 replay at a W4A16 step means the lever never fired.
+                # One graph per branch: a W4A4 graph must not replay at a W4A16 step.
                 key = key + protect_graph_key(self.protect_ctl)
             extra = getattr(self.module, GRAPH_KEY_EXTRA_ATTR, None)
             if callable(extra):
-                # Pre-hook state that picks a branch: a graph recorded on one branch must not replay the other.
                 try:
                     branch = extra()
                 except Exception as exc:  # noqa: BLE001 - the hook declines this call: it runs eager
@@ -2773,8 +2602,7 @@ class GraphedForward:
                     if getattr(self, "length_varies", False)
                     else None
                 )
-                # A key that also follows the step (NVFP4 protect branch, a pre-hook's branch flag) has variants a
-                # later step of this render still has to record: its scope seals when the render ends (seal_lengths).
+                # A step-dependent key has variants later steps still record: its scope seals when the render ends.
                 step_keyed = bool(self.protect_keyed) or callable(extra)
         except Exception:  # noqa: BLE001 - an unhashable tree is simply not capturable
             self.stats["refused_object"] += 1
@@ -2809,11 +2637,8 @@ class GraphedForward:
                     and (self.placement is not None or key in self._moved_keys)
                 )
                 and not (self.plan is not None and key in self._open_warmups)
-                # a key the first render already ran (real warm-ups it did not finish) records, as it would have then
                 and key not in getattr(self, "_real_warm_closed", ())
             ):
-                # A prompt length first seen after the first render: no warm-up, no capture, no eviction on this
-                # render. (An offloaded key it recorded before re-records after its weights moved, as before.)
                 self.stats["length_eager"] += 1
                 return self._eager_as_recorded(eager_args, eager_kwargs)
             if self.placement is not None and speed_check_enabled():
@@ -2823,7 +2648,6 @@ class GraphedForward:
                 if state is None or (
                     state["verdict"] is None and len(state["eager"]) < SPEED_EAGER_SAMPLES
                 ):
-                    # The eager reference for _judge_keys, timed with CUDA events and never waited on.
                     return self._timed_eager(call, args, kwargs, key)
             if (
                 self.placement is None
@@ -2833,8 +2657,7 @@ class GraphedForward:
                 and key not in self._real_warm_closed
                 and (
                     self._real_warm.get(key, 0) > 0
-                    # a key this render runs on every step, and on more steps than the warm-ups: it records on one
-                    # of them (a branch key may appear on 1-3 steps only, and records on its first call as before)
+                    # A branch key may appear on 1-3 steps only, so it records on its first call.
                     or (
                         not step_keyed and (getattr(self, "_render_steps", None) or 0) > self.warmup
                     )
@@ -2860,8 +2683,6 @@ class GraphedForward:
                     raise
                 except Exception as exc:  # noqa: BLE001 - like a failed capture: never fails the render
                     if rows is not None and _is_oom(exc):
-                        # Out of memory warming a batched shape (as when recording one): drop only the batched
-                        # graphs, keep the size-1 ones, and run this step eager like the other unrecorded shapes.
                         self._real_warm_closed.add(key)
                         exc.__traceback__ = None
                         warm_args = warm_kwargs = live = None
@@ -2878,11 +2699,9 @@ class GraphedForward:
                         return self._eager_as_recorded(eager_args, eager_kwargs)
                     warm_args = warm_kwargs = None
                     if rows is None and _is_oom(exc):
-                        # A size-1 call: the batched graphs' pool may hold the memory; retried below, out of this
-                        # handler, so the failed attempt's frames are gone first.
+                        # Retried outside this handler, so the failed attempt's frames are gone first.
                         retry = self._reclaim_for_solo_oom("warming a size-1 graph")
                     if not retry:
-                        # Copies can OOM or fail: this load runs eager like after a failed capture.
                         live = None
                         return self._warmup_failed(exc, eager_args, eager_kwargs)
                     exc.__traceback__ = None
@@ -2897,22 +2716,18 @@ class GraphedForward:
                         warm_args = warm_kwargs = live = None
                         return self._warmup_failed(exc, eager_args, eager_kwargs)
             if self.poisoned:
-                # the real warm-up's NVFP4 prewarm failed: like a failed capture, this load runs eager
                 return self._eager(eager_args, eager_kwargs)
             if self.plan is not None and self.stats["captures"] and key not in self._warmed:
-                # A new prompt length: this real step is the new shape's warm-up; the next one records.
                 _refuse_race_recording(self.module, "warm up")
                 self._warmed[key] = None
                 while len(self._warmed) > 4 * self.max_graphs:
                     self._warmed.pop(next(iter(self._warmed)))
                 self._open_warmups.add(key)
                 self.stats["shape_warmups"] += 1
-                # Copies like statics: compiled code guards strides/offsets, or capture fails.
                 live: list = []
                 spec = _flatten((args, kwargs), live)
                 warm_args, warm_kwargs = _rebuild(spec, self._statics(live))
                 return call(*warm_args, **warm_kwargs)
-            # Batched graphs have their own budget (MAX_BATCHED_GRAPHS): they never take a size-1 key's slot.
             batched_here = rows is not None
             victim = (
                 self._eviction_victim(_has_reference(kwargs))
@@ -2922,8 +2737,6 @@ class GraphedForward:
                 else None
             )
             if victim is not None:
-                # A planned call keys on the prompt length, so evict the least recently replayed graph: a batched one
-                # first, then an edit's; an edit never evicts a text-to-image graph (it runs ungraphed instead).
                 self._batched.pop(victim, None)
                 getattr(self, "_edit_keys", set()).discard(victim)
                 gone = getattr(self.cache.pop(victim), "pool_token", None)
@@ -2932,7 +2745,6 @@ class GraphedForward:
                 # The last graph on the shared pool takes the pool with it; never hand its id to the next capture.
                 _drop_pool_if_unused()
             if not batched_here and self._unbatched_count() >= self.max_graphs:
-                # The recorded graphs keep replaying: one rare new key is no reason to drop them.
                 self.stats["cap_skips"] += 1
                 if not self.cap_hit:
                     self.cap_hit = True
@@ -2973,7 +2785,6 @@ class GraphedForward:
                             unsettled,
                         )
                 if rows is not None and self.placement is None and _is_oom(exc):
-                    # Out of memory recording a batched graph: drop only the batched graphs, keep the size-1 ones.
                     self._drop_batched(f"out of memory recording a batch of {rows[0]}")
                     self.stats["batch_capture_failures"] += 1
                     if self.logger is not None:
@@ -2985,21 +2796,19 @@ class GraphedForward:
                         )
                     exc.__traceback__ = None
                     self._release()
-                    # The size-1 graphs keep replaying: run like the other unrecorded shapes beside them.
                     return self._eager_as_recorded(eager_args, eager_kwargs)
                 if (
                     rows is None
                     and _is_oom(exc)
                     and self._reclaim_for_solo_oom("recording a size-1 graph")
                 ):
-                    # The batched pool went back: this step runs eager (below, out of this handler), the key records
-                    # on its next call (once: the reclaim left nothing batched to drop, so a second OOM poisons).
+                    # Not poisoned: the key records on its next call, and a second OOM poisons.
                     exc.__traceback__ = None
                     solo_reclaimed = True
                 else:
                     if self.placement is not None:
                         self.placement.recover()  # the eager retry must not wait on the dead capture's copies
-                        self.placement.release_slots()  # nothing will replay into the ring for this load
+                        self.placement.release_slots()
                         if self.placement.mode == "model":
                             _retire_stable_range(self.module)
                     self.poison(exc)
@@ -3056,11 +2865,9 @@ class GraphedForward:
             if key in getattr(self, "_batched", {}):
                 now = _BATCH_ROWS.get()
                 if now is None or now[0] <= 1:
-                    # A size-1 call (true CFG has two rows too) replays this graph: it is a size-1 graph now.
                     self._batched.pop(key, None)
                     getattr(self, "_batched_canvas", {}).pop(key, None)
                 elif _BATCH_CANVAS.get() is not None:
-                    # Same shapes at another race canvas (steps, guidance): this graph serves that one too.
                     self.__dict__.setdefault("_batched_canvas", {}).setdefault(key, set()).add(
                         _BATCH_CANVAS.get()
                     )
@@ -3074,7 +2881,6 @@ class GraphedForward:
         )
         start = None
         if timing:
-            # Timing spans input copies and output clones (eager pays neither); off while another thread records.
             with hold_off_capture() as safe:
                 if safe:
                     start, end = _timing_events()
@@ -3113,14 +2919,13 @@ class GraphedForward:
         self.stats["replays"] += 1
         skip = getattr(self.placement, "skip", None) if self.placement is not None else None
         if skip is not None and getattr(skip, "counting", False):
-            # The replay passed the (pass-through) skip layer by: count the computed step as it would have.
+            # The replay bypasses the skip layer, so count the computed step here.
             skip.stats["calls"] += 1
             skip.stats["computed"] += 1
         return _rebuild(entry.out_spec, outs)
 
     def _real_warmup_ready(self, key: Any, args: tuple, kwargs: dict) -> bool:
-        """Before a key's first real warm-up: NVFP4 GEMMs tuned at the step's row counts (an untuned
-        step would run another tactic than replays); calibrating NVFP4 loads run eager."""
+        """Tunes NVFP4 GEMMs at the step's row counts: an untuned step would run another tactic than replays."""
         if self._real_warm.get(key, 0):
             return True
         nvfp4_layers = _nvfp4_flashinfer_linears(self.module)
@@ -3149,7 +2954,6 @@ class GraphedForward:
         return True
 
     def _statics(self, live: list) -> list:
-        """Fresh copies of ``live``, as a capture records from (and the shape warm-up step runs on)."""
         torch = _torch()
         if self.plan is not None:
             # Inference tensors as statics: compiled code guards on dispatch keys.
@@ -3158,7 +2962,7 @@ class GraphedForward:
                 with torch.inference_mode(bool(t.is_inference())):
                     static.append(torch.empty_like(t))
         else:
-            # A tensor made under ``torch.inference_mode()``, which renders run in, refuses ``copy_``.
+            # A tensor made under torch.inference_mode(), which renders run in, refuses copy_.
             with torch.inference_mode(False):
                 static = [torch.empty_like(t) for t in live]
         # Writing into an inference tensor is only allowed inside inference mode.
@@ -3184,7 +2988,6 @@ class GraphedForward:
         entry.in_spec = _flatten((args, kwargs), live)
         entry.sticky, entry.last = None, None
         if self.sticky:
-            # Flat positions of the sticky kwargs, in ``_flatten``'s order (args, then kwargs by insertion).
             marks: list = []
             _flatten(args, marks)
             sticky = [False] * len(marks)
@@ -3214,7 +3017,6 @@ class GraphedForward:
             )
 
         entry.static = self._statics(live)
-        # Writing into an inference tensor is only allowed inside inference mode.
         entry.inference_copy = self.plan is not None and any(t.is_inference() for t in entry.static)
         static_args, static_kwargs = _rebuild(entry.in_spec, entry.static)
 
@@ -3229,25 +3031,23 @@ class GraphedForward:
         if capture_refused_now():
             raise CaptureRefused("replica-side CUDA work still running; capture refused")
         await_outside_drained()
-        # Under an offload placement the capture also records the copy-stream onloads (OffloadPlacement.record).
         record = call if self.placement is None else self.placement.recorder(call)
         # Side stream: a workspace first created during capture is only valid while recording.
         recapture = self.plan is not None and self.stats["captures"] > 0
-        # An offloaded key re-recorded after its weights moved is already warm: it records like a planned re-capture.
         recapture = recapture or (
             self.placement is not None and key is not None and key in self._recorded
         )
         if self.placement is not None:
             self.placement.before_capture()  # anything the recorded copies land in exists before the capture
             self.valid_token = self.placement.token()
-        # A pass-through step skip under the hooks counts every call; the warm-ups and the recording are not steps.
+        # A pass-through skip counts every call; warm-ups and the recording are not steps.
         skip = getattr(self.placement, "skip", None) if self.placement is not None else None
         skip_stats = (
             dict(skip.stats)
             if skip is not None and isinstance(getattr(skip, "stats", None), dict)
             else None
         )
-        # Keys warmed by timed eager steps record at once; a side-stream warm-up would double activations.
+        # A side-stream warm-up would double activations for keys timed eager steps already warmed.
         warm = (
             self.placement is not None
             and key is not None
@@ -3265,7 +3065,6 @@ class GraphedForward:
                 side = torch.cuda.Stream()
                 side.wait_stream(torch.cuda.current_stream())
                 with torch.cuda.stream(side):
-                    # A re-record under a new offload placement only needs the forward to have run once on it.
                     again = self.placement is not None and self.stats["captures"] > 0
                     for _ in range(min(self.warmup, 1) if again else self.warmup):
                         record(*static_args, **static_kwargs)
@@ -3280,7 +3079,7 @@ class GraphedForward:
                 raise
 
             graph = torch.cuda.CUDAGraph()
-            # An explicit pool id, never None: a capture that fails must hand its pool back (retire_failed_capture).
+            # Explicit pool id, never None: a failed capture must hand its pool back.
             box = _pool_box()
             pool = box[0]
             pool_before = _pool_id_bytes(pool)
@@ -3294,7 +3093,6 @@ class GraphedForward:
             capture_stream = _capture_stream(card)
             try:
                 # _capturing hands back any retired pool first, so the no-flush re-record never records beside one.
-                # A refusal is raised before the recording begins: the graph and the pool were never touched.
                 with _capturing(card):
                     own_stream = capture_stream if capture_stream_idle(capture_stream) else None
                     try:
@@ -3309,7 +3107,6 @@ class GraphedForward:
                     skip.stats = skip_stats
         self.stats["pool_bytes"] = _pool_bytes(graph)
         if _BATCH_ROWS.get() is None or _BATCH_ROWS.get()[0] <= 1:
-            # This size-1 graph's own pool growth: what a batch-k graph of it is priced from (k times).
             grown = max(0, int(self.stats["pool_bytes"]) - int(pool_before))
             self.stats["size1_graph_bytes"] = max(
                 int(self.stats.get("size1_graph_bytes", 0)), grown
@@ -3326,7 +3123,7 @@ class GraphedForward:
                 pass
 
         entry.graph = graph
-        # The pool this graph recorded into (see _drop_pool_if_unused), not whatever the box holds by now.
+        # The pool this graph recorded into, not whatever the box holds by now.
         entry.pool_token = pool if pool is not None else box[0]
         out_tensors: list = []
         entry.out_spec = _flatten(out, out_tensors)
@@ -3336,12 +3133,10 @@ class GraphedForward:
 
 
 class GraphedCompiledCall(GraphedForward):
-    """``GraphedForward`` for a whole-module compiled denoiser (SDXL U-Net): ``Module.__call__`` serves it from
-    ``_compiled_call_impl`` and never reads ``forward``, so the replay sits there and captures the compiled callable."""
+    """Module.__call__ serves whole-module compiled denoisers from _compiled_call_impl, never reading forward."""
 
     def __init__(self, module: Any, **kwargs: Any) -> None:
         compiled = getattr(module, "_compiled_call_impl", None)
-        # A static skip already fronting the compiled call (front_compiled_call at compile): graph what it fronts.
         from .diffusion_step_skip import fronting_skip
 
         skip = fronting_skip(module)
@@ -3354,7 +3149,7 @@ class GraphedCompiledCall(GraphedForward):
 
     def install(self) -> "GraphedCompiledCall":
         self.module._compiled_call_impl = self
-        # A static step skip in the forward slot would run inside the captured call: it goes in front instead.
+        # A static step skip in the forward slot would run inside the captured call.
         from .diffusion_step_skip import front_compiled_call
 
         front_compiled_call(self.module)
@@ -3370,7 +3165,6 @@ class GraphedCompiledCall(GraphedForward):
 
 
 def _leaf_ptrs(t: Any, out: list) -> None:
-    """Data pointers of ``t``'s storage, through tensor subclasses (torchao int8 / fp8 weights) to their inner tensors."""
     flatten = getattr(type(t), "__tensor_flatten__", None)
     if flatten is not None and type(t).__name__ not in ("Tensor", "Parameter"):
         try:
@@ -3397,24 +3191,10 @@ def _module_tensors(module: Any) -> list:
 
 
 class OffloadPlacement:
-    """Where an offloaded denoiser's replay sits and when its recorded addresses stop holding.
-
-    ``group``: diffusers block offload driven by the event-fenced prefetch (diffusion_offload_prefetch). The replay
-    replaces the module's hooked forward, so ONE graph records the whole step: the copy-stream copies of every
-    streamed group from its pinned host tensor into the graph pool, the compute stream waiting on each copy's event,
-    and the resident groups read in place. The pool holds the in-flight window at fixed addresses, so it plays the
-    prefetch ring. Recorded again when a residency change or a host-copy swap moves an address. A prompt encode's
-    release / restore does not: once armed, the re-pin lands in each group's stable range (diffusion_stable_arena).
-
-    ``model``: whole-module CPU offload (accelerate). By default only over the stable device range
-    (``diffusion_stable_arena``: every onload lands at the same addresses, so render 1's recording replays on every
-    later render); ``MODEL_OFFLOAD_CUDA_GRAPH_ENV=1`` records over the stock onloads instead (see
-    ``MODEL_OFFLOAD_REASON``). The hook moves the module on the eager path first and the replay sits under it, in
-    ``_old_forward``. Recorded again when the onload placed the weights at new addresses; after
-    ``MODEL_MAX_INVALIDATIONS`` re-records the module runs eager (each re-record costs a forward)."""
+    """Replay placement for block offload (group) or accelerate's whole-module CPU offload (model)."""
 
     MODEL_MAX_INVALIDATIONS = 2
-    # Past MODEL_MAX_INVALIDATIONS, re-recording continues while each recording serves at least this many replays.
+    # Past MODEL_MAX_INVALIDATIONS, re-recording needs at least this many replays per recording.
     MODEL_MIN_REPLAYS_PER_RECORD = 4
 
     def __init__(self, module: Any, mode: str):
@@ -3426,7 +3206,6 @@ class OffloadPlacement:
         self._checked: Any = object()
         self._why: Optional[str] = None
         self._tensors: Optional[list] = None
-        # Set when a key's replay did not pay on a streaming placement: nothing records again for this load.
         self._declined: Optional[str] = None
         self._slots = False
         if mode == "group":
@@ -3436,9 +3215,8 @@ class OffloadPlacement:
         if self.prev is None:
             raise RuntimeError(f"no {mode} offload forward to wrap")
         self.eager = self.prev
-        # A static step skip (diffusion_step_skip) the replay would bypass: see GraphedForward.__call__.
+        # A replay would bypass this static step skip (diffusion_step_skip).
         self.skip: Any = self.prev if getattr(self.prev, "_unsloth_outer_forward", False) else None
-        # Block offload: hook chain ends in the class forward, which the capture-safe rewrite replaces.
         self._inner: Any = None
         self._inner_stock: Any = None
         self._inner_safe: Any = None
@@ -3464,7 +3242,7 @@ class OffloadPlacement:
             self.module._old_forward = handle
 
     def _hold_carry(self, hold: bool) -> None:
-        """A replay bypasses the prefetcher's onloads: nothing is carried into a forward that may replay."""
+        """A replay bypasses the prefetcher's onloads, so nothing may be carried into it."""
         try:
             pf = self._prefetcher()
             if pf is None:
@@ -3480,8 +3258,7 @@ class OffloadPlacement:
         return module_prefetcher(self.module)
 
     def _enable_slots(self) -> None:
-        """Streamed copies use the prefetcher's slot ring at fixed addresses outside the graph pool,
-        so it holds one step's activations; UNSLOTH_DIFFUSION_STEP_GRAPH_SLOTS=0 disables."""
+        """Slot ring keeps streamed copies at fixed addresses; UNSLOTH_DIFFUSION_STEP_GRAPH_SLOTS=0 disables it."""
         if (os.environ.get(STEP_SLOTS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
             return
         if not self.streams():
@@ -3495,7 +3272,6 @@ class OffloadPlacement:
             self._slots = False
 
     def streams(self) -> bool:
-        """Weights move each step (model offload or unpinned group); recording costs memory."""
         if self.mode != "group":
             return True
         try:
@@ -3513,7 +3289,7 @@ class OffloadPlacement:
         return False
 
     def before_capture(self) -> None:
-        """Allocate the slot ring before a capture, so no slot is carved out of the graph pool."""
+        """Must run before a capture, so no slot is carved out of the graph pool."""
         if not self._slots:
             return
         try:
@@ -3524,7 +3300,7 @@ class OffloadPlacement:
             pass
 
     def release_slots(self) -> None:
-        """Hand the slot ring back once no graph of this placement can replay into it."""
+        """Call only once no graph of this placement can replay into the ring."""
         if not self._slots:
             return
         self._slots = False
@@ -3536,8 +3312,7 @@ class OffloadPlacement:
             pass
 
     def decline(self, reason: str) -> bool:
-        """No more recording on this placement for the load; hand the slot ring back after the current forward.
-        True when that drop is scheduled (it then also releases the dropped graphs' pool)."""
+        """True when the slot drop is scheduled, which also releases the dropped graphs' pool."""
         self._declined = reason
         if not self._slots:
             return False
@@ -3565,7 +3340,6 @@ class OffloadPlacement:
             self.module.__dict__.pop("forward", None)
 
     def recorder(self, call: Any) -> Any:
-        """What a capture records for ``call``: under block offload the prefetcher's copies join the capture."""
         if self.mode != "group":
             return call
 
@@ -3585,7 +3359,6 @@ class OffloadPlacement:
         return self.recorder(self.eager)(*args, **kwargs)
 
     def recover(self) -> None:
-        """After a failed capture: drop what the prefetcher queued inside it (see GroupPrefetcher.abandon)."""
         if self.mode != "group":
             return
         try:
@@ -3614,7 +3387,7 @@ class OffloadPlacement:
                     cpu = getattr(group, "cpu_param_dict", None) or {}
                     for t in tensors:
                         _leaf_ptrs(cpu.get(t, t), out)
-            # Streamed copies land in the slot ring when it is on: a new ring is a new placement.
+            # A new slot ring is a new placement.
             raws = getattr(pf, "slot_raw", None) or {}
             out.append(("slots", tuple((i, int(raws[i].data_ptr())) for i in sorted(raws))))
             return tuple(out)
@@ -3641,13 +3414,12 @@ class OffloadPlacement:
         if self.mode == "model":
             failed = _stable_range_failure(getattr(self, "module", None))
             if failed is not None:
-                # Stock onloads land at new addresses each render. Retire, not detach: placed weights still sit in the range.
+                # Retire, not detach: placed weights still sit in the range.
                 _retire_stable_range(self.module)
                 self._declined = (
                     f"the stable device range failed ({failed}); " + MODEL_OFFLOAD_REASON
                 )
                 return self._declined
-            # Judged once per placement, when the weights land (the fingerprint is rebuilt every call).
             if self._checked != self._fp:
                 self._checked = self._fp
                 moves = int(stats.get("invalidations", 0))
@@ -3676,7 +3448,6 @@ def _skips_planned(skip: Any) -> bool:
 
 
 def offload_placement(module: Any) -> tuple:
-    """``(placement, refusal)`` for ``module`` as it is placed now: ``(None, None)`` when nothing moves it."""
     try:
         subs = [m for m in module.modules() if m is not module]
     except Exception:  # noqa: BLE001
@@ -3704,7 +3475,7 @@ def offload_placement(module: Any) -> tuple:
             return None, why
         arena = None
         if not model_offload_graphs_requested():
-            # Recorded only where the onloads land at the same addresses every render (diffusion_stable_arena).
+            # Recorded only where the onloads land at the same addresses every render.
             from .diffusion_stable_arena import attach
             arena, _arena_why = attach(module)
             if arena is None:
@@ -3734,7 +3505,6 @@ def offload_placement(module: Any) -> tuple:
     skip = None
     for fn_ref in getattr(registry, "_fn_refs", None) or ():
         if getattr(getattr(fn_ref, "forward", None), "_unsloth_outer_forward", False):
-            # Static skip: skip-planning renders run every call through it; others pass through to graph replay.
             skip = fn_ref.forward
     why = _forward_refusal(module, "group")
     if why is not None:
@@ -3753,7 +3523,6 @@ def offload_placement(module: Any) -> tuple:
 
 
 def _detach_stable_range(module: Any) -> None:
-    """Give a module whose step stays eager its stock onload back (no stable range, no per-offload card sync)."""
     try:
         from .diffusion_stable_arena import arena_of
         arena = arena_of(module)
@@ -3764,7 +3533,7 @@ def _detach_stable_range(module: Any) -> None:
 
 
 def _retire_stable_placement(placement: Any) -> None:
-    """Drop stable addresses once no graph can replay (poisoned/freed); re-arm attaches afresh."""
+    """Call only once no graph can replay."""
     if placement is None:
         return
     if placement.mode == "model":
@@ -3805,7 +3574,6 @@ def _stable_range(module: Any) -> bool:
 
 
 def _forward_refusal(module: Any, mode: str) -> Optional[str]:
-    """Why ``module``'s own forward cannot record under ``mode`` offload, else None (see GraphedForward.__init__)."""
     try:
         from .diffusion_capture_safe import resolve as _capture_safe  # noqa: PLC0415
         safe, why = _capture_safe(type(module))
@@ -3828,7 +3596,6 @@ def _forward_refusal(module: Any, mode: str) -> Optional[str]:
 
 
 def _plain_rewrite(module: Any) -> Any:
-    """``module``'s capture-safe class-forward rewrite when it is a plain one (not a planned step), else None."""
     try:
         from .diffusion_capture_safe import resolve as _capture_safe  # noqa: PLC0415
         safe, _ = _capture_safe(type(module))
@@ -3862,8 +3629,7 @@ def arm_after_placement(
     logger: Any = None,
     max_graphs: int = MAX_GRAPHS_PER_MODULE,
 ) -> tuple:
-    """Arm the graphs once placement is final, in the slot each denoiser's offload leaves free. Returns
-    ``(handles, reason)``: the reason names what kept a denoiser eager, else what engaged."""
+    """Call once placement is final."""
     uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or (), logger = logger)
     handles: list = []
     refusals: list = []
@@ -3901,7 +3667,6 @@ def arm_after_placement(
                 stable = placement.mode == "model" and _stable_range(module)
                 modes.append("model_stable" if stable else placement.mode)
                 if placement.mode == "group":
-                    # Encode re-pins now land at the addresses this step records (diffusion_stable_arena.GroupRange).
                     from .diffusion_stable_arena import want_stable_repin
                     want_stable_repin(module)
         except Exception as exc:  # noqa: BLE001
@@ -3946,11 +3711,7 @@ PROMPT_LENGTH_REASON = "text length follows the prompt"
 
 
 def prompt_length_reason(pipe: Any, family: Any = None) -> Optional[str]:
-    """Why a denoiser whose text length follows the prompt (diffusion_dynamic_text.PROMPT_LENGTH_POLICY) records no
-    per-block graphs, else None. A block's graph keys on its inputs, which carry the text stream, so every new prompt
-    length would record every block again on that render; its whole-step graph instead records the first render's
-    lengths only (``GraphedForward.length_sealed``). ``UNSLOTH_DIFFUSION_CUDA_GRAPH_FAMILIES`` and
-    ``UNSLOTH_DIFFUSION_CUDA_GRAPH_EVERY_LENGTH`` still force it."""
+    """A block's graph keys on the text stream, so every new prompt length would record every block again."""
     if _family_forced(family) or _every_length():
         return None
     try:
@@ -3974,7 +3735,6 @@ FP8_ROWWISE_STREAMK_FIXED = (2, 12)
 
 
 def _fp8_rowwise_weight(t: Any, activation: bool = False) -> bool:
-    """A torchao fp8 weight whose linear runs the row-wise ``_scaled_mm`` (dynamic activation, per-row scale)."""
     name = type(t).__name__
     if name == "LinearActivationQuantizedTensor":
         inner = getattr(t, "original_weight_tensor", None)
@@ -3997,7 +3757,6 @@ def _fp8_rowwise_weight(t: Any, activation: bool = False) -> bool:
 
 
 def fp8_rowwise_capture_refusal(modules: Any, device: Any = None) -> Optional[str]:
-    """Why ``modules`` must not be graphed on ``device``, else None (also None when unreadable)."""
     if sys.platform == "win32":
         return None  # not built on Windows
     try:
@@ -4064,8 +3823,7 @@ def graph_eligible(
     logger: Any = None,
     offloaded: bool = False,
 ) -> tuple[bool, str]:
-    """Whether this load may be graphed, and a short reason when it may not. Cheapest first. ``offloaded``: the
-    denoiser moves (graphs armed after placement), which a family can opt into on its own (``offload_cuda_graph``)."""
+    """offloaded: the denoiser moves (graphs armed after placement)."""
     if cuda_graph_disabled():
         return False, _disabled_reason()
 
@@ -4073,13 +3831,13 @@ def graph_eligible(
     if device != "cuda":
         return False, f"device is {device or 'unknown'}"
 
-    # ROCm reports device "cuda" and has no usable graph capture here; XPU / MPS / CPU never do.
+    # ROCm reports device "cuda" but has no usable graph capture here.
     backend = getattr(target, "backend", "cuda")
     if backend != "cuda":
         return False, f"backend is {backend}"
 
     if offload_active:
-        # Onload hooks move weights host to card, so a graph's baked pointers go stale.
+        # Onload hooks move weights, so a graph's baked pointers go stale.
         return False, "offload active"
 
     if cache_active:
@@ -4089,7 +3847,7 @@ def graph_eligible(
     if mode not in ("default", "max"):
         return False, f"speed tier {mode or 'off'}"
 
-    # Lazy: ``diffusion_speed`` imports this module, so a module-level import here is a cycle.
+    # Lazy: diffusion_speed imports this module.
     from .diffusion_speed import _denoiser_dits, _denoiser_unet
 
     from .diffusion_layer_split import is_layer_split
@@ -4097,17 +3855,16 @@ def graph_eligible(
     if any(is_layer_split(m) for m in _denoiser_modules(pipe)):
         return False, "denoiser is split across cards"
 
-    # A whole-compiled U-Net serves from ``_compiled_call_impl``: GraphedCompiledCall captures there.
     if not _denoiser_dits(pipe) and _denoiser_unet(pipe) is None:
         return False, "no denoiser transformer"
 
-    # Sage (pip or hub build) under a replayed graph renders noise (FLUX.1-schnell, A100); ungraphed is correct.
+    # Sage under a replayed graph renders noise.
     if any(
         getattr(m, "_unsloth_attention_backend", None) in ("sage", "sage_hub")
         for m in _denoiser_dits(pipe)
     ):
         return False, "SageAttention is not CUDA-graph safe"
-    # a denoiser that routes per denoise step (H3's INT8 attention exact start) would replay one route for all
+    # A denoiser that routes per denoise step would replay one route for all.
     unsafe = next((r for r in (_graph_unsafe(m) for m in _denoiser_dits(pipe)) if r), None)
     if unsafe:
         return False, unsafe
@@ -4125,7 +3882,6 @@ def graph_eligible(
     if not wanted and not _family_forced(family):
         return False, str(getattr(family, "cuda_graph_decline", None) or "family opts out")
 
-    # Host-syncing forward with no capture-safe rewrite: decline up front, it would run eager.
     try:
         from .diffusion_capture_safe import resolve as _capture_safe  # noqa: PLC0415
         for module in _denoiser_dits(pipe):
@@ -4148,7 +3904,6 @@ def install_cuda_graphs(
     logger: Any = None,
     max_graphs: int = MAX_GRAPHS_PER_MODULE,
 ) -> tuple:
-    """Arm one ``GraphedForward`` per denoiser module; the first denoising step captures."""
     handles: list = []
     for module in _denoiser_modules(pipe):
         try:
@@ -4172,8 +3927,7 @@ def install_cuda_graphs(
 
 
 def note_render_steps(handles: Any, steps: Any) -> None:
-    """Of the render's denoiser steps, a key's first real ones are warm-ups only if more than
-    WARMUP_ITERS follow, so it records now; None or several denoisers keep side-stream warm-ups."""
+    """An unknown step count or several denoisers keep side-stream warm-ups."""
     handles = tuple(handles or ())
     try:
         count = int(steps) if steps is not None and len(handles) == 1 else None
@@ -4197,19 +3951,17 @@ def _judge_compile(handle: Any) -> None:
 
 
 def seal_lengths(handles: Any) -> None:
-    """A render ended: a denoiser whose text length follows the prompt records no new prompt length from here on
-    (until ``reset``). Covers a first render that recorded but never replayed (an offloaded key still being timed)."""
+    """Call when a render ends; also covers a first render that recorded but never replayed."""
     for handle in handles or ():
         try:
-            handle._render_steps = None  # the next render says its own
+            handle._render_steps = None
         except Exception:  # noqa: BLE001 - optimisation only
             pass
         _judge_compile(handle)
         try:
             real = getattr(handle, "_real_warm", None)
             if real:
-                # A key whose real warm-ups the render cut short records next time: side-stream
-                # warm-ups if it ran fewer than a capture needs, else at once if it ran them all.
+                # A key whose warm-ups the render cut short records next time.
                 handle._real_warm_closed.update(
                     key
                     for key, n in real.items()
@@ -4220,7 +3972,7 @@ def seal_lengths(handles: Any) -> None:
         try:
             if not getattr(handle, "length_varies", False):
                 continue
-            # Only a scope recorded since reset is sealed; warm-up-only renders keep it open.
+            # Warm-up-only renders keep the scope open.
             for scope in handle._render_scopes:
                 if handle._scope_captures.get(scope, 0) > 0:
                     handle._sealed_scopes.add(scope)
@@ -4231,7 +3983,6 @@ def seal_lengths(handles: Any) -> None:
 
 
 def set_bypass(handles: Any, on: bool) -> None:
-    """Run eager without dropping graphs, for every handle; inside ``forced_eager`` they stay bypassed."""
     on = bool(on) or eager_forced()
     for handle in handles or ():
         try:
@@ -4258,7 +4009,6 @@ def _holds_graphs(handle: Any) -> bool:
 
 
 def holds_any_graph(handles: Any) -> bool:
-    """Whether any handle holds a captured graph (whose pool a reset would give back)."""
     try:
         return any(_holds_graphs(handle) for handle in handles or ())
     except Exception:  # noqa: BLE001
@@ -4266,12 +4016,7 @@ def holds_any_graph(handles: Any) -> bool:
 
 
 def reset_all(handles: Any, strict: bool = False) -> None:
-    """Drop every captured graph, for every handle (the weights changed).
-
-    Drops the pool token with the last graph: a stale token dies on the allocator's
-    "use_count > 0 INTERNAL ASSERT FAILED", raised after ``torch.cuda.graph`` entered its side
-    stream, so the thread is left off the default stream too. ``strict``: raise when a handle failed
-    to reset or still holds a graph (a caller about to move weights must not leave one that could replay)."""
+    """The pool token goes with the last graph: a stale token trips an allocator INTERNAL ASSERT."""
     failed: list = []
     for handle in handles or ():
         try:
@@ -4294,7 +4039,6 @@ def forget_first_step(handles: Any) -> None:
 
 
 def uninstall_all(handles: Any, *, logger: Any = None) -> None:
-    """Free every handle and forget the shared pool if nothing else holds a graph. Idempotent."""
     for handle in handles or ():
         try:
             if logger is not None:
@@ -4309,13 +4053,11 @@ _REFUSALS = ("refused_float", "refused_host_tensor", "refused_object", "refused_
 
 
 def branch_decline_reason(exc: BaseException) -> str:
-    """Why a branch-key hook declined a call: its exception's ``graph_decline`` text, else the exception type."""
     reason = getattr(exc, GRAPH_DECLINE_ATTR, None)
     return str(reason) if reason else f"declined: branch key unreadable ({type(exc).__name__})"
 
 
 def stats(handles: Any) -> dict:
-    """JSON-safe aggregate over the handles, for the status payload."""
     out = {
         "graphs": 0,
         "captures": 0,
@@ -4333,7 +4075,7 @@ def stats(handles: Any) -> dict:
         "placements": [],
         "poisoned": False,
         "capture_error": None,
-        # Offloaded only: the measured eager step and replay the speed check judged (ms), once judged.
+        # Offloaded only, in ms.
         "eager_ms": None,
         "replay_ms": None,
         "compile_eager": 0,
@@ -4390,11 +4132,7 @@ def stats(handles: Any) -> dict:
 
 
 def engagement(handles: Any) -> dict:
-    """Counters for the status payload, so engaged paths can be told from never-recompiling ones:
-    this load's captures, replays and ungraphed denoiser calls, plus process-wide dynamo frame
-    and graph-break totals (a new frame or break after first render is a recompile or break)."""
-    # A whole-step graph that dropped a key or failed hands its calls to per-block graphs it holds as
-    # ``fallback_handle`` (``GraphedForward._engage_fallback``): those count too.
+    # A step graph that failed hands its calls to fallback_handle's per-block graphs, which count too.
     units: list = []
     for handle in handles or ():
         units.append(handle)
@@ -4426,7 +4164,6 @@ def engagement(handles: Any) -> dict:
 
 
 def never_engaged(handles: Any) -> Optional[str]:
-    """Why the armed graphs never replayed a step; None before the first call or once any engaged."""
     if not handles:
         return None
     reasons = [h.why_off() for h in handles if callable(getattr(h, "why_off", None))]
@@ -4448,7 +4185,7 @@ def never_engaged(handles: Any) -> Optional[str]:
     if s["captures"] or s["replays"] or not s["eager_calls"]:
         return None
     if s["eager_calls"] == s["speed_eager"]:
-        # Every eager call so far was an offloaded step timed for the speed check, before its first capture.
+        # Eager calls timed for the speed check do not count as never engaged.
         return None
     parts = [
         f"{s[field]} {label}"
@@ -4488,14 +4225,12 @@ def live_status(resolved: Any, speed_optims: Any, handles: Any) -> tuple:
     return resolved, optims
 
 
-# Per-block graphs (diffusion_block_graph) for the loads the whole-forward recording cannot hold.
 WHOLE_REASON = "denoiser step captured per input shape, replayed bit-identically"
 
 
 def _block_basics(
     target: Any, family: Any, cache_engaged: bool, speed_mode: str, family_default: bool
 ) -> Optional[str]:
-    """The whole-forward checks that also bind per-block recording (everything except offload and capture-safety)."""
     if cuda_graph_disabled():
         return _disabled_reason()
     if getattr(target, "device", None) != "cuda":
@@ -4532,14 +4267,13 @@ def arm_block_graphs(
     family_default: bool = True,
     logger: Any = None,
 ) -> tuple:
-    """Whole forward if it holds, else per block; offloaded DiTs need UNSLOTH_DIFFUSION_BLOCK_GRAPHS=1."""
     handles = tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
     whole = [h for h in handles if isinstance(h, GraphedForward)]
     prior = str(getattr(pipe, "_unsloth_cuda_graph_reason", None) or "")
     from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
 
     if planned_graphs_off(pipe):
-        # placed from the graph-free peak: no graph pool fits the reserve the placement kept
+        # The placement's reserve has no room for a graph pool.
         if handles:
             uninstall_all(handles, logger = logger)
         pipe._unsloth_cuda_graphs = ()
@@ -4550,11 +4284,10 @@ def arm_block_graphs(
     step = [h for h in whole if h.placement is not None or h.plan is not None]
     split = _layer_split_pipe(pipe)
     if split:
-        # a whole-step capture records one card; a split's blocks record per block on their own card
+        # A whole-step capture records one card.
         step = []
         _rehome_after_layer_split(pipe, logger)
     if whole and len(step) == len(whole):
-        # The whole step stays primary; where per-block graphs are the default they arm for the calls it leaves eager.
         pipe._unsloth_cuda_graph_mode = "step"
         why = _block_basics(
             target, family, cache_engaged, speed_mode, family_default
@@ -4563,8 +4296,7 @@ def arm_block_graphs(
             _attach_block_fallback(pipe, step, target, hooked, pinned, logger)
         return handles
     if not split and not hooked and (whole or "not capture-safe" not in prior):
-        # Nothing moves the denoiser: the speed layer's decision stands, except a forward that is not capture-safe,
-        # whose blocks still record.
+        # A forward that is not capture-safe can still record its blocks.
         return handles
     why = (
         _block_basics(target, family, cache_engaged, speed_mode, family_default)
@@ -4617,7 +4349,6 @@ def arm_block_graphs(
         if block_graphs_disabled():
             _set_reason(pipe, "disabled by UNSLOTH_DIFFUSION_BLOCK_GRAPHS=0")
         else:
-            # Keep the whole step's own refusal visible (its opt-in, or why the opt-in still could not record).
             if model_offload:
                 whole_why = prior if prior and prior != "offload active" else MODEL_OFFLOAD_REASON
                 _set_reason(pipe, whole_why + "; per block: set " + BLOCK_GRAPHS_ENV + "=1")
@@ -4707,7 +4438,6 @@ def _set_reason(pipe: Any, reason: str) -> None:
 
 
 def status_reason(pipe: Any, on: bool) -> str:
-    """The cuda_graph badge text: the block layer's own sentence when it armed, else why graphs are off."""
     if on:
         mode = getattr(pipe, "_unsloth_cuda_graph_mode", None)
         reason = str(getattr(pipe, "_unsloth_cuda_graph_reason", None) or "")
@@ -4715,14 +4445,13 @@ def status_reason(pipe: Any, on: bool) -> str:
             return reason or WHOLE_REASON
         head, _, tail = reason.partition("; ")
         if mode == "step" and head.startswith("captured") and "resident" not in head:
-            # "denoiser step captured per input shape: block-streamed (copies recorded in the graph), replayed ..."
             return f"denoiser step {head}, replayed bit-identically" + (f"; {tail}" if tail else "")
         return WHOLE_REASON + (f"; {tail}" if mode == "step" and tail else "")
     return str(getattr(pipe, "_unsloth_cuda_graph_reason", None) or "speed tier does not capture")
 
 
 def held_bytes(handles: Any) -> int:
-    """Device bytes the armed graphs hold outside the caching allocator's reach (pools, static buffers, slot ring)."""
+    """Bytes outside the caching allocator's reach: pools, static buffers, slot ring."""
     total = 0
     for handle in handles or ():
         fn = getattr(handle, "held_bytes", None)

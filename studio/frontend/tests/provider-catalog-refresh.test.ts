@@ -91,7 +91,7 @@ test("editing a connection refreshes the catalog with the saved base URL, not th
   assert.ok(saveAt > 0 && refreshed, "the edit save path no longer refreshes the catalog");
   const literalAt = save.indexOf(`const ${refreshed}: ExternalProviderConfig = {`);
   assert.ok(literalAt > 0, `${refreshed} is not the edited connection`);
-  assert.match(save.slice(literalAt, save.indexOf("\n      };", literalAt)), /baseUrl: updated\.base_url/);
+  assert.match(save.slice(literalAt, save.indexOf("\n      };", literalAt)), /\.\.\.savedConnectionFields\(updated\),/);
 
   const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
     "/src/features/chat/sync-external-providers.ts",

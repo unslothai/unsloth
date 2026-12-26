@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Decode KV buffers on CUDA virtual memory (cuMem*), so training can take their physical memory back while the
-captured decode graphs keep their addresses: sleep() unmaps and frees the pages but keeps the virtual range,
-wake() maps fresh pages at the same addresses (zeroed), and the graphs replay without a re-capture.
-
-The idea is vLLM's sleep mode (vllm/device_allocator/cumem.py). Only the KV cache sleeps here; the graphs'
-private pool (small decode intermediates) stays resident. Driver calls go through ctypes on libcuda, inside the
-device's primary context, so no compiled extension, MemPool or pluggable allocator is needed (any torch).
-UNSLOTH_DECODE_GRAPHS_VMM=0 turns it off (plain torch.zeros buffers, as before)."""
+"""KV buffers that free their pages but keep their addresses for captured graphs (idea: vLLM cumem.py)."""
 
 import ctypes
 import os
@@ -60,8 +53,7 @@ def _lib():
     global _CUDA
     if _CUDA is None:
         _CUDA = False
-        # The driver API is the same on Windows (nvcuda.dll, WDDM included): no shareable handle is requested, so
-        # win32HandleMetaData stays NULL. cuDeviceGetAttribute still gates each device in available().
+        # No shareable handle is requested, so win32HandleMetaData can stay NULL on Windows.
         name = {"linux": "libcuda.so.1", "win32": "nvcuda.dll"}.get(sys.platform)
         if name is not None and torch.version.hip is None:
             try:
@@ -96,14 +88,14 @@ _CUDA_ERROR_OUT_OF_MEMORY = 2
 
 def _check(result, what):
     if result == _CUDA_ERROR_OUT_OF_MEMORY:
-        # An OutOfMemoryError reaches generate_with_fallback's recovery path instead of aborting the rollout.
+        # OutOfMemoryError reaches generate_with_fallback's recovery path instead of aborting the rollout.
         raise torch.cuda.OutOfMemoryError(f"Unsloth: {what} is out of memory (CUresult {result})")
     if result != 0:
         raise RuntimeError(f"Unsloth: {what} failed (CUresult {result})")
 
 
 class _Context:
-    """The device's primary context (the one the CUDA runtime and torch use) for the driver calls."""
+    """The primary context is the one the CUDA runtime and torch use."""
 
     def __init__(self, index):
         self.index = index
@@ -135,7 +127,6 @@ def _prop(index):
 
 
 def available(device):
-    """VMM decode buffers on this CUDA device (Linux or Windows NVIDIA, driver support, not turned off)."""
     if os.environ.get("UNSLOTH_DECODE_GRAPHS_VMM", "1") == "0":
         return False
     if getattr(device, "type", None) != "cuda" or not _lib():
@@ -171,8 +162,6 @@ class _Interface:
 
 
 class VMMBuffer:
-    """One virtual range with its pages mapped (awake) or not (asleep). The tensor views the range."""
-
     def __init__(self, nbytes, index):
         lib = _lib()
         self.index = index
@@ -260,7 +249,7 @@ class VMMBuffer:
 
 
 def zeros(shape, dtype, device):
-    """A zeroed tensor on a VMM range (or None when VMM is unavailable / fails: the caller allocates as before)."""
+    """Returns None when VMM is unavailable or fails: the caller must allocate."""
     if not available(device):
         return None
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -277,8 +266,7 @@ def zeros(shape, dtype, device):
     tensor = raw[:nbytes].view(dtype).view(shape)
     del raw
     tensor._unsloth_vmm = buffer
-    # Tensors on the range right now (this one and its view chain): any more at sleep() means a caller still
-    # holds a view (a returned cache), which must keep its pages.
+    # A higher use count at sleep() means a caller still holds a view, which must keep its pages.
     buffer.baseline = _use_count(tensor)
     tensor.zero_()
     return tensor
@@ -296,7 +284,7 @@ def buffer_of(tensor):
 
 
 def in_use(tensor):
-    """Another tensor views this buffer (or it cannot be told): it must not sleep."""
+    """True also when the use count is unavailable: the buffer must not sleep."""
     buffer = buffer_of(tensor)
     count = _use_count(tensor)
     return buffer is not None and (
@@ -305,7 +293,7 @@ def in_use(tensor):
 
 
 def sleep(tensor):
-    """Frees the pages (addresses stay); do not touch before wake(). Check in_use() first."""
+    """Check in_use() first, and do not touch the tensor before wake()."""
     global SLEEPS
     buffer = buffer_of(tensor)
     if buffer is None or not buffer.awake:
@@ -316,7 +304,7 @@ def sleep(tensor):
 
 
 def wake(tensor):
-    """Maps fresh pages at the same addresses and zeroes them; True if it was asleep."""
+    """Returns True if it was asleep; the pages come back zeroed."""
     global WAKES
     buffer = buffer_of(tensor)
     if buffer is None or buffer.awake:

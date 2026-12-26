@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DPO / ORPO / KTO in Studio: the request model, the paired dataset mapping, the route's refusals,
-the worker / trainer wiring and the preference metrics in the progress stream."""
-
 from __future__ import annotations
 
 import ast
@@ -481,8 +478,7 @@ def test_preference_retains_assistant_reasoning():
     row = build(turns, "dpo")[0][0]
     assert len(row["prompt"]) == 1
     assert row["chosen"][0] == good and row["rejected"][0] == bad
-    # A paired KTO map creates a new completion column. Its first batch can
-    # contain only ordinary replies, even under a mixed input schema.
+    # A paired KTO map's first batch can hold only ordinary replies, even under a mixed input schema.
     plain = {"chosen": [user, final], "rejected": [user, dict(final, content = "No")]}
     rows = build(_dataset([plain] * 1000 + [paired]), "kto")[0]
     assert rows[-2]["completion"] == [good] and rows[-1]["completion"] == [bad]

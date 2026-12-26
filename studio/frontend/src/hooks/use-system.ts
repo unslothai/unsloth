@@ -26,29 +26,26 @@ export interface GpuDevice {
   vram_free_bytes?: number;
   vram_utilization_pct?: number | null;
   shared_memory?: boolean;
-  /** A unified host pool (ROCm APU): a total, but not a VRAM ceiling. */
+  /** A unified host pool is not a VRAM ceiling. */
   unified_memory?: boolean;
-  /** Host-backed part of the shared pool; the rest is reserved GPU memory. */
   shared_memory_host_backed_gb?: number | null;
+  vram_dedicated_gb?: number | null;
   no_torch_kernels?: boolean;
   no_llama_kernels?: boolean;
-  /** Apple only (MLX, or the "metal" GGUF inventory): Metal's recommendedMaxWorkingSetSize. Absent elsewhere and on older backends. */
   metal_working_set_gb?: number | null;
-  /** Live readings from the same probe as vram_used_gb; absent where the backend has none. */
   gpu_utilization_pct?: number | null;
   temperature_c?: number | null;
   power_draw_w?: number | null;
   power_limit_w?: number | null;
   pcie_link_width?: number;
   pcie_link_gen?: number;
-  /** Separate inference inventory only: proven one of /api/system's displayed GPUs (true), proven not (false); absent or null: unknown. */
+  /** Inference inventory only. true: proven a displayed /api/system GPU; false: proven not; else unknown. */
   is_displayed_gpu?: boolean | null;
 }
 
 export interface SystemGpuInfo {
   available: boolean;
   backend?: string;
-  /** Windows ROCm only, when no single device's usage could be attributed (#7452). */
   vram_used_gb_aggregate?: number | null;
   gguf_gpu_ids_supported?: boolean;
   backend_cuda_visible_devices?: string | null;
@@ -61,17 +58,14 @@ export { aggregateGpuMemoryTotalGb } from "./gpu-vram";
 
 export interface SystemInfoResponse {
   memory_refreshed?: boolean;
-  /** Client-side. Check before rendering a host verdict, or the placeholder reads as fact. */
+  /** Set client-side. Check before rendering a host verdict, or the placeholder reads as fact. */
   status: SystemInfoStatus;
   stale?: boolean;
   platform: string;
   python_version: string;
   device_backend: "cuda" | "rocm" | "cpu" | "mlx" | "xpu";
-  /** Absent on older backends. */
   dense_quant_supported?: boolean;
-  /** Best first. Absent on older backends, where readers default to []. */
   dense_quant_schemes?: string[];
-  /** Repo id -> slow on this card, where the lists' own rule is wrong. Absent on older backends. */
   slow_media_rows?: Record<string, boolean>;
   media_cards?: Record<
     string,
@@ -81,24 +75,18 @@ export interface SystemInfoResponse {
       slow_media_rows?: Record<string, boolean>;
     }
   >;
-  /** Absent on older backends, where readers treat it as off. */
   nvfp4_diffusion?: boolean;
-  /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") every card runs natively. Absent on older backends. */
   checkpoint_quant_formats?: string[];
-  /** Checkpoint kinds that load but run dequantized to 16-bit here ("fp8_rowwise"). Absent on older backends. */
   checkpoint_quant_dequant_only?: string[];
-  /** Full Finetuning can train in int8 here (NVIDIA 8.0+ and a Core with it). Absent on older backends. */
   int8_full_finetuning?: boolean;
-  /** Core's verdict per LoRA precision choice on this host; null while pending, {} when nothing is gated. */
+  /** null while pending, {} when nothing is gated. */
   lora_precision_support?: Partial<
     Record<"fp8_lora" | "gguf_int8_base", { supported: boolean; reason: string | null }>
   > | null;
-  /** Windows: an existing home older than the managed torch. Null or absent otherwise. */
   repair_recommendation?: RepairRecommendation | null;
-  /** Whether group offload can stream torchao weights. Absent on older backends. */
   quantised_streaming?: boolean;
   media_capabilities_pending?: boolean;
-  /** GiB VRAM / GiB available RAM per lower-cased repo id. Absent on older backends. */
+  /** Keys are lower-cased repo ids; values are in GiB. Absent on older backends. */
   diffusers_offload_tiers?: Record<
     string,
     Array<{
@@ -117,7 +105,6 @@ export interface SystemInfoResponse {
   memory: {
     total_gb: number;
     available_gb: number;
-    /** RAM Studio gives back itself before an image or video load. Absent on older backends. */
     media_load_frees_gb?: number;
     percent_used: number;
     process_used_mb: number;
@@ -130,16 +117,14 @@ export interface SystemInfoResponse {
     free_gb: number;
     percent_used: number;
   };
-  /** null or absent when it is the system disk. */
   models_disk?: {
     total_gb: number;
     free_gb: number;
     percent_used: number;
   } | null;
   gpu: SystemGpuInfo;
-  /** Differs from `gpu` when llama.cpp uses Vulkan. */
   inference_gpu?: SystemGpuInfo;
-  /** null where no counter reports the NPU (Linux, no supported NPU). */
+  /** null where no counter reports the NPU. */
   npu_load_percent?: number | null;
   ml_packages: {
     torch?: string;
@@ -159,7 +144,7 @@ let vulkanRetrySubscribers = 0;
 let vulkanRetryId: number | null = null;
 let vulkanRetryAttempt = 0;
 let vulkanRetryDeferred = false;
-// A hung request must not hold systemFetchPromise, which every refreshMemory caller awaits.
+// A hung request must not hold systemFetchPromise, which refreshMemory callers await.
 const SYSTEM_FETCH_TIMEOUT_MS = 15_000;
 
 const DEFAULT_SYSTEM: SystemInfoResponse = {
@@ -220,7 +205,6 @@ function scheduleVulkanRetry(): void {
       vulkanRetrySubscribers,
     )
   ) {
-    // Cancel the pending cold-start retry once discovery succeeds.
     if (vulkanRetryId !== null) {
       window.clearTimeout(vulkanRetryId);
       vulkanRetryId = null;
@@ -258,7 +242,7 @@ export function systemUrl(
   if (gpuMaxAgeMs !== undefined && Number.isFinite(gpuMaxAgeMs) && gpuMaxAgeMs > 0) {
     params.set("gpu_max_age", String(gpuMaxAgeMs / 1000));
   }
-  // The backend probes by default, for older frontends: a process that imports torch and Unsloth.
+  // The backend probes by default, which starts a process that imports torch and Unsloth.
   if (!probeLoraPrecision) params.set("probe_lora_precision", "false");
   const query = params.toString();
   return query ? `/api/system?${query}` : "/api/system";
@@ -276,7 +260,6 @@ export async function fetchSystemInfo({
   /** The backend clamps to 1-10 s. */
   gpuMaxAgeMs?: number;
   probeMedia?: boolean;
-  /** Train page only: ask Core which LoRA precisions run here, while `lora_precision_support` is null. */
   probeLoraPrecision?: boolean;
 } = {}): Promise<SystemInfoResponse | null> {
   if (systemFetchPromise) {
@@ -292,7 +275,6 @@ export async function fetchSystemInfo({
     ) {
       return systemFetchPromise;
     }
-    // A resident-memory refresh, fresher GPU read or media probe needs more than an ordinary snapshot.
     await systemFetchPromise;
     return fetchSystemInfo({
       force,
@@ -340,7 +322,7 @@ export async function fetchSystemInfo({
   return systemFetchPromise;
 }
 
-/** Retries until answered: the first probe's torch and diffusers import can outlast its request, so most retries only read the probe still in flight. */
+/** Retries until answered: the first probe's import can outlast its request. */
 export async function probeMediaCapabilities(
   signal: AbortSignal,
   retryMs = 1000,

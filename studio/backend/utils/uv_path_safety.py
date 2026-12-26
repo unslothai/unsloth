@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gives uv a space-free -c/--override/-r file path (uv splits -c/--override on whitespace): the 8.3
-short name on Windows, else a temp copy removed at exit; the original path on error."""
+"""uv splits -c/--override paths on whitespace, so give it a space-free path."""
 
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ def _cleanup_uv_safe_path_tmpdirs() -> None:
 
 
 def _windows_short_path(s: str) -> str | None:
-    """The 8.3 alias of ``s``, or None when the volume has none (common off the system drive)."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -50,7 +48,7 @@ def uv_safe_path(path: object) -> str:
         short = _windows_short_path(s)
         if short is not None:
             return short
-        # No 8.3 name (often off on non-system volumes): copy, as install.ps1's Get-UvSafeRequirementsPath does.
+        # No 8.3 short name: copy, as install.ps1's Get-UvSafeRequirementsPath does.
     tmp_dir = None
     try:
         if not os.path.isfile(s):
@@ -72,13 +70,13 @@ def uv_safe_path(path: object) -> str:
                 os.symlink(source_dir, alias_dir, target_is_directory = True)
                 dst = os.path.join(alias_dir, source_name)
             except OSError:
-                # No symlink permission: copy instead; loses relative -r/-c includes but keeps the file.
+                # Copying without symlink rights loses relative -r/-c includes.
                 dst = os.path.join(tmp_dir, source_name)
                 shutil.copyfile(s, dst)
         _UV_SAFE_PATH_TMPDIRS.append(tmp_dir)
         tmp_dir = None
         return dst
     except Exception:
-        if tmp_dir is not None:  # don't leak the temp dir if the copy failed
+        if tmp_dir is not None:
             shutil.rmtree(tmp_dir, ignore_errors = True)
         return s

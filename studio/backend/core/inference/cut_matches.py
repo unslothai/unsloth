@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the part of a tool result that did not fit says about the request, quoted with where it is."""
-
 from __future__ import annotations
 
 import math
@@ -22,9 +20,9 @@ _SCAN_CHARS = 400_000
 _REQUEST_CHARS = 8000
 _MAX_ITEMS = 24
 _ITEMS = re.compile(r"[,;\n،؛、，；。？！]|[.?!؟।](?=\s|$)|\b(?:and|or|then)\b", re.IGNORECASE)
-# BM25's usual saturation, with less weight on length: passages are short already.
+# BM25 saturation with less length weight, as passages are short.
 _K1, _B = 1.2, 0.4
-# What two words of the request side by side are worth next to the rarer of the two.
+# Weight of an adjacent word pair, relative to the rarer of the two words.
 _PAIR = 0.5
 _ENDINGS = ("ing", "ed", "er", "or", "ion", "ly", "e")
 _ASKING = frozenset(
@@ -45,8 +43,7 @@ def _terms(text: str) -> list[str]:
 
 
 def _best(text: str, begin: int, request: str) -> list[list[tuple[int, str, str]]]:
-    """For each thing ``request`` lists the passages (offset, heading, text) not wholly before
-    ``begin`` that say more about it than those that are, the best first."""
+    """Per item, best first: (offset, heading, text) not wholly before begin that say more than the earlier ones."""
     request = _URL.sub(" ", request)[:_REQUEST_CHARS]
     asked = [_terms(part) for part in _ITEMS.split(request)][:_MAX_ITEMS]
     asked = [item for item in ([_terms(request)] if len(asked) < 2 else asked) if item]
@@ -99,8 +96,7 @@ def _picked(text: str, columns: list[list[tuple]], chars: int) -> dict[int, tupl
 
 
 def _joined(text: str, picked: dict[int, tuple[str, str]]) -> list[tuple[int, str]]:
-    """Passages that follow each other in ``text`` as one quote, with their heading once.
-    A quote is placed where what stands under its heading is, wherever the heading came from."""
+    """A quote's position is that of the text under its heading, not of the heading."""
     runs: list[list] = []
     for offset, (lead, passage) in sorted(picked.items()):
         start = text.index(passage, offset)
@@ -125,9 +121,7 @@ def told(
     chars: int,
     page_end: Callable[[int], int] | None = None,
 ) -> str:
-    """The best passages from ``begin`` on as the model reads them, and where to find those that had no
-    room: an item nothing is said about looks as if the page did not have it. ``page_end`` gives where
-    the page shown beside so many characters ends; what it shows in full is not named."""
+    """Names passages without room, else an item looks absent; page_end maps shown characters to page end."""
     if chars < _LEAST_CHARS:
         return ""
     columns = _best(text, begin, request)

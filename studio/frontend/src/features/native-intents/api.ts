@@ -19,7 +19,7 @@ async function invokeNative<T>(
 }
 
 export interface NativeDocumentFolderSelection {
-  /** Opaque directory lease, deliberately not a filesystem path. */
+  /** Opaque directory lease, not a filesystem path. */
   token: string;
   displayName: string;
   expiresAtMs?: number;
@@ -41,8 +41,7 @@ export async function pickHuggingFaceCacheDir(): Promise<string | null> {
   return invokeNative<string | null>("pick_hugging_face_cache_dir");
 }
 
-/** Desktop owner's OS folder dialog. `undefined` = use the in-app browser (web app,
- * managed account confined to its workspace, or the dialog failed to open). */
+/** `undefined` means use the in-app browser. */
 export async function pickNativeModelFolder(
   isOwner: boolean,
 ): Promise<string | null | undefined> {

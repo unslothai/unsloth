@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""16-bit gradient transport for native FSDP2's float32 reduce-scatter, on two and three gloo ranks.
-
-With 16-bit compute and reduce_dtype float32, the installed comm moves 16-bit gradients as 16-bit and adds them
-in float32. The sharded float32 gradients must equal FSDP2's own reduce-scatter on every rank: bitwise at two
-ranks (one float32 add), within float32 summation order at three. Anything that would make ranks pick different
-collectives (accumulated gradients on one rank only, mixed switches or piece sizes) must agree instead, and a
-reduce no rank can carry exactly takes the original collective on every rank.
-"""
-
 from __future__ import annotations
 
 import datetime
@@ -38,7 +29,7 @@ requires_custom_reduce_scatter = pytest.mark.skipif(
 
 
 def _reduce_module():
-    # Loaded by path: the module needs only torch, and importing the unsloth package wants an accelerator.
+    # Loaded by path: importing the unsloth package wants an accelerator.
     import importlib.util
     import sys
 
@@ -112,8 +103,7 @@ def _grads(rank, world, dtype, transport, w):
         model.set_reduce_scatter_unused_params(True)
     state = {"i": 0}
     if w["conditional"] and rank == 1:
-        # Rank 1 sends no gradient into block 1's parameters on the first micro-batch: only rank 0 accumulates
-        # there. The residual still runs every block's backward, so the stock collectives match.
+        # Rank 1 cuts block 1's gradient once; the residual keeps the stock collectives matching.
         model[1][2].register_forward_hook(
             lambda _m, _i, out: out.detach() if state["i"] == 0 else out
         )
@@ -179,7 +169,7 @@ def _run(
     unused = False,
     setter_before = False,
 ):
-    """Returns (n_ref, n_new, calls, fallbacks) from rank 0, every rank's counts, bitwise, max_rel."""
+    """Returns (n_ref, n_new, calls, fallbacks, bitwise, max_rel); counts are rank 0's."""
     import torch.multiprocessing as mp
 
     if sync_pattern is None:
@@ -201,9 +191,7 @@ def _run(
     mp.spawn(_worker, args = (world, rendezvous, dtype_name, str(out), w), nprocs = world, join = True)
     rows, bitwise, max_rel = out.read_text().split("|")
     rows = eval(rows)  # noqa: S307 - written by this test's own ranks
-    assert all(
-        r == rows[0] for r in rows
-    ), rows  # every rank installed and carried the same reduces
+    assert all(r == rows[0] for r in rows), rows
     return (*rows[0], bitwise == "True", float(max_rel))
 
 
@@ -214,10 +202,8 @@ def test_two_ranks_bitwise_equal_to_float32_reduce_scatter(tmp_path, dtype_name,
     n_ref, n_new, calls, fallbacks, bitwise, max_rel = _run(
         tmp_path, 2, dtype_name, micro = 2, piece_mib = piece_mib
     )
-    assert (
-        n_ref == 0 and n_new == 3
-    )  # three blocks (the root holds no parameters, so no param group)
-    assert (calls, fallbacks) == (2 * 3, 0)  # every block reduces each micro-batch
+    assert n_ref == 0 and n_new == 3  # The root holds no parameters, so it has no param group.
+    assert (calls, fallbacks) == (2 * 3, 0)
     assert bitwise, max_rel
 
 
@@ -249,7 +235,6 @@ def test_float32_accumulated_micro_batches_take_the_original_collective(tmp_path
 
 @requires_custom_reduce_scatter
 def test_conditional_no_sync_accumulation_agrees_on_the_stock_collective(tmp_path):
-    # Only rank 0 accumulated blocks 0 and 1: every rank must still run the same collective.
     _, _, calls, fallbacks, bitwise, max_rel = _run(
         tmp_path, 2, "bfloat16", micro = 2, sync_each = False, conditional = True
     )
@@ -294,29 +279,22 @@ def test_transport_installation_is_idempotent(tmp_path):
 @requires_custom_reduce_scatter
 def test_public_allocator_setter_replaces_the_comm(tmp_path):
     _, n_new, calls, fallbacks, bitwise, max_rel = _run(tmp_path, 2, "bfloat16", setter = True)
-    # One agreed vote per group sends every rank to the setter's comm, which the group then holds again.
     assert (n_new, calls, fallbacks) == (3, 0, 3)
     assert bitwise, max_rel
 
 
 @requires_custom_reduce_scatter
 def test_allocator_setter_on_one_rank_agrees_on_the_stock_collective(tmp_path):
-    # Rank 0 alone resets its allocator after install. Stock FSDP2 runs the same collective either way, so
-    # every rank must agree on the stock collective instead of rank 1 voting while rank 0 reduce-scatters.
+    # Stock FSDP2 runs one collective either way, so every rank must agree on it.
     _, n_new, calls, fallbacks, bitwise, max_rel = _run(
         tmp_path, 2, "bfloat16", setter = [True, False]
     )
-    assert (n_new, calls, fallbacks) == (
-        3,
-        0,
-        3,
-    )  # one agreed vote per group, then the stock collective
+    assert (n_new, calls, fallbacks) == (3, 0, 3)
     assert bitwise, max_rel
 
 
 @requires_custom_reduce_scatter
 def test_allocator_setter_on_one_rank_before_install_agrees_off(tmp_path):
-    # Rank 0 alone picks the process-group allocator before install: no rank installs on its groups.
     _, n_new, calls, fallbacks, bitwise, max_rel = _run(
         tmp_path, 2, "bfloat16", setter_before = [True, False]
     )

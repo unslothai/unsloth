@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Before a video load unloads the chat or image model, the RAM they are about to give back counts: MiniMax-H3 on a
-32 GB PC was refused for it (24 GB card: 25.8 GB free wanted), and other video plans ordered files no load opens."""
-
 from __future__ import annotations
 
 import sys
@@ -45,7 +42,7 @@ CARD = DiffusionDeviceTarget(
 
 
 def _pipe(gib, **extra):
-    """A loaded pipeline with ``gib`` offloaded to RAM (address space only: nothing is written)."""
+    """Offloaded to RAM as address space only: nothing is written."""
     module = torch.nn.Module()
     weight = torch.empty(int(gib * 2**30), dtype = torch.uint8)
     module.weight = torch.nn.Parameter(weight, requires_grad = False)
@@ -58,7 +55,7 @@ def _server(pid):
 
 @pytest.fixture
 def pc(monkeypatch):
-    """An RTX 3090 in a 32 GB Linux PC with 19 GB of RAM free. ``private``: {server pid: GiB only it holds}."""
+    """private maps a server pid to the GiB only that process holds."""
     from routes import inference as routes
     from utils import host_memory
 
@@ -125,7 +122,6 @@ def _image(pc, pipe):
 
 @pytest.fixture
 def client(pc, monkeypatch):
-    """The real routes, arbiter and video backend; only the worker's loading itself is left out."""
     pytest.importorskip("diffusers")
     import routes.video as video_routes
 
@@ -161,13 +157,12 @@ def _ask(client, route):
 def test_both_routes_take_h3_when_the_chat_model_gives_enough_back(pc, client):
     for route in ("download-plan", "load"):
         status, why = _ask(client, route)
-        assert status == 409 and "19.5 GB of 33.4 GB is free" in why
+        assert status == 409 and "19 GB of 33 GB is free" in why
         assert "unload other models" in why
     _chat(pc, 8)
     assert _ask(client, "download-plan")[0] == 200 and not pc.evicted
     status, why = _ask(client, "load")
     assert status == 200, why
-    # begin_load repeated the check after the unload, with the RAM really free then.
     assert pc.evicted == ["chat"]
 
 
@@ -175,13 +170,13 @@ def test_a_refused_load_leaves_the_chat_model_loaded(pc, client):
     _chat(pc, 5)  # 19.5 and 5.4 make 24.9 of the 25.8 GB
     for route in ("download-plan", "load"):
         status, why = _ask(client, route)
-        assert status == 409 and "24.9 GB of 33.4 GB would be free once Studio unloads" in why
+        assert status == 409 and "24 GB of 33 GB would be free once Studio unloads" in why
         assert "unload other models" not in why
     assert not pc.evicted and pc.chat is not None
 
 
 def test_a_little_less_ram_after_the_unload_does_not_refuse_the_load(pc, client, monkeypatch):
-    """Chat and video both loaded (the setting was changed to Off since): the video model still counts afterwards."""
+    """Chat and video are both loaded: the video model still counts afterwards."""
     pc.free, pc.private[79] = 18.2, 3
     pc.video = _pipe(0, _unsloth_ltx25_encoder = _server(79))
     arb._residents[arb.VIDEO] = None
@@ -273,7 +268,7 @@ def _planned(monkeypatch, fam, *, quant, scheme):
 
 
 def test_a_streamed_fp8_video_plan_counts_the_loaded_models(pc, monkeypatch):
-    """The FP8 file streams from page-locked RAM: with too little free the plan orders the full-size shards."""
+    """The FP8 file streams from page-locked RAM."""
     small = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 15 * GIB, 16 * GIB)
     for module in (v, dm):
         monkeypatch.setattr(module, "snapshot_device_memory", lambda _t: small)
@@ -327,12 +322,11 @@ def test_the_shared_pool_is_counted_once_and_the_video_models_own_server_too(pc)
 
 
 def test_the_model_list_counts_what_the_load_gets_back(pc, client):
-    """/api/system tells the image and video lists how much RAM a load picked now frees, so they agree with it."""
     frees = residency.media_load_frees_host_mib
     assert frees() == 0
     _chat(pc, 8)
     assert frees() == 8 * GIB
-    # The list wants 26 GiB for this card: 17.7 free and 8 back are not enough, though the load takes it.
+    # The list wants 26 GiB here: 17.7 free plus 8 back falls short, though the load takes it.
     pc.private[77] = 9
     row = next(r for r in vmh3.h3_diffusers_fit_tiers(nvidia = True) if r["gpu_gb"] == 22.0)
     assert pc.free * GB / 2**30 < row["system_ram_gb"]
@@ -353,7 +347,7 @@ def test_the_model_list_counts_nothing_that_may_stay(pc, mode):
 
 @pytest.mark.parametrize("module", ["diffusion", "video"])
 def test_an_unload_waits_for_a_poll_that_still_holds_the_weights(module):
-    """A poll sizing the model when it is unloaded kept its VRAM reserved: empty_cache() ran before it let go."""
+    """A sizing poll still held the unloaded model at empty_cache(), so its VRAM stayed reserved."""
     import inspect
 
     from core.inference import diffusion as d

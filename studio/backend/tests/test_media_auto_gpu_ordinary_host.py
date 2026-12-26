@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic image / video GPU placement (#8235) leaves ordinary hosts as they were.
-
-Zero / one GPU, Apple, CPU and ROCm run no device, dtype or capability probe for an
-automatic request; the current device (a tie included) stays None so generation gains
-no explicit set_device pins; identical cards under FASTEST_FIRST keep nvidia-smi
-telemetry; a /v1/models catalog refresh does not rank live on homogeneous hosts."""
-
 import asyncio
 import os
 import types
@@ -70,14 +63,11 @@ def _no_earlier_pins(monkeypatch):
     monkeypatch.setattr(dd, "_PINNED_AWAY_FROM_ZERO", False, raising = False)
 
 
-# Item 1: the current device stays None.
-
-
 @pytest.mark.parametrize(
     "devices",
     [
-        [_dev(0, 80.0, 0.5), _dev(1, 80.0, 0.5)],  # idle identical cards
-        [_dev(0, 80.0, 0.5), _dev(1, 80.0, 40.0)],  # card 0 is the freest
+        [_dev(0, 80.0, 0.5), _dev(1, 80.0, 0.5)],
+        [_dev(0, 80.0, 0.5), _dev(1, 80.0, 40.0)],
     ],
 )
 def test_auto_returns_none_when_the_current_device_wins(monkeypatch, devices):
@@ -86,7 +76,7 @@ def test_auto_returns_none_when_the_current_device_wins(monkeypatch, devices):
 
 
 def test_auto_keeps_card_zero_explicit_beside_a_mig_card(monkeypatch):
-    # Identical physical rows, but card 1 is MIG: its slice size is not the row's.
+    # Card 1 is MIG, so its slice size is not the row's.
     _two_cards(
         monkeypatch, [_dev(0, 80.0, 0.5), _dev(1, 80.0, 0.5)], {0: (8, 0), 1: (8, 0)}, mig = {1}
     )
@@ -96,8 +86,8 @@ def test_auto_keeps_card_zero_explicit_beside_a_mig_card(monkeypatch):
 @pytest.mark.parametrize(
     "devices, caps",
     [
-        ([_dev(0, 80.0, 0.5), _dev(1, 80.0, 40.0)], {0: (8, 0), 1: (9, 0)}),  # mixed capability
-        ([_dev(0, 80.0, 0.5), _dev(1, 40.0, 30.0)], {0: (8, 0), 1: (8, 0)}),  # mixed size
+        ([_dev(0, 80.0, 0.5), _dev(1, 80.0, 40.0)], {0: (8, 0), 1: (9, 0)}),
+        ([_dev(0, 80.0, 0.5), _dev(1, 40.0, 30.0)], {0: (8, 0), 1: (8, 0)}),
     ],
 )
 def test_auto_keeps_card_zero_explicit_on_mixed_cards(monkeypatch, devices, caps):
@@ -128,7 +118,6 @@ def _two_cards(
 
 @pytest.mark.parametrize("gpu_ordinal, expected", [(None, [("pin", 0)]), (0, ["apply"])])
 def test_video_generation_sets_the_device_once(monkeypatch, gpu_ordinal, expected):
-    # Auto (None) keeps the single placed-device pin; an explicit 0 pins once, not twice.
     from core.inference import video
 
     pins = []
@@ -154,17 +143,14 @@ def test_image_generation_sets_the_device_once(monkeypatch, gpu_ordinal, expecte
     assert pins == expected
 
 
-# Item 2: no probe on ordinary hosts, and validation first.
-
-
 @pytest.mark.parametrize(
     "device, visible, rocm",
     [
-        (DeviceType.CUDA, (0,), False),  # one GPU
-        (DeviceType.CUDA, (), False),  # zero visible
-        (DeviceType.MLX, (), False),  # Apple Silicon
+        (DeviceType.CUDA, (0,), False),
+        (DeviceType.CUDA, (), False),
+        (DeviceType.MLX, (), False),
         (DeviceType.CPU, (), False),
-        (DeviceType.CUDA, (0, 1), True),  # ROCm
+        (DeviceType.CUDA, (0, 1), True),
     ],
 )
 def test_route_auto_runs_no_device_probe_on_ordinary_hosts(monkeypatch, device, visible, rocm):
@@ -181,7 +167,7 @@ def test_route_auto_still_ranks_on_a_multi_gpu_cuda_host(monkeypatch):
     from routes import inference as routes
 
     _ordinary(monkeypatch, visible = (0, 1))
-    # The event-loop gate reads live detection state; defer to the worker gate _ordinary stubs.
+    # The event-loop gate reads live detection state; defer to the stubbed worker gate.
     monkeypatch.setattr(dd, "auto_cuda_ranking_possible_cached", lambda: None)
     targets = _counting_target(monkeypatch, dd)
     ranks = _counting_rank(monkeypatch)
@@ -219,9 +205,6 @@ def test_backend_auto_fallback_runs_no_probe_on_ordinary_hosts(monkeypatch, devi
     assert (targets, ranks) == ([], [])
 
 
-# Item 3: FASTEST_FIRST numeric masks read nvidia-smi rows joined by PCI bus id, not torch.
-
-
 def _fastest_first_host(monkeypatch, rows):
     torch_calls = []
 
@@ -237,7 +220,6 @@ def _fastest_first_host(monkeypatch, rows):
     monkeypatch.setattr(hw, "get_physical_gpu_count", lambda: 2)
     monkeypatch.setattr(hw, "_physical_gpu_count_from_smi", True)
     monkeypatch.setattr(hw, "rocm_gpu_ids_without_torch_kernels", lambda: set())
-    # Masked SMI rows (PCI order): row 0 busy, row 1 free.
     smi_rows = [_dev(0, 80.0, 70.0), _dev(1, 80.0, 10.0)]
     monkeypatch.setattr(hw, "get_visible_gpu_utilization", lambda: {"devices": smi_rows})
     monkeypatch.setattr(
@@ -269,12 +251,12 @@ _FASTEST = {"CUDA_DEVICE_ORDER": "FASTEST_FIRST", "CUDA_VISIBLE_DEVICES": "0,1"}
 
 @pytest.mark.parametrize("rows, expected", [([0, 1], [1]), ([1, 0], [0])])
 def test_fastest_first_mask_ranks_smi_rows_by_bus_id(monkeypatch, rows, expected):
-    # rows = the nvidia-smi row behind each CUDA ordinal; [1, 0] is a tie order that differs from PCI.
+    # rows is the nvidia-smi row behind each CUDA ordinal.
     torch_calls, reads = _fastest_first_host(monkeypatch, rows)
     assert _auto(_FASTEST) == expected
     assert _auto(_FASTEST) == expected
     assert torch_calls == []
-    assert reads == [1]  # mapping found once per environment
+    assert reads == [1]
 
 
 def test_fastest_first_mask_without_a_mapping_keeps_torch(monkeypatch):
@@ -283,9 +265,9 @@ def test_fastest_first_mask_without_a_mapping_keeps_torch(monkeypatch):
     assert torch_calls == [[0, 1]]
 
 
-@pytest.mark.parametrize("mig", [{1}, None])  # a mapped MIG card, or MIG discovery failing
+@pytest.mark.parametrize("mig", [{1}, None])
 def test_fastest_first_mask_falls_back_to_torch_around_mig(monkeypatch, mig):
-    # nvidia-smi shows a MIG card's whole memory; torch reports the slice, so it ranks instead.
+    # nvidia-smi shows a MIG card's whole memory; torch reports the slice.
     torch_calls, _reads = _fastest_first_host(monkeypatch, [1, 0])
     monkeypatch.setattr(hw, "_nvidia_mig_gpu_indices_or_none", lambda: mig)
     with patch.dict(os.environ, _FASTEST, clear = True):
@@ -296,14 +278,14 @@ def test_fastest_first_mask_falls_back_to_torch_around_mig(monkeypatch, mig):
 
 def test_fastest_first_mask_without_mig_keeps_nvidia_smi(monkeypatch):
     torch_calls, _reads = _fastest_first_host(monkeypatch, [1, 0])
-    monkeypatch.setattr(hw, "_nvidia_mig_gpu_indices_or_none", lambda: {5})  # MIG elsewhere only
+    monkeypatch.setattr(hw, "_nvidia_mig_gpu_indices_or_none", lambda: {5})
     with patch.dict(os.environ, _FASTEST, clear = True):
         assert hw._smi_rows_for_cuda_ordinals([0, 1]) is not None
     assert torch_calls == []
 
 
 def test_torch_fallback_rows_skip_the_physical_mig_correction(monkeypatch):
-    # No bus-id map: torch rows carry mask ids, so the MIG correction would hide a free card.
+    # Torch rows carry mask ids, so the physical MIG correction would hide a free card.
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.hardware import nvidia
 
@@ -312,7 +294,7 @@ def test_torch_fallback_rows_skip_the_physical_mig_correction(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_get_gpu_memory_nvml", staticmethod(lambda: [(0, 1024, 5120)])
     )
-    assert _auto(_FASTEST) == [0]  # torch: mask id 0 has 70 GB free
+    assert _auto(_FASTEST) == [0]
     assert torch_calls == [[0, 1]]
 
 
@@ -335,9 +317,6 @@ def test_card_identities_are_read_once(monkeypatch):
     assert hw._cuda_cards_identical() is True
     assert hw._cuda_cards_identical([0, 1]) is True
     assert reads == [1]
-
-
-# Item 4: catalog refreshes do not rank live on single-GPU / homogeneous hosts.
 
 
 def _catalog(monkeypatch):
@@ -389,16 +368,13 @@ def test_catalog_refresh_ranks_once_on_mixed_or_unknown_cards(monkeypatch, ident
     assert planned_gpu_ordinal() == (False, None)
 
 
-# The route's gate answers from memory, or runs on a worker thread.
-
-
 @pytest.mark.parametrize(
     "device, count, mask, cached",
     [
-        (DeviceType.CUDA, 1, None, False),  # counted single GPU: answered inline
-        (DeviceType.MLX, None, None, False),  # Apple: answered inline
-        (None, None, None, None),  # detection not run yet
-        (DeviceType.CUDA, None, None, None),  # unmasked, never counted
+        (DeviceType.CUDA, 1, None, False),
+        (DeviceType.MLX, None, None, False),
+        (None, None, None, None),
+        (DeviceType.CUDA, None, None, None),
         (DeviceType.CUDA, 2, "GPU-abc,GPU-def", None),  # UUID mask may run nvidia-smi
     ],
 )
@@ -450,7 +426,7 @@ def test_identical_rows_with_a_mig_card_are_not_identical(monkeypatch):
 
 
 def test_catalog_compares_every_card_when_mask_ids_are_not_smi_rows(monkeypatch):
-    # FASTEST_FIRST subset mask "0,2": those are CUDA ordinals, not nvidia-smi rows 0 and 2.
+    # Under FASTEST_FIRST, mask ids are CUDA ordinals, not nvidia-smi rows.
     routes, planned = _catalog(monkeypatch)
     _ordinary(monkeypatch, visible = (0, 2))
     monkeypatch.setattr(hw, "_cuda_order_matches_smi", lambda: False)
@@ -471,8 +447,8 @@ def test_catalog_compares_every_card_when_mask_ids_are_not_smi_rows(monkeypatch)
 @pytest.mark.parametrize(
     "listing",
     [
-        types.SimpleNamespace(returncode = 1, stdout = ""),  # nvidia-smi -L failed
-        types.SimpleNamespace(returncode = 0, stdout = ""),  # empty output
+        types.SimpleNamespace(returncode = 1, stdout = ""),
+        types.SimpleNamespace(returncode = 0, stdout = ""),
         "timeout",
     ],
 )
@@ -494,7 +470,6 @@ def test_failed_mig_discovery_is_unknown_not_identical(monkeypatch, listing):
     monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", _run)
     assert hw._nvidia_mig_gpu_indices_or_none() is None
     assert hw._cuda_cards_identical() is None
-    # The load path keeps card 0 explicit when MIG is unknown.
     _two_cards(monkeypatch, [_dev(0, 80.0, 0.5), _dev(1, 80.0, 0.5)], {0: (8, 0), 1: (8, 0)})
     monkeypatch.setattr(hw, "_nvidia_mig_gpu_indices_or_none", lambda: None)
     assert dd.resolve_auto_cuda_ordinal() == 0
@@ -520,14 +495,14 @@ def test_mig_listing_parses_slices():
 
 
 def test_fastest_first_mask_with_an_integrated_card_keeps_torch(monkeypatch):
-    # [] = mapping known but an integrated card is mapped: its nvidia-smi row is a carve-out.
+    # [] means an integrated card is mapped, whose nvidia-smi row is a carve-out.
     torch_calls, reads = _fastest_first_host(monkeypatch, [])
     with patch.dict(os.environ, _FASTEST, clear = True):
         assert hw._smi_rows_for_cuda_ordinals([0, 1]) is None
         assert hw._smi_rows_for_cuda_ordinals([0, 1]) is None
         hw.auto_select_gpu_ids("m", required_override_gb = 8.0)
     assert torch_calls == [[0, 1]]
-    assert reads == [1]  # cached, the child is not re-run
+    assert reads == [1]
 
 
 @pytest.mark.parametrize(
@@ -540,9 +515,9 @@ def test_fastest_first_mask_with_an_integrated_card_keeps_torch(monkeypatch):
         (
             "0000:3b:00.0 0 85899345920 NVIDIA H100\n0000:1a:00.0 1 128000000000 NVIDIA GB10\n",
             [],
-        ),  # integrated card mapped
-        ("0000:3b:00.0\n", None),  # no attribute: unreadable
-        ("- 0 85899345920 NVIDIA H100\n", None),  # the driver gave no bus id: nothing to join on
+        ),
+        ("0000:3b:00.0\n", None),
+        ("- 0 85899345920 NVIDIA H100\n", None),
     ],
 )
 def test_cuda_ordinal_rows_parse_bus_ids_and_integrated(monkeypatch, child_out, expected):
@@ -550,7 +525,7 @@ def test_cuda_ordinal_rows_parse_bus_ids_and_integrated(monkeypatch, child_out, 
 
     from utils.hardware import nvidia
 
-    # The real driver query on a faked child (conftest replaces it with the test torch's devices).
+    # Run the real driver query; conftest replaces it with the test torch's devices.
     monkeypatch.setattr(nvidia, "get_cuda_device_info", _REAL_GET_CUDA_DEVICE_INFO)
     child = types.SimpleNamespace(returncode = 0, stdout = child_out)
     smi = types.SimpleNamespace(returncode = 0, stdout = "0, 00000000:1A:00.0\n1, 00000000:3B:00.0\n")
@@ -560,7 +535,6 @@ def test_cuda_ordinal_rows_parse_bus_ids_and_integrated(monkeypatch, child_out, 
 
 
 def test_identity_compares_every_listed_row_not_a_stale_count(monkeypatch):
-    # A torch-fallback count of 2 must not hide a third, different card nvidia-smi lists.
     from utils.hardware import nvidia
 
     row = ("NVIDIA A100-SXM4-80GB", "81920 MiB", "8.0", "1410 MHz")
@@ -602,9 +576,9 @@ def test_card_zero_stays_explicit_once_a_thread_was_pinned_elsewhere(monkeypatch
     _two_cards(monkeypatch, [_dev(0, 80.0, 0.5), _dev(1, 80.0, 40.0)], {0: (8, 0), 1: (8, 0)})
     monkeypatch.setattr(torch.cuda, "set_device", lambda ordinal: None)
     dd.pin_cuda_ordinal(0)
-    assert dd.resolve_auto_cuda_ordinal() is None  # pinning card 0 leaves no worker elsewhere
+    assert dd.resolve_auto_cuda_ordinal() is None
     dd.pin_cuda_ordinal(1)
-    # A pooled worker may now sit on card 1: the winner is named so preflight reads card 0.
+    # A pooled worker may now sit on card 1, so the winner is named for preflight.
     assert dd.resolve_auto_cuda_ordinal() == 0
 
 
@@ -620,7 +594,7 @@ def test_hardware_redetection_rereads_card_identities(monkeypatch):
     monkeypatch.setattr(hw, "_nvidia_mig_gpu_indices_or_none", lambda: set())
     monkeypatch.setattr(hw, "_cuda_card_identities", {})
     assert hw._cuda_cards_identical() is True
-    inventory[0] = {0: a100, 1: h100}  # card 1 swapped, same count
-    assert hw._cuda_cards_identical() is True  # cached until re-detection
+    inventory[0] = {0: a100, 1: h100}
+    assert hw._cuda_cards_identical() is True
     gpu_query.invalidate_static("test: card swapped")
     assert hw._cuda_cards_identical() is False

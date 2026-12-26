@@ -4,7 +4,6 @@
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session";
 import { useSyncExternalStore } from "react";
 
-// Skills last mentioned, picked or created here, newest first; the catalog carries no times.
 const STORAGE_KEY = "unsloth_recent_skills";
 const MAX_RECENT = 20;
 const EMPTY: readonly string[] = [];

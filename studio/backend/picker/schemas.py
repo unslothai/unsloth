@@ -5,13 +5,12 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-# Mirror the frontend chat-template cap here, since MaxBodyMiddleware caps only the whole body;
-# templates reach ~230 KB (issue 14841), under the 1 MiB frontend budget.
+# Mirrors the frontend cap, since MaxBodyMiddleware caps only the whole body.
 MAX_CHAT_TEMPLATE_BYTES = 512 * 1024
 
 
 def chat_template_byte_length(value: str) -> Optional[int]:
-    """UTF-8 byte length, or None for unpaired surrogates (JSON accepts, cannot encode); callers treat None as reject."""
+    """None means unpaired surrogates; reject."""
     try:
         return len(value.encode("utf-8"))
     except UnicodeEncodeError:

@@ -26,7 +26,7 @@ type TauriAutoAuthOptions = {
   force?: boolean;
 };
 
-// Route guards can call this concurrently; dedupe so first-launch password change cannot race.
+// Deduped so concurrent calls can't race the first-launch password change.
 let pending: { promise: Promise<boolean>; force: boolean } | null = null;
 let lastTauriAuthFailure: string | null = null;
 let tauriLoginRequired = false;
@@ -35,7 +35,7 @@ export function isTauriLoginRequired(): boolean {
   return tauriLoginRequired;
 }
 
-// A shell marker file, not localStorage: WebView2 writes lazily, so a quick quit lost the sign-out.
+// A shell file: WebView2 writes localStorage lazily and lost sign-outs.
 export async function markDesktopSignedOut(): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("desktop_mark_signed_out");
@@ -77,7 +77,6 @@ function isBackendNotReady(error: unknown): boolean {
 }
 
 async function doTauriAutoAuth(options: TauriAutoAuthOptions): Promise<boolean> {
-  // Desktop must handle password-change state internally in Rust.
   if (!options.force && hasAuthToken() && !mustChangePassword()) {
     clearTauriAuthFailure();
     return true;
@@ -106,7 +105,6 @@ async function doTauriAutoAuth(options: TauriAutoAuthOptions): Promise<boolean> 
     }
     if ("login_required" in tokens) {
       tauriLoginRequired = true;
-      // A managed account signs in in the document; do not discard the session it holds.
       const outcome = hasRefreshToken()
         ? await refreshSessionOutcome()
         : "rejected";
@@ -118,20 +116,18 @@ async function doTauriAutoAuth(options: TauriAutoAuthOptions): Promise<boolean> 
         }
         return true;
       }
-      // Keep the session; the forced startup probe still releases the startup screen.
       if (outcome === "unavailable") {
         clearTauriAuthFailure();
         return options.force === true;
       }
       clearAuthTokens();
       clearTauriAuthFailure();
-      // The forced startup probe must release the startup screen so the login form can mount; ordinary API recovery still returns false.
       const { router } = await import("@/app/router");
       await router.navigate({ to: "/login", replace: true });
       return options.force === true;
     }
     tauriLoginRequired = false;
-    // Owner tokens after the last managed account is deleted must not inherit its browser data.
+    // Owner must not inherit a deleted account's browser data.
     await transitionBrowserAccount(OWNER_BROWSER_ACCOUNT, "/chat", () => {
       storeAuthTokens(tokens.access_token, tokens.refresh_token);
       setMustChangePassword(false);
@@ -146,7 +142,6 @@ async function doTauriAutoAuth(options: TauriAutoAuthOptions): Promise<boolean> 
   }
 }
 
-/** Silently authenticate in Tauri desktop mode; also true when only a forced startup probe verified the shell. */
 export function tauriAutoAuth(
   options: TauriAutoAuthOptions = {},
 ): Promise<boolean> {
@@ -160,7 +155,7 @@ export function tauriAutoAuth(
     pending = { promise, force };
   }
   if (!force && pending.force) {
-    // An API retry may share the forced probe, but shell readiness alone must not authorize it.
+    // Shell readiness alone must not authorize an API retry.
     return pending.promise.then(
       (ready) => ready && (!tauriLoginRequired || hasAuthToken()),
     );

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-server's Jinja rejects m.content.0.output, so such a GGUF launches from a repaired copy."""
-
 from __future__ import annotations
 
 import sys

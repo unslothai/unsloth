@@ -1,5 +1,5 @@
-# Under "Stop", a bare `node -v` for an absent node throws past `2>$null`; this runs the
-# real guarded probe lines and asserts setup would not terminate.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Under "Stop", a bare `node -v` for an absent node throws past `2>$null`.
 $ErrorActionPreference = "Stop"
 $script:failures = 0
 function Check($name, $cond) {
@@ -8,7 +8,6 @@ function Check($name, $cond) {
 }
 
 $setupPath = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", "..", "studio", "setup.ps1"))).Path
-# Only the two system-version probe assignments, not the OXC-runtime npm guard.
 $probeLines = (Get-Content $setupPath) | Where-Object {
     $_ -match '\$Sys(Node|Npm)Version = try \{ if \(Get-Command (node|npm) -ErrorAction SilentlyContinue'
 }
@@ -35,25 +34,21 @@ function Invoke-WithoutNode([string]$body) {
     return [pscustomobject]@{ ExitCode = $code; Output = $out }
 }
 
-# 1. The guarded probes must not terminate and must yield empty versions.
 $guarded = ($probeLines -join "`n") + "`nWrite-Output ""RESULT node=[`$SysNodeVersion] npm=[`$SysNpmVersion]"""
 $r = Invoke-WithoutNode $guarded
 Check "guarded probes do not terminate when node is absent (exit 0)" ($r.ExitCode -eq 0)
 Check "guarded probes yield empty node/npm versions" ($r.Output -match 'RESULT node=\[\] npm=\[\]')
 
-# 2. Negative control: the old unguarded form DOES terminate.
 $unguarded = "`$SysNodeVersion = (node -v 2>`$null)`nWrite-Output ""REACHED"""
 $n = Invoke-WithoutNode $unguarded
 Check "unguarded bare probe terminates under Stop (negative control)" ($n.ExitCode -ne 0 -and $n.Output -notmatch 'REACHED')
 
-# 3. A present-but-throwing shim must still degrade to empty.
 $throwShims = "function node { throw 'boom' }`nfunction npm { throw 'boom' }`n"
 $broken = $throwShims + ($probeLines -join "`n") + "`nWrite-Output ""RESULT node=[`$SysNodeVersion] npm=[`$SysNpmVersion]"""
 $b = Invoke-WithoutNode $broken
 Check "guarded probes do not terminate when a present shim throws (exit 0)" ($b.ExitCode -eq 0)
 Check "guarded probes yield empty versions when a present shim throws" ($b.Output -match 'RESULT node=\[\] npm=\[\]')
 
-# 4. Negative control: Get-Command without try/catch terminates on a throwing command.
 $brokenUnguarded = "function node { throw 'boom' }`n`$SysNodeVersion = if (Get-Command node -ErrorAction SilentlyContinue) { (node -v 2>`$null) } else { '' }`nWrite-Output ""REACHED"""
 $bn = Invoke-WithoutNode $brokenUnguarded
 Check "if-guard without try/catch terminates on a throwing present command (negative control)" ($bn.ExitCode -ne 0 -and $bn.Output -notmatch 'REACHED')

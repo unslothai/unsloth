@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 with text_only: the FP8 copy of a vision-language model's text part loads again. Transformers saved it
-under the weight names of the whole model, which the text-only class does not know."""
+"""load_in_fp8 with text_only: the FP8 copy of a VLM's text part must load again."""
 
 import os
 import types
@@ -86,7 +85,7 @@ def test_the_fp8_copy_holds_every_weight_of_the_text_model(on_cpu, tmp_path, fam
 
     source = tmp_path / "source"
     name, whole = _source(family, source)
-    # A copy that an earlier release left behind holds the whole model's names: it is not read again.
+    # A copy from an earlier release holds the whole model's names: it is not read again.
     folder = f"source-fp8-row-{loader_utils._fp8_source_digest(str(source))}-text-only"
     (tmp_path / folder).mkdir()
     copy = loader_utils._offline_quantize_to_fp8(str(source), "row", text_only = True)

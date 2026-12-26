@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The first container start writes the notebooks in one pass; later starts do not read them again."""
-
 from __future__ import annotations
 
 import errno
@@ -157,7 +155,6 @@ def test_keep_intro_copies_the_notebooks_as_they_are(tree):
 
 @pytest.mark.parametrize("stop_at", ["_create", "_write_state"])
 def test_a_first_start_cut_off_midway_is_finished_by_the_next(strip, tree, monkeypatch, stop_at):
-    """Files written without a state are recognised by their bytes, so none is left to the user."""
     template, dest = tree
     real, calls = getattr(strip, stop_at), []
 
@@ -324,7 +321,6 @@ def test_later_starts_read_no_notebook_until_a_record_changes(strip, tree, monke
     _start(tree)
     assert _migrate(strip, dest, monkeypatch) == 0
 
-    # A refresh publishes a new upstream notebook and its record.
     path, state = dest / "nb" / "n3.ipynb", dest / ".unsloth_sync_state"
     old = _sha(path)
     path.write_text(_nb("upstream v2"))

@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU, Triton interpreter: the 4-bit AdamW step (unsloth/kernels/adamw_4bit.py) writes the same bits with its
-fast paths (one column modulo per block, 4-step binary search for the v and m codes, several row tiles per column
-max program, 4 blocks per step program, no subnormal sqrt rescale) as with the reference paths (per element modulo,
-15 comparisons per code, one row tile, 8 blocks, the rescale), over steps with zero, outlier, tiny, huge and nan gradients and every
-weight dtype; and one multi-tensor launch over float32-state weights writes the per-weight kernel's bits.
-TRITON_INTERPRET must be set before triton imports, so the check runs in a subprocess."""
+"""TRITON_INTERPRET must be set before triton imports, so checks run in a subprocess."""
 
 import os
 import subprocess
@@ -263,8 +258,7 @@ SUBNORMAL = PRELUDE + textwrap.dedent(
 
 
 def test_subnormal_v_survives_a_flushing_sqrt_interpreted(tmp_path):
-    # CUDA Triton < 3.6 flushes a subnormal sqrt input to 0; with the rescale on (_SUBNORMAL_FIX there) a block of
-    # ~1e-20 gradients keeps a non-zero v_scale and the float32-state launch a bounded update.
+    # CUDA Triton < 3.6 flushes a subnormal sqrt input to 0; _SUBNORMAL_FIX rescales against that.
     script = tmp_path / "subnormal.py"
     script.write_text(SUBNORMAL, encoding = "utf-8")
     out = subprocess.run(
@@ -326,8 +320,7 @@ OVERLAP = PRELUDE + textwrap.dedent(
 
 
 def test_overlapping_weights_keep_step_order_interpreted(tmp_path):
-    # The float32-state launch runs after the per-weight loop: a weight sharing bytes with another (or listed
-    # twice) must stay on the per-weight path, or its update moves past the other weight's.
+    # A weight sharing bytes with another must stay per-weight, or its update is reordered.
     script = tmp_path / "overlap.py"
     script.write_text(OVERLAP, encoding = "utf-8")
     out = subprocess.run(
@@ -391,8 +384,7 @@ NO_REPLAY = PRELUDE + textwrap.dedent(
 
 
 def test_failure_after_the_update_kernel_is_not_replayed_interpreted(tmp_path):
-    # A launch failing after the 4-bit update kernel was queued must raise: replaying the batch on the torch path
-    # would apply the step twice.
+    # A launch failing after the update kernel was queued must raise, or a replay applies the step twice.
     script = tmp_path / "no_replay.py"
     script.write_text(NO_REPLAY, encoding = "utf-8")
     out = subprocess.run(

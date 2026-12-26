@@ -46,7 +46,6 @@ export function reasoningTextRange(
 
 let probe: Range | null = null;
 
-/** Capture the first visible character, including when its block starts above the viewport. */
 export function captureReasoningAnchor(
   root: Element,
   viewport: Element,
@@ -76,7 +75,7 @@ export function captureReasoningAnchor(
         low = middle + 1;
       else high = middle;
     }
-    // Stay inside this text node so the needle never depends on synthesized layout whitespace.
+    // Stay in this text node: the needle must not depend on synthesized layout whitespace.
     const text = node.data.slice(low, Math.min(node.length, low + 32));
     range.setStart(node, low);
     range.setEnd(node, low + text.length);

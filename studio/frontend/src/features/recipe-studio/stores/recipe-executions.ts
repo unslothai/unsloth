@@ -32,7 +32,15 @@ const DEFAULT_RUN_SETTINGS: RecipeRunSettings = {
   shutdownErrorWindow: 10,
 };
 
+// Outside the store on purpose: a recipe that is opened again is still busy with its own run.
+const busyRecipes: Record<RecipeExecutionKind, Set<string>> = {
+  preview: new Set(),
+  full: new Set(),
+};
+
 type RecipeExecutionsState = {
+  /** The recipe on screen; every run field below belongs to it. */
+  recipeId: string | null;
   runDialogOpen: boolean;
   runDialogKind: RecipeExecutionKind;
   previewRows: number;
@@ -51,15 +59,19 @@ type RecipeExecutionsState = {
   setFullRunName: (name: string) => void;
   setRunErrors: (errors: string[]) => void;
   setRunSettings: (patch: Partial<RecipeRunSettings>) => void;
-  setPreviewLoading: (loading: boolean) => void;
-  setFullLoading: (loading: boolean) => void;
+  setRunLoading: (
+    recipeId: string,
+    kind: RecipeExecutionKind,
+    loading: boolean,
+  ) => void;
   setExecutions: (records: RecipeExecutionRecord[]) => void;
   upsertExecution: (record: RecipeExecutionRecord) => void;
   selectExecution: (id: string | null) => void;
-  resetForRecipe: () => void;
+  resetForRecipe: (recipeId: string) => void;
 };
 
 const INITIAL_STATE = {
+  recipeId: null,
   runDialogOpen: false,
   runDialogKind: "preview",
   previewRows: 5,
@@ -73,6 +85,7 @@ const INITIAL_STATE = {
   selectedExecutionId: null,
 } satisfies Pick<
   RecipeExecutionsState,
+  | "recipeId"
   | "runDialogOpen"
   | "runDialogKind"
   | "previewRows"
@@ -116,11 +129,31 @@ export const useRecipeExecutionsStore = create<RecipeExecutionsState>((set) => (
         ...patch,
       },
     })),
-  setPreviewLoading: (loading) => set({ previewLoading: loading }),
-  setFullLoading: (loading) => set({ fullLoading: loading }),
+  setRunLoading: (recipeId, kind, loading) => {
+    if (loading) {
+      busyRecipes[kind].add(recipeId);
+    } else {
+      busyRecipes[kind].delete(recipeId);
+    }
+    set((state) => {
+      if (state.recipeId !== recipeId) {
+        return state;
+      }
+      return kind === "preview"
+        ? { previewLoading: loading }
+        : { fullLoading: loading };
+    });
+  },
   setExecutions: (records) =>
-    set(() => {
-      const normalized = sortExecutions(records.map(withExecutionDefaults));
+    set((state) => {
+      // A live run may have reported while the saved list was loading: its record is newer.
+      const live = new Set(state.executions.map((item) => item.id));
+      const normalized = sortExecutions([
+        ...state.executions,
+        ...records
+          .filter((item) => !live.has(item.id))
+          .map(withExecutionDefaults),
+      ]);
       return {
         executions: normalized,
         selectedExecutionId: normalized[0]?.id ?? null,
@@ -128,13 +161,26 @@ export const useRecipeExecutionsStore = create<RecipeExecutionsState>((set) => (
     }),
   upsertExecution: (record) =>
     set((state) => {
+      // A run goes on after its recipe is left, but it must not show up in another one.
+      if (state.recipeId !== record.recipeId) {
+        return state;
+      }
       const normalized = withExecutionDefaults(record);
       const withoutCurrent = state.executions.filter((item) => item.id !== normalized.id);
       return {
         executions: sortExecutions([normalized, ...withoutCurrent]),
-        selectedExecutionId: normalized.id,
+        selectedExecutionId:
+          withoutCurrent.length === state.executions.length
+            ? normalized.id
+            : state.selectedExecutionId,
       };
     }),
   selectExecution: (id) => set({ selectedExecutionId: id }),
-  resetForRecipe: () => set(INITIAL_STATE),
+  resetForRecipe: (recipeId) =>
+    set({
+      ...INITIAL_STATE,
+      recipeId,
+      previewLoading: busyRecipes.preview.has(recipeId),
+      fullLoading: busyRecipes.full.has(recipeId),
+    }),
 }));

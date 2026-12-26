@@ -53,6 +53,16 @@ test("formulas are drawn in HTML from the whole TeX, whichever delimiters the re
   assert.doesNotMatch(markdownToHtml("so $x$ is", true), /katex-display/);
 });
 
+test("a formula on its own line gets no empty line after it", () => {
+  const formula = (tex: string) =>
+    `<span class="formula formula-display">\\[ ${tex} \\]</span>`;
+  assert.equal(
+    markdownToHtml("1. Subtract $5$\n   twice:\n   \\[ a = 1 \\]\n   \\[ b = 2 \\]\n   Done"),
+    `<ol>\n<li>Subtract <span class="formula">$5$</span><br>twice:<br>${formula("a = 1")}${formula("b = 2")}Done</li>\n</ol>\n`,
+  );
+  assert.match(markdownToHtml("$$a = 1$$\n$$b = 2$$"), /1\$\$<\/span><br><span/);
+});
+
 test("formulas reach the PDF exactly as written", () => {
   for (const tex of [
     String.raw`$$\begin{pmatrix} a & b \\ c & d \end{pmatrix}$$`,

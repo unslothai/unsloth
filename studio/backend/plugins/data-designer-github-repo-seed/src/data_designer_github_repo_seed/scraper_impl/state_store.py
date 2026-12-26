@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checkpoint state management for resumable scraping."""
-
 from __future__ import annotations
 
 import json
@@ -14,12 +12,11 @@ from typing import Any, Dict, NamedTuple
 
 
 def _locale_encoding() -> str:
-    """The codepage a pre-UTF-8 release here would have written, or "". Empty on a UTF-8 host, where there is no codepage to attribute the file to."""
     try:
         # novermin -- 3.11, and the except below IS the guard. vermin reads names
         # rather than control flow, so it cannot see that this is already handled.
         preferred = locale.getencoding()  # novermin
-    except AttributeError:  # Python < 3.11
+    except AttributeError:
         preferred = locale.getpreferredencoding(False)
     if preferred.lower().replace("-", "").replace("_", "") == "utf8":
         return ""
@@ -31,7 +28,7 @@ _DOUBLE_BYTE_ENCODINGS = ("cp932", "cp936", "cp949", "cp950")
 
 
 def _parse(raw: bytes, encoding: str) -> Any:
-    """Parse one JSON document under *encoding*, or None if it does not. RecursionError is a RuntimeError, so nesting json.loads will not descend is the one parse failure the other three miss. Both callers run this outside any further handler, so it has to answer None here or a single damaged record aborts the scraper at startup instead of being skipped."""
+    """RecursionError is caught so a damaged record cannot abort startup."""
     try:
         return json.loads(raw.decode(encoding))
     except (UnicodeDecodeError, LookupError, ValueError, RecursionError):
@@ -44,9 +41,8 @@ class _Reading(NamedTuple):
 
 
 def _read_line(raw: bytes, codepage: str) -> _Reading:
-    """Codepage reads only recover ASCII dedup keys, and never decide; first valid parse wins."""
+    """Codepage reads only recover ASCII dedup keys and never decide."""
     as_utf8 = _parse(raw, "utf-8")
-    # A record that reads as UTF-8 needs no second reading: re-parsing cost 2.8x on a 76 MB shard, and these reach gigabytes.
     if isinstance(as_utf8, dict):
         return _Reading(as_utf8, None)
     for encoding in (codepage, "latin-1", *_DOUBLE_BYTE_ENCODINGS):
@@ -59,8 +55,6 @@ def _read_line(raw: bytes, codepage: str) -> _Reading:
 
 
 class _Scan(NamedTuple):
-    """What a pass over an existing shard established about it."""
-
     legacy: bool
     readable: bool
     saw_non_ascii: bool
@@ -74,7 +68,7 @@ class StateStore:
         self.path.parent.mkdir(parents = True, exist_ok = True)
         self._lock = threading.Lock()
         self._data: Dict[str, Any] = {}
-        # Read whole, and UTF-8 only unlike the shards below: a checkpoint holds nothing but base64 cursors and booleans, so a codepage retry could only resume on a mojibaked cursor GitHub rejects with INVALID_CURSOR_ARGUMENTS, whose empty page marks the stream done. Dropping a damaged checkpoint re-scrapes from page one, which the writers dedup.
+        # UTF-8 only: a mojibaked cursor gets an empty page, marking the stream done.
         if self.path.exists():
             try:
                 raw = self.path.read_bytes()
@@ -115,8 +109,6 @@ class StateStore:
 
 
 class JsonlWriter:
-    """Append-only JSONL writer, thread-safe, with line buffering."""
-
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents = True, exist_ok = True)
@@ -131,13 +123,12 @@ class JsonlWriter:
             if scan.legacy:
                 self._count_seen_keys |= scan.legacy_keys
             if scan.saw_non_ascii or not scan.readable:
-                # Never convert: the writing encoding is unrecoverable and guessing mojibakes the records. Pure ASCII appends store identically under every codepage, and json.loads turns the escapes back.
+                # Never convert: guessing the encoding mojibakes records; ASCII is safe.
                 encoding = "ascii"
                 self._ensure_ascii = True
         self._fh = self.path.open("a", buffering = 1, encoding = encoding, errors = "strict")
 
     def _scan_existing(self) -> _Scan:
-        """Vote per non-ASCII line; more than one vote is needed. The file is never rewritten, so a wrong verdict costs at most a duplicate."""
         legacy_votes = 0
         utf8_votes = 0
         saw_non_ascii = False
@@ -148,7 +139,6 @@ class JsonlWriter:
                 for raw in handle:
                     line = raw.strip()
                     reading = _read_line(line, self._codepage)
-                    # ASCII reads the same everywhere: no vote, no constraint.
                     if not line.isascii():
                         saw_non_ascii = True
                         if reading.as_utf8 is None and reading.as_legacy is not None:
@@ -184,7 +174,6 @@ class JsonlWriter:
         return key in self._count_seen_keys
 
     def write(self, obj: dict) -> bool:
-        """Return True if newly written, False if already present."""
         k = self._key(obj)
         with self._lock:
             if k is not None and k in self._count_seen_keys:

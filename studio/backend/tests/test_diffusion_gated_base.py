@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gated base preflight names the repo up front; other errors fall through so offline loads work."""
-
 from __future__ import annotations
 
 import os
@@ -43,7 +41,6 @@ def _stub_hub(
     model_info_error = None,
     download_error = None,
 ):
-    """Point model_info / the byte-URL HEAD at canned outcomes; returns the probe log."""
     probed: list = []
 
     class _Api:
@@ -69,7 +66,7 @@ def _stub_hub(
 
     monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
     monkeypatch.setattr("huggingface_hub.get_hf_file_metadata", _metadata)
-    # No ambient cache: whether THIS box happens to hold the repo must not decide the test.
+    # No ambient cache: whether this box holds the repo must not decide the test.
     monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", lambda *a, **k: None)
     monkeypatch.setattr(
         "huggingface_hub.hf_hub_download",
@@ -120,7 +117,7 @@ def test_a_network_error_fails_open(monkeypatch):
 
 
 def test_unreadable_metadata_is_named_too(monkeypatch):
-    # A private / renamed base 401s on model_info, which the size estimate swallows into zero bytes.
+    # A private or renamed base 401s on model_info; the size estimate swallows it as zero bytes.
     from huggingface_hub.errors import RepositoryNotFoundError
 
     _stub_hub(
@@ -141,9 +138,7 @@ def test_unreadable_metadata_is_named_too(monkeypatch):
 
 
 def test_an_already_downloaded_base_is_never_refused(monkeypatch, tmp_path):
-    """A base whose bytes are on disk loads today with no token: hf_hub_download catches the gated
-    401 HEAD and returns the cached pointer, so probing live access could only refuse a load that
-    already works. The never-downloaded pick this preflight exists for still probes."""
+    """A base already on disk loads without a token, so probing live access could only wrongly refuse."""
     root = tmp_path / "hub"
     folder = root / f"models--{GATED_REPO.replace('/', '--')}"
     commit = "c" * 40
@@ -191,7 +186,7 @@ def test_local_and_non_repo_bases_are_skipped(monkeypatch, tmp_path):
 
 
 def test_a_base_whose_home_cannot_be_resolved_fails_open(monkeypatch):
-    # '~other/models' reaches the local-path probe, where pathlib raises RuntimeError (not OSError).
+    # pathlib raises RuntimeError, not OSError, for an unresolvable home.
     probed = _stub_hub(monkeypatch, info = _FakeInfo(False))
 
     class _NoHomePath:
@@ -235,7 +230,7 @@ def test_download_plan_refuses_a_gated_base_before_listing_files(monkeypatch):
 
 
 def test_the_pre_eviction_preflight_refuses_the_same_gated_base(monkeypatch):
-    # Runs BEFORE acquire_for, since _run_load checks only after the GPU was taken from chat.
+    # Runs before acquire_for: _run_load checks only after the GPU was taken from chat.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     _stub_hub(
         monkeypatch,
@@ -329,9 +324,7 @@ def test_run_load_stamps_the_gated_error_on_the_load(monkeypatch):
 
 
 def _hub_http_error(cls, message, status):
-    """Build an HfHubHTTPError subclass portably: huggingface_hub 1.x made ``response`` a REQUIRED
-    keyword-only argument, and CI resolves 1.x (transformers pins huggingface-hub>=1.5 over
-    studio.txt's 0.36.2). Passing it works on both."""
+    """huggingface_hub 1.x requires the response keyword; passing it also works on 0.36."""
     import requests
 
     response = requests.Response()
@@ -340,16 +333,13 @@ def _hub_http_error(cls, message, status):
 
 
 def _auth_error(status):
-    """The bare HfHubHTTPError hf_raise_for_status leaves for an unclassified 401/403: its
-    RepoNotFound branch excludes 401 "Invalid credentials in Authorization header" by name, and a
-    permission-scoped 403 has no branch at all, so neither becomes GatedRepoError."""
+    """hf_raise_for_status leaves some 401/403 as bare HfHubHTTPError, not GatedRepoError."""
     from huggingface_hub.errors import HfHubHTTPError
     return _hub_http_error(HfHubHTTPError, f"{status} Client Error.", status)
 
 
 @pytest.mark.parametrize("status", [401, 403])
 def test_an_invalid_token_is_an_access_error_not_a_transient_one(status, monkeypatch):
-    """An expired token must not fail open: that is the case the probe exists for."""
     _stub_hub(monkeypatch, model_info_error = _auth_error(status))
     with pytest.raises(ValueError) as excinfo:
         _assert_base_repo_accessible(GATED_REPO, "stale-token")
@@ -358,7 +348,6 @@ def test_an_invalid_token_is_an_access_error_not_a_transient_one(status, monkeyp
 
 @pytest.mark.parametrize("status", [401, 403])
 def test_an_invalid_token_on_the_byte_probe_is_an_access_error(status, monkeypatch):
-    """Same on the second half, where metadata succeeded and only the HEAD carries the verdict."""
     _stub_hub(monkeypatch, info = _FakeInfo("auto"), download_error = _auth_error(status))
     with pytest.raises(ValueError) as excinfo:
         _assert_base_repo_accessible(GATED_REPO, "stale-token")
@@ -367,15 +356,13 @@ def test_an_invalid_token_on_the_byte_probe_is_an_access_error(status, monkeypat
 
 @pytest.mark.parametrize("status", [500, 429])
 def test_a_server_error_still_fails_open(status, monkeypatch):
-    """A 5xx or a rate limit is not an access verdict, so an offline-ish host still loads."""
     _stub_hub(monkeypatch, info = _FakeInfo("auto"), download_error = _auth_error(status))
     _assert_base_repo_accessible(GATED_REPO, "token")
 
 
 @pytest.mark.parametrize("token", ["", "   ", None])
 def test_a_blank_token_is_not_sent_as_a_credential(token, monkeypatch):
-    """build_hf_headers sends any str verbatim, so "" becomes a literal "Bearer " the Hub answers
-    401 to. Left unnormalized, the 401 handling would turn an open base into a hard access error."""
+    """build_hf_headers sends "" as a literal "Bearer ", which the Hub answers with 401."""
     seen: list = []
 
     class _Api:
@@ -395,9 +382,6 @@ def test_a_blank_token_is_not_sent_as_a_credential(token, monkeypatch):
 
 
 def test_the_native_plan_preflights_its_companion_repos_too(monkeypatch):
-    """A GPU-less host routes /images/download-plan to the sd.cpp planner, whose asset list carries
-    its own companion repos: flux.1's VAE is the gated black-forest-labs/FLUX.1-schnell. The size
-    probe swallows the 401, so without the preflight that entry plans at 0 bytes."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     from core.inference.sd_cpp_backend import SdCppDiffusionBackend
 
@@ -431,7 +415,7 @@ def test_the_native_plan_preflights_its_companion_repos_too(monkeypatch):
     detail = str(excinfo.value)
     assert gated in detail and f"https://huggingface.co/{gated}" in detail
 
-    # Z-Image decodes with the same FLUX.1 autoencoder, so with the mirror off it hits the same gate.
+    # Z-Image uses the FLUX.1 autoencoder, so with the mirror off it hits the same gate.
     with pytest.raises(ValueError, match = "FLUX.1-schnell"):
         b.download_plan(
             "unsloth/Z-Image-Turbo-GGUF",
@@ -439,7 +423,6 @@ def test_the_native_plan_preflights_its_companion_repos_too(monkeypatch):
             model_kind = "gguf",
         )
 
-    # An open family is untouched: every companion answers, so the plan is built exactly as before.
     from core.inference.diffusion_families import detect_family
 
     fam = detect_family("qwen-image")
@@ -448,7 +431,6 @@ def test_the_native_plan_preflights_its_companion_repos_too(monkeypatch):
         gguf_filename = "qwen-image-Q4_K_M.gguf",
         model_kind = "gguf",
     )
-    # Straight from the family table: the official diffusers VAE and the Qwen2.5-VL GGUF encoder.
     assert {e["repo_id"] for e in plan["entries"]} == {
         "unsloth/Qwen-Image-GGUF",
         fam.sd_cpp_vae[0],
@@ -458,8 +440,6 @@ def test_the_native_plan_preflights_its_companion_repos_too(monkeypatch):
 
 
 def test_the_native_plan_probes_the_asset_it_stages(monkeypatch):
-    """flux.1's native VAE repo is read for ae.safetensors only, so probing the pipeline manifest
-    there would neither verify access to that file nor see it in the cache."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     from core.inference.sd_cpp_backend import SdCppDiffusionBackend
 
@@ -515,9 +495,6 @@ def test_the_native_plan_probes_the_asset_it_stages(monkeypatch):
 
 
 def test_the_gguf_is_resolved_against_the_live_cache_root(monkeypatch, tmp_path):
-    """The prefetch stages the GGUF under the LIVE root, so an unpinned resolve reads
-    huggingface_hub's import-time constant and, after a mid-session cache change, pulls the whole
-    multi-GB file again inside the load lock."""
     live = tmp_path / "live"
     calls: list = []
 
@@ -561,9 +538,7 @@ def test_the_gguf_is_resolved_against_the_live_cache_root(monkeypatch, tmp_path)
 
 
 def test_a_private_but_already_downloaded_base_is_not_refused(monkeypatch):
-    """huggingface_hub folds 401 into RepositoryNotFoundError ("401 is misleading", utils/_http.py),
-    so a PRIVATE base already on disk is indistinguishable from a deleted one. Refusing it would
-    block a load that works: hf_hub_download serves the cached pointer once the token expires."""
+    """A private base 401s like a deleted one, but a cached copy still loads."""
     from huggingface_hub.errors import RepositoryNotFoundError
 
     private = "unsloth/private-base"
@@ -583,8 +558,6 @@ def test_a_private_but_already_downloaded_base_is_not_refused(monkeypatch):
 
 
 def test_a_deleted_or_renamed_base_still_raises_even_when_cached(monkeypatch):
-    """The other side of the split: a 404 is not an access verdict a stale copy can excuse. The
-    repo is gone, and the size estimate swallows the 404 into a zero-byte plan."""
     from huggingface_hub.errors import RepositoryNotFoundError
 
     _stub_hub(
@@ -601,10 +574,9 @@ def test_a_deleted_or_renamed_base_still_raises_even_when_cached(monkeypatch):
 
 
 def test_a_repo_not_found_with_no_response_still_raises(monkeypatch):
-    """No response means no readable status, so the cache escape is not granted; fail safe."""
     from huggingface_hub.errors import RepositoryNotFoundError
 
-    # Built via __new__: hub 1.x requires `response` and __init__ dereferences it unguarded.
+    # Built via __new__: hub 1.x requires `response` and __init__ dereferences it.
     err = RepositoryNotFoundError.__new__(RepositoryNotFoundError)
     Exception.__init__(err, "no response attached")
     err.response = None
@@ -621,8 +593,6 @@ def test_a_repo_not_found_with_no_response_still_raises(monkeypatch):
 
 
 def _native_backend_ready(monkeypatch):
-    """An SdCppDiffusionBackend whose binary resolution and asset fetch are stubbed out, so
-    ``_run_load`` reaches (or fails to reach) the preflight without touching a real engine."""
     from core.inference.sd_cpp_backend import SdCppDiffusionBackend
 
     b = SdCppDiffusionBackend(engine = None)
@@ -652,7 +622,7 @@ def _native_backend_ready(monkeypatch):
 
 
 def test_the_native_load_preflights_its_companion_repos_too(monkeypatch):
-    """images-page.tsx swallows the plan's 400 and still calls /images/load; native must preflight too."""
+    """images-page.tsx swallows the plan's 400 and still calls /images/load."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     from core.inference.diffusion_families import detect_family_for_pick
     from core.inference.sd_cpp_backend import _SdLoading
@@ -693,8 +663,6 @@ def test_the_native_load_preflights_its_companion_repos_too(monkeypatch):
 
 
 def test_the_native_load_probes_the_asset_it_stages_and_honours_the_cache(monkeypatch):
-    """Same two properties as the plan half, so the load half cannot drift: the probe is the file
-    THIS pick stages (a VAE-only repo has no manifest), and a cached companion is never refused."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
     from core.inference.diffusion_families import detect_family_for_pick
     from core.inference.sd_cpp_backend import _SdLoading
@@ -757,7 +725,6 @@ def _stub_shared_download(
     tmp_path,
     cached_elsewhere = (),
 ):
-    """Records each download's cache root; the import-time root can differ from the live one."""
     import utils.hf_xet_fallback as X
 
     seen: list = []
@@ -784,7 +751,6 @@ def _stub_shared_download(
 
 
 def test_the_prefetch_reuses_a_base_asset_cached_under_the_other_root(monkeypatch, tmp_path):
-    """Companion downloads pin to the live cache root, so after a folder change a gated base can 401."""
     seen = _stub_shared_download(monkeypatch, tmp_path, cached_elsewhere = {"ae.safetensors"})
     DiffusionBackend()._prefetch_files(
         "unsloth/FLUX.1-dev-GGUF",
@@ -793,7 +759,7 @@ def test_the_prefetch_reuses_a_base_asset_cached_under_the_other_root(monkeypatc
         ["ae.safetensors", "text_encoder/model.safetensors"],
         "no-access",
     )
-    # The files download side by side, so only the root each one resolved through is pinned, not the order.
+    # The files download side by side, so the order is not pinned.
     assert sorted(seen) == [
         ("ae.safetensors", None),
         ("text_encoder/model.safetensors", "/live-hub"),
@@ -801,10 +767,7 @@ def test_the_prefetch_reuses_a_base_asset_cached_under_the_other_root(monkeypatc
 
 
 def _stub_split_download(monkeypatch, per_file):
-    """Resolve each companion to the exact path ``per_file`` names, so a test can put the manifest
-    and the rest of the base under DIFFERENT cache roots the way a mid-session cache move does."""
     import utils.hf_xet_fallback as X
-
     monkeypatch.setattr(
         X,
         "_shared_hf_hub_download_with_xet_fallback",
@@ -817,7 +780,6 @@ def _stub_split_download(monkeypatch, per_file):
 
 
 def test_a_prefetch_split_across_roots_hands_back_no_snapshot(monkeypatch):
-    """A prefetch split across cache roots must return no snapshot, or from_pretrained misses the VAE."""
     old = "/old-hub/models--bfl--base/snapshots/" + "a" * 40
     live = "/live-hub/models--bfl--base/snapshots/" + "a" * 40
     _stub_split_download(
@@ -842,7 +804,6 @@ def test_a_prefetch_split_across_roots_hands_back_no_snapshot(monkeypatch):
 
 
 def test_a_prefetch_wholly_in_one_root_still_hands_back_that_snapshot(monkeypatch):
-    """A prefetch wholly in one root still returns its snapshot; subfolder files resolve there too."""
     root = "/old-hub/models--bfl--base/snapshots/" + "a" * 40
     _stub_split_download(
         monkeypatch,
@@ -866,8 +827,6 @@ def test_a_prefetch_wholly_in_one_root_still_hands_back_that_snapshot(monkeypatc
 
 
 def test_an_unreadable_gguf_cache_probe_still_downloads(tmp_path, monkeypatch):
-    """A malformed cache makes try_to_load_from_cache raise. That is not a verdict about the repo,
-    so it must not abort a remote GGUF load that only had to download."""
     import huggingface_hub
 
     def _boom(*a, **k):
@@ -887,7 +846,6 @@ def test_an_unreadable_gguf_cache_probe_still_downloads(tmp_path, monkeypatch):
 
 
 def test_a_base_excused_by_the_other_root_is_loaded_from_that_snapshot(monkeypatch, tmp_path):
-    """A base excused by the other cache root must load from the snapshot the preflight accepted."""
     from huggingface_hub.errors import RepositoryNotFoundError
 
     private = "unsloth/private-base"
@@ -925,7 +883,6 @@ def test_a_base_excused_by_the_other_root_is_loaded_from_that_snapshot(monkeypat
         hf_token,
         cancel_event = None,
         fetch_base = None,
-        # Track the real signature: the staging phase threads local_files_only into the prefetch.
         local_files_only = False,
     ):
         staged.append(base_files)
@@ -949,9 +906,7 @@ def test_a_base_excused_by_the_other_root_is_loaded_from_that_snapshot(monkeypat
 
 
 def test_a_base_excused_by_the_live_root_carries_no_snapshot(monkeypatch, tmp_path):
-    """The other side: a copy under the root the loader already reads needs no escort. Returning
-    one would pin ``from_pretrained`` to a local dir, so a partially cached base could no longer
-    finish its own download."""
+    """Returning a snapshot would stop a partially cached base from finishing its download."""
     from huggingface_hub.errors import RepositoryNotFoundError
 
     private = "unsloth/private-base"
@@ -971,7 +926,6 @@ def test_a_base_excused_by_the_live_root_carries_no_snapshot(monkeypatch, tmp_pa
 
 
 def test_the_native_fetch_reuses_a_base_asset_cached_under_the_other_root(monkeypatch, tmp_path):
-    """Same for the native sd.cpp loader, whose preflight grants the same two-root escape."""
     from core.inference.sd_cpp_backend import SdCppDiffusionBackend
 
     seen = _stub_shared_download(monkeypatch, tmp_path, cached_elsewhere = {"ae.safetensors"})
@@ -987,7 +941,6 @@ def test_the_native_fetch_reuses_a_base_asset_cached_under_the_other_root(monkey
 
 
 def test_a_gated_base_with_a_live_mirror_is_not_refused(monkeypatch):
-    """A gated base with a live mirror must not be refused, so probes must target the fetch repo."""
     mirror = "unsloth/FLUX.1-dev"
     probed: list = []
 
@@ -1029,8 +982,6 @@ def test_a_gated_base_with_a_live_mirror_is_not_refused(monkeypatch):
 
 
 def test_the_native_load_lets_the_mirror_stand_in_for_a_gated_companion(monkeypatch):
-    """Same rescue on the sd.cpp path, which has its own preflight and its own swap: both have to
-    take the same decision or the load refuses a companion it was about to fetch from elsewhere."""
     from core.inference.diffusion_families import detect_family_for_pick
     from core.inference.sd_cpp_backend import _SdLoading
 

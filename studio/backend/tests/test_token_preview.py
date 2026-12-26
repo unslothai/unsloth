@@ -266,8 +266,7 @@ def test_the_worker_loads_no_tokenizer_without_the_transformers_backports(monkey
 
 
 def test_a_quit_that_races_the_spawn_reaps_the_new_worker(monkeypatch):
-    """The latch is checked before the spawn, but a quit can land between that check and adopt_pid,
-    after the shutdown sweep took its snapshot. The worker must not outlive it."""
+    """A quit can land between the latch check and adopt_pid."""
     import multiprocessing as mp_module
 
     from core.training import account_jobs

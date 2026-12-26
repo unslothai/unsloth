@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Checks the amd and huggingfacenotorch extras exist, since security-audit.yml indexes them directly."""
-
 from __future__ import annotations
 
 import ast
@@ -33,7 +31,7 @@ def _extras() -> dict[str, list[str]]:
 
 
 def _extras_referenced_by_the_audit_workflow() -> set[str]:
-    """Must read all three shapes the workflow uses: literal index, guarded helper call, shell list."""
+    """Must read all three shapes: literal index, guarded helper call, shell list."""
     source = SECURITY_AUDIT.read_text(encoding = "utf-8")
     names = set()
     for block in _inline_python_blocks():
@@ -54,7 +52,6 @@ def _extras_referenced_by_the_audit_workflow() -> set[str]:
 
 
 def _is_optional_dependencies_lookup(node: ast.AST) -> bool:
-    """`<expr>["optional-dependencies"][<key>]`, whatever the key's quote style."""
     return (
         isinstance(node, ast.Subscript)
         and isinstance(node.value, ast.Subscript)
@@ -68,7 +65,6 @@ def _contains_node(root: ast.AST, target: ast.AST) -> bool:
 
 
 def _catches_key_error(handler: ast.ExceptHandler) -> bool:
-    """A bare `except`, or one naming KeyError or a superclass of it."""
     names = {"KeyError", "LookupError", "Exception", "BaseException"}
     t = handler.type
     if t is None:
@@ -78,7 +74,6 @@ def _catches_key_error(handler: ast.ExceptHandler) -> bool:
 
 
 def _inline_python_blocks() -> list[str]:
-    """Every `python ... <<PY` or `<<'PY'` heredoc in security-audit.yml, dedented."""
     source = SECURITY_AUDIT.read_text(encoding = "utf-8")
     blocks = re.findall(
         r"^[ \t]*python[^\n]*<<'?PY'?[^\n]*\n(.*?)^[ \t]*PY[ \t]*$",
@@ -90,13 +85,10 @@ def _inline_python_blocks() -> list[str]:
 
 
 def _project_name(spec: str) -> str:
-    """Leading distribution name of a PEP 508 requirement, lowercased."""
     return re.split(r"[<>=!~;\[\s@]", spec.strip(), maxsplit = 1)[0].strip().lower()
 
 
 class TestExtrasExist:
-    """Both extras must be present, on every branch."""
-
     @pytest.mark.parametrize("name", ["huggingfacenotorch", "amd"])
     def test_extra_present(self, name: str):
         assert name in _extras(), f"pyproject.toml is missing the [{name}] extra"
@@ -108,8 +100,6 @@ class TestExtrasExist:
 
 
 class TestHuggingfaceNoTorchIsTorchFree:
-    """The whole point of the extra is that it names no torch distribution."""
-
     @pytest.mark.parametrize("banned", ["torch", "torchvision"])
     def test_no_torch_distribution(self, banned: str):
         named = [s for s in _extras()["huggingfacenotorch"] if _project_name(s) == banned]
@@ -117,8 +107,6 @@ class TestHuggingfaceNoTorchIsTorchFree:
 
 
 class TestAmdBitsandbytesFloor:
-    """Keeps the pre-0.50.0 ROCm range out of the AMD install path."""
-
     def test_every_marker_line_excludes_the_broken_range(self):
         specs = [s for s in _extras()["amd"] if _project_name(s) == "bitsandbytes"]
         assert specs, "the amd extra must pin bitsandbytes"
@@ -138,8 +126,6 @@ class TestAmdBitsandbytesFloor:
 
 
 class TestSecurityAuditWorkflowStaysInSync:
-    """Every extra the audit workflow indexes must exist in pyproject.toml, or the scan jobs fail."""
-
     def test_indexed_extras_exist(self):
         referenced = _extras_referenced_by_the_audit_workflow()
         assert referenced, "expected security-audit.yml to index at least one extra"
@@ -150,11 +136,10 @@ class TestSecurityAuditWorkflowStaysInSync:
 
     @pytest.mark.parametrize("known", ["huggingfacenotorch", "audio-torch211"])
     def test_the_extras_the_scan_set_is_built_from_are_still_named(self, known: str):
-        """Each known extra must still be named by the workflow, or the scan set loses coverage silently."""
         assert known in _extras_referenced_by_the_audit_workflow()
 
     def test_the_scan_set_does_not_name_this_project(self, monkeypatch, capsys):
-        """An extra naming unsloth[...] would make the scan read the published unsloth and fail."""
+        """An extra naming unsloth[...] would make the scan read the published unsloth."""
         monkeypatch.chdir(REPO_ROOT)
         blocks = [b for b in _inline_python_blocks() if 'extra("huggingfacenotorch")' in b]
         assert len(blocks) == 2, "one for pip-audit, one for scan_packages"
@@ -165,7 +150,6 @@ class TestSecurityAuditWorkflowStaysInSync:
             assert "unsloth" not in names
 
     def test_every_lookup_is_guarded(self):
-        """Each optional-dependencies lookup in the inline Python blocks must be guarded by try/except."""
         bare = []
         for block in _inline_python_blocks():
             tree = ast.parse(block)
@@ -175,7 +159,6 @@ class TestSecurityAuditWorkflowStaysInSync:
             for node in ast.walk(tree):
                 if not _is_optional_dependencies_lookup(node):
                     continue
-                # Guarded means inside the try body of a try whose handler catches KeyError.
                 guarded, child, parent = False, node, getattr(node, "parent", None)
                 while parent is not None:
                     if isinstance(parent, ast.Try) and any(

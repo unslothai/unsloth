@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 per-row AdaLN modulation / gated residual (video_minimax_h3_rowmod): structure match, CPU fallback,
-kill switch, and on CUDA the kernels and whole forward bit-identical to the stock chain."""
-
 from __future__ import annotations
 
 import sys
@@ -185,8 +182,6 @@ def test_the_row_forward_matches_the_stock_forward_on_cuda(monkeypatch):
 
 
 class _FakeCudaTensor:
-    """Just enough of a cuda:1 tensor for the launchers: shape, dtype, device, stride."""
-
     def __init__(self, index):
         self.shape = (1, 4, 8)
         self.dtype = torch.bfloat16
@@ -197,7 +192,6 @@ class _FakeCudaTensor:
 
 
 def _record_launch_devices(monkeypatch):
-    """Patch the CUDA device API and the kernels: each launch records the device current when it fired."""
     state = {"current": 0, "launches": []}
 
     class _Device:
@@ -228,7 +222,7 @@ def test_launches_switch_to_the_operand_card(monkeypatch):
     x, t, idx = _FakeCudaTensor(1), _FakeCudaTensor(1), _FakeCudaTensor(1)
     R._launch_modulate(x, t, t, idx)
     R._launch_gated(x, t, x, idx)
-    # the thread's current device is 0, the operands live on cuda:1: both kernels must fire on 1, then restore 0
+    # The current device is 0 and the operands are on cuda:1, so kernels must fire on 1.
     assert state["launches"] == [1, 1]
     assert state["current"] == 0
 
@@ -321,7 +315,7 @@ def test_compiling_the_row_ops_does_not_recompile_per_call():
 
 
 def test_cold_tracing_of_an_eligible_call_compiles_fullgraph(monkeypatch):
-    # the CUDA-eligible branch on CPU: an empty verdict cache must not pull the probe (lock, timing) into the trace
+    # An empty verdict cache must not pull the probe (lock, timing) into the trace.
     x, table, idx = _row_inputs()
     monkeypatch.setattr(R, "_VERDICTS", {})
     monkeypatch.setattr(R, "_eligible", lambda *a: True)

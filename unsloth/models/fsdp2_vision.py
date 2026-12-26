@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Image-less ranks run a dummy vision pass (else NCCL hangs); UNSLOTH_FSDP2_VISION_DUMMY=0
-disables, then every rank micro-batch must carry an image."""
+"""Image-less ranks run a dummy vision pass, else NCCL hangs; if UNSLOTH_FSDP2_VISION_DUMMY=0, all need images."""
 
 import inspect
 import os
@@ -19,9 +18,7 @@ _VISION_INPUTS = (
     "pixel_values_images",
     "image_pixel_values",
 )
-# Audio encoders (Gemma3n / Gemma4 `input_features`, Qwen2.5-Omni / Qwen3-Omni `input_features` with
-# `feature_attention_mask`, PE Audio / PeAudioVideo `input_values`, others `audio_values`): no dummy
-# is built, a mixed batch raises. The media keys unsloth/trainer.py and utils/token_budget.py batch.
+# No dummy is built for audio inputs: a batch mixed across ranks raises.
 _AUDIO_INPUTS = (
     "input_features",
     "input_values",
@@ -29,15 +26,11 @@ _AUDIO_INPUTS = (
     "input_audio_embeds",
     "audio_input_features",
 )
-# Named per speaker / stream: Moshi's `user_input_values` / `moshi_input_values`
-# (transformers/models/moshi/modeling_moshi.py MoshiForConditionalGeneration.forward), each encoded by
-# its own audio_encoder.encode call.
+# Per-stream names such as Moshi's `user_input_values`, each encoded by its own call.
 _AUDIO_INPUT_RE = re.compile(r"^\w+_(input_values|audio_values)$")
 
 
 def _audio_inputs(signature):
-    """The audio inputs a forward takes: the known names, then any `*_input_values` /
-    `*_audio_values` parameter. All known names for a signature that cannot be read."""
     if signature is None:
         return ()
     names = [n for n in _AUDIO_INPUTS if n in signature.parameters]
@@ -55,7 +48,7 @@ _AUDIO_PROJECTOR_NAMES = (
 # `visual` (Qwen-VL) also runs the video path; VideoLlava has separate `image_tower` / `video_tower`.
 _TOWER_NAMES = ("visual", "vision_tower", "vision_model", "vision_encoder", "vision", "image_tower")
 _VIDEO_TOWER_NAMES = ("video_tower",)
-# Generic encoder names (`*_encoder`, `*_model`, `image_embed`), matched after the known names.
+# Generic encoder names, matched after the known names.
 _SUFFIXES = r"(_(embed|embedding|embeddings|encoder|tower|model|processor))?"
 _VISION_TOWER_RE = re.compile(r"^(image|vision|visual|img)" + _SUFFIXES + "$")
 _AUDIO_TOWER_RE = re.compile(r"^(audio|speech)" + _SUFFIXES + "$")
@@ -109,8 +102,7 @@ def _takes_any_kwargs(signature):
 
 
 def _multimodal_module(model):
-    """The innermost module with `get_image_features` and a vision tower whose forward takes
-    `pixel_values` (or `**kwargs`, a wrapped forward)."""
+    """The innermost module with `get_image_features` that takes a vision input or has a tower and `**kwargs`."""
     found = None
     for module in model.modules():
         if not callable(getattr(module, "get_image_features", None)):
@@ -123,11 +115,7 @@ def _multimodal_module(model):
 
 
 def _inline_multimodal_module(model):
-    """The outermost module whose forward takes a vision input (pixel_values, image_pixel_values, ...)
-    with no `get_image_features`: its encoder runs inline and conditionally (Mllama's vision_model +
-    multi_modal_projector, then cross-attention layers skipped without images; Phi-4 multimodal's
-    `image_embed` inside its feature embedding). Outermost, because an inner module taking the input may
-    run only on ranks that have it, and the agreement must be on a forward every rank runs."""
+    """Outermost module taking a vision input, no `get_image_features`: inner ones may run on some ranks only."""
     for module in model.modules():
         if callable(getattr(module, "get_image_features", None)):
             continue
@@ -139,9 +127,7 @@ def _inline_multimodal_module(model):
 
 
 def _video_modality(host, image_tower):
-    """A video tower separate from the image tower (VideoLlava `video_tower`) is its own modality
-    (`pixel_values_videos`), with no dummy. Returns (image inputs, [video modality]) or the shared
-    form (all vision inputs, []) when video runs through the image tower (Qwen-VL `visual`)."""
+    """A separate video tower is its own modality with no dummy; Qwen-VL's `visual` shares the image one."""
     children = host.__dict__.get("_modules", {})
     names = list(_VIDEO_TOWER_NAMES) + [n for n in children if _VIDEO_TOWER_RE.match(n)]
     for name in names:
@@ -162,7 +148,6 @@ def _image_only_modules(mm, tower = None):
 
 
 def _is_media_value(value):
-    """A tensor, or a non-empty list / tuple holding one (batched per-sample images)."""
     if isinstance(value, torch.Tensor):
         return True
     if isinstance(value, (list, tuple)):
@@ -224,7 +209,6 @@ def _missing_required(fn, inputs):
     return missing
 
 
-# A forward that takes a media input but no recognised encoder under it: the conservative fallback.
 _NO_ENCODER = (
     "takes this input but Unsloth found no encoder it could run on a dummy (whatever runs only for it "
     "would leave the ranks without it out of its collectives)"
@@ -232,8 +216,7 @@ _NO_ENCODER = (
 
 
 class _Modality:
-    """One encoder input kind on a host module: which forward arguments carry it, and how a rank
-    without it can still run the encoder's collectives (`ready()` -> bool), or None (it cannot)."""
+    """`ready()` says whether a rank without the input can run a dummy; None means it never can."""
 
     def __init__(
         self,
@@ -250,10 +233,7 @@ class _Modality:
         self.tensors_only = False
 
     def groups(self, signature):
-        """The inputs, one group per encoder call: each input the host takes is encoded on its own
-        (Qwen-VL runs `visual` once for pixel_values and once more for pixel_values_videos; Moshi
-        encodes user_input_values and moshi_input_values separately), so presence is agreed per input.
-        The image inputs a dummy stands in for (`ready`) are one group, the first."""
+        """One group per encoder call, so presence is agreed per input; the dummy-covered image group is first."""
         taken = [
             n
             for n in self.inputs
@@ -304,8 +284,7 @@ def _install_presence_agreement(
                     except Exception:
                         ok = False
             unready.append(not ok)
-        # A generic input arriving with a dummy-covered group on exactly the same ranks is that
-        # group's companion (image_grid_thw with pixel_values): the dummy stands in for both.
+        # A generic input on exactly the ranks of a dummy-covered group is its companion: the dummy covers both.
         xor = [present[l] != present[c] for l, c in pairs]
         counts, world = _agree_counts(present + unready + xor, device_of(), mesh)
         n = len(slots)
@@ -361,8 +340,7 @@ def _audio_tower(module):
 
 
 def _audio_host(model, vision_host = None):
-    """Outermost module taking audio with an audio tower in its subtree (inner ones may run on some
-    ranks only); the vision host is reused when it takes audio and holds the tower."""
+    """Outermost module taking audio with an audio tower below it: inner ones may run on some ranks only."""
     candidates = [vision_host] if vision_host is not None else []
     candidates += list(model.modules())
     for module in candidates:
@@ -375,7 +353,6 @@ def _audio_host(model, vision_host = None):
 
 
 def _audio_modules(host):
-    """Every audio tower and audio projector in the host's subtree (they may sit below the host)."""
     modules = []
     for owner in host.modules():
         children = owner.__dict__.get("_modules", {})
@@ -405,7 +382,6 @@ def _vision_tower(mm):
 
 
 def _subtree_tower(host, find):
-    """The first encoder `find` recognises anywhere under `host` (pre-order)."""
     for module in host.modules():
         tower = find(module)
         if tower is not None:
@@ -439,11 +415,7 @@ def _tower_device(tower):
 
 
 def _fixed_resolution(get, tower):
-    """`get_image_features` takes `image_sizes` only optionally (Llava on recent transformers forwards
-    it to backbones that need it) and the tower's forward does not take it (CLIP / SigLIP): the encoder
-    expects `vision_config.image_size`, so a patch-sized dummy raises there. A tower that takes
-    `image_sizes` (Pixtral) or a `get_image_features` that requires it (LlavaNext) is variable
-    resolution."""
+    """CLIP / SigLIP towers take no `image_sizes` and expect `image_size`: a patch-sized dummy raises there."""
     try:
         param = inspect.signature(get).parameters["image_sizes"]
     except (TypeError, ValueError, KeyError):
@@ -503,7 +475,7 @@ def _dummy_inputs(mm, tower):
 
 
 def _float_sum(obj, acc = None):
-    """Sum of every floating tensor in a (nested) output, as one scalar kept in the autograd graph."""
+    """Sum of every floating tensor in a nested output, kept in the autograd graph."""
     if isinstance(obj, torch.Tensor):
         if obj.is_floating_point() and obj.numel():
             s = obj.float().sum()
@@ -527,9 +499,7 @@ def _float_sum(obj, acc = None):
 
 
 def _vision_modules(mm, tower):
-    """The tower plus the connectors `get_image_features` runs after it (Llava / Gemma3 / Mllama
-    `multi_modal_projector`, Gemma4 `embed_vision`, Idefics3 `connector`, ...); Qwen-VL's merger is
-    inside the tower."""
+    """The tower plus the connectors `get_image_features` runs after it; Qwen-VL's merger is in the tower."""
     modules = [tower]
     for name in _PROJECTOR_NAMES:
         module = getattr(mm, name, None)
@@ -539,7 +509,7 @@ def _vision_modules(mm, tower):
 
 
 def frozen_encoders_without_dummy(model):
-    """Frozen encoders with no dummy input; inline encoders (Mllama) stay out: their cross-attention sits in the LM."""
+    """Frozen encoders with no dummy; inline ones (Mllama) stay out: their cross-attention sits in the LM."""
     found = []
 
     def add(modules):
@@ -565,7 +535,7 @@ def frozen_encoders_without_dummy(model):
 
 
 def _managed_by_fsdp(*modules):
-    """Param issues a grad collective if DTensor with grad, or replicated trainable with hook."""
+    """Param issues a grad collective if it is a DTensor with grad or carries the grad all-reduce mark."""
     try:
         from torch.distributed.tensor import DTensor
     except ImportError:
@@ -686,7 +656,6 @@ _TEXT_KWARGS = frozenset(
         "args",
     )
 )
-# Media inputs are matched by name, or by name pattern for models without a media sub-config.
 _MEDIA_KWARG_RE = re.compile(
     r"(pixel|image|img|video|audio|speech|patch|wave|mel|spectrogram|_features$|_values$)"
 )
@@ -715,7 +684,6 @@ def _forward_chain(model):
 
 
 def _media_candidates(chain):
-    """Sorted forward argument names, over the wrapper chain, that may carry a media input."""
     names = set()
     for module in chain:
         signature = _forward_signature(module)
@@ -731,7 +699,6 @@ def _media_candidates(chain):
 
 
 def _is_multimodal(chain, candidates):
-    """Has a media sub-config (vision_config, audio_config, ...) or a media-looking input."""
     for module in chain:
         config = getattr(module, "config", None)
         if config is None:
@@ -783,8 +750,7 @@ def _outside_backbone(model, chain):
 
 
 def _generic_media_plan(model, named):
-    """Outermost forward agrees per media input (1 bit per sorted name) when trainable or FSDP
-    params outside LM; no-dummy mismatches raise on all ranks; returns (host, leftover) or None."""
+    """Ranks agree per media input on the outermost forward when trainable or FSDP params sit outside the LM."""
     chain = _forward_chain(model)
     candidates = _media_candidates(chain)
     if not candidates or not _is_multimodal(chain, candidates):
@@ -807,9 +773,7 @@ def _generic_media_plan(model, named):
 
 
 def install_vision_dummy(model):
-    """Per-forward all-reduce so ranks agree on which encoder inputs they have; a modality on some
-    ranks only runs a dummy (images, if buildable) on the rest or raises everywhere; no hook
-    without such an encoder; returns the host module or None."""
+    """Ranks agree per forward on their encoder inputs; a mismatch runs an image dummy or raises everywhere."""
     if os.environ.get("UNSLOTH_FSDP2_VISION_DUMMY", "1").strip().lower() in (
         "0",
         "false",
@@ -831,7 +795,7 @@ def install_vision_dummy(model):
         else _generic_media_plan(model, [m for _, ms in hosts.values() for m in ms])
     )
     if generic is not None:
-        # Every rank agrees on the outermost forward: named modalities plus other media inputs.
+        # Every rank runs the outermost forward, so all modalities are agreed there.
         named = [m for _, ms in hosts.values() for m in ms]
         hosts = {id(generic[0]): (generic[0], named + ([generic[1]] if generic[1] else []))}
     if not hosts:
@@ -849,9 +813,7 @@ def install_vision_dummy(model):
         return vision[0] if vision is not None else next(iter(hosts.values()))[0]
     mm, modality, tower = vision[:3]
     state = {"pending": None, "armed": False}
-    # Run the dummy where an image rank runs its tower: just before the language model (after the input
-    # embeddings and Gemma4's per-layer embedding unit), so per-block layouts gather units in the same
-    # order on every rank. Without a `language_model` child, before the multimodal forward.
+    # Run the dummy just before the language model, so units are gathered in the same order on every rank.
     language_model = getattr(mm, "language_model", None)
     if not isinstance(language_model, torch.nn.Module) or language_model is tower:
         language_model = None
@@ -871,14 +833,14 @@ def install_vision_dummy(model):
             return None
         embeds = kwargs.get("inputs_embeds")
         if isinstance(embeds, torch.Tensor):
-            # Into the decoder input, like an image rank's masked_scatter (see embed_hook).
+            # Into the decoder input, like an image rank's masked_scatter.
             kwargs["inputs_embeds"] = embeds + _zero_like(total, embeds)
             return args, kwargs
         state["pending"] = total  # added to the multimodal output by post_hook
         return None
 
     def pre_hook(module, args, kwargs):
-        # After the agreement hook (registered first): run only when images are mixed and absent here.
+        # Must run after the agreement hook, which is registered first and sets run_dummy.
         state["pending"] = None
         state["armed"] = False
         if not modality.run_dummy:

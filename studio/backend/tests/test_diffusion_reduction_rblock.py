@@ -104,8 +104,7 @@ def test_bundle_key_tracks_the_pin(monkeypatch):
 
 
 def _flux_like_block():
-    """Single-stream FLUX block head: LayerNorm + AdaLN modulation feeding four torchao int8 dynamic-activation
-    Linears (q, k, v, mlp). Inductor fuses the norm and the four activation quantisations into one looped reduction."""
+    """Inductor fuses the norm and the four activation quantisations into one looped reduction."""
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
 
     class Block(torch.nn.Module):
@@ -136,8 +135,7 @@ def _run_counting_reduction_autotunes(
     *,
     force_r0_block = None,
 ):
-    """Compile + run the block in a fresh inductor cache. Returns (R0_BLOCK sets benchmarked at runtime, output sha).
-    ``force_r0_block`` makes a two-launcher reduction take that block size instead of benchmarking."""
+    """force_r0_block makes a two-launcher reduction take that block size instead of benchmarking."""
     from torch._inductor.runtime import triton_heuristics
 
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "inductor"))
@@ -227,7 +225,6 @@ def _family(name):
 
 
 def _filter_reaching_compile(monkeypatch, family):
-    """What apply_speed_optims hands the regional compile for ``family`` on a bf16 CUDA target, default tier."""
     seen = {}
 
     def fake_compile(pipe, logger, **kwargs):
@@ -244,7 +241,6 @@ def _filter_reaching_compile(monkeypatch, family):
 
 
 def test_only_opted_in_video_families_filter_reductions(monkeypatch):
-    # B200: LTX-2, HunyuanVideo-1.5 and Wan2.2-TI2V-5B opt in, Wan2.2-A14B keeps inductor's pick
     monkeypatch.setattr(cc, "_device_capability", lambda: (10, 0))
     for name in ("ltx-2", "hunyuanvideo-1.5", "wan2.2-ti2v-5b"):
         assert _filter_reaching_compile(monkeypatch, _family(name)) is True, name
@@ -346,8 +342,6 @@ def test_bundle_key_carries_the_filter_only_when_set(monkeypatch):
 
 
 def _wan_like_block_head():
-    """Wan TI2V-5B block head: fp32 LayerNorm of the bf16 stream, per-token AdaLN modulation, then a Linear."""
-
     class Head(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -369,8 +363,7 @@ def _wan_like_block_head():
 
 
 def _ltx_like_block_norm():
-    """LTX-2.3 block head at 768x512x121: fp32-stat RMSNorm over hidden 4096, per-token AdaLN modulation, a Linear.
-    The norm weight keeps both summation orders visible in the output on every torch."""
+    """The norm weight keeps both summation orders visible in the output on every torch."""
 
     class Head(torch.nn.Module):
         def __init__(self):

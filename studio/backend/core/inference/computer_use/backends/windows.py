@@ -523,8 +523,7 @@ class WindowsBackend(Backend):
         )
 
     def _start_names(self, wait: bool = True) -> dict[str, str]:
-        """Start menu names by executable. Read in the background: the last list serves until the
-        next is in, and only `wait` waits for the first."""
+        """Start menu names by executable, read in background; the last list serves meanwhile, `wait` awaits the first."""
         with self._start_lock:
             cached = self._start_index
             if cached is not None and time.monotonic() - cached[0] < _START_INDEX_TTL_S:

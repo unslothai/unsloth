@@ -12,7 +12,6 @@ import {
 } from "../src/features/rag/components/source-folder-copy.ts";
 
 test("a source folder's sync line counts files an earlier sync already indexed", () => {
-  // 592 files were indexed before; this pass has gone through 750 of the rest.
   const progress = folderSyncProgress({ discoveredFiles: 7692, syncedFiles: 1342 });
   assert.deepEqual(progress, { synced: 1342, discovered: 7692 });
   assert.equal(folderSyncLabel(1342, 7692), "1342 of 7692 files synced");

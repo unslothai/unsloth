@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""setsid -f detaches the server from Popen.pid, so pgrep is the only handle left to terminate it."""
+"""setsid -f detaches the server from Popen.pid, so only pgrep can find it."""
 
 from __future__ import annotations
 
@@ -22,8 +22,6 @@ STUDIO_PID = 4242
 
 @pytest.fixture
 def launched(monkeypatch, tmp_path):
-    """Stubs launch_studio's outside seams; the returned dict records signalled pids and pgrep state."""
-
     state = {
         "signalled": [],
         "spawned": [],
@@ -32,9 +30,8 @@ def launched(monkeypatch, tmp_path):
         "port_busy": False,
     }
 
-    # `raising = False` so the fixture builds against code lacking the constant and fails on the subject.
+    # raising=False lets code lacking the constant fail on the subject.
     monkeypatch.setattr(lifecycle, "PID_DISCOVERY_TIMEOUT_S", 0.0, raising = False)
-    # Stubbed so whatever this machine has on :5399 cannot decide the answer.
     monkeypatch.setattr(
         lifecycle, "port_is_busy", lambda *a, **k: state["port_busy"], raising = False
     )
@@ -68,8 +65,6 @@ def test_a_studio_that_never_answers_healthz_is_terminated(launched):
 
 
 def test_a_studio_that_never_started_at_all_still_raises(launched):
-    """Control: finding nothing must not crash on the way to reporting the timeout."""
-
     launched["healthy"] = False
     launched["pgrep_finds"] = False
 
@@ -81,8 +76,6 @@ def test_a_studio_that_never_started_at_all_still_raises(launched):
 
 
 def test_a_healthy_studio_is_returned_with_its_pid_and_is_not_signalled(launched):
-    """The control that matters: the ordinary launch must still hand back a running Unsloth."""
-
     launched["healthy"] = True
 
     install = launch_studio(launched["install"], 5399, launched["log"], healthz_timeout_s = 1)
@@ -95,8 +88,6 @@ def test_a_healthy_studio_is_returned_with_its_pid_and_is_not_signalled(launched
 
 
 def test_a_healthy_studio_whose_pid_cannot_be_found_is_still_returned(launched):
-    """`pgrep` is a best effort and always has been; losing it may not fail a healthy launch."""
-
     launched["healthy"] = True
     launched["pgrep_finds"] = False
 
@@ -107,8 +98,6 @@ def test_a_healthy_studio_whose_pid_cannot_be_found_is_still_returned(launched):
 
 
 def test_a_port_that_is_already_serving_is_refused_before_anything_is_launched(launched):
-    """A busy port is refused before spawning: healthz and login would both succeed on the older server."""
-
     launched["port_busy"] = True
     launched["healthy"] = True
 
@@ -120,8 +109,6 @@ def test_a_port_that_is_already_serving_is_refused_before_anything_is_launched(l
 
 
 def test_the_occupied_port_does_not_come_back_as_a_healthy_studio(launched):
-    """Occupied port yields no StudioInstall, so no ref is recorded against an unbuilt build."""
-
     launched["port_busy"] = True
     launched["healthy"] = True
 
@@ -133,8 +120,6 @@ def test_the_occupied_port_does_not_come_back_as_a_healthy_studio(launched):
 
 
 def test_a_free_port_still_launches(launched):
-    """The control: the guard may not refuse the ordinary launch."""
-
     launched["healthy"] = True
 
     install = launch_studio(launched["install"], 5399, launched["log"], healthz_timeout_s = 1)
@@ -145,8 +130,6 @@ def test_a_free_port_still_launches(launched):
 
 
 def test_the_probe_itself_gives_both_answers_against_a_real_socket():
-    """The port probe is tested unstubbed on a real socket, so it cannot answer busy for everything."""
-
     import socket
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -155,7 +138,7 @@ def test_the_probe_itself_gives_both_answers_against_a_real_socket():
         port = listener.getsockname()[1]
         assert lifecycle.port_is_busy(port) is True
 
-    # A just-released port can linger in TIME_WAIT, so the negative case uses a never-bound port.
+    # A just-released port can sit in TIME_WAIT, so use a never-bound one.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
         free_port = probe.getsockname()[1]

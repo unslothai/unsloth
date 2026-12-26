@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Caps oneDNN at AVX512_CORE_FP16 on Hyper-V VMs with AMX on. Some lack CPUID 0x1D and fail the first bfloat16 product
-with 0xC000001D (uxlfoundation/oneDNN#5689, actions/runner-images#14483); Python cannot read that leaf, so all are capped."""
+"""Caps oneDNN at AVX512_CORE_FP16 on Hyper-V VMs with AMX: some lack CPUID 0x1D and crash on bfloat16."""
 
 import os
 import sys
@@ -38,7 +37,7 @@ def amx_cannot_be_trusted():
 
 
 def install(environ = None):
-    """Never raises (it runs at import time) and must run before oneDNN's first use."""
+    """Must run before oneDNN's first use."""
     environ = os.environ if environ is None else environ
     if sys.platform != "win32" or any(environ.get(n) for n in _NAMES):
         return False

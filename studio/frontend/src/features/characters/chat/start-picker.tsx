@@ -20,7 +20,7 @@ export function CharacterChatPicker({ onClose, only }: { onClose: () => void; on
           void open(ids, { temporary: true });
           return;
         }
-        // From the thread's own row: activeProjectId lags a thread opened without ?project=.
+        // activeProjectId lags a thread without ?project=.
         const threadId = useChatRuntimeStore.getState().activeThreadId ?? undefined;
         void open(ids, { projectId: await resolveProjectId(threadId).catch(() => null) });
       }}

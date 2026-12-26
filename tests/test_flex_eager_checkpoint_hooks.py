@@ -1,20 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Eager flex_attention in a non-reentrant checkpoint must not restart the layer's recompute mid forward."""
 
 import importlib.util
 import os
@@ -87,8 +72,7 @@ def test_trace_runs_under_identity_hooks_only_when_hooks_are_active(monkeypatch)
 
 
 def test_trace_frees_the_example_score_mod_graph(monkeypatch):
-    # The example score_mod forward is never backpropagated; under an identity pack tanh saved its own
-    # output on its own node, a cycle gc cannot break, so every eager call inside a checkpoint leaked it.
+    # Under an identity pack, tanh's saved output forms a cycle gc cannot break and leaks.
     import gc
     import weakref
 

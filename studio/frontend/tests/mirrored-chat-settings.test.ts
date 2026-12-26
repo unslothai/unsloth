@@ -66,7 +66,7 @@ test("a thread RAG source keeps its shape", () => {
   });
 });
 
-// Full access disables the sandbox, so it has to be re-accepted each session.
+// Full access disables the sandbox, so re-accept it each session.
 test("the full permission mode is never persisted", () => {
   assert.deepEqual(sanitized({ permissionMode: "full" }), {});
 });
@@ -88,7 +88,6 @@ test("values outside the backend contract are dropped, not sent", () => {
   );
 });
 
-// A stored top K is a slider value; a fractional one would 422 the payload.
 test("a fractional top K is rejected", () => {
   assert.deepEqual(sanitized({ ragTopK: 7.5 }), {});
 });
@@ -110,7 +109,6 @@ test("non-string domains are stripped from the research policy", () => {
   );
 });
 
-// Legacy storage holds old booleans the backend rejects, so they must be migrated.
 test("a legacy RAG auto-inject boolean is migrated before it is sent", () => {
   assert.equal(normalizeStoredRagAutoInject("false"), "off");
   assert.equal(normalizeStoredRagAutoInject("true"), "auto");
@@ -120,7 +118,6 @@ test("a legacy RAG auto-inject boolean is migrated before it is sent", () => {
   assert.equal(normalizeStoredRagAutoInject("nonsense"), "auto");
 });
 
-// The legacy import only runs on an empty record, so mirrored toggles must not read as empty.
 test("a record holding only mirrored settings is not empty", () => {
   assert.equal(hasNoMirroredSettings({}), true);
   assert.equal(hasNoMirroredSettings({ autoTitle: true }), true);
@@ -140,7 +137,7 @@ test("a stored permission level wins over the legacy toggle", () => {
   assert.equal(normalizeStoredPermissionMode("ask", false), "ask");
 });
 
-// "full" is never stored, so reading one back must not restore the sandbox bypass.
+// "full" is never stored, so reading it back must not restore the sandbox bypass.
 test("an unstorable or unknown level falls through to the derivation", () => {
   assert.equal(normalizeStoredPermissionMode("full", null), "auto");
   assert.equal(normalizeStoredPermissionMode("full", true), "ask");

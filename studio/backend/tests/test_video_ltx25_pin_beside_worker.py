@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An LTX-2.5 load pins its streamed host weights while it waits for the Gemma 4 encoder worker, not after."""
-
 import sys
 import threading
 import time
@@ -84,7 +82,6 @@ class _Encoder:
 
 @pytest.fixture
 def load(fake_runtime, monkeypatch):  # noqa: F811
-    """Run a real ``load_pipeline`` of LTX-2.5 whose memory plan deferred one pin; returns the event order."""
     monkeypatch.delenv(SWITCH, raising = False)
     monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 64 << 10)
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
@@ -125,7 +122,7 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
         return events, error
 
     yield run
-    # Built on the fixture's stand-in torch by the loads above; a later test needs the class on the real one.
+    # processor_class cached a class built on the stand-in torch; later tests need the real one.
     from core.inference.video_ltx25_stg_gates import processor_class
 
     processor_class.cache_clear()
@@ -207,9 +204,7 @@ def _threaded_load(
     after = None,
     copies = None,
 ):
-    """The load as the server runs it: ``begin_load`` and its thread. Returns the backend, the events and the copies."""
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
-    # The pin asks torch.compiler, which the stand-in torch lacks.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 64 << 10)
     monkeypatch.delenv(SWITCH, raising = False)
@@ -249,7 +244,7 @@ def _threaded_load(
 
 
 def _freed(copies, seconds = 5.0):
-    # The thread's own cleanup must be enough: no gc.collect() here.
+    # No gc.collect(): the thread's own cleanup must be enough.
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if copies and copies[0]() is None:
@@ -270,7 +265,7 @@ def test_stop_during_the_wait_stops_the_pins_and_returns_their_memory(fake_runti
     assert waiting.wait(60), backend._loading
     began = time.monotonic()
     backend.unload()
-    assert "pin stop" in events  # before unload answers, so the next load plans without them
+    assert "pin stop" in events
     thread.join(30)
     assert not thread.is_alive() and time.monotonic() - began < 10
     assert events.count("pin start") == 1
@@ -294,7 +289,7 @@ def test_a_failed_worker_returns_the_cached_pinned_blocks(fake_runtime, monkeypa
     def died(_cancel):
         raise RuntimeError("the worker died")
 
-    # The cache only holds blocks whose tensors are gone, so the release must come after them.
+    # The release only frees blocks whose tensors are gone, so it must come after them.
     monkeypatch.setattr(
         video_mod,
         "release_pinned_host_memory",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""training_progress must carry throughput, since dropping tqdm removed the only speed figure."""
-
 from __future__ import annotations
 
 import sys
@@ -14,7 +12,6 @@ if str(_BACKEND) not in sys.path:
 
 
 def _throughput(step, prev_step, elapsed, prev_elapsed, tokens, prev_tokens):
-    """The calculation from TrainingManager._log_training_progress."""
     s_per_step = tok_per_s = None
     if elapsed is not None and prev_elapsed is not None and prev_step >= 0:
         d_time = elapsed - prev_elapsed
@@ -39,7 +36,6 @@ def test_later_lines_report_the_interval_not_the_average():
 
 
 def test_matches_the_tqdm_number_it_replaces():
-    # The bar showed "1.84s/it"; one step in 1.84s must report the same.
     s_per_step, _ = _throughput(19, 18, 38.34, 36.50, None, None)
     assert s_per_step == 1.84
 

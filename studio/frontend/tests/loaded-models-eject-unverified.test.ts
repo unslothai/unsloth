@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The status re-read returns null on both errors and empty runtime; unreadable must differ.
+// Unreadable status must differ from an empty runtime.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -38,7 +38,7 @@ test("the STT re-read returns the sentinel rather than null on a failed read", (
 });
 
 test("the sentinel is checked before the truthiness test that would hide it", () => {
-  // A Symbol is truthy, so UNVERIFIED must not reach the stillResident branch.
+  // UNVERIFIED is a truthy Symbol.
   const fn = SOURCE.slice(
     SOURCE.indexOf("const stillResident = await unload();"),
     SOURCE.indexOf("/** Release one row"),

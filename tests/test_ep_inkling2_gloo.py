@@ -1,13 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 expert parallel (gloo CPU, 2 ranks, fp32) vs one process on the concatenated batch.
-
-Each rank trains its own rows (rank 1 a shorter sequence, so the all-to-all splits are uneven) through torch
-DDP; the routed experts are sharded by index (2 of 4 per rank) and every experts call exchanges tokens over the
-ranks. Inkling-2-Mini (inkling2_loop: layers 6-11 looped three times with message gates) and Inkling-2-Small
-(inkling2), LoRA on the attention and on the routed experts; then bitsandbytes 4-bit expert stacks quantized on
-load where each rank keeps only its own experts. Losses, LoRA gradients (expert ones gathered), the clipping
-norm and the parameters after one SGD step match one process; the gathered adapter state equals one process'."""
 
 import multiprocessing
 import os
@@ -29,7 +21,7 @@ pytest.importorskip("transformers.models.inkling2_loop.modeling_inkling2_loop")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_tp_inkling2_gloo as ink  # noqa: E402
 
-_SEQ = (12, 8)  # rank 0 / rank 1 sequence length
+_SEQ = (12, 8)
 
 
 def _rows(rank):
@@ -59,7 +51,6 @@ def _ref(
     world,
     steps = 2,
 ):
-    """One process: the token mean over every rank's rows (one backward per rank's rows, summed)."""
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.SGD(params, lr = 0.05)
     n = _tokens(world)
@@ -110,7 +101,7 @@ def _ep_train(
 
     losses, grads, after, norm = [], None, None, None
     for step in range(steps):
-        # Each rank's loss scaled as the Trainer's (sum over its tokens * world / all tokens); DDP averages.
+        # Loss scaled as the Trainer's: sum * world / all tokens; DDP averages.
         loss = _sum_loss(ddp, *_rows(rank)) * world / n
         loss.backward()
         value = loss.detach() / world
@@ -149,7 +140,7 @@ def _case_lora(rank, world, tmp, loop):
     model = ink.build(loop)
     whole = {k: p.detach().clone() for k, p in model.named_parameters()}
     epn.apply_expert_parallel(model, mesh)
-    # Each rank keeps its own slice (DDP's start broadcast must not overwrite it with rank 0's).
+    # DDP's start broadcast must not overwrite a rank's expert slice with rank 0's.
     per = _experts(model)[0].gate_up_proj.shape[0]
     sliced = all(
         torch.equal(p, whole[k][rank * per : (rank + 1) * per])
@@ -227,9 +218,7 @@ def _case_env_trainer(
     resume = False,
     experts_only = False,
 ):
-    """UNSLOTH_PARALLEL="ep=2" (set before `import unsloth`) through transformers' Trainer under Unsloth's
-    Trainer.__init__: DDP over 2 ranks of 1 row each vs one process on 2 rows, clipping on, then save_model.
-    experts_only: LoRA on the routed experts alone (target_modules = []), so DDP has no trainable parameter."""
+    """UNSLOTH_PARALLEL must be set before `import unsloth`."""
     from test_tp_native_gloo import _import_checkout_unsloth, _Rows, _trainer_args
 
     error = _import_checkout_unsloth()
@@ -271,7 +260,7 @@ def _case_env_trainer(
         )
     model = tp_env.tensor_parallel_env_peft(peft)(ink.build(True, lora = False))
     out = os.path.join(tmp, "out")
-    # adam eps 1e-4 as test_tp_env_gloo: the default 1e-8 turns fp32 reduction-order noise into weight drift.
+    # adam eps 1e-4: the default 1e-8 turns fp32 reduction-order noise into weight drift.
     args = _trainer_args(
         out, 2 // world, gradient_accumulation_steps = 1, max_grad_norm = 0.05, adam_epsilon = 1e-4
     )
@@ -291,8 +280,6 @@ def _case_env_trainer(
 
 
 def _resume_arms(rank, tmp, trainer_cls, peft, data, trainer_args, ep_native, tp_env):
-    """4 steps uninterrupted (checkpoint at step 2) vs a fresh model resumed from that checkpoint; then a
-    checkpoint whose expert parallel layout was edited is refused before anything is loaded."""
     import shutil
 
     import torch.distributed as dist
@@ -322,7 +309,7 @@ def _resume_arms(rank, tmp, trainer_cls, peft, data, trainer_args, ep_native, tp
     bad = os.path.join(tmp, "bad")
     if rank == 0:
         shutil.copytree(ckpt, bad)
-        # Without the 1-GPU optimizer.pt (an older Unsloth): another layout cannot be resharded from it.
+        # Without the 1-GPU optimizer.pt, another layout cannot be resharded.
         os.remove(os.path.join(bad, "optimizer.pt"))
     dist.barrier()
     path = os.path.join(bad, ep_native._CKPT_DIR, f"rank{rank:05d}.pt")
@@ -348,9 +335,6 @@ def _resume_arms(rank, tmp, trainer_cls, peft, data, trainer_args, ep_native, tp
 
 
 def _case_entrypoints(rank, world, tmp, mode):
-    """Entry points beside trainer.save_model under UNSLOTH_PARALLEL="ep=2": a direct model.save_pretrained
-    (the 1-GPU adapter), push_to_hub (refused), load_best_model_at_end (rank-local restore) and a prebuilt
-    optimizer over a model Trainer.__init__ would shard (refused)."""
     from test_tp_native_gloo import _import_checkout_unsloth, _Rows, _trainer_args
 
     error = _import_checkout_unsloth()
@@ -434,7 +418,7 @@ def _case_entrypoints(rank, world, tmp, mode):
             "experts": sum(1 for k in saved["weights"] if ".experts." in k),
         }
     if mode == "model_init":
-        # train() rebuilds the model from model_init, but the expert parallel hooks keep the first one: refused.
+        # model_init rebuilds the model, but EP hooks keep the first one.
         def init():
             return tp_env.tensor_parallel_env_peft(peft)(ink.build(True, lora = False))
 
@@ -454,9 +438,7 @@ def _case_entrypoints(rank, world, tmp, mode):
                 refused.append(None)
             except NotImplementedError as exc:
                 refused.append(str(exc))
-            except (
-                ValueError
-            ) as exc:  # transformers 5 refuses model beside model_init itself (4.x warns)
+            except ValueError as exc:  # transformers 5 refuses model with model_init; 4.x warns.
                 if not both or "not both" not in str(exc):
                     raise
                 refused.append("model_init: transformers refused model beside it")
@@ -496,7 +478,7 @@ def test_ep_direct_save_pretrained_writes_one_gpu_adapter():
         assert r["pushed"] is not None and "push_to_hub is not supported" in r["pushed"], r[
             "pushed"
         ]
-        got = r["adapter"]  # every rank reads the one file rank 0 wrote
+        got = r["adapter"]
         assert sorted(got) == sorted(want) and any(".experts." in k for k in got)
         assert all(got[k].shape == want[k].shape for k in want)
         assert max(float((got[k] - want[k]).abs().max()) for k in want) == 0
@@ -515,7 +497,7 @@ def test_ep_trainer_refuses_prebuilt_optimizer_over_unsharded_experts():
     _ok(results)
     for r in results:
         assert r["refused"] is not None and "experts would never update" in r["refused"], r
-        assert not r["is_ep"]  # refused before anything was sharded
+        assert not r["is_ep"]
 
 
 def test_ep_trainer_refuses_model_init():
@@ -545,7 +527,7 @@ def _worker(
     if "MASTER_PORT" not in (
         env or {}
     ):  # else torchrun's environment: Unsloth creates the group itself
-        dist.init_process_group(  # a file rendezvous: no port to lose to another process
+        dist.init_process_group(  # file rendezvous: no port to lose to another process
             "gloo",
             store = dist.FileStore(os.path.join(tmp, "rendezvous"), world),
             rank = rank,
@@ -608,7 +590,6 @@ def test_ep_lora_matches_one_process(loop):
         _check(r["ref"], r["ep"], 1e-5)
         assert any(".experts." in k and "lora_" in k for k in r["ref"]["grads"])
         assert any(".q_proj.linear." in k for k in r["ref"]["grads"])
-    # Every rank ends with the same replicated weights and the same expert LoRA.
     assert ink._worst(results[0]["ep"]["after"], results[1]["ep"]["after"]) == 0
 
 
@@ -618,14 +599,12 @@ def test_ep_four_bit_experts_quantized_on_load(loop):
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         stats = r["stats"]
-        # Only the 12 blocks x 2 expert stacks are cut; the attention loads whole.
         assert stats.get("quantized_on_load") and stats["sharded_expert_stacks"] == 24, stats
         assert stats["sharded_weights"] == 0, stats
         full_bytes, held = r["bytes"]
         assert held < full_bytes, r["bytes"]
         assert r["per_rank"] == 2 and r["sliced"] and r["compared"] == 24, r
-        # 4-bit Mini: the looped backward amplifies fp32 GEMM-shape rounding (the experts see both ranks' pairs at
-        # once) up to ~2e-4 on some runs; a broken exchange or DDP ignore list moves the step-1 loss by >= 1e-3.
+        # Looped 4-bit backward amplifies fp32 rounding to ~2e-4; real bugs move loss by >= 1e-3.
         _check(r["ref"], r["ep"], 5e-4)
 
 
@@ -636,7 +615,7 @@ def test_ep_env_trainer_matches_one_process():
     assert "error" not in ref, ref
     from tests._rendezvous_port import free_port
 
-    # As under torchrun: no process group yet at get_peft_model (Unsloth creates it from the environment).
+    # As under torchrun: no process group yet at get_peft_model.
     env = {"UNSLOTH_PARALLEL": "ep=2", "MASTER_ADDR": "127.0.0.1", "MASTER_PORT": str(free_port())}
     results = _spawn("_case_env_trainer", env = env)
     assert all(r is not None and "error" not in r for r in results), results
@@ -644,10 +623,9 @@ def test_ep_env_trainer_matches_one_process():
     for r in results:
         assert r["is_ep"] and "DistributedDataParallel" in r["wrapped"], r["wrapped"]
         assert r["losses"] == pytest.approx(ref["losses"], rel = 1e-5)
-        # max_grad_norm 0.05 clips every step: the norm counts each expert once over the ranks.
+        # The clipping norm counts each expert once over the ranks.
         assert r["grad_norms"] == pytest.approx(ref["grad_norms"], rel = 1e-5)
         assert min(r["grad_norms"]) > 0.05
-    # save_model wrote the 1-GPU adapter: expert LoRA gathered, the same keys, shapes and values.
     want, got = ref["adapter"], results[0]["adapter"]
     assert sorted(got) == sorted(want) and any(".experts." in k for k in got)
     assert (
@@ -659,8 +637,7 @@ def test_ep_env_trainer_matches_one_process():
 
 
 def test_ep_env_trainer_expert_only_lora_skips_ddp_and_matches_one_process():
-    """LoRA on the routed experts alone: every trainable parameter is DDP-ignored, so the model is not wrapped
-    (DDP refuses a module with nothing to reduce); the expert gradients still match one process."""
+    """Every trainable parameter is DDP-ignored, and DDP refuses a module with nothing to reduce."""
     (ref,) = _spawn("_case_env_trainer", world = 1, experts_only = True)
     if "skip" in ref:
         pytest.skip(f"import unsloth failed on this host: {ref['skip']}")
@@ -695,7 +672,6 @@ def test_parallel_flag_accepts_ep_over_every_rank():
     assert pe.translate(pe.parse_parallel_spec("ep_size=2,dp=2"), {"WORLD_SIZE": "2"}) == {
         "UNSLOTH_EP_SIZE": "2"
     }
-    # ep < world: replica groups (2 groups of ep 2 over 4 ranks)
     assert pe.translate(pe.parse_parallel_spec("ep=2"), {"WORLD_SIZE": "4"}) == {
         "UNSLOTH_EP_SIZE": "2"
     }
@@ -723,10 +699,8 @@ def test_ep_resume_restores_expert_optimizer_state():
     assert all(r is not None and "error" not in r for r in results), results
     for rank, r in enumerate(results):
         assert r["files"] == ["rank00000.pt", "rank00001.pt", rank_inventory], r["files"]
-        assert sorted(r["b"]) == [1, 2, 3, 4], r[
-            "b"
-        ]  # steps 1-2 come from the checkpoint's trainer state
-        for step in (3, 4):  # the resumed steps equal the uninterrupted run's
+        assert sorted(r["b"]) == [1, 2, 3, 4], r["b"]
+        for step in (3, 4):
             assert r["b"][step] == pytest.approx(r["a"][step], rel = 1e-6), (step, r["a"], r["b"])
         assert r["experts_in_state"] > 0 and r["worst_state"] < 1e-6, r["worst_state"]
         assert r["refused"] is not None and "expert parallel layout" in r["refused"], r["refused"]

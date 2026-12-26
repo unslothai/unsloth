@@ -1,19 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Audio errors safe to show verbatim (no paths or user input); safe_error_detail would flatten them."""
-
 from __future__ import annotations
 
 import re
 
 
-# Tagged on the worker's audio_error payload so the parent recognises the case without matching on prose.
 AUDIO_UNSUPPORTED_CODE = "audio_unsupported_backend"
 AUDIO_RUNTIME_ERROR_CODE = "audio_runtime_error"
 
 _MAX_RUNTIME_DETAIL_CHARS = 300
-# A URL is kept (redact_log_text scrubs it); else absolute POSIX, drive, UNC or file:// paths, also after a colon; family:name has no slash
+# Keeps URLs for redact_log_text; must not match family:name.
 _ABSOLUTE_PATH_RE = re.compile(
     r"(?P<url>\b(?:https?|wss?|ftp)://[^\s\"'`,;]+)"
     r"|(?<![\w/])(?:file://)?(?:/|[A-Za-z]:[\\/]|\\\\)[^\s\"'`,;]+"
@@ -21,19 +18,10 @@ _ABSOLUTE_PATH_RE = re.compile(
 
 
 class AudioGenerationCancelledError(RuntimeError):
-    """The generation was stopped rather than failing.
-
-    A bare RuntimeError hit the route's generic handler, so an idle auto-unload
-    interrupting a Speak reported HTTP 500 instead of a retryable cancellation.
-    """
+    """A retryable cancellation, not HTTP 500."""
 
 
 class AudioBackendUnsupportedError(RuntimeError):
-    """The model loaded fine; this backend cannot do this audio task.
-
-    No retry, shorter input or freed memory helps.
-    """
-
     def __init__(
         self,
         detail: str,
@@ -50,12 +38,7 @@ class AudioBackendUnsupportedError(RuntimeError):
 
 
 class AudioRuntimeError(RuntimeError):
-    """The audio runtime refused or failed a request and said why ("CosyVoice3 requires reference
-    audio"). ``status`` is the runtime's HTTP status, when it answered with one.
-
-    The text is the runtime's own, so it can name a path or echo a token: send it to a client only
-    through ``audio_runtime_http_error``.
-    """
+    """The runtime's text may name a path or token: send it to clients only via audio_runtime_http_error."""
 
     def __init__(
         self,
@@ -77,7 +60,6 @@ def _redacted_line(text: str) -> str:
 
 
 def sanitize_runtime_detail(text: str) -> str:
-    """One bounded line of runtime error text with credentials and filesystem paths removed."""
     cleaned = _redacted_line(text)
     if len(cleaned) > _MAX_RUNTIME_DETAIL_CHARS:
         cleaned = cleaned[: _MAX_RUNTIME_DETAIL_CHARS - 3].rstrip() + "..."
@@ -85,7 +67,7 @@ def sanitize_runtime_detail(text: str) -> str:
 
 
 def sanitize_runtime_tail(text: str, limit: int = 280) -> str:
-    """Last limit chars of a runtime log, redacted before the cut so none is half-redacted."""
+    """Redacts before the cut, so nothing is left half-redacted."""
     cleaned = _redacted_line(text)
     if len(cleaned) > limit:
         cleaned = "..." + cleaned[-(limit - 3) :].split(" ", 1)[-1]
@@ -102,7 +84,6 @@ def _path_tail(match: "re.Match[str]") -> str:
 def audio_runtime_http_error(
     error: AudioRuntimeError, fallback: str = "An internal error occurred"
 ) -> tuple[int, str]:
-    """A runtime 4xx is the request's fault, so it maps to 400 rather than an auth or routing code."""
     status = error.status
     if status == 503:
         code = 503

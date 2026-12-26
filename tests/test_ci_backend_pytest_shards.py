@@ -15,13 +15,11 @@ _CROSS_CI = REPO_ROOT / ".github" / "workflows" / "studio-cross-tests-ci.yml"
 _CROSS_STEP = "Backend tests that read unsloth or the CLI"
 _BACKEND_TESTS = REPO_ROOT / "studio" / "backend" / "tests"
 
-# Named once so a rename fails here rather than silently weakening the tests.
 _CATCH_ALL = "rest"
 
-# Read from the workflow so moving a file between the parallel and serial steps is not a drop.
+# Read from the workflow so moving a file between parallel and serial steps is not a drop.
 _SERIAL_STEP = "Backend tests that cannot share a worker"
 
-# Files this job runs nowhere, so a lost file cannot hide among them.
 _NOT_IN_ANY_SHARD = {
     "tests/test_studio_api.py": (
         "end-to-end against a live model and a GGUF download, which a GPU-less runner "
@@ -39,7 +37,6 @@ def _job() -> dict:
 
 
 def _parse_selection(tokens: list) -> tuple:
-    """(roots, ignores, ignore globs) out of a pytest argument list."""
     roots, ignores, globs = [], [], []
     index = 0
     while index < len(tokens):
@@ -49,7 +46,7 @@ def _parse_selection(tokens: list) -> tuple:
         elif token.startswith("--ignore="):
             ignores.append(token.split("=", 1)[1].rstrip("/"))
         elif token == "--deselect":
-            index += 1  # a test id, not a path
+            index += 1
         elif token.startswith("-"):
             pass
         elif token.startswith("tests/") or token == "tests":
@@ -59,7 +56,6 @@ def _parse_selection(tokens: list) -> tuple:
 
 
 def _shards() -> dict:
-    """Per-shard selection including the shared --ignore flags, which live on the step, not the matrix."""
     _, shared_ignores, shared_globs = _parse_selection(_shared_pytest_step()["run"].split())
     shards = {}
     for entry in _job()["strategy"]["matrix"]["include"]:
@@ -76,12 +72,11 @@ def _covers(prefix: str, path: str) -> bool:
 
 
 def _glob_hits(pattern: str, path: str) -> bool:
-    """Matches as pytest's --ignore-glob does: fnmatch against the absolute path, with */ prepended."""
+    """Mirrors pytest's --ignore-glob: fnmatch on the absolute path, with */ prepended."""
     return fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(path, f"*/{pattern}")
 
 
 def _claiming_shards(path: str, shards: dict) -> list:
-    """Which shards would collect `path`, by pytest's own root-and-ignore rules."""
     claiming = []
     for name, (roots, ignores, globs) in shards.items():
         if any(_covers(ignore, path) for ignore in ignores):
@@ -101,7 +96,6 @@ def _shared_pytest_step() -> dict:
 
 
 def _serial_paths() -> list:
-    """The files the serial step names, read out of the step itself."""
     for step in _job()["steps"]:
         if step.get("name") == _SERIAL_STEP:
             return [token for token in str(step["run"]).split() if token.startswith("tests/")]
@@ -148,7 +142,6 @@ class TestEveryTestFileLandsInExactlyOneShard:
 
     @pytest.mark.parametrize("path", sorted(_NOT_IN_ANY_SHARD))
     def test_the_files_no_shard_runs_are_the_expected_ones(self, path):
-        """Excluded from every shard on purpose, or a dropped file looks like a planned skip."""
         claiming = _claiming_shards(path, _shards())
         assert (
             claiming == []
@@ -180,7 +173,6 @@ class TestEveryTestFileLandsInExactlyOneShard:
         ],
     )
     def test_a_brand_new_file_is_claimed_by_exactly_one_shard(self, path, expected):
-        """A brand-new test file runs in exactly one shard, with no workflow edit."""
         claiming = _claiming_shards(path, _shards())
         assert claiming == [
             expected
@@ -211,21 +203,20 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
 
     def test_a_name_matching_both_discovery_patterns_falls_out_of_every_shard(self):
-        """Names matching both patterns land in no shard: a known limit, forbidden by name."""
+        """A known limit: names matching both discovery patterns land in no shard."""
         assert _claiming_shards("tests/test_api_test.py", _shards()) == [], (
             "this is a known limitation; if it now lands in a shard the patterns have "
             "changed and the naming rule below can be relaxed"
         )
 
     def test_a_subdirectory_named_like_a_test_file_falls_out_of_every_shard(self):
-        """Subdirectory named like a test file is in no shard: a known limit, banned by name."""
+        """A known limit: a subdirectory named like a test file is in no shard."""
         assert _claiming_shards("tests/test_api/test_auth.py", _shards()) == [], (
             "this is a known limitation of the split; if it now lands in a shard the "
             "patterns have changed and the naming rule below can be dropped"
         )
 
     def test_no_test_subdirectory_is_named_like_a_test_file(self):
-        """Enforces the invariant the split depends on, so the hole above stays unreachable."""
         dirs = sorted(
             path.name
             for path in _BACKEND_TESTS.iterdir()
@@ -250,16 +241,13 @@ class TestEveryTestFileLandsInExactlyOneShard:
 
 class TestTheSplitKeepsTheSelectionItInherited:
     def test_every_shard_keeps_the_marker_filter(self):
-        """The shared -k filter drops the live llama.cpp test, which GPU-less runners lack."""
         run = _shared_pytest_step()["run"]
         assert (
             "not llama_cpp_load_progress_live" in run
         ), "the -k filter lost the live llama.cpp test"
 
     def test_mocked_gpu_tests_are_not_deselected(self):
-        """These classes patch torch.cuda and the device probe, so they pass on CPU torch.
-        They were deselected as "needs a real GPU" from May to October 2026 and ran nowhere;
-        a deselection of them here would hide them again."""
+        """These patch torch.cuda and the device probe, so they pass on CPU torch; don't deselect."""
         run = _shared_pytest_step()["run"]
         for name in (
             "TestGpuAutoSelection",
@@ -274,8 +262,6 @@ class TestTheSplitKeepsTheSelectionItInherited:
             ), f"{name} is mocked and must run here, not be deselected"
 
     def test_every_shard_keeps_the_timeouts(self):
-        """A shard that loses these reports "cancelled" and names nothing, which is what
-        #9515 / #9530 were about."""
         run = _shared_pytest_step()["run"]
         assert "--timeout=330" in run
         assert "timeout --signal=INT --kill-after=60" in run
@@ -283,7 +269,6 @@ class TestTheSplitKeepsTheSelectionItInherited:
         assert "--timeout-method=thread" in run
 
     def test_the_serial_files_are_ignored_by_every_shard(self):
-        """The twelve cannot share a worker, even sharded; the shared --ignore list holds them out."""
         run = _shared_pytest_step()["run"]
         shards = _shards()
         for path in _serial_paths() + _cross_paths():
@@ -297,7 +282,7 @@ class TestTheSplitKeepsTheSelectionItInherited:
             ), f"{path} is rerun elsewhere and shard(s) {claiming} collect it too"
 
     def test_the_serial_step_runs_in_one_process_in_one_shard(self):
-        """Its relative timings must stay on one machine; every shard would run it four times."""
+        """Relative timings must stay on one machine."""
         for step in _job()["steps"]:
             if step.get("name") != _SERIAL_STEP:
                 continue
@@ -313,7 +298,6 @@ class TestTheSplitKeepsTheSelectionItInherited:
         raise AssertionError(f"the {_SERIAL_STEP!r} step is gone")
 
     def test_the_serial_and_cross_steps_run_exactly_the_files_the_parallel_run_ignores(self):
-        """Timing-sensitive R1 parser regressions run here; match the parallel step's ignores."""
         paths = _serial_paths()
         assert "tests/test_pr5624_regressions.py" in paths
         paths += _cross_paths()
@@ -335,7 +319,6 @@ class TestTheSplitKeepsTheSelectionItInherited:
 
 class TestTheGuardIsNotVacuous:
     def test_a_gap_is_reported(self):
-        """Shard 3 stops being a catch-all and starts being an allowlist."""
         broken = {
             "a-k": (["tests/"], [], ["tests/*/*", "tests/*_test.py", "tests/test_[!a-k]*.py"]),
             "l-r": (["tests/"], [], ["tests/*/*", "tests/*_test.py", "tests/test_[!l-r]*.py"]),
@@ -345,7 +328,6 @@ class TestTheGuardIsNotVacuous:
         assert _claiming_shards("tests/multi_account/test_alice_bob_matrix.py", broken) == []
 
     def test_an_overlap_is_reported(self):
-        """Shard 1 excluding `l-z`, not `not a-k`, leaves names outside a-z owned by both."""
         broken = {
             "a-k": (["tests/"], [], ["tests/*/*", "tests/test_[l-z]*.py"]),
             "l-r": (["tests/"], [], ["tests/*/*", "tests/test_[a-k]*.py", "tests/test_[s-z]*.py"]),
@@ -356,9 +338,7 @@ class TestTheGuardIsNotVacuous:
         assert _claiming_shards("tests/test_monkey.py", broken) == ["l-r"]
 
     def test_the_glob_rule_matches_pytest(self):
-        """`tests/test_[a-k]*.py` must not reach below a subdirectory, or shard 3 would lose
-        multi_account to a shard that never names it. Measured against pytest directly when
-        this landed; asserted here so a rewrite of _glob_hits cannot quietly change it."""
+        """The `tests/test_[a-k]*.py` glob must not reach into subdirectories, matching pytest."""
         assert _glob_hits("tests/test_[a-k]*.py", "tests/test_apple.py")
         assert not _glob_hits("tests/test_[a-k]*.py", "tests/multi_account/test_alice.py")
         assert _glob_hits("tests/*/*", "tests/multi_account/test_alice.py")

@@ -323,8 +323,7 @@ async fn provision_desktop_auth() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     crate::process::scrub_appimage_python_env_tokio(&mut cmd);
 
-    // Inherited roots are dropped and the desktop's own root passed, so provisioning writes
-    // match what the Rust auth code reads.
+    // Drop inherited roots so provisioning writes where the Rust auth code reads.
     cmd.env_remove("UNSLOTH_STUDIO_HOME");
     cmd.env_remove("STUDIO_HOME");
     if let Some(root) = crate::studio_home::chosen_root() {
@@ -336,8 +335,6 @@ async fn provision_desktop_auth() -> Result<(), String> {
         cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
     }
 
-    // Right after a repair or update another spawn can hold the gate for a moment; failing then
-    // showed "Something went wrong" until the user pressed Retry.
     let child = crate::process::retry_while_runtime_gate_busy(PROVISION_GATE_WAIT, || {
         crate::process::with_studio_runtime_launch_guard(|| {
             cmd.spawn().map_err(|error| error.to_string())
@@ -505,8 +502,7 @@ mod tests {
     #[cfg(unix)]
     const OTHER_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    /// Runs `body` in a process of its own whose HOME holds an install with `ROOT_ID`, so HOME and the
-    /// port setting cannot reach other tests.
+    /// Runs `body` in a child process whose HOME holds a ROOT_ID install, isolating HOME and port from other tests.
     #[cfg(unix)]
     fn with_install_home(test_name: &str, body: impl FnOnce(&Path)) {
         const CHILD_ENV: &str = "UNSLOTH_TEST_ATTACH_CHILD";

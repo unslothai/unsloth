@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Studio verifies wxc-exec.exe by SHA-256 on every launch: the CNG path must hash exactly what hashlib does."""
-
 from __future__ import annotations
 
 import ctypes
@@ -18,13 +16,12 @@ SIZES = [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 7]
 
 
 def _blob(size: int) -> bytes:
-    # Embedded zero runs and every byte value, not only random data.
     pattern = bytes(range(256)) + b"\x00" * 300
     return (pattern * (size // len(pattern) + 1))[:size]
 
 
 class _FakeBcrypt:
-    """The BCrypt calls _Cng.digest makes, backed by hashlib, so the chunk loop runs on any OS."""
+    """Backed by hashlib so the chunk loop runs on any OS."""
 
     def __init__(self, fail = None):
         self.fail = fail
@@ -98,7 +95,7 @@ def test_the_native_hash_is_windows_only_and_can_be_turned_off(monkeypatch):
     monkeypatch.setattr(mxc_runtime.os, "name", "nt")
     monkeypatch.setenv(mxc_runtime.NATIVE_HASH_ENV, "0")
     assert mxc_runtime._native_sha256() is None
-    assert mxc_runtime._cng_state == []  # never even tried
+    assert mxc_runtime._cng_state == []
 
 
 def test_an_unloadable_cng_is_remembered_as_unavailable(monkeypatch):

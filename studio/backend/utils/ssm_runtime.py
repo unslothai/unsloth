@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto-installs SSM/Mamba kernels that hybrid models lazy-import during from_pretrained."""
-
 from __future__ import annotations
 
 import functools
@@ -44,8 +42,7 @@ logger = get_logger(__name__)
 
 StatusCb = Optional[Callable[[str], None]]
 
-# Lowercased-id substring matches, shared with the training worker. mamba-ssm models are a subset of the causal-conv1d set.
-# The Mamba-2 hybrids whose modeling (or remote) code cannot load without mamba_ssm: a failed install is fatal for them.
+# Lowercased-id substrings, shared with the training worker; these cannot load without mamba_ssm.
 REQUIRED_SSM_MODEL_SUBSTRINGS = (
     "nemotron_h",
     "nemotron-h",
@@ -61,8 +58,7 @@ SSM_MODEL_SUBSTRINGS = REQUIRED_SSM_MODEL_SUBSTRINGS + (
     "zamba",
     "bamba",
 )
-# Types whose modeling files run mamba_ssm (and so causal_conv1d), matched on resolved config so
-# renamed ids count; Mamba-1 and other hybrids have a torch path; mamba_ssm only accelerates.
+# These types run mamba_ssm (matched on resolved config, so renamed ids count); the rest have a torch path.
 REQUIRED_SSM_MODEL_TYPES = frozenset({"nemotron_h", "falcon_h1", "granitemoehybrid"})
 SSM_MODEL_TYPES = REQUIRED_SSM_MODEL_TYPES | frozenset(
     {"bamba", "jamba", "zamba", "zamba2", "mamba", "mamba2", "falcon_mamba"}
@@ -81,12 +77,7 @@ CAUSAL_CONV1D_MODEL_SUBSTRINGS = (
     "zamba",
     "bamba",
 )
-# GatedDeltaNet models unsloth-zoo runs without causal_conv1d: its Triton causal conv for prefill /
-# training and Triton causal_conv1d_update for cached decode (temporary_patches/gdn_causal_conv1d.py,
-# `_GDN_MODELING`), plus the vendored FLA kernels. Qwen3.6 reuses the qwen3_5 model types. A usable
-# causal_conv1d still wins inside zoo; this only stops Studio from downloading it. Zoo's kill switch,
-# a zoo without the decode kernel (decode was slower on a T4 without it), ROCm, macOS or no Triton
-# bring the request back.
+# unsloth-zoo runs these on Triton without causal_conv1d, unless disabled or unsupported here.
 ZOO_GDN_MODEL_TYPES = frozenset({"qwen3_5", "qwen3_5_moe", "qwen3_next"})
 ZOO_GDN_MODEL_SUBSTRINGS = (
     "qwen3.5",
@@ -100,9 +91,7 @@ ZOO_TRITON_CAUSAL_CONV1D_KILL_SWITCH = "UNSLOTH_DISABLE_TRITON_CAUSAL_CONV1D"
 # Present in the zoo source from the release that added the decode kernel.
 _ZOO_GDN_DECODE_KERNEL_MARKER = "def triton_causal_conv1d_update("
 _TRANSFORMERS_CAUSAL_CONV1D_MODEL_TYPE_CACHE: dict[tuple[str, str], bool | None] = {}
-# Mamba-2 mixers (transformers >= 5.15 resolves each kernel through the hub decorator) that
-# unsloth_zoo runs on Triton alone: the pure mamba_ssm wheel for the scan, zoo's causal conv
-# drop-ins for prefill, the fused training path and decode. Mamba-1 families need selective_scan_cuda.
+# Mamba-2 types zoo can run on Triton alone (transformers >= 5.15); Mamba-1 families need selective_scan_cuda.
 MAMBA2_TRITON_MODEL_TYPES = frozenset(
     {"nemotron_h", "falcon_h1", "granitemoehybrid", "bamba", "zamba2", "mamba2"}
 )
@@ -116,11 +105,7 @@ def zoo_triton_causal_conv1d_enabled() -> bool:
 
 @functools.lru_cache(maxsize = 1)
 def _zoo_triton_platform_usable() -> bool:
-    """Whether zoo's Triton conv can engage here: a CUDA torch (not ROCm) with Triton importable.
-    macOS, ROCm and a Windows install without triton-windows keep the prebuilt causal-conv1d.
-    Read from torch's distribution version, so no model load pays for importing torch: ROCm and
-    CPU builds carry `+rocm` / `+cpu`, a Windows CUDA build `+cu`, and a Linux PyPI torch with no
-    local version is the CUDA build."""
+    """Reads torch's version metadata so model loads need not import torch."""
     if sys.platform == "darwin" or importlib.util.find_spec("triton") is None:
         return False
     torch = sys.modules.get("torch")
@@ -138,8 +123,7 @@ def _zoo_triton_platform_usable() -> bool:
 
 @functools.lru_cache(maxsize = 1)
 def _zoo_gdn_decode_kernel_present() -> bool:
-    """Whether the installed unsloth_zoo ships the Triton decode update. Read from its source on
-    sys.path, so nothing is imported and an import-guard stub in sys.modules cannot answer."""
+    """Reads source from sys.path, so an import-guard stub in sys.modules cannot answer."""
     try:
         spec = importlib.machinery.PathFinder.find_spec("unsloth_zoo")
     except (ImportError, ValueError):
@@ -155,7 +139,6 @@ def _zoo_gdn_decode_kernel_present() -> bool:
 
 
 def zoo_triton_causal_conv1d_usable() -> bool:
-    """zoo runs Qwen3.5 / 3.6 / Qwen3-Next prefill, training and decode without causal_conv1d here."""
     return (
         zoo_triton_causal_conv1d_enabled()
         and _zoo_triton_platform_usable()
@@ -164,37 +147,24 @@ def zoo_triton_causal_conv1d_usable() -> bool:
 
 
 def _is_zoo_gdn_model_type(model_type: str) -> bool:
-    """The model type or one of its `_text` / `_vision` sub-configs belongs to a zoo-covered model."""
     return _base_model_type(model_type) in ZOO_GDN_MODEL_TYPES
 
 
 class SsmKernels(NamedTuple):
-    """What one model needs: ``causal_conv1d`` and ``mamba_ssm`` (best effort), and whether a
-    missing ``mamba_ssm`` must stop the load. ``probe`` is the identifier the decision was made for
-    (an adapter's base when there is one); ``model_types`` the config's model types, if read."""
-
     causal_conv1d: bool
     mamba_ssm: bool
     mamba_ssm_required: bool
     probe: str
     model_types: frozenset[str] = frozenset()
-    # (dynamic-module namespace, implementation module) pairs from the config's auto_map, as
-    # transformers names them under transformers_modules (see remote_code_modules).
+    # (namespace, module) pairs from auto_map, as named under transformers_modules.
     remote_code: frozenset = frozenset()
-    # Whether the load will import code that cannot run without mamba_ssm, so a failed install
-    # must refuse it: remote modeling code importing it unconditionally, or a model type this
-    # transformers has no native implementation of. mamba_ssm_required alone (Nemotron-H,
-    # Falcon-H1, Granite-4.0-H) only means "worth a source build": their native transformers
-    # models run without it.
+    # A failed install must refuse the load; mamba_ssm_required alone only justifies a source build.
     mamba_ssm_fatal: bool = False
-    # Whether this load runs the remote implementation: an auto_map plus trust_remote_code, or a
-    # model type this transformers has no native class for. A config that merely advertises remote
-    # code still loads the native class when trust_remote_code is off.
+    # Whether remote code runs; an auto_map alone is not enough if a native class loads with trust_remote_code off.
     remote_code_used: bool = False
 
 
 def _base_model_type(model_type: str) -> str:
-    """A config's model type with its `_text` / `_vision` sub-config suffix removed."""
     candidate = model_type.strip().lower().replace("-", "_")
     for suffix in ("_text", "_vision"):
         candidate = candidate.removesuffix(suffix)
@@ -202,19 +172,16 @@ def _base_model_type(model_type: str) -> str:
 
 
 def model_is_ssm(model_name: str) -> bool:
-    """Whether *model_name* is a Mamba/SSM model whose fast path is ``mamba_ssm``."""
     name = (model_name or "").lower()
     return any(sub in name for sub in SSM_MODEL_SUBSTRINGS)
 
 
 def model_requires_mamba_ssm(model_name: str) -> bool:
-    """Whether *model_name* cannot load at all without ``mamba_ssm``."""
     name = (model_name or "").lower()
     return any(sub in name for sub in REQUIRED_SSM_MODEL_SUBSTRINGS)
 
 
 def model_wants_causal_conv1d(model_name: str) -> bool:
-    """Whether *model_name* needs ``causal_conv1d`` (the SSM set plus linear-attention hybrids like LFM2 whose modeling files lazy-import it; Qwen3.5 / 3.6 / Qwen3-Next only where zoo's Triton conv cannot run)."""
     name = (model_name or "").lower()
     if any(sub in name for sub in CAUSAL_CONV1D_MODEL_SUBSTRINGS):
         return True
@@ -231,7 +198,7 @@ def _normalized_model_identifier(value: str) -> str:
 
 
 def _transformers_models_dir() -> Path | None:
-    """Active transformers models folder, found without the import that snapshots kernel gates."""
+    """Avoids importing transformers, which snapshots kernel gates."""
     try:
         spec = importlib.util.find_spec("transformers")
     except (ImportError, ValueError):
@@ -282,7 +249,6 @@ def _transformers_model_type_uses_causal_conv1d(model_type: str) -> bool | None:
 
 
 def _config_identifiers(model_config: dict) -> tuple[set[str], set[str]]:
-    """Every model_type and architecture in *model_config*, nested sub-configs included."""
     model_types: set[str] = set()
     architectures: set[str] = set()
     pending: list[Any] = [model_config]
@@ -306,7 +272,6 @@ def _config_identifiers(model_config: dict) -> tuple[set[str], set[str]]:
 
 
 def model_config_is_ssm(model_config: dict) -> bool | None:
-    """True for a Mamba-family model type, False for another known type, None without one."""
     model_types, _ = _config_identifiers(model_config)
     if not model_types:
         return None
@@ -314,7 +279,6 @@ def model_config_is_ssm(model_config: dict) -> bool | None:
 
 
 def model_config_requires_mamba_ssm(model_config: dict) -> bool | None:
-    """True when the config's model cannot load without ``mamba_ssm``; None without a model type."""
     model_types, _ = _config_identifiers(model_config)
     if not model_types:
         return None
@@ -323,7 +287,7 @@ def model_config_requires_mamba_ssm(model_config: dict) -> bool | None:
     )
 
 
-# The required families by name, for a decision with no config to read.
+# Used when there is no config to read.
 _REQUIRED_MODEL_TYPE_BY_SUBSTRING = (
     ("nemotron_h", "nemotron_h"),
     ("nemotron-h", "nemotron_h"),
@@ -337,8 +301,6 @@ _NATIVE_MODELING_CACHE: dict[tuple[str, str], bool] = {}
 
 
 def native_modeling_available(model_type: str) -> bool:
-    """Whether the active transformers ships a native implementation of *model_type*
-    (``models/<type>/modeling_*.py`` on disk), found without importing transformers."""
     models_dir = _transformers_models_dir()
     if models_dir is None:
         return False
@@ -352,10 +314,7 @@ def native_modeling_available(model_type: str) -> bool:
 
 
 def _imports_mamba_ssm_unconditionally(source: str) -> bool:
-    """Whether module *source* imports ``mamba_ssm`` at import time with no way around it: a
-    top-level import, or one in a ``try`` whose handler raises. One under an ``if`` (an
-    ``is_mamba_2_ssm_available()`` gate) or with a fallback handler does not count. Unparseable
-    source counts: it cannot be shown safe."""
+    """Unparseable source counts as unconditional: it cannot be shown safe."""
     import ast
 
     try:
@@ -392,7 +351,6 @@ _REMOTE_SOURCES: dict[tuple[str, str, str | None], str | None] = {}
 
 
 def _remote_source_text(repo: str, filename: str, hf_token: str | None) -> str | None:
-    """Text of the file from local checkpoint, HF cache, then Hub unless offline; else None."""
     key = (repo, filename, hf_token)
     if key in _REMOTE_SOURCES:
         return _REMOTE_SOURCES[key]
@@ -447,8 +405,7 @@ def _hub_cached_text(repo: str, filename: str) -> str | None:
 
 
 def _auto_maps(model_config) -> list[dict]:
-    """Every ``auto_map`` in a config, top level and sub-configs: the loader runs a composite
-    model's ``text_config.auto_map`` too (the remote-code consent gate reads the same set)."""
+    """The loader also runs sub-config auto_maps, such as text_config.auto_map."""
     if not isinstance(model_config, dict):
         return []
     try:
@@ -460,7 +417,6 @@ def _auto_maps(model_config) -> list[dict]:
 
 
 def _auto_model_entries(model_config):
-    """(key, value) of every ``AutoModel*`` entry across the config's auto_maps."""
     for auto_map in _auto_maps(model_config):
         for key, value in auto_map.items():
             if str(key).startswith("AutoModel"):
@@ -468,7 +424,6 @@ def _auto_model_entries(model_config):
 
 
 def _remote_model_sources(checkpoint: str, model_config: dict) -> list[tuple[str, str]]:
-    """(repo, file) of the model classes the config's ``auto_map`` names, at any nesting level."""
     sources = []
     for _key, value in _auto_model_entries(model_config):
         for reference in value if isinstance(value, (list, tuple)) else (value,):
@@ -488,10 +443,6 @@ def mamba_ssm_is_fatal(
     trust_remote_code: bool | None,
     hf_token: str | None = None,
 ) -> bool:
-    """Whether loading this required-family model (Nemotron-H, Falcon-H1, Granite-4.0-H) imports
-    code that cannot run without mamba_ssm. Remote code (auto_map, loaded under trust_remote_code
-    or because transformers has no native class) counts when a model module imports it
-    unconditionally; otherwise it is fatal only when transformers lacks the native model."""
     required_types = {t for t in model_types if t in REQUIRED_SSM_MODEL_TYPES}
     native = bool(required_types) and all(native_modeling_available(t) for t in required_types)
     sources = _remote_model_sources(checkpoint, model_config or {})
@@ -505,7 +456,6 @@ def mamba_ssm_is_fatal(
 
 
 def _name_mamba_ssm_is_fatal(model_name: str) -> bool:
-    """mamba_ssm_is_fatal from the name alone: the family's native model is missing."""
     name = (model_name or "").lower()
     types = {model_type for sub, model_type in _REQUIRED_MODEL_TYPE_BY_SUBSTRING if sub in name}
     return bool(types) and not all(native_modeling_available(t) for t in types)
@@ -539,7 +489,6 @@ def model_config_wants_causal_conv1d(model_config: dict) -> bool | None:
 
 
 def _local_adapter_base(model_load_target: str) -> str | None:
-    """A local PEFT adapter folder's base model (``adapter_config.json`` without a ``config.json``)."""
     try:
         folder = Path(model_load_target)
         if not folder.is_dir() or (folder / "config.json").is_file():
@@ -559,13 +508,13 @@ def _local_adapter_base(model_load_target: str) -> str | None:
 
 
 def _dependency_target(model_load_target: str, adapter_base: str | None) -> str:
-    """Adapter's pinned or recorded base (else target) decides kernels; adapter still loads."""
+    """The adapter still loads; its base only decides the kernels."""
     if adapter_base:
         return adapter_base
     return _local_adapter_base(model_load_target) or model_load_target
 
 
-# Configs read for the kernel decision, once per process; a cold Hub read can take seconds.
+# A cold Hub config read can take seconds, so cache it once per process.
 _MODEL_CONFIGS: dict[tuple[str, str | None], dict] = {}
 
 
@@ -594,7 +543,6 @@ def resolve_ssm_kernels(
     model_config: dict | None = None,
     trust_remote_code: bool | None = None,
 ) -> SsmKernels:
-    """Kernels from config (adapter's base if any); name lists without one; pass model_config."""
     target = _dependency_target(model_load_target, adapter_base)
     probe = target if target != model_load_target else model_name
     if model_config is None:
@@ -679,17 +627,13 @@ def resolved_model_is_ssm(
     *,
     adapter_base: str | None = None,
 ) -> bool:
-    """Whether the model runs mamba_ssm, from its config (adapter's base); name list if none."""
     return resolve_ssm_kernels(
         model_name, model_load_target, hf_token, adapter_base = adapter_base
     ).mamba_ssm
 
 
 def refresh_transformers_kernel_gates(removed: bool = False) -> None:
-    """After an in-process install, let an already-imported transformers see the new kernels: its
-    availability gates are lru_cached and the hub-kernel map can hold a cached None. Never raises.
-    This cannot rebind functions a modeling module already captured; see
-    ``modeling_modules_needing_restart``."""
+    """This cannot rebind functions a modeling module already captured; never raises."""
     if "transformers" not in sys.modules:
         return
     try:
@@ -725,9 +669,7 @@ def _sanitized_module_name(name: str) -> str:
 
 
 def _dynamic_module_namespaces(checkpoint: str) -> set[tuple[str, ...]]:
-    """The transformers_modules package(s) transformers puts *checkpoint*'s remote code under: a
-    Hub repo by its id (org, name), a local folder by its name. Sanitized as 4.57+ and 5.x spell
-    them, and raw as older 4.x did."""
+    """transformers_modules package names for checkpoint: sanitized (4.57+, 5.x) and raw (older 4.x)."""
     checkpoint = str(checkpoint).strip()
     if not checkpoint:
         return set()
@@ -741,11 +683,7 @@ def _dynamic_module_namespaces(checkpoint: str) -> set[tuple[str, ...]]:
 
 
 def remote_code_modules(checkpoint: str, model_config: dict) -> frozenset:
-    """The (namespace, module) pairs of the model classes a config's ``auto_map`` points at: an
-    entry ``"model.CustomForCausalLM"`` is module ``model`` of *checkpoint*, and
-    ``"org/repo--model.Custom"`` module ``model`` of ``org/repo``. Any module name counts, not just
-    ``modeling_*``; AutoConfig / AutoTokenizer / processor entries capture no kernels. Sub-configs
-    count: the loader runs a composite model's ``text_config.auto_map`` as well."""
+    """Any module name counts, not just modeling_*."""
     pairs = set()
     for _key, value in _auto_model_entries(model_config):
         for reference in value if isinstance(value, (list, tuple)) else (value,):
@@ -773,11 +711,7 @@ def _is_remote_code_module(name: str, remote_code) -> bool:
 
 
 def modeling_modules_needing_restart(model_types, remote_code = ()) -> list[str]:
-    """The already-imported implementation modules of *model_types* (``transformers.models.<type>.
-    modeling_*``) and of the selected checkpoint's remote code (*remote_code*, from
-    :func:`remote_code_modules`). Each captured its kernel functions (module globals, hub-kernel
-    decorators) when it was imported, so a kernel installed after that is only picked up by a fresh
-    process. A configuration or tokenizer module captures none, so importing one needs no restart."""
+    """Modeling modules capture kernels at import, so a later install needs a fresh process."""
     model_types = {model_type for model_type in model_types if model_type}
     stale = []
     for name in list(sys.modules):
@@ -796,7 +730,7 @@ def modeling_modules_needing_restart(model_types, remote_code = ()) -> list[str]
 
 
 def ssm_probe_identifier(model_name: str, base: str | None = None) -> str:
-    """The identifier whose architecture decides the SSM kernels. The substring match needs a real model id: a LoRA adapter id or a local checkpoint's parent folders are unrelated to its architecture (a Llama LoRA at ``user/falcon-h1-lora`` is not SSM). Prefer *base*; for a bare local checkpoint use its basename."""
+    """A LoRA id or local parent folders must not match: prefer base; reduce a local path to its basename."""
     probe = base or model_name
     if probe == model_name:
         try:
@@ -815,7 +749,7 @@ def _is_importable(import_name: str) -> bool:
         __import__(import_name)
         return True
     except Exception as exc:
-        # An ABI-incompatible kernel (undefined symbol after a torch/CUDA upgrade) raises OSError/RuntimeError, not ImportError; treat any failure as "not importable" so the caller reinstalls or source-builds instead of hard-failing on a merely broken kernel.
+        # An ABI-broken kernel (undefined symbol) raises non-ImportError; treat any failure as unimportable.
         logger.debug("%s is not importable (%s: %s)", import_name, type(exc).__name__, exc)
         return False
 
@@ -826,7 +760,7 @@ def _emit(status_cb: StatusCb, message: str) -> None:
         return
     try:
         status_cb(message)
-    except Exception:  # status is best-effort; never fail a load over a UI message
+    except Exception:
         logger.debug("ssm_runtime status callback raised", exc_info = True)
 
 
@@ -839,7 +773,6 @@ _HEARTBEAT_SECONDS = 60.0
 
 @contextmanager
 def _heartbeat(status_cb: StatusCb, message: str) -> Iterator[None]:
-    """Emit *message* on a timer while the wrapped work runs. The inference orchestrator treats silence as a dead load, and status messages reset its inactivity deadline; prebuilt wheel installs and source builds can both stay quiet for minutes on aarch64 or slow links, so both paths use this."""
     done = threading.Event()
 
     def _beat() -> None:
@@ -857,7 +790,6 @@ def _heartbeat(status_cb: StatusCb, message: str) -> Iterator[None]:
 
 
 def _run_with_heartbeat(run, cmd, status_cb, display_name, **kwargs):
-    """Run *cmd* via *run*, emitting a status every 60s so the parent's inactivity timeout is not tripped by a long (e.g. ROCm) source build."""
     with _heartbeat(
         status_cb,
         f"Still building {display_name} (this can take several minutes)...",
@@ -865,9 +797,7 @@ def _run_with_heartbeat(run, cmd, status_cb, display_name, **kwargs):
         return run(cmd, **kwargs)
 
 
-# The torch build this process installs kernels for, read once (the loaded torch, else one torch import in a child).
 _TORCH_ENV: dict = {}
-# Installs failed in this process, keyed by kernel, torch and toolchain; not retried later.
 _FAILED_INSTALLS: set = set()
 
 
@@ -881,7 +811,6 @@ def _torch_env() -> dict[str, str] | None:
 
 
 def _kernel_backend(env: dict[str, str] | None) -> str | None:
-    """cuda or hip for torch builds; None (CPU, XPU, MPS, unreadable) takes the torch path."""
     if not env:
         return None
     if env.get("hip_version"):
@@ -892,7 +821,6 @@ def _kernel_backend(env: dict[str, str] | None) -> str | None:
 
 
 def _zoo_has_mamba2_triton_drop_ins() -> bool:
-    """Whether unsloth_zoo's source runs Mamba-2 causal convs on Triton; importing it patches."""
     try:
         spec = importlib.util.find_spec("unsloth_zoo")
         roots = list(spec.submodule_search_locations or []) if spec is not None else []
@@ -921,7 +849,6 @@ def _transformers_resolves_kernels_per_function() -> bool:
 
 
 def _model_type_uses_causal_conv1d(model_type: str) -> bool:
-    """True for an SSM family, a modeling file using causal_conv1d, or a listed name."""
     if model_type in SSM_MODEL_TYPES or _transformers_model_type_uses_causal_conv1d(model_type):
         return True
     identifier = _normalized_model_identifier(model_type)
@@ -948,10 +875,7 @@ def rocm_mamba2_needs_triton_wheel(kernels: "SsmKernels") -> bool:
 
 
 def mamba2_runs_on_triton(kernels: "SsmKernels") -> bool:
-    """True when this load can take the extension-free mamba_ssm wheel and skip causal-conv1d: a
-    config-resolved Mamba-2 family on a CUDA or ROCm torch with Triton, transformers >= 5.15 and a zoo with
-    the Triton drop-ins. Never for a load whose own code needs mamba_ssm (``mamba_ssm_fatal``) or a
-    name-only guess, except :func:`rocm_mamba2_needs_triton_wheel`."""
+    """True when this load can use the extension-free mamba_ssm wheel and skip causal-conv1d."""
     if rocm_mamba2_needs_triton_wheel(kernels):
         return True
     if not kernels.mamba_ssm or kernels.mamba_ssm_fatal or kernels.remote_code_used:
@@ -965,7 +889,7 @@ def mamba2_runs_on_triton(kernels: "SsmKernels") -> bool:
     ):
         return False
     if os.environ.get("UNSLOTH_MAMBA_CUDA_KERNELS", "0") == "1":
-        return False  # opt back into the CUDA wheels
+        return False
     if os.environ.get("UNSLOTH_DISABLE_TRITON_CAUSAL_CONV1D", "0") == "1":
         return False  # zoo's own kill switch: no Triton conv, so the CUDA wheels
     if importlib.util.find_spec("triton") is None:
@@ -974,33 +898,25 @@ def mamba2_runs_on_triton(kernels: "SsmKernels") -> bool:
         return False
     if not (_transformers_resolves_kernels_per_function() and _zoo_has_mamba2_triton_drop_ins()):
         return False
-    # mamba_ssm's own Triton kernels (scan, state update) follow setup's GPU floor: none below
-    # sm75, Triton >= 3.4 on sm75. Below it this load keeps today's route.
+    # mamba_ssm's Triton kernels follow setup's GPU floor: none below sm75, and Triton >= 3.4 on sm75.
     return _mamba_ssm_floor_reason() is None
 
 
-# The compiled Mamba-1 scan. The extension-free mamba_ssm wheel imports fine without it, so a load on
-# the CUDA route (Mamba-1 families, remote code, UNSLOTH_MAMBA_CUDA_KERNELS=1) must check for it: with
-# it missing, transformers still takes mamba_ssm's fast path and selective_scan_fn raises.
+# Compiled Mamba-1 scan: extension-free mamba_ssm imports without it, but selective_scan_fn then raises.
 MAMBA_SSM_EXTENSION = "selective_scan_cuda"
 
 
 def kernel_usable(import_name: str, extension: str | None = None) -> bool:
-    """The package imports and, when *extension* is named, so does its compiled module."""
     return _is_importable(import_name) and (extension is None or _is_importable(extension))
 
 
 def block_import(import_name: str, extension: str | None = None) -> None:
-    """Make *import_name* unavailable to this process (``sys.modules[name] = None``: ``import``
-    raises ImportError and ``importlib.util.find_spec`` returns None, so transformers' availability
-    gates read it as missing). For an extension-free mamba_ssm that could not be removed without
-    the install lock: this load then takes the torch path instead of selective_scan_fn."""
+    """Hides import_name from this process, e.g. an extension-free mamba_ssm that could not be removed."""
     forget_imported_modules(import_name, extension)
     sys.modules[import_name] = None
 
 
 def _hide_if_still_extension_free(import_name: str, extension: str) -> None:
-    """Failed uninstall: hide the extension-free copy, or transformers picks selective_scan_fn."""
     if _is_importable(import_name) and not _is_importable(extension):
         logger.info(
             "Could not uninstall the extension-free %s; hiding it from this load", import_name
@@ -1015,8 +931,7 @@ def _unblock_import(import_name: str) -> None:
 
 
 def forget_imported_modules(import_name: str, extension: str | None = None) -> None:
-    """Drop a replaced package from sys.modules so the next import loads the new copy: mamba_ssm
-    binds selective_scan_cuda (or None) when its modules are first imported."""
+    """mamba_ssm binds selective_scan_cuda (or None) at first import, so drop its modules."""
     for name in list(sys.modules):
         if name == import_name or name.startswith(import_name + ".") or name == extension:
             sys.modules.pop(name, None)
@@ -1052,7 +967,6 @@ def _installed_distribution(pypi_name: str) -> bool:
 
 
 def _remove_broken(pypi_name: str, display_name: str, run: Callable[..., Any]) -> None:
-    """Uninstall a broken distribution, else later checks find it and fail, not the torch path."""
     if not _installed_distribution(pypi_name):
         return
     try:
@@ -1089,13 +1003,7 @@ def _install_kernel(
     wheel_url_builder: Callable[[dict[str, str] | None], str | None] | None = None,
     extension: str | None = None,
 ) -> bool:
-    """Install one kernel wheel-first, then (when *allow_source_build*) a HIP-aware PyPI source build
-    (never on Windows). Returns True iff importable afterwards; idempotent (no-op when already
-    installed). An install this call made is appended to *newly_installed*. One install per kernel
-    runs at a time across processes; a failed one is not retried in this process. With
-    *extension*, an installed copy without that compiled module (the extension-free mamba_ssm
-    wheel) is replaced rather than accepted."""
-    _unblock_import(import_name)  # a previous load's in-process block; this one probes afresh
+    _unblock_import(import_name)
     if kernel_usable(import_name, extension):
         logger.info("%s already installed", display_name)
         return True
@@ -1103,10 +1011,9 @@ def _install_kernel(
     from utils.utils import package_installs_offline
 
     if package_installs_offline():
-        # No URL probe, no source build, and no uv-to-pip fallback that would reach the network.
         logger.info("Skipping %s installation while offline", display_name)
         if extension is not None and _is_importable(import_name):
-            # Removing is local, so offline still drops an extension-free copy this load cannot use.
+            # Removing is local, so it also works offline.
             if _drop_extension_free_copy(import_name, display_name, pypi_name, extension, run):
                 _note_removed(newly_installed, import_name)
         return False
@@ -1115,7 +1022,6 @@ def _install_kernel(
     if failure_key in _FAILED_INSTALLS:
         logger.info("%s already failed to install in this process; not retrying", display_name)
         if extension is not None and _is_importable(import_name):
-            # Drop the copy, or mamba_ssm's fast path fails in selective_scan_fn.
             if _drop_extension_free_copy(import_name, display_name, pypi_name, extension, run):
                 _note_removed(newly_installed, import_name)
         return False
@@ -1131,7 +1037,6 @@ def _install_kernel(
         on_wait = lambda: _emit(
             status_cb, f"Waiting for another process installing {display_name}..."
         ),
-        # An optional acceleration does not hold a load for a peer's half-hour build.
         wait_seconds = KERNEL_LOCK_WAIT if required else OPTIONAL_KERNEL_LOCK_WAIT,
     ) as held:
         if not held:
@@ -1145,11 +1050,9 @@ def _install_kernel(
                 and _is_importable(import_name)
                 and not _is_importable(extension)
             ):
-                # Not ours to uninstall unlocked; hide it so transformers takes its torch path.
                 block_import(import_name, extension)
                 _note_removed(newly_installed, import_name)
             return False
-        # Peer-installed while waiting is still new here, so imported modules are refreshed.
         if kernel_usable(import_name, extension):
             logger.info("%s installed by another process", display_name)
             if extension is not None:
@@ -1157,7 +1060,6 @@ def _install_kernel(
             if newly_installed is not None:
                 newly_installed.append(import_name)
             return True
-        # Importable but without the compiled module: the extension-free wheel, replaced here.
         replacing = extension is not None and _is_importable(import_name)
         if replacing:
             _emit(
@@ -1180,7 +1082,6 @@ def _install_kernel(
                 replacing = replacing,
             )
         except Exception as exc:
-            # An installer that cannot even start (OSError) fails like any other attempt.
             logger.warning("Installing %s failed: %s", display_name, exc, exc_info = True)
             installed = False
         finally:
@@ -1194,13 +1095,13 @@ def _install_kernel(
                         _note_removed(newly_installed, import_name)
                 _FAILED_INSTALLS.add(failure_key)
         if installed is None:
-            return False  # nothing attempted (unsupported torch backend)
+            return False
         if installed and newly_installed is not None:
             newly_installed.append(import_name)
         return bool(installed)
 
 
-# Removals under the removed prefix change transformers' cached gates, so callers refresh.
+# Removals change transformers' cached gates, so callers must refresh.
 REMOVED_PREFIX = "removed "
 
 
@@ -1212,13 +1113,11 @@ def _note_removed(newly_installed: list[str] | None, import_name: str) -> None:
 def _drop_extension_free_copy(
     import_name: str, display_name: str, pypi_name: str, extension: str, run: Callable[..., Any]
 ) -> bool:
-    """Uninstall a copy lacking extension under the per-env install lock; True when removed."""
     from utils.kernel_install import OPTIONAL_KERNEL_LOCK_WAIT, kernel_install_lock
     with kernel_install_lock(import_name, wait_seconds = OPTIONAL_KERNEL_LOCK_WAIT) as held:
         if kernel_usable(import_name, extension) or not _is_importable(import_name):
             return False
         if not held:
-            # Cannot uninstall without the lock: hide it from this process instead.
             logger.info(
                 "Hiding the extension-free %s from this load: its install lock is busy",
                 display_name,
@@ -1249,7 +1148,7 @@ def _install_kernel_locked(
     extension: str | None = None,
     replacing: bool = False,
 ) -> bool | None:
-    """The install itself, under the kernel's lock. None when nothing was attempted."""
+    """Returns None when nothing was attempted."""
 
     def _verify() -> bool:
         if replacing:
@@ -1289,7 +1188,6 @@ def _install_kernel_locked(
             status_cb,
             f"Still installing {display_name} (prebuilt kernel)...",
         ):
-            # A cold first import can also stay quiet for tens of seconds.
             outcome = install_prebuilt(
                 wheel_url,
                 install = install_wheel,
@@ -1310,7 +1208,7 @@ def _install_kernel_locked(
             return True
         if outcome == "rejected":
             logger.warning("%s wheel installed but not importable", display_name)
-            # Remove it before any rebuild: pip / uv would call the broken copy "satisfied".
+            # Remove before any rebuild: pip / uv would call the broken copy "satisfied".
             _remove_broken(pypi_name, display_name, run)
     elif wheel_only:
         logger.info(
@@ -1330,7 +1228,7 @@ def _install_kernel_locked(
         )
         return False
     if not pinned_source_build_supported(env):
-        # C++17 sources fail on torch 2.13+ (needs C++20) after minutes; use prebuilt wheel.
+        # C++17 sources fail on torch 2.13+, which needs C++20.
         _emit(
             status_cb,
             f"No prebuilt {display_name} for torch {env.get('torch_mm')} on this machine, and it "
@@ -1338,7 +1236,6 @@ def _install_kernel_locked(
         )
         return False
 
-    # Source build (slow). ROCm has no prebuilt wheel and needs hipcc + a gcc-install-dir shim.
     spec = f"{pypi_name}=={package_version}"
     is_hip = backend == "hip"
     if is_hip and not shutil.which("hipcc"):
@@ -1348,7 +1245,7 @@ def _install_kernel_locked(
         status_cb,
         f"Building {display_name} from source for this model (this can take several minutes)...",
     )
-    # Reinstall so the source build replaces a broken wheel instead of no-opping as "already satisfied".
+    # Reinstall, or a broken wheel counts as "already satisfied".
     cmd = source_build_command(spec, use_uv = bool(shutil.which("uv")), is_hip = is_hip, reinstall = True)
     run_kwargs, _ = source_build_run_kwargs(is_hip = is_hip, gcc_install_dir = _hipcc_gcc_install_dir)
     from utils.kernel_install import run_process_tree
@@ -1371,7 +1268,6 @@ def _install_kernel_locked(
 
 
 def _pinned_kwargs(kernel: PinnedKernel) -> dict[str, str]:
-    """_install_kernel arguments for a pinned kernel release."""
     return {
         "import_name": kernel.import_name,
         "display_name": kernel.display_name,
@@ -1393,8 +1289,7 @@ def ensure_ssm_runtime(
     mamba_ssm_fatal: bool | None = None,
     mamba2_triton: bool = False,
 ) -> list[str]:
-    """Install the SSM kernels *model_name* needs before load, wheel-first; a no-op for non-SSM models and idempotent. Returns the kernels newly installed by this call. Nemotron-H, Falcon-H1 and Granite-4.0-H (*mamba_ssm_required*) are worth a source build; a load fails on a missing ``mamba_ssm`` (``RuntimeError`` instead of a cryptic mid-load failure) only when *mamba_ssm_fatal*: it imports code that cannot run without it. Everything else, and ``causal_conv1d``, leaves transformers' torch path."""
-    # The caller's config-resolved answers win; the name match is the default.
+    """Installs SSM kernels before load; raises RuntimeError only if mamba_ssm_fatal and it is unavailable."""
     if is_ssm is None:
         is_ssm = model_is_ssm(model_name)
     if mamba_ssm_required is None:
@@ -1422,20 +1317,15 @@ def ensure_ssm_runtime(
             run = run,
             newly_installed = installed,
             allow_source_build = allow_source_build,
-            # Nemotron-H, Falcon-H1, Granite-4.0-H wait out a peer's install; the rest move on.
             required = mamba_ssm_required,
             **kwargs,
         )
 
     if mamba2_triton and is_ssm:
-        # unsloth_zoo serves the causal conv on Triton and the extension-free mamba_ssm wheel the
-        # scan: 224 KB instead of two CUDA wheels, nothing to build, same wheel on every platform.
         if _install(
             MAMBA_SSM, allow_source_build = False, wheel_url_builder = mamba_ssm_pure_wheel_url
         ):
             return installed
-        # Not published yet, refused, or not importable (removed again by _install_kernel): this
-        # load takes the CUDA-wheel route below, exactly as without the Triton drop-ins.
         _emit(
             status_cb,
             "The extension-free mamba-ssm wheel is not available; using the CUDA kernels instead.",
@@ -1463,8 +1353,7 @@ def ensure_ssm_runtime(
         )
         return installed
     if not mamba_ssm_required:
-        # Families with a torch path get mamba-ssm only as a prebuilt wheel, where unsloth_zoo keeps
-        # its fast path on (setup's sm80 / sm75 + Triton 3.4 floor); never a source build.
+        # Families with a torch path never source-build mamba-ssm.
         reason = None if _is_importable(MAMBA_SSM.import_name) else _mamba_ssm_floor_reason()
         if reason is not None:
             _emit(status_cb, f"Skipping mamba-ssm, which {reason}; using the model's torch path.")
@@ -1473,7 +1362,6 @@ def ensure_ssm_runtime(
         MAMBA_SSM, allow_source_build = mamba_ssm_required, extension = MAMBA_SSM_EXTENSION
     ):
         if mamba_ssm_fatal:
-            # No torch path: no install helps on CPU/XPU; name what's missing, not the network.
             env = _torch_env()
             backend = _kernel_backend(env)
             if backend is None:
@@ -1499,7 +1387,7 @@ def _rocm_mamba_ssm_hint(env: dict[str, str] | None) -> str:
         return no_build
     from utils.utils import package_installs_offline
 
-    # Offline blocks the Triton-only wheel too, so neither the HIP SDK nor a torch downgrade helps.
+    # Offline blocks the Triton-only wheel too, so no HIP SDK or torch downgrade hint.
     if package_installs_offline():
         return (
             "Package installs are offline on this machine, so mamba-ssm could not be downloaded "
@@ -1518,8 +1406,6 @@ def _rocm_mamba_ssm_hint(env: dict[str, str] | None) -> str:
 
 
 def _mamba_ssm_floor_reason() -> str | None:
-    """Why an optional mamba-ssm stays off this machine's GPU, or None when unsloth_zoo would use
-    it: setup's rule (kernel_install), from the torch already imported here when there is one."""
     from utils import kernel_install
 
     capability = None
@@ -1555,7 +1441,6 @@ def provision_ssm_kernels(
     status_cb: StatusCb = None,
     run: Callable[..., Any] = subprocess.run,
 ) -> tuple[SsmKernels, list[str]]:
-    """Returns kernels and newly installed names; RuntimeError only if mamba_ssm is required."""
     kernels = resolve_ssm_kernels(
         model_name,
         model_load_target,

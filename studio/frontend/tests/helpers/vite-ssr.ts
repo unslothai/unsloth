@@ -9,7 +9,7 @@ import { ICONS, iconsModulePath } from "./icons-module.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
-/** SSR-only Vite server: vite.config.ts's aliases without its plugins; the full config costs seconds per test file. */
+/** Skips vite.config.ts: the full config is slow. */
 export function createSsrServer(): Promise<ViteDevServer> {
   return createServer({
     appType: "custom",

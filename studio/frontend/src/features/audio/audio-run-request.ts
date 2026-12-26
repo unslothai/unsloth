@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// No app imports: the node test runner loads this directly. Clients send ids only, never paths or audio.
+// No app imports (node tests load this); clients send ids only, never paths or audio.
 
-/** Mirrors AUDIO_INPUT_MAX_BYTES, the floor used until /api/settings/upload-limit answers. */
+/** Mirrors AUDIO_INPUT_MAX_BYTES. */
 export const AUDIO_INPUT_MAX_BYTES = 200 * 1024 * 1024;
 
 export const REFERENCE_MAX_SECONDS = 30;
 
 /** Longer is refused, not cut: a cut recording no longer matches its transcript. */
 export const EDIT_SOURCE_MAX_SECONDS = 30;
-// The server allows the same slack: a take stopped by the 30 s timer can run a frame over.
+// The server allows the same slack: a 30 s timer stop can run a frame over.
 export const EDIT_SOURCE_SLACK_SECONDS = 0.05;
 
 export type AudioSourceRef =
@@ -61,7 +61,10 @@ export function sourceRefOf(selection: AudioSourceSelection): AudioSourceRef {
   }
 }
 
-export function sourceFileUrl(selection: AudioSourceSelection): string {
+export function sourceFileUrl(
+  selection: Pick<AudioSourceSelection, "kind" | "id"> &
+    Partial<AudioSourceSelection>,
+): string {
   const id = encodeURIComponent(selection.id);
   switch (selection.kind) {
     case "input":
@@ -162,7 +165,7 @@ export interface AudioTextRunRequest {
   speed?: number | null;
   seed?: number | null;
   max_tokens?: number | null;
-  /** One take of a sequential music run: 1-based, with the run's 32-hex group id. */
+  /** take is 1-based; group_id is 32 hex. */
   take?: number | null;
   group_id?: string | null;
 }
@@ -195,7 +198,6 @@ function cleanOptions(
 
 const CONVERT_MODES: ReadonlySet<string> = new Set(["speech", "singing"]);
 
-/** Ids only, never a path: the route resolves them in the caller's account. */
 function buildConvertRunBody(
   request: AudioConvertRunRequest,
 ): Record<string, unknown> {
@@ -232,7 +234,7 @@ function buildConvertRunBody(
   return body;
 }
 
-/** Allowed keys only, empty values dropped: the route 422s on extra keys. */
+/** The route 422s on extra keys. */
 export function buildAudioRunBody(
   request: AudioRunRequest,
 ): Record<string, unknown> {

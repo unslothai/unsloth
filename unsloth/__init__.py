@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import os, importlib.util, platform, sys
 
@@ -83,6 +75,11 @@ from ._windows_hub_refs import install as _let_hub_refs_be_replaced
 _let_hub_refs_be_replaced()
 del _let_hub_refs_be_replaced
 
+from ._windows_full_speed import install as _ask_for_the_fast_cores
+
+_ask_for_the_fast_cores()
+del _ask_for_the_fast_cores
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -141,9 +138,7 @@ from .parallel_env import bind_local_cuda_device as _bind_local_cuda_device
 _bind_local_cuda_device()
 del _bind_local_cuda_device
 
-# Without a usable bitsandbytes, 4bit QLoRA runs on Unsloth's NF4 stand-in (unsloth/bnb_shim).
-# Before transformers / PEFT read bitsandbytes availability, after the device binding above (probing
-# an installed bitsandbytes initialises CUDA). UNSLOTH_BNB_SHIM=0 opts out.
+# After device binding, before transformers / PEFT check for bitsandbytes. UNSLOTH_BNB_SHIM=0 opts out.
 try:
     from .bnb_shim import install as _install_bnb_shim
     _install_bnb_shim()
@@ -228,8 +223,6 @@ else:
 if platform.system() == "Darwin" and platform.machine() == "arm64":
     os.environ.setdefault("AGX_RELAX_CDM_CTXSTORE_TIMEOUT", "1")
 
-# Legacy cp1252 consoles cannot encode Unsloth's glyphs; errors="replace" avoids UnicodeEncodeError.
-# ── Windows console UTF-8 safety ─────────────────────────────────────────────
 if platform.system() == "Windows":
     import sys as _sys
     for _name in ("stdout", "stderr"):
@@ -554,7 +547,6 @@ if _IS_MLX:
         fast_inference = kwargs.pop("fast_inference", False)
         gpu_memory_utilization = kwargs.pop("gpu_memory_utilization", 0.5)
         max_lora_rank = kwargs.pop("max_lora_rank", 64)
-        # zoo's loader picks the default dtype by device name only; fill it from the GPU family.
         # Not for full finetuning: zoo trains any non-bf16 target in float32, doubling weight memory.
         try:
             bound = _inspect.signature(FastMLXModel.from_pretrained).bind_partial(*args, **kwargs)
@@ -1267,8 +1259,7 @@ if _IS_MLX:
             self._unsloth_mlx_logging_steps_explicit = "logging_steps" in kwargs
             self._unsloth_mlx_initial_logging_steps = self.logging_steps
             self._unsloth_mlx_initial_warmup_steps = self.warmup_steps
-            # Like TrainingArguments: zoo's eval_steps=0 would silently never evaluate. That fallback
-            # means TRL's logging_steps default of 10, not zoo's 1.
+            # zoo's eval_steps=0 would silently never evaluate.
             eval_strategy = getattr(self, "eval_strategy", None)
             if getattr(eval_strategy, "value", eval_strategy) == "steps" and not self.eval_steps:
                 self.eval_steps = kwargs.get("logging_steps") or 10
@@ -1486,8 +1477,7 @@ if _IS_MLX:
                 "logging_steps"
             ) == getattr(args, "_unsloth_mlx_initial_logging_steps", None):
                 values.pop("logging_steps", None)
-            # An untouched default norm must not outvote a clip the trainer sets below, and an SFT
-            # config with no clip set takes the TRL config's default norm, as SFT itself would.
+            # An untouched default norm must not outvote a clip the trainer sets below.
             if (
                 not grad_clip_explicit
                 and values.get("max_grad_norm") == getattr(config_class, "max_grad_norm", None)
@@ -1709,9 +1699,7 @@ if _IS_MLX:
             return value
 
     def _mlx_row_formatting_func(formatting_func):
-        # Unsloth's CUDA SFT path calls formatting_func on batches for a list of texts; TRL calls it
-        # per row for one text. MLX formats per row, so a function that returns a list of texts for
-        # a row is batched and gets each row as a one-row batch. Decided on the first row formatted.
+        # Unsloth's CUDA SFT path calls formatting_func on batches, TRL per row.
         batched = None
 
         def one_row_batch(example):
@@ -1727,7 +1715,6 @@ if _IS_MLX:
                 try:
                     texts = formatting_func(example)
                 except (IndexError, TypeError):
-                    # A batched function can fail on a row, e.g. indexing past a short string.
                     # Other errors are the function's own validation and must surface.
                     try:
                         texts = formatting_func(batch)
@@ -2027,14 +2014,7 @@ if _IS_MLX:
         return type(name, (), {"__init__": __init__, "_unsloth_mlx_unsupported": True})
 
     class _MLXSFTConfig(UnslothTrainingArguments):
-        """`trl.SFTConfig` alias that keeps TRL's default training length.
-
-        TRL/HF SFTConfig defaults to num_train_epochs=3 (max_steps=-1); the
-        native MLX config defaults to max_steps=60. An unmigrated notebook that
-        builds SFTConfig without an explicit length would otherwise silently run
-        60 MLX steps under this alias, so seed the TRL epoch default when neither
-        max_steps nor num_train_epochs is given (epoch mode is MLX-supported).
-        """
+        """Keeps TRL's 3 epoch default; the native MLX config would silently stop at 60 steps."""
 
         def __init__(self, *args, **kwargs):
             keys = set(kwargs)
@@ -2110,8 +2090,7 @@ if _IS_MLX:
                 args = ()
             fields = _dataclasses.fields(type(self))
             config_fields = {field.name for field in fields}
-            # HfArgumentParser and dataclasses.replace pass every field: neither an untouched default
-            # nor a value filled in below is the caller's choice.
+            # HfArgumentParser and dataclasses.replace pass every field, untouched defaults included.
             if not kwargs.pop("_unsloth_mlx_config_copy", False) and config_fields <= set(kwargs):
                 for field in fields:
                     value = kwargs[field.name]
@@ -2133,8 +2112,7 @@ if _IS_MLX:
                     if getattr(kwargs[key], "value", kwargs[key]) in (value, None):
                         del kwargs[key]
             super().__init__(*args, **kwargs)
-            # None on the field shows HfArgumentParser's caller left these unset; zoo's default stands,
-            # typed so a dataclasses.replace clone can tell it from an explicit equal value.
+            # Typed so a dataclasses.replace clone can tell zoo's default from an explicit equal value.
             for key, implicit in (
                 ("dataset_order", _MLXImplicitStr),
                 ("max_seq_length", _MLXImplicitInt),
@@ -2353,8 +2331,7 @@ if _IS_MLX:
             fields.append(
                 ("loss_type", list[str], _dataclasses.field(default_factory = lambda: ["sigmoid"]))
             )
-        # Fields are collected along the reversed MRO, so UnslothTrainingArguments' copy of each
-        # MLXTrainingConfig field would hide the zoo config's own default (e.g. GRPO's loss_type).
+        # UnslothTrainingArguments' copy of each field would hide the zoo config's own default.
         declared = {name for name, *_ in fields}
         base_fields = {field.name: field for field in _dataclasses.fields(MLXTrainingConfig)}
         for name, field in zoo_fields.items():
@@ -2575,8 +2552,7 @@ else:
     except Exception:
         pass
 
-    # Raw `Accelerator.prepare()` loops never reach the Trainer init that also installs these, and
-    # `Accelerator(fsdp_plugin = ...)` leaves no launcher env to gate on. Inert unless FSDP2 wraps.
+    # Raw Accelerator.prepare() loops never reach the Trainer init that also installs these.
     try:
         if not _IS_CPU_BACKEND:
             from .models.fsdp2 import install_fsdp2_hooks as _install_fsdp2_hooks
@@ -2585,8 +2561,7 @@ else:
     except Exception:
         pass
 
-    # UNSLOTH_FSDP2=1 shards natively inside the Trainer; a custom loop's own Accelerator keeps
-    # accelerate's FSDP2 (fsdp2_launch.install_raw_accelerator_fsdp2_fallback). Env reads only.
+    # With UNSLOTH_FSDP2=1 only the Trainer shards natively; a custom loop's Accelerator keeps accelerate's FSDP2.
     try:
         from .fsdp2_launch import (
             install_raw_accelerator_fsdp2_fallback as _install_raw_accelerator_fallback,
@@ -2596,9 +2571,7 @@ else:
     except Exception:
         pass
 
-    # Native FSDP2 shards inside the Trainer.__init__ wrapper that FastLanguageModel / FastModel loads
-    # install. A FastSentenceTransformer encoder never loads through them, so under UNSLOTH_FSDP2=1 its
-    # Trainer trained with DDP instead, silently. Install the wrapper up front under the flag.
+    # FastSentenceTransformer never runs the loaders that wrap Trainer.__init__, so UNSLOTH_FSDP2=1 would use DDP.
     from .fsdp2_launch import install_native_fsdp2_trainer_init as _install_native_trainer_init
 
     _install_native_trainer_init()

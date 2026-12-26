@@ -8,7 +8,7 @@ _CHILD = multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 )
 if _CHILD:
-    # Spawned gloo ranks import the real package on the CPU (conftest refuses the CPU fallback by default).
+    # Spawned gloo ranks import the real package on CPU; conftest refuses CPU fallback by default.
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["UNSLOTH_ZOO_DISABLE_GPU_INIT"] = "1"
     os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
@@ -74,7 +74,6 @@ def test_float8_wrapper_weights_hash_by_inner_tensors():
     torch.manual_seed(0)
     w = base.from_hp(torch.randn(32, 64, dtype = torch.bfloat16))
     s = f8._make(shardable, w.qdata, w.scale, f8._attrs(w), w.dtype)
-    # Both raised before (reshape assertion / unimplemented aten.view.dtype).
     for t in (w, s):
         first = _digest(fn, t)
         assert len(first) == 64 and first == _digest(fn, t)
@@ -147,7 +146,6 @@ def test_sharded_hash_matches_across_ranks_and_sees_remote_shards():
     assert sorted(results) == [0, 1], results
     for r in results.values():
         assert "error" not in r, r.get("error")
-        # Unsharded models keep TRL's own key (fp32 and bf16).
         assert r["unsharded"] == [True, True]
         assert r["raised"], "TRL's hash_module is expected to fail on DTensors"
         assert len(r["first"]) == 64 and r["first"] == r["again"]

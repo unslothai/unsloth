@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An accepted Stop skips the VAE and audio decode. Diffusers' Wan and LTX-2 pipelines only skip the remaining steps
-after an interrupt and still decode the clip that Studio then discards. These run tiny real Diffusers pipelines on the
-CPU through the real VideoBackend: Wan 2.2 (solo and a shared batch) and LTX-2.5 (one stage, two stages with the Stop
-in stage two, and image-to-video). UNSLOTH_VIDEO_STOP_BEFORE_DECODE=0 restores the decode."""
-
 from __future__ import annotations
 
 import sys
@@ -67,14 +62,13 @@ def _count_decodes(
 
 
 def _stop_at_step(monkeypatch, backend, stop_at, video_ids):
-    """Press Stop for each id right after scheduler step ``stop_at`` (1-based) returns; records the answers."""
     scheduler = backend._state.pipe.scheduler
     real = type(scheduler).step
     seen = {"n": 0}
     accepted: list = []
     account = video_module.current_account_id()
 
-    # On the class: LTX-2 deep-copies the scheduler for its audio stream, which must not count (or step this one).
+    # On the class: LTX-2 deep-copies the scheduler for audio, and that copy must not count or step this one.
     def _step(self, *args, **kwargs):
         out = real(self, *args, **kwargs)
         if self is not scheduler:
@@ -89,9 +83,6 @@ def _stop_at_step(monkeypatch, backend, stop_at, video_ids):
 
     monkeypatch.setattr(type(scheduler), "step", _step)
     return seen, accepted
-
-
-# ---- Wan 2.2 ----------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -115,7 +106,6 @@ def test_a_wan_stop_skips_the_decode_and_the_next_render_is_unchanged(monkeypatc
     assert counts["vae"] == (0 if enabled else 1)
     assert "decode" not in vars(backend._state.pipe.vae)
 
-    # The next render decodes once and is byte-identical to a render on a fresh load.
     seen["n"] = -(10**6)
     wan._solo(backend, "a cat", 7, "next")
     assert counts["vae"] == (1 if enabled else 2)
@@ -133,8 +123,6 @@ def test_a_wan_batch_every_member_stopped_skips_the_decode(monkeypatch, saved, e
     wan._wait_idle(backend)
     assert accepted == [True, True]
     assert saved == {}
-    # Kill switch off: the shared denoise still decodes (here the job's own row: its Stop sets the batch's own event
-    # once the rider had stopped, so the row filter reads that row as live).
     assert counts["vae"] == (0 if enabled else 1)
 
 
@@ -148,9 +136,6 @@ def test_a_wan_batch_with_one_member_stopped_still_decodes_the_other(monkeypatch
     assert accepted == [True]
     assert set(saved) == {"ride"}
     assert counts["vae"] == 1
-
-
-# ---- LTX-2.5 ----------------------------------------------------------------------------------------
 
 
 def _ltx_backend(monkeypatch, enabled, two_stage):

@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { toast } from "@/lib/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AudioApiError, runAudio } from "../api";
-import { reportAudioFailure } from "../audio-failure-actions";
 import {
   type AudioOptionValues,
-  audioOptionLabel,
   audioOptionSpecsFor,
   audioOptionsForRequest,
-  missingRequiredAudioOptions,
 } from "../audio-options";
 import {
   type AudioSourceSelection,
@@ -34,9 +30,7 @@ import type { EditCoreInputs } from "../tools/types";
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
 import { REFERENCE_EXPIRED_MESSAGE } from "./audio-source-state";
-import type { AudioGallery } from "./use-audio-gallery";
-import type { AudioModelSlot } from "./use-audio-model-slot";
-import { showRunResult } from "./use-clone-generation";
+import type { RunGeneration } from "./use-generation-run";
 import { useReferenceTranscribe } from "./use-reference-transcribe";
 
 export const EDIT_TRANSCRIPT_FIELD_ID = "edit-transcript";
@@ -56,47 +50,16 @@ export function adoptEditSource(next: AudioSourceSelection | null) {
   );
 }
 
-/** Mirrors useCloneGeneration so Stop, phases and errors behave the same. */
 export function useEditGeneration({
   status,
-  busyRef,
-  setBusy,
-  updateGenerationPhase,
-  generateAbort,
-  setMode,
-  setAdvancedOpen,
-  refreshStatus,
-  activeRef,
-  modeRef,
-  refreshGallery,
-  selectClip,
-  setFallbackClip,
-  setSelectedId,
-  pendingTranscribeRelease,
-  replayQueuedTtsPick,
+  runGeneration,
   audioOptionValues,
   sttRepo,
-}: Pick<
-  AudioHostState,
-  | "status"
-  | "busyRef"
-  | "setBusy"
-  | "updateGenerationPhase"
-  | "generateAbort"
-  | "setMode"
-  | "setAdvancedOpen"
-  | "refreshStatus"
-  | "activeRef"
-  | "modeRef"
-> &
-  Pick<
-    AudioGallery,
-    "refreshGallery" | "selectClip" | "setFallbackClip" | "setSelectedId"
-  > &
-  Pick<AudioModelSlot, "pendingTranscribeRelease" | "replayQueuedTtsPick"> & {
-    audioOptionValues: AudioOptionValues;
-    sttRepo: string | null;
-  }) {
+}: Pick<AudioHostState, "status"> & {
+  runGeneration: RunGeneration;
+  audioOptionValues: AudioOptionValues;
+  sttRepo: string | null;
+}) {
   const source = useAudioEditStore((state) => state.source);
   const transcript = useAudioEditStore((state) => state.transcript);
   const transcriptFor = useAudioEditStore((state) => state.transcriptFor);
@@ -280,112 +243,52 @@ export function useEditGeneration({
 
   const handleGenerate = useCallback(async () => {
     const state = useAudioEditStore.getState();
-    if (!(state.source && adapter) || inputBlocker) return;
-    if (busyRef.current) return;
-    busyRef.current = "generating";
-    setBusy("generating");
-    updateGenerationPhase("preparing");
-    const finishEarly = () => {
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-    };
-    const releaseInFlight = pendingTranscribeRelease.current;
-    if (releaseInFlight && !(await releaseInFlight)) {
-      finishEarly();
-      setMode("transcribe");
-      return;
-    }
-    const missingOptions = missingRequiredAudioOptions(
-      advancedOptionSpecs,
-      audioOptionValues,
-    );
-    if (missingOptions.length > 0) {
-      finishEarly();
-      setAdvancedOpen(true);
-      toast.error(
-        `Set ${missingOptions.map((spec) => audioOptionLabel(spec.name)).join(", ")} in Advanced before generating.`,
-      );
-      return;
-    }
-    const run = buildEditRun(adapter, {
-      source: sourceRefOf(state.source),
-      transcript: state.transcript,
-      edited: state.edited,
-      mode,
-      delivery: state.delivery,
-      advanced: { ...advancedRequest, ...toolRequest.patch.options },
-      sourceName: state.source.name,
-    });
-    const controller = new AbortController();
-    generateAbort.current = controller;
-    setPhaseLabel(editPhaseLabel(adapter, run));
-    updateGenerationPhase("generating");
-    try {
-      const response = await runAudio(run, controller.signal);
-      updateGenerationPhase("finishing");
-      await showRunResult({
-        response,
-        text: run.text ?? "",
-        workflow: "edit",
-        refreshGallery,
-        selectClip,
-        setFallbackClip,
-        setSelectedId,
-      });
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        updateGenerationPhase("finishing");
-        reportAudioFailure(error);
-        const expired =
+    const recording = state.source;
+    if (!(recording && adapter) || inputBlocker) return;
+    await runGeneration({
+      requiredOptions: {
+        specs: advancedOptionSpecs,
+        values: audioOptionValues,
+        before: "generating",
+      },
+      run: async ({ signal, finishing, show }) => {
+        const run = buildEditRun(adapter, {
+          source: sourceRefOf(recording),
+          transcript: state.transcript,
+          edited: state.edited,
+          mode,
+          delivery: state.delivery,
+          advanced: { ...advancedRequest, ...toolRequest.patch.options },
+          sourceName: recording.name,
+        });
+        setPhaseLabel(editPhaseLabel(adapter, run));
+        const response = await runAudio(run, signal);
+        finishing();
+        await show({ response, text: run.text ?? "", workflow: "edit" });
+      },
+      failed: "Editing the recording failed.",
+      expired: (error) => {
+        const gone =
           error instanceof AudioApiError &&
           error.status === 404 &&
-          state.source.kind === "input";
-        if (expired) {
-          setExpiredSourceId(state.source.id);
-          sourceHandle.current?.markExpired();
-        }
-        const message = expired
-          ? REFERENCE_EXPIRED_MESSAGE
-          : error instanceof Error
-            ? error.message
-            : "Editing the recording failed.";
-        setGenerationError(message);
-        if (!expired) toast.error(message);
-        await refreshStatus();
-      }
-    } finally {
-      generateAbort.current = null;
-      setPhaseLabel(null);
-      updateGenerationPhase(null);
-      busyRef.current = null;
-      setBusy(null);
-      if (activeRef.current && modeRef.current === "speak")
-        replayQueuedTtsPick();
-    }
+          recording.kind === "input";
+        if (!gone) return null;
+        setExpiredSourceId(recording.id);
+        sourceHandle.current?.markExpired();
+        return REFERENCE_EXPIRED_MESSAGE;
+      },
+      setError: setGenerationError,
+      onEnd: () => setPhaseLabel(null),
+    });
   }, [
     adapter,
     inputBlocker,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    pendingTranscribeRelease,
-    setMode,
+    runGeneration,
     advancedOptionSpecs,
     audioOptionValues,
-    setAdvancedOpen,
     mode,
     advancedRequest,
     toolRequest,
-    generateAbort,
-    refreshGallery,
-    selectClip,
-    setFallbackClip,
-    setSelectedId,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    replayQueuedTtsPick,
   ]);
 
   useEffect(() => {

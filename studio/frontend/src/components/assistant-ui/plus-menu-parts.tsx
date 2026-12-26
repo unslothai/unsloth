@@ -58,7 +58,7 @@ export function PlusMenuSection({ children }: { children: ReactNode }) {
 
 let afterClose: (() => void) | null = null;
 
-/** Opened at once, a dialog loses focus to the closing panel (Radix onItemLeave). */
+/** A dialog opened at once loses focus to the closing panel (Radix onItemLeave). */
 export function afterPlusPanelCloses(open: () => void): void {
   afterClose = open;
 }
@@ -100,7 +100,6 @@ export function PlusSubContent({
     const chevron = trigger?.querySelector(":scope > svg:last-child");
     let next = 0;
     if (trigger && chevron) {
-      // Measured from the drawn glyph plus half its stroke, not the padded box.
       const glyph = (chevron.querySelector("path") ?? chevron).getBoundingClientRect();
       const box = chevron.getBoundingClientRect();
       const viewBox = (chevron as SVGSVGElement).viewBox?.baseVal?.width || box.width;
@@ -113,7 +112,6 @@ export function PlusSubContent({
       const rowRight = trigger.getBoundingClientRect().right;
       const tight = glyph.right + halfStroke + before - rowRight;
       next = tight;
-      // Clear of level rows' words, short of the row's rounded end; else over the panel's outer edge.
       const panel = trigger.closest<HTMLElement>('[role="menu"]');
       if (panel?.classList.contains("composer-plus-menu")) {
         const scale = Number.parseFloat(getComputedStyle(trigger).getPropertyValue("--ui-space-scale")) || 1;
@@ -282,14 +280,12 @@ export function matchesPlusQuery(
   return plusSearchMatches(hay, query, [label, SEARCH_LABELS[key]].join(" "));
 }
 
-// Rows shown under their Settings > Chat menu name, so a translated label is searchable too.
 const MENU_LABEL_KEYS = new Set([
   "addFiles", "library", "webSearch", "tools", "deepResearch", "browserUse", "computerUse",
   "chatWithFiles", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat",
   "exportChat", "createImage",
 ]);
 
-/** The row's label in the UI language, matched alongside the English names and keywords. */
 export function usePlusSearchLabel(): (key: string) => string | undefined {
   const t = useT();
   return (key) => {
@@ -315,7 +311,6 @@ const RESULT_ROWS =
   '[role="menuitem"]:not([data-disabled]):not(.plus-customize-btn)';
 const COMPOSER_SURFACE_SELECTOR = ".unsloth-composer-surface";
 
-/** Typing in the composer searches the open panel; a pick takes the query back out. */
 const PASTE_SKILL = /(?:^|\s)(:[a-z]{2})$/;
 const COMMAND = /^\/(skills|context|compact|rewind)\s*$/i;
 
@@ -333,7 +328,7 @@ export function usePlusMenuSearch(
   const openFromAtRef = useRef(onOpenFromAt);
   openFromAtRef.current = onOpenFromAt;
   const contentRef = useRef<HTMLDivElement>(null);
-  // Held from a pick until the text moves again, so the picked row's onSelect still sees the search.
+  // Held after a pick until the text changes, so the row's onSelect still sees the search.
   const picked = useRef<string | null>(null);
   const atBase = useRef<string | null>(null);
   const atSeen = useRef(false);
@@ -451,7 +446,7 @@ export function usePlusMenuSearch(
       event.preventDefault();
       requestAnimationFrame(focusInput);
     },
-    // The panel is not modal, so a click or focus back in the composer must not dismiss it.
+    // The panel is not modal: composer clicks or focus must not dismiss it.
     onInteractOutside: (event: Event) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest?.(COMPOSER_SURFACE_SELECTOR)) event.preventDefault();
@@ -474,7 +469,7 @@ export function usePlusMenuSearch(
       event.preventDefault();
       setTextRef.current(current.slice(0, -1));
     } else if (event.key.length === 1 && !(event.key === " " && !query)) {
-      // Default prevented also skips Radix's typeahead, which would jump rows instead.
+      // preventDefault also skips Radix's typeahead, which would jump rows.
       event.preventDefault();
       setTextRef.current(current + event.key);
     } else {
@@ -543,7 +538,7 @@ export function usePlusMenuSearch(
     return () => document.removeEventListener(ITEM_SELECT, onPick, true);
   }, [open, restoreDraft]);
 
-  // Rows remounting as the list refilters can take focus; it goes back to the composer.
+  // Refiltered rows can take focus when remounting; return it to the composer.
   useLayoutEffect(() => {
     if (!open) return;
     moved.current = false;
@@ -602,7 +597,6 @@ export function usePlusMenuSearch(
             viewport.scrollTop > 0 &&
             heading.getBoundingClientRect().top <= top + 1;
           heading.toggleAttribute("data-stuck", stuck);
-          // The image picker's static labels scroll away, so they are never copied.
           if (getComputedStyle(heading).position !== "sticky") continue;
           sticky = true;
           if (stuck) {
@@ -640,7 +634,7 @@ export function usePlusMenuSearch(
         for (const child of viewport.children) observer.observe(child);
       };
       watch();
-      // Swapping in the image picker keeps the viewport's size and scroll, so no other update runs.
+      // Swapping in the image picker changes neither viewport size nor scroll.
       const swapped = new MutationObserver(() => {
         watch();
         update();
@@ -691,7 +685,6 @@ function measurePlacement(
   if (side === "bottom" && below < PANEL_MIN_BELOW && s.top > below) {
     side = "top";
   }
-  // Expanded composer: opens up from the + over it.
   const room = side === "top" ? s.top : below;
   const overlay = room < PANEL_MIN_OUTSIDE && a.top > room;
   if (overlay) {
@@ -740,7 +733,7 @@ export function usePlusMenuPlacement(
       window.removeEventListener("resize", update);
     };
   }, [anchorRef, side, open]);
-  // Kept while closed, or the exit animation runs at the default side and width.
+  // Kept while closed, or the exit animation uses the default side and width.
   return placement;
 }
 
@@ -755,7 +748,7 @@ export function PlusMenuFooter() {
   );
 }
 
-/** Goes in the panel's `outside` slot: inside the scrolling viewport, WebKitGTK's compositor stops drawing it once the list scrolls. */
+/** Keep outside the scrolling viewport, or WebKitGTK stops drawing it on scroll. */
 export function PlusMenuSettingsButton() {
   const t = useT();
   const label = t("composerSettings.settings");

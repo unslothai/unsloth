@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Regression checks for Unsloth chat title generation context."""
-
 from __future__ import annotations
 
 import re
@@ -24,7 +22,7 @@ def _source_until(src: str, anchor: str, end_anchor: str) -> str:
 
 
 def _balanced_block(src: str, anchor: str) -> str:
-    # Brace-counting only; assumes no unbalanced braces in strings, regexes, or comments.
+    # Assumes no unbalanced braces in strings, regexes or comments.
     start = src.find(anchor)
     assert start != -1, f"anchor {anchor!r} not found"
     body_start = src.find("{", start)
@@ -43,8 +41,7 @@ def _balanced_block(src: str, anchor: str) -> str:
 
 
 def _title_resolution_block(src: str) -> str:
-    """The code that picks a chat's title. generateTitle holds it, or hands (remoteId, messages) to one
-    local helper that does (#22468 moved it into resolveTitle so concurrent requests share one title)."""
+    """generateTitle picks the title itself or delegates to one local helper (#22468)."""
     generate = _balanced_block(src, "async generateTitle(remoteId")
     if "messages.findIndex" in generate:
         return generate

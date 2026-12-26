@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The video queue's scheduling: one order for every entry point (Video page, /v1/videos, the chat
-tool), FIFO within an account and round-robin across accounts, positions and ETAs, and the wake-up
-the engine sends when a clip ends. In process; lost on server restart. The entries themselves live
-in routes/video.py, which starts them."""
+"""Video queue scheduling only; entries live in routes/video.py. State is in-process, lost on server restart."""
 
 from __future__ import annotations
 
@@ -21,11 +18,7 @@ ClipKey = tuple[Optional[str], Optional[int], Optional[int], Optional[int]]
 
 
 class FairOrder:
-    """Round-robin turns across accounts, FIFO within one.
-
-    An account takes its turn when it first has a waiting video (behind every account already
-    waiting) and again each time one of its videos starts, so a flood from one account never pushes
-    another account's waiting video back."""
+    """Round-robin across accounts, FIFO within one."""
 
     def __init__(self) -> None:
         self._turn: dict[str, int] = {}
@@ -45,7 +38,6 @@ class FairOrder:
             return
         with self._lock:
             self._turn[account_id] = next(self._tick)
-            # Bounded by accounts that ever queued; keep only recent ones.
             if len(self._turn) > 4096:
                 for stale in sorted(self._turn, key = self._turn.get)[:1024]:
                     self._turn.pop(stale, None)
@@ -66,8 +58,7 @@ class FairOrder:
                 r = rounds.get(account_id, 0)
                 rounds[account_id] = r + 1
                 keyed.append(((r, turn, index), entry))
-        # No pruning here: readers on other threads order a snapshot, and must not drop the turn
-        # an account just took; joined() renews a returning account's turn anyway.
+        # No pruning here: readers on other threads order a snapshot and could drop a turn just taken.
         keyed.sort(key = lambda item: item[0])
         return [entry for _, entry in keyed]
 
@@ -84,8 +75,6 @@ class _Running:
 
 
 class ClipClock:
-    """Running average seconds per step, keyed by (family, width, height, frames)."""
-
     ALPHA = 0.5
 
     def __init__(self) -> None:
@@ -116,13 +105,11 @@ class ClipClock:
             )
 
     def estimate(self, key: ClipKey, steps: Optional[int]) -> Optional[float]:
-        """Seconds a clip of ``key`` and ``steps`` takes; None without a clip to go on."""
         if not steps:
             return None
         with self._lock:
             per_step = self._per_step.get(key)
             if per_step is None:
-                # Same family, other shape: scale by the pixels x frames ratio.
                 family, width, height, frames = key
                 size = (width or 0) * (height or 0) * (frames or 0)
                 for (f, w, h, n), seconds in self._per_step.items():
@@ -133,8 +120,6 @@ class ClipClock:
         return None if per_step is None else per_step * steps
 
     def remaining(self, progress: Optional[dict]) -> Optional[float]:
-        """Seconds left on the running clip: the engine's own ETA while it denoises, else the
-        average for its shape minus the time it has run."""
         progress = progress or {}
         if not progress.get("active"):
             return 0.0
@@ -162,8 +147,7 @@ def queue_view(
     remaining: Optional[float],
     estimate: Callable[[Any], Optional[float]],
 ) -> dict[int, tuple[int, Optional[float]]]:
-    """id(entry) -> (1-based position, seconds until it starts). The ETA is the time left on the
-    running clip plus each clip ahead's estimate; None once any of those is unknown."""
+    """id(entry) -> (1-based position, seconds until it starts, or None when unknown)."""
     view: dict[int, tuple[int, Optional[float]]] = {}
     eta = remaining
     for index, entry in enumerate(ordered):
@@ -184,7 +168,6 @@ _wakers_lock = threading.Lock()
 
 
 def wake_event() -> asyncio.Event:
-    """This loop's wake-up: set when a clip ends, so the next video starts without a poll gap."""
     loop = asyncio.get_running_loop()
     with _wakers_lock:
         event = _wakers.get(loop)
@@ -210,6 +193,5 @@ def clip_started(key: ClipKey, steps: Optional[int]) -> None:
 
 
 def reset() -> None:
-    """Test hook."""
     order.reset()
     clock.reset()

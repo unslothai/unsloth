@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's tool shares the server's UID and Landlock has no right for keys, so the
-managed seccomp filter refuses keyctl / add_key / request_key, as the owner's bwrap filter does."""
+"""Landlock has no right for keys and tools share the server's UID, so seccomp refuses them."""
 
 import platform
 import subprocess

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every `unsloth` invocation (`--version`, `--help`, the `studio` launcher) imports all command
-modules, so their module scope stays lean: YAML, asyncio and rich load where they are used."""
-
 from __future__ import annotations
 
 import json
@@ -19,13 +16,13 @@ DEFERRED = ("yaml", "asyncio", "rich.console")
 
 
 def _child_json(code: str):
-    # cwd alone does not select this checkout under PYTHONSAFEPATH=1, so put it first on sys.path.
+    # cwd alone does not select this checkout under PYTHONSAFEPATH=1.
     probe = f"import json, sys\nsys.path.insert(0, {str(_REPO_ROOT)!r})\n{code}\n"
     result = subprocess.run(
         [sys.executable, "-c", probe],
         capture_output = True,
         text = True,
-        # The CLI writes UTF-8 on Windows (rich box drawing in help); the locale codec is cp1252 there.
+        # The CLI writes UTF-8; Windows may use cp1252.
         encoding = "utf-8",
         errors = "replace",
         cwd = str(_REPO_ROOT),
@@ -45,7 +42,7 @@ def _deferred_loaded_by(statement: str) -> set[str]:
 
 
 def test_importing_the_cli_does_not_load_deferred_modules():
-    # Only what the CLI itself adds counts: typer, click or pydantic may load these on some versions.
+    # typer, click or pydantic may load these on some versions.
     preloaded = _deferred_loaded_by("import typer, click, pydantic")
     assert _deferred_loaded_by("import unsloth_cli") - preloaded == set()
 
@@ -84,7 +81,6 @@ def test_importing_the_cli_leaves_every_config_schema_unbuilt():
 
 
 def test_concurrent_first_loads_build_the_schemas_once():
-    # Racing first builds of the deferred schemas can leave a validator broken for every later call.
     errors, ok = _child_json(
         "import threading\n"
         "sys.setswitchinterval(1e-6)\n"

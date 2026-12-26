@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An OOM in the GRPO packed (no-grad) logprob forward caps the packed length instead of
-disabling packing for the run. Runs the real block via test_grpo_packed_raw_logits_nograd."""
-
 from __future__ import annotations
 
 import sys
@@ -20,8 +17,7 @@ import test_grpo_packed_raw_logits_nograd as harness  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _exact_verified_shape():
-    # These tests re-verify slightly larger batches; trust only the exact verified shape (no 2x growth).
-    # Own MonkeyPatch, so a test's monkeypatch.undo() keeps it.
+    # Trust only the exact verified shape; own MonkeyPatch survives a test's monkeypatch.undo().
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("UNSLOTH_GRPO_SEQ_PACKING_VERIFY_GROWTH", "1")
         yield
@@ -45,8 +41,6 @@ class _OOMOnceModel(harness._Model):
 
 
 class _OOMInVerifyModel(harness._Model):
-    """The packed forward succeeds; the first per-row verifier forward runs out of memory."""
-
     def __init__(self):
         super().__init__(hidden_states = False)
         self.armed = True
@@ -111,7 +105,6 @@ def test_non_oom_failure_still_disables_packing():
 
 
 def test_oom_in_the_per_row_verifier_disables_packing(monkeypatch):
-    # The packed forward completed, so the OOM says nothing about the packed length.
     model = _OOMInVerifyModel()
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     ns, *_ = harness._run_packed_block(model = model)
@@ -135,8 +128,7 @@ def test_oom_log_reports_the_cap_not_disabled(monkeypatch, capsys):
 
 
 def test_capped_batch_skips_packing_prep(monkeypatch):
-    # A batch at or above the OOM cap decides from the host lengths alone: no flatten of the ids,
-    # no completion mask and no active-row read (each costs GPU work or a sync).
+    # A batch at or above the OOM cap must skip prep that costs GPU work or a sync.
     model = _OOMOnceModel(torch.cuda.OutOfMemoryError("CUDA out of memory"))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     ns, *_ = harness._run_packed_block(model = model)
@@ -148,7 +140,6 @@ def test_capped_batch_skips_packing_prep(monkeypatch):
     for name in ("_pk_flat", "_pk_cmask", "_pk_active"):
         assert name not in ns, name
 
-    # Below the cap the prep runs as before.
     monkeypatch.setattr(harness, "_batch", _shorter_batch)
     ns, *_ = harness._run_packed_block(model = model)
     assert ns["_pk_use"] is True

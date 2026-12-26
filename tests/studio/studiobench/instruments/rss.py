@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unreadable samples are None, never 0.0, so no fabricated floor reaches rss_growth_mb."""
+"""Unreadable samples are None, never 0.0, so rss_growth_mb gets no fake floor."""
 
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ def snapshot_children(root_pid: int) -> dict:
 
 
 def new_roots(root_pid: int, before: dict) -> list:
-    """Processes under `root_pid` that were not there in `before`, topmost first."""
     if psutil is None:
         return []
     after = snapshot_children(root_pid)
@@ -65,7 +64,7 @@ def tree_rss_mb(roots: list) -> Optional[float]:
 
 
 class RssSampler:
-    """Samples on a thread since the sync API blocks the driver; touches only psutil, so it is safe."""
+    """Thread because the sync API blocks the driver; safe as it touches only psutil."""
 
     def __init__(
         self,
@@ -112,8 +111,6 @@ class RssSampler:
         return usable[-1] if usable else None
 
     def growth_mb(self) -> Optional[float]:
-        """Peak minus this run's first reading, not zero: a pre-warmed browser's base footprint is
-        excluded."""
         usable = [v for _, v in self.samples if v is not None]
         if len(usable) < 2:
             return None

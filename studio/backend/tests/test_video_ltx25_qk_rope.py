@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.x fused q/k RMSNorm + split RoPE: processor parity with diffusers (CPU = stock path inside the fused
-processor), gating / fallbacks, the custom op's schema and fake, and the Triton kernel under the CPU interpreter."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +18,7 @@ from core.inference import video_ltx25_qk_rope as Q
 
 @pytest.fixture(autouse = True)
 def _no_stored_verdicts(monkeypatch):
-    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    # Faked checks must neither read nor store a verdict on a real GPU.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
 
 
@@ -107,7 +104,7 @@ def test_processor_parity_cpu(perturbed):
     rk = _rope(Sa, heads, dim_head // 2, 4)
     bias = torch.zeros(1, St).to(torch.bfloat16)
     bias[:, 5:] = -10000.0
-    # STG perturbs self-attention only (the block passes perturbation_mask to attn1 / audio_attn1)
+    # STG perturbs self-attention only.
     extra = (
         {"perturbation_mask": torch.tensor([1.0]).view(1, 1, 1).to(torch.bfloat16)}
         if perturbed
@@ -136,7 +133,7 @@ def test_processor_parity_cpu(perturbed):
         for stock, fused, kw in cases:
             assert torch.equal(stock(**kw), fused(**kw))
         if perturbed:
-            # all-perturbed / mixed rows: the fused processor uses ltx-core's gate order (video_ltx25_stg_gates)
+            # With perturbation, the fused processor uses ltx-core's gate order (video_ltx25_stg_gates).
             import copy
 
             from core.inference.video_ltx25_stg_gates import processor_class
@@ -184,10 +181,9 @@ def test_gates():
     q = torch.randn(1, 9, heads * D).to(torch.bfloat16)
     r = _rope(9, heads, D // 2, 6)
     w = torch.ones(heads * D, dtype = torch.bfloat16)
-    assert not Q.supported(q, q, w, w, r, None, heads)  # CPU
+    assert not Q.supported(q, q, w, w, r, None, heads)
     meta = q.to("meta")
     assert not Q.supported(meta, meta, w, w, r, None, heads)
-    # interleaved and env-off never install
     a = _attn(64, heads, D, rope_type = "interleaved")
     assert (
         Q.install_ltx2_fused_qk_rope(_Pipe(LTX2VideoTransformer3DModel(a)), require_cuda = False) == 0
@@ -343,7 +339,6 @@ _PROCESSOR_INTERPRET_SCRIPT = textwrap.dedent(
 
 
 def test_processor_fused_path_triton_interpreter():
-    """The fused processor with the op really launched (interpreter on CPU), eager and fullgraph-traced, vs stock."""
     pytest.importorskip("triton")
     env = dict(os.environ, TRITON_INTERPRET = "1", CUDA_VISIBLE_DEVICES = "")
     proc = subprocess.run(
@@ -361,13 +356,12 @@ def test_processor_fused_path_triton_interpreter():
         assert rel < 2e-2, (
             key,
             res[key],
-        )  # bf16 rounding of the normed value only (eager rounds, the op does not)
+        )  # Eager rounds the normed value to bf16; the op does not.
         assert compiled_diff == 0.0, (key, res[key])
         assert launches == 2, (key, res[key])  # eager call + compiled call, one launch each
 
 
 def test_fused_launch_enters_the_operand_device(monkeypatch):
-    """The launch runs inside ``torch.cuda.device(q.device)``, checked via a fake device context."""
     import contextlib
     import types
 
@@ -403,7 +397,6 @@ def test_fused_launch_enters_the_operand_device(monkeypatch):
 
 @pytest.mark.parametrize("which", ["hook", "pre_hook", "instance_forward"])
 def test_hooked_or_patched_norms_keep_the_module_calls(monkeypatch, which):
-    """A hook or patched forward on norm_q must run: the fused op would skip it."""
     heads, dim_head, dim, S = 4, 16, 64, 10
     a = _attn(dim, heads, dim_head)
     monkeypatch.setattr(Q, "_LTX2", ltx2)
@@ -430,7 +423,6 @@ def test_hooked_or_patched_norms_keep_the_module_calls(monkeypatch, which):
 
 
 def test_the_cross_attention_build_is_probed_itself(monkeypatch):
-    """A self probe must not authorize a broken cross build."""
     import contextlib
 
     monkeypatch.setattr(Q, "_VERDICTS", {})
@@ -445,7 +437,7 @@ def test_the_cross_attention_build_is_probed_itself(monkeypatch):
     def launch(q, k, wq, wk, qc, qs, kc, ks, heads, eps, **kw):
         shared_seen.append(kc is None)
         rq, rk = Q.reference_qk_norm_rope(q, k, wq, wk, qc, qs, kc, ks, heads, eps)
-        if kc is not None:  # a cross build that miscompiled on this card
+        if kc is not None:
             rq = torch.full_like(rq, float("nan"))
         return rq.contiguous(), rk.contiguous()
 

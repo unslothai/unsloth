@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVIDIA ModelOpt FP8 diffusers transformers (per-tensor e4m3 W8A8), e.g. nvidia/Cosmos3-Nano-FP8 / -Edge-FP8.
-
-Diffusers cannot load these without the nvidia-modelopt package. Runtimes per Linear: ``static`` / ``dynamic``
-(W8A8 ``torch._scaled_mm``, tensorwise / rowwise activation scales, sm_89+), ``stored`` (fp8 codes widened per
-layer), ``dequant`` (widened once at load). W8A8 follows the checkpoint's ``diffusion_step_policy``.
-"""
+"""NVIDIA ModelOpt FP8 (per-tensor e4m3 W8A8) transformers, loaded without the nvidia-modelopt package."""
 
 from __future__ import annotations
 
@@ -21,7 +16,7 @@ from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 FP8_E4M3_MAX = 448.0
-# "static" (the checkpoint's calibrated input scale) or "dynamic" (per-row activation scales, Studio's fp8 runtime).
+# "static": the checkpoint's calibrated input scale; "dynamic": per-row activation scales.
 ACT_SCALE_ENV = "UNSLOTH_MODELOPT_FP8_ACT"
 ACT_STATIC = "static"
 ACT_DYNAMIC = "dynamic"
@@ -52,12 +47,11 @@ _CALIBRATION_SUFFIXES = (
     ".weight_quantizer._scale",
     ".input_quantizer._amax",
 )
-# Any other ModelOpt quantizer state (smoothquant / AWQ pre-scales, attention bmm quantizers, block scales) is a
-# format this loader does not implement.
+# Any other ModelOpt quantizer state is a format this loader does not implement.
 _FOREIGN_MARKERS = ("_quantizer.", "_pre_quant_scale", ".weight_scale_2", "bmm_quantizer")
 _MAX_HEADER_BYTES = 256 * 1024 * 1024
 _QUANT_CHUNK_ELEMENTS = 1 << 24
-# Calibrated amax / 448 against the stored scale: ModelOpt writes the same float32 value; looser only for rounding.
+# ModelOpt writes amax / 448 as the stored float32 scale; the tolerance is only for rounding.
 _SCALE_RTOL = 1e-3
 _DTYPE_BYTES = {
     "F8_E4M3": 1,
@@ -81,7 +75,7 @@ _DTYPE_BYTES = {
 
 @dataclass
 class ModelOptFp8Scan:
-    """What a ModelOpt FP8 transformer folder holds; ``problems`` lists everything the loader refuses."""
+    """``problems`` lists everything the loader refuses."""
 
     folder: str
     shards: tuple = ()
@@ -95,7 +89,6 @@ class ModelOptFp8Scan:
     problems: list = field(default_factory = list)
 
     def resident_bytes(self, keep_fp8: bool) -> int:
-        """Transformer bytes once loaded: fp8 codes kept (one byte each) or widened to bf16 (two)."""
         return int(self.dense_bytes + self.fp8_bytes * (1 if keep_fp8 else 2))
 
 
@@ -108,7 +101,7 @@ def _read_json(path: Path) -> Optional[dict]:
 
 
 def _as_dict(raw: Any) -> Optional[dict]:
-    """A ``quantization_config`` as written: a dict, or a JSON / Python-repr string of one."""
+    """``quantization_config`` may be a dict, or a JSON / Python-repr string of one."""
     if isinstance(raw, dict):
         return raw
     if isinstance(raw, str) and raw.strip().startswith("{"):
@@ -123,7 +116,6 @@ def _as_dict(raw: Any) -> Optional[dict]:
 
 
 def transformer_folder(path: Any) -> Optional[Path]:
-    """The ``transformer/`` folder of a local diffusers pipeline folder (or the folder itself), else None."""
     if not path:
         return None
     root = Path(str(path)).expanduser()
@@ -134,7 +126,6 @@ def transformer_folder(path: Any) -> Optional[Path]:
 
 
 def quantization_config(path: Any) -> Optional[dict]:
-    """The transformer's ``quantization_config``, else the pipeline root's ``hf_quant_config.json``; None if neither."""
     folder = transformer_folder(path)
     if folder is None:
         return None
@@ -159,7 +150,6 @@ def is_modelopt_config(config: Optional[dict]) -> bool:
 
 
 def modelopt_problem(config: Optional[dict]) -> Optional[str]:
-    """Why a ModelOpt ``quantization_config`` is not the per-tensor FP8 W8A8 format this loader runs, or None."""
     algo = str(config.get("quant_algo") or "").upper() if isinstance(config, dict) else ""
     if algo != "FP8":
         return (
@@ -214,8 +204,7 @@ def hub_modelopt_root(
     local_files_only: bool = False,
     revision: Optional[str] = None,
 ) -> Optional[str]:
-    """Cached snapshot root of a Hub repo's ModelOpt transformer (config read first, shards fetched
-    only if it is ModelOpt); None for local paths, non-ModelOpt repos or an unreachable Hub."""
+    """None for local paths, non-ModelOpt repos or an unreachable Hub; shards are fetched only for ModelOpt."""
     if not repo_id or Path(str(repo_id)).expanduser().exists():
         return None
     try:
@@ -243,8 +232,7 @@ def hub_modelopt_root(
 
 
 def scan_modelopt_fp8(path: Any) -> Optional[ModelOptFp8Scan]:
-    """Header scan of a local ModelOpt transformer folder (torch-free, no weights read). None when ``path`` has no
-    ModelOpt quantization config; a scan with ``problems`` when it has one this loader cannot run."""
+    """Reads headers only; None without a ModelOpt config, a scan with ``problems`` when it cannot run."""
     folder = transformer_folder(path)
     config = quantization_config(path)
     if folder is None or not is_modelopt_config(config):
@@ -352,11 +340,7 @@ _GEMM_PROBE: dict = {}
 
 
 def _probe_gemms(index: int) -> dict:
-    """One-off GEMM probe of card ``index``. ``dynamic`` is the row-wise ``_scaled_mm``; where only the tensorwise
-    one runs and the row-wise one raises torch's "not supported" (the Windows wheels), ``dynamic_unit_scale`` routes
-    dynamic activations through the unit-scale fallback (diffusion_fp8_unit_scale): tensorwise GEMM at scale 1, then
-    the per-row and weight scales in an fp32 epilogue. ``UNSLOTH_DIFFUSION_FP8_UNIT_SCALE=0`` keeps it off,
-    ``=fallback`` takes it even where the row-wise kernel runs."""
+    """Unit-scale fallback where the row-wise GEMM is unsupported; UNSLOTH_DIFFUSION_FP8_UNIT_SCALE=0/fallback overrides."""
     import torch
 
     from . import diffusion_fp8_unit_scale as unit_scale
@@ -398,7 +382,6 @@ def _probe_gemms(index: int) -> dict:
 
 
 def _act_runs(probe: Optional[dict], act: str) -> bool:
-    """Whether ``act`` has an fp8 GEMM on a probed card: its own kernel, or (dynamic) the unit-scale fallback."""
     probe = probe or {}
     if act == ACT_DYNAMIC:
         return bool(probe.get(ACT_DYNAMIC) or probe.get("dynamic_unit_scale"))
@@ -406,8 +389,7 @@ def _act_runs(probe: Optional[dict], act: str) -> bool:
 
 
 def gemm_route(device_index: Optional[int] = None) -> Optional[dict]:
-    """Which W8A8 GEMM a ModelOpt FP8 layer on ``device_index`` runs (status / logs), None before the card was
-    probed. Never raises."""
+    """None before the card was probed. Never raises."""
     try:
         if device_index is None:
             device_index = min(_GEMM_PROBE) if _GEMM_PROBE else None
@@ -438,10 +420,7 @@ def fp8_gemm_runs(
     device: Any = None,
     act: Optional[str] = None,
 ) -> bool:
-    """Whether the W8A8 ``torch._scaled_mm`` (tensorwise for ``static``, rowwise for ``dynamic``) runs on the target
-    card: CUDA (not ROCm, whose fp8 is the fnuz encoding), sm_89 or newer, bfloat16 compute, and a one-off probe GEMM
-    returns the exact answer. ``dynamic`` also runs where only the tensorwise kernel does (the unit-scale fallback,
-    torch builds without the row-wise kernel)."""
+    """Needs CUDA (ROCm's fp8 is the fnuz encoding), sm_89+, bf16 compute and an exact probe GEMM."""
     if gemm_disabled():
         return False
     act = act or act_mode()
@@ -472,10 +451,7 @@ def modelopt_runtime(
     fp8_backend: Optional[str] = None,
     fp8_storage: bool = False,
 ) -> str:
-    """The runtime every quantized Linear of this load takes. The W8A8 GEMM wherever it runs (plain buffers, so a
-    streamed plan keeps it too); else what Studio's rules for pre-quantized fp8 layers pick on this card and plan:
-    ``fp8_backend`` (a resident or native fp8 runtime) / ``fp8_storage`` keep the codes stored, otherwise they are
-    dequantized. ``keep=False`` (the user pinned the bf16 DiT): dequantize."""
+    """``keep=False`` (the user pinned the bf16 DiT) dequantizes."""
     if not keep:
         return RUNTIME_DEQUANT
     act = act_mode()
@@ -492,9 +468,7 @@ def runtime_keeps_fp8(runtime: str) -> bool:
     return runtime in (RUNTIME_STATIC, RUNTIME_DYNAMIC, RUNTIME_STORED)
 
 
-# Per diffusers ``Cosmos3AttnProcessor.__call__`` / ``Cosmos3DecoderLayer.forward``: to_q/k/v, to_out, mlp run the
-# reasoner (text) tokens; add_*_proj, to_add_out, mlp_moe_gen the generation (video) tokens. diffusers 0.42.1's
-# ``_classify_cosmos3_linear`` swaps the attention halves; do not copy it.
+# diffusers 0.42.1's ``_classify_cosmos3_linear`` swaps the attention halves; do not copy it.
 _GENERATION_SUFFIXES = (
     ".self_attn.add_q_proj",
     ".self_attn.add_k_proj",
@@ -510,7 +484,7 @@ _REASONER_SUFFIXES = (
 
 
 def linear_path(name: str) -> Optional[str]:
-    """``generation`` / ``reasoner``: the token stream a Cosmos3 MoT Linear runs on (video / text), else None."""
+    """``generation`` is the video token stream, ``reasoner`` the text one."""
     if ".mlp_moe_gen." in name or name.endswith(_GENERATION_SUFFIXES):
         return "generation"
     if ".mlp." in name or name.endswith(_REASONER_SUFFIXES):
@@ -520,10 +494,7 @@ def linear_path(name: str) -> Optional[str]:
 
 @dataclass
 class StepPolicy:
-    """The checkpoint's ``quantization_config.runtime.diffusion_step_policy`` (schema 1, ``first_last_n``): the
-    generation path runs W8A16 (bf16 activations) for the first / last N denoising iterations and W8A8 between; the
-    reasoner path runs W8A16 throughout when ``reasoner`` is ``a16``. The schedule NVIDIA validated for these
-    checkpoints (diffusers' Cosmos3 mixed precision, vLLM-Omni)."""
+    """Generation path: W8A16 for the first / last N steps, W8A8 between; reasoner: W8A16 if ``reasoner_a16``."""
 
     first_steps: int = 0
     last_steps: int = 0
@@ -553,7 +524,7 @@ class StepPolicy:
         return False
 
     def compile_key(self) -> tuple:
-        """Compile guard key; a CFG replica shares this object (diffusion_multigpu._shared_state_key)."""
+        """A CFG replica shares this object (diffusion_multigpu._shared_state_key)."""
         return (bool(self.generation_a16), bool(self.reasoner_a16))
 
 
@@ -572,8 +543,7 @@ _MODES = ("a16", "native")
 
 
 def parse_step_policy(config: Optional[dict]) -> tuple[Optional[StepPolicy], Optional[str]]:
-    """``(policy, problem)`` from a ModelOpt ``quantization_config``: no policy declared is ``(None, None)`` (native
-    W8A8 every step, as diffusers runs a checkpoint without one); a malformed one is a problem."""
+    """Returns ``(policy, problem)``; ``(None, None)`` when no policy is declared: W8A8 on every step."""
     runtime = (config or {}).get("runtime") if isinstance(config, dict) else None
     policy = runtime.get("diffusion_step_policy") if isinstance(runtime, dict) else None
     if policy is None:
@@ -613,8 +583,7 @@ def parse_step_policy(config: Optional[dict]) -> tuple[Optional[StepPolicy], Opt
 
 
 def install_step_policy(model: Any, policy: StepPolicy) -> None:
-    """Follow the denoising iteration: the Cosmos3 pipeline opens ``transformer.cache_context(name, step_index=i,
-    num_inference_steps=n)`` around every transformer call, so wrap it to switch the policy before the call."""
+    """The Cosmos3 pipeline opens ``cache_context`` with ``step_index`` around every transformer call."""
     import contextlib
 
     original = model.cache_context
@@ -632,18 +601,13 @@ def install_step_policy(model: Any, policy: StepPolicy) -> None:
 
 @functools.lru_cache(maxsize = None)
 def fp8_linear_class():
-    """``ModelOptFp8Linear``, defined on first use so this module imports torch-free."""
+    """Defined on first use so this module imports torch-free."""
     import torch
     from torch import nn
     from torch.nn import functional as F
 
     class ModelOptFp8Linear(nn.Module):
-        """A ModelOpt FP8 Linear: e4m3 codes with one weight scale, run as W8A8 ``torch._scaled_mm`` with the
-        checkpoint's static input scale (``act="static"``, ModelOpt's per-tensor fp8 GEMM) or per-row dynamic
-        activation scales (``act="dynamic"``), and as W8A16 (bf16 activations on the widened weight) where the step
-        policy asks for it. The codes and fp32 scales are integer-view buffers, so a module-wide ``.to(dtype)``
-        (offload hooks, pipeline casts) never widens or rounds them, and the module streams like any other. Off sm_89+
-        CUDA (CPU tests, a moved module) the same quantized activations run through a widened GEMM."""
+        """Codes and fp32 scales are integer-view buffers, so ``.to(dtype)`` never widens or rounds them."""
 
         def __init__(
             self,
@@ -699,8 +663,7 @@ def fp8_linear_class():
             x2: Any,
             fast: bool = False,
         ) -> Any:
-            """e4m3 codes of ``x / input_scale``, rounded once from float32, in row chunks so the float32 copy stays
-            small next to the activation. ``fast``: one fused pass, same codes (diffusion_fp8_act_quant)."""
+            """Rounded once from float32; outside the fused fast pass, in row chunks to keep the float32 copy small."""
             scale = self.input_scale.view(torch.float32)
             if fast:
                 from .diffusion_fp8_act_quant import quantize_static
@@ -735,15 +698,14 @@ def fp8_linear_class():
                 from .diffusion_fp8_act_quant import capturing
 
                 if capturing(x2.device):
-                    # The probe GEMM reads its answer on the host: never first inside a capture, nothing recorded
+                    # The probe GEMM reads its answer on the host: never run it first inside a capture.
                     return False
                 fp8_gemm_runs(device = x2.device, act = self.act)
                 probe = _GEMM_PROBE.get(x2.device.index)
             return _act_runs(probe, self.act)
 
         def _unit_scale_gemm(self, xq: Any, s_x: Any, s_w: Any, bias: Any) -> Any:
-            """The dynamic W8A8 GEMM without the row-wise kernel: tensorwise at scale 1, then ``acc * s_x * s_w +
-            bias`` in fp32 (diffusion_fp8_unit_scale's epilogue), rounded once to bfloat16."""
+            """Tensorwise GEMM at scale 1, then ``acc * s_x * s_w + bias`` in fp32, rounded once to bfloat16."""
             from .diffusion_fp8_unit_scale import _scale_epilogue
 
             probe = _GEMM_PROBE.get(xq.device.index) or {}
@@ -769,11 +731,10 @@ def fp8_linear_class():
             x2 = x.reshape(-1, self.in_features)
             bias = self.bias
             if self.policy is not None and self.policy.high_precision(self.path):
-                # W8A16: the activation stays in its dtype, the weight widens (the step policy's a16 mode)
+                # W8A16: the activation is not quantized, the weight widens.
                 if not _thread_compiling():
                     self.a16_calls += 1
-                # exactly diffusers' Cosmos3 W8A16 (pipelines/cosmos/mixed_precision.py ``_w8a16_linear``, the policy's
-                # reference runtime): the scale in the activation dtype, the weight widened and scaled in it
+                # Matches diffusers' Cosmos3 ``_w8a16_linear`` (pipelines/cosmos/mixed_precision.py): scale in out_dtype.
                 scale = self.weight_scale.view(torch.float32).to(out_dtype)
                 weight = self.weight_q.view(torch.float8_e4m3fn).to(out_dtype) * scale
                 out = F.linear(
@@ -831,8 +792,7 @@ def fp8_linear_class():
 
 
 def fp8_gemm_calls(model: Any) -> dict:
-    """Engagement counters of a ModelOpt FP8 model (eager forwards): ``torch._scaled_mm`` calls (``unit_scale``: those
-    that ran the unit-scale fallback) and W8A16 calls."""
+    """Counts eager forwards; ``unit_scale`` counts the GEMMs that ran the unit-scale fallback."""
     total = {"gemm": 0, "unit_scale": 0, "a16": 0}
     for module in getattr(model, "modules", lambda: ())():
         if (
@@ -867,8 +827,7 @@ def load_modelopt_fp8_transformer(
     fast_accum: Optional[bool] = None,
     logger: Any = None,
 ) -> Any:
-    """Build ``transformer_cls`` from a ModelOpt FP8 folder on the CPU, every quantized Linear on ``runtime``
-    (``modelopt_runtime``). Raises ``ValueError`` for a folder it must refuse."""
+    """Builds on the CPU; raises ``ValueError`` for a folder it must refuse."""
     import torch
     from accelerate import init_empty_weights
     from safetensors import safe_open
@@ -891,8 +850,7 @@ def load_modelopt_fp8_transformer(
     policy, _ = parse_step_policy(_as_dict(dict(config).get("quantization_config")))
     if step_policy_disabled():
         policy = None
-    # diffusers must not see the ModelOpt config: its quantizer table (and the Cosmos3 pipeline's own FP8 step policy)
-    # would look for ModelOpt's restored modules
+    # diffusers must not see the ModelOpt config: it would look for ModelOpt's restored modules.
     config = {k: v for k, v in dict(config).items() if k != "quantization_config"}
     with init_empty_weights():
         model = transformer_cls.from_config(config)

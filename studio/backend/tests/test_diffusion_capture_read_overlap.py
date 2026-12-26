@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A failed first-render capture must leave a clean eager state, and the background cast-cache read must never run
-inside a capture. On an RTX 5090 (Windows, sm120) the cast-cache writer's device read overlapped the first render's
-CUDA graph capture; the capture failed and the eager retry raised cudaErrorStreamCaptureInvalidated. CPU only (fakes)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -72,7 +68,6 @@ def _capture_thread(entered: list, hold_s: float = 0.2) -> threading.Thread:
 
 
 def test_the_copy_after_the_sync_stays_outside_a_capture(reader, monkeypatch):
-    """A capture asked for while the read syncs must wait for the copy and its stream sync too, not only the sync."""
     entered: list = []
     worker = _capture_thread(entered)
 
@@ -91,7 +86,6 @@ def test_the_copy_after_the_sync_stays_outside_a_capture(reader, monkeypatch):
 
 
 def test_reads_wait_for_a_capture_already_waiting_to_enter(reader, monkeypatch):
-    """A capture waiting to enter goes first: back-to-back reads must not hold it off until it gives up."""
     monkeypatch.setattr(
         torch.cuda, "synchronize", lambda device = None: _EVENTS.append(("device_sync", 0))
     )
@@ -110,7 +104,7 @@ def test_reads_wait_for_a_capture_already_waiting_to_enter(reader, monkeypatch):
 
 
 def test_a_read_that_cannot_wait_out_a_capture_is_dropped_not_run(reader, monkeypatch):
-    """Past the wait the read is refused before any CUDA call: syncing anyway would invalidate the recording."""
+    """Refused before any CUDA call: a sync then would invalidate the recording."""
     monkeypatch.setattr(
         torch.cuda,
         "synchronize",
@@ -148,7 +142,7 @@ def test_the_capture_waits_for_a_read_in_progress(reader, monkeypatch):
     reader.tensor("w")
     worker.join(5)
     assert not worker.is_alive() and entered, _EVENTS
-    # Event order, not clock stamps: a capture that entered mid-read lands before "copy" whatever the scheduling.
+    # Compares event order rather than clock stamps, which scheduling could skew.
     kinds = [k for k, _d in _EVENTS]
     assert kinds.index("capture") > kinds.index("copy"), _EVENTS
     assert all(d == 0 for k, d in _EVENTS if k != "capture"), _EVENTS
@@ -196,7 +190,7 @@ def fake_streams(monkeypatch):
 
 
 def test_a_failed_capture_left_open_is_ended_on_its_own_stream(fake_streams):
-    """capture_end that never reached cudaStreamEndCapture leaves the stream capturing: every eager retry then fails."""
+    """A capture left open keeps its stream capturing, so every eager retry fails."""
     graph = _Graph()
     cap = object()
     fake_streams[cap] = True
@@ -223,7 +217,6 @@ def test_an_ended_capture_is_not_ended_twice(fake_streams):
 
 
 def test_another_recordings_capture_is_never_ended(fake_streams):
-    """The stream already recorded before this capture began (no ``stream``), or the pool collided: not ours."""
     graph = _Graph()
     cap = object()
     fake_streams[cap] = True
@@ -247,7 +240,7 @@ def test_capture_stream_idle_reads_the_stream_before_the_capture(fake_streams):
 
 
 def test_settle_clears_an_error_left_pending_then_proves_the_card(monkeypatch):
-    """The first failing launch check clears a pending error; the eager retry must not be the one that meets it."""
+    """The first launch check clears the pending error so the retry does not hit it."""
     calls: list = []
     real_zeros = torch.zeros
 

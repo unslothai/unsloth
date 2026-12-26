@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_nemochonk_mtp_slim_launch: NemoChonk sidecar MTP on one 32 GB CUDA or ROCm card shares the target's compute buffers and
-drafts at ubatch 256, so the MoE cache gets the freed VRAM. Default on; UNSLOTH_NEMOCHONK_MTP_SLIM=0 keeps the stock launch."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +16,7 @@ for _dir in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[1
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# Studio main's 32 GB Auto argv for NemoChonk-Nano-95B-A7B UD-Q4_K_XL + mtp Q8_0 (paths shortened)
+# Studio's 32 GB Auto argv for NemoChonk-Nano-95B-A7B with its MTP drafter.
 _CMD = (
     "-m NemoChonk.gguf --parallel 2 --flash-attn on --no-context-shift -c 169728 --ubatch-size 1536 "
     "--cache-ram 10320 --fit on --metrics --kv-unified --fit-target 978 --jinja "
@@ -72,7 +69,7 @@ def test_kill_switch(build, value):
 
 @pytest.mark.parametrize("total", [16303, 24109, 24564, 41000, 81920])
 def test_only_the_measured_vram_band(build, total):
-    # 24 GB: shared buffers collapse pp8k there; larger cards were not measured.
+    # Shared buffers collapse pp8k at 24 GB; larger cards were not measured.
     assert _slim(total = total) is None
 
 
@@ -139,7 +136,6 @@ def _capture(root):
     ]
     (root / "w").mkdir()
     rows = h.run_group("cuda-linux", cells, str(models), str(root / "w"), jobs = 1)
-    # Single-GPU ROCm (R9700 32 GB): same gate; 24 GB and the kill switch stay stock.
     rocm = [
         dict(
             id = f"rocm{vram}-{p}",

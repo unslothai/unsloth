@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Remote code blocks the compiler only when the checkpoint ships its own modeling files."""
-
 import os
 from types import SimpleNamespace
 
@@ -49,7 +47,6 @@ def test_no_config_keeps_the_conservative_answer():
 
 
 def test_tokenizer_only_auto_map_is_still_native():
-    """A custom tokenizer or processor is not model code the compiler must trace."""
     f = _helper()
     assert (
         f(SimpleNamespace(auto_map = {"AutoTokenizer": ["tokenization_x.XTokenizer", None]})) is False
@@ -79,7 +76,6 @@ def test_tokenizer_only_auto_map_is_still_native():
 
 
 def test_sub_config_from_transformers_modules_counts():
-    """The remote-class check applies to sub-configs the same way as to the root."""
     f = _helper()
 
     class RemoteTextConfig:
@@ -97,7 +93,7 @@ def test_dict_shaped_configs_are_handled():
 
 
 def _cuda_is_available():
-    # Importing torch in the decorator makes this a collection error on torch-less runners.
+    # A top-level torch import would be a collection error on torch-less runners.
     try:
         import torch
     except ImportError:
@@ -107,8 +103,7 @@ def _cuda_is_available():
 
 @pytest.mark.skipif(not _cuda_is_available(), reason = "needs a GPU to load a 4-bit model")
 def test_native_model_with_trust_remote_code_keeps_fast_lora(tmp_path, monkeypatch):
-    """The arm that fails without the fix keeps PEFT's Linear4bit forward in place; it skips only
-    when the checkpoint cannot be built here (old transformers, no torchvision, offline)."""
+    """Skips only when the checkpoint cannot be built here."""
     monkeypatch.chdir(tmp_path)  # fresh unsloth_compiled_cache
     import torch
     import unsloth  # noqa: F401
@@ -150,8 +145,7 @@ def test_native_model_with_trust_remote_code_keeps_fast_lora(tmp_path, monkeypat
 
 
 def test_compiler_call_site_gates_the_flag_on_the_config():
-    """Every other test here calls the predicate directly, so all of them stay green if
-    the one line that uses it is reverted. This is the only test that fails on main."""
+    """The only test that fails if the call site stops using the predicate."""
     import ast
     import inspect
 
@@ -181,7 +175,6 @@ def test_compiler_call_site_gates_the_flag_on_the_config():
 
 
 def test_nested_object_sub_configs_are_walked():
-    """A native root whose declared child is itself composite: the remote grandchild counts."""
     from transformers import PretrainedConfig
 
     f = _helper()
@@ -232,7 +225,6 @@ def test_config_objects_inside_dict_configs_are_walked():
 
 
 def test_configs_past_the_depth_bound_count_as_remote():
-    """Deeper than the walk goes is answered conservatively, never as native."""
     f = _helper()
 
     def chain(levels, leaf):
@@ -249,7 +241,7 @@ def test_configs_past_the_depth_bound_count_as_remote():
 
 
 def test_sub_configs_declared_as_a_property_are_read():
-    """transformers 4.57 declares backbone configs' `sub_configs` as a property (VitMatte, DPT)."""
+    """transformers 4.57 declares backbone configs' `sub_configs` as a property."""
     from transformers import PretrainedConfig
 
     f = _helper()

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-// streamdown 2.5 parseMarkdownIntoBlocks using blockTokens (vercel/streamdown#608): inline lexing
-// of one long backslash line takes seconds. Drop once streamdown includes #608.
+// streamdown 2.5 splitter using blockTokens; drop once streamdown includes vercel/streamdown#608.
 
 import { Lexer, type Token } from "marked";
 
@@ -79,8 +78,7 @@ const countClosingTags = (block: string, tagName: string): number => {
   return matches ? matches.length : 0;
 };
 
-// Incremental `$$` count (a run of n holds n >> 1; the trailing run continues into appends):
-// rescanning the growing block per token is quadratic after a stray `$$`.
+// Incremental `$$` count: rescanning the growing block per token is quadratic.
 interface DollarPairs {
   closed: number;
   run: number;
@@ -172,8 +170,6 @@ const mergeTokensIntoBlocks = (tokens: Token[]): string[] => {
   return mergedBlocks;
 };
 
-// Prose that can still hold a link reference (code and definitions removed), and Marked's
-// own definitions.
 const collectReferenceProse = (
   tokens: Token[],
   out: { referenceProse: string[]; definitions: string[] },
@@ -210,14 +206,11 @@ const hasFootnoteOutsideCodeSpans = (prose: string): boolean => {
   return footnotePattern.test(prose.slice(from));
 };
 
-// Footnotes need the whole reply in one block. Streamdown tests the raw text, so a regex class in
-// code (`[^a-z]`) also counted; only prose does here. Wrongly skipping a reference is harmless: it
-// stays literal without its definition, and any definition outside a fence counts by itself.
+// Footnotes need the whole reply in one block; only prose counts, not code.
 const proseHasFootnote = (prose: string): boolean =>
   footnotePattern.test(prose) &&
   (footnoteDefinitionPattern.test(prose) || hasFootnoteOutsideCodeSpans(prose));
 
-// One lex for the split, the footnote check and the reference prose.
 export function parseMarkdownBlockDetails(markdown: string): {
   blocks: string[];
   referenceProse: string[];
@@ -231,7 +224,7 @@ export function parseMarkdownBlockDetails(markdown: string): {
     hasFootnote: true,
   };
   const mayHaveFootnote = footnotePattern.test(markdown);
-  // Before any code it is prose, and a reply that is one block anyway needs no lex per render.
+  // A footnote before any code is in prose, so return the whole reply as one block without lexing.
   if (mayHaveFootnote && footnotePattern.test(markdown.split(/`|~~~/, 1)[0])) {
     return wholeReply;
   }

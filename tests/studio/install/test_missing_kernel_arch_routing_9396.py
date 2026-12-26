@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm routing tests for targets absent from generic PyTorch wheels; torch, probes and pip mocked."""
-
 from __future__ import annotations
 
 import contextlib
@@ -28,10 +26,8 @@ sys.modules[_STACK_SPEC.name] = stack_mod
 _STACK_SPEC.loader.exec_module(stack_mod)
 
 _CPU_TORCH = stack_mod._TORCH_PROBE_MARKER + "2.10.0+cpu||\n"
-# Generic ROCm torch links HIP, so every 'already installed' gate sees a ROCm build.
 _ROCM_GENERIC_TORCH = stack_mod._TORCH_PROBE_MARKER + "2.10.0+rocm7.1|7.1|\n"
 _ROCM_ARCH_TORCH = stack_mod._TORCH_PROBE_MARKER + "2.11.0+rocm7.13.0|7.13|\n"
-# Generic wheels whose own rocm tag disagrees with the host: pinned once, or outlived by an /opt/rocm upgrade.
 _ROCM_GENERIC_TORCH_63 = stack_mod._TORCH_PROBE_MARKER + "2.9.1+rocm6.3|6.3|\n"
 _ROCM_GENERIC_TORCH_72 = stack_mod._TORCH_PROBE_MARKER + "2.11.0+rocm7.2|7.2|\n"
 
@@ -41,7 +37,9 @@ _RX9000 = "https://repo.amd.com/rocm/whl-multi-arch/"  # gfx1200 / gfx1201 on Li
 
 
 @pytest.fixture(autouse = True)
-def _reset_torch_runtime_probe():
+def _reset_torch_runtime_probe(monkeypatch):
+    # A bitsandbytes at the floor is kept, so the runner's own must not count.
+    monkeypatch.setattr(stack_mod, "_installed_bnb_provenance", lambda: None)
     stack_mod._invalidate_torch_runtime_probe()
     yield
     stack_mod._invalidate_torch_runtime_probe()
@@ -61,8 +59,6 @@ def _run_install(
     probe_source = "kfd",
     unmasked_gfx_devices = None,
 ):
-    """Drive _ensure_rocm_torch() over a host with ``gfx_devices`` and return the pip calls."""
-    # The torch probe is cached per process and cleared per test, so re-clear per host.
     stack_mod._invalidate_torch_runtime_probe()
     probe = MagicMock()
     probe.returncode = 0
@@ -76,13 +72,13 @@ def _run_install(
         ignore_visible_masks = False,
     ):
         probes.append(dedup)
-        # rocminfo output is already mask-filtered; only an unmasked re-probe sees the whole machine.
+        # rocminfo is mask-filtered, so only an unmasked re-probe sees the whole machine.
         codes = list(
             unmasked_gfx_devices
             if (ignore_visible_masks and unmasked_gfx_devices is not None)
             else gfx_devices
         )
-        # Record the probe source, or ROCr/HIP-order decisions become test-order dependent.
+        # Record the probe source, or ROCr/HIP-order decisions depend on test order.
         stack_mod._LAST_AMD_GFX_PROBE = probe_source if codes else None
         return list(dict.fromkeys(codes)) if dedup else codes
 
@@ -133,7 +129,7 @@ def _run_install(
 @pytest.mark.parametrize(
     "gfx, leaf",
     [
-        ("gfx1103", "gfx110X-all"),  # Radeon 780M / 760M / 740M -- the reported card
+        ("gfx1103", "gfx110X-all"),
         ("gfx1032", "gfx103X-all"),
         ("gfx1034", "gfx103X-all"),
     ],
@@ -142,12 +138,10 @@ def test_an_arch_with_no_generic_kernels_routes_to_the_amd_index(gfx, leaf):
     calls = _run_install(gfx_devices = (gfx,))
     assert f"{_AMD}/{leaf}/" in calls, calls
     assert _GENERIC not in calls, calls
-    # The carrier is shared with the Strix reroute, so the label must name the leaf installed.
     assert f"AMD per-gfx index, {leaf.lower()}" in calls, calls
 
 
 def test_no_nameable_arch_is_left_without_kernels():
-    """Every named arch has either generic kernels or an AMD per-arch route."""
     nameable = {arch for _pat, arch in stack_mod._WIN_GPU_NAME_ARCH_TABLE}
     stranded = {
         arch
@@ -161,14 +155,12 @@ def test_no_nameable_arch_is_left_without_kernels():
 
 
 def test_the_rule_covers_the_rdna2_arches_the_name_table_never_spells():
-    """Cover RDNA 2 arches reported by rocminfo but absent from the name table."""
     for arch in ("gfx1031", "gfx1033", "gfx1035", "gfx1036"):
         assert stack_mod._generic_rocm_wheel_lacks_kernels(arch), arch
         assert stack_mod._GFX_TO_AMD_INDEX_ARCH[arch] == "gfx103X-all"
 
 
 def test_the_leaf_comes_from_the_map_windows_already_routes_by():
-    """One arch/leaf pairing for both platforms; a second table here could drift from it."""
     assert stack_mod._GFX_TO_AMD_INDEX_ARCH["gfx1103"] == "gfx110X-all"
     assert stack_mod._GFX_TO_AMD_INDEX_ARCH["gfx1032"] == "gfx103X-all"
 
@@ -179,31 +171,27 @@ def test_an_arch_the_generic_wheel_carries_is_never_rerouted(arch):
 
 
 def test_an_arch_with_no_amd_leaf_keeps_todays_behaviour():
-    """Nothing better to route to, so the rule declines rather than inventing a leaf."""
     assert not stack_mod._generic_rocm_wheel_lacks_kernels("gfx803")
     assert not stack_mod._generic_rocm_wheel_lacks_kernels("gfx1010")
     assert not stack_mod._generic_rocm_wheel_lacks_kernels(None)
 
 
 def test_the_reroute_is_not_gated_on_the_rocm_version_floor():
-    """Missing generic kernels require rerouting regardless of the ROCm version."""
     calls = _run_install(gfx_devices = ("gfx1103",), rocm_version = (7, 13))
     assert f"{_AMD}/gfx110X-all/" in calls, calls
 
 
 def test_the_companion_pins_carry_the_211_floor_on_a_grouped_mm_leaf():
-    """2.11 floor, upper-bounded: 2.10 faults in _grouped_mm (unslothai/unsloth issue 11814)."""
+    """2.10 faults in _grouped_mm (unslothai/unsloth issue 11814)."""
     calls = _run_install(gfx_devices = ("gfx1103",))
     for spec in stack_mod._ROCM_TORCH_PKG_SPECS["rocm7.2"]:
         assert spec in calls, (spec, calls)
     assert "torch>=2.11.0" in calls, calls
     assert all("<" in spec for spec in stack_mod._ROCM_TORCH_PKG_SPECS["rocm7.2"])
-    # The bounded-but-unfloored spec is still what a leaf outside the allowlist would get.
     assert all("<" in spec for spec in stack_mod._ROCM_ARCH_INDEX_TORCH_PKG_SPEC)
 
 
 def test_the_hardware_is_probed_once_for_both_reroutes():
-    """The Strix and missing-kernel reroutes share one per-device hardware probe."""
     _run_install(gfx_devices = ("gfx1103",))
     per_device = [dedup for dedup in _run_install.probes if dedup is False]
     assert len(per_device) == 1, _run_install.probes
@@ -216,7 +204,7 @@ def test_the_mirror_override_is_honoured():
     assert "https://mirror.test/whl/gfx110X-all/" in calls, calls
 
 
-# Not RDNA 4: rerouted below 7.13 (see test_rdna4_takes_the_amd_index_at_every_generic_tag).
+# RDNA 4 is left out: it is rerouted below 7.13.
 @pytest.mark.parametrize("gfx", ["gfx1100", "gfx1102", "gfx1030", "gfx1101"])
 def test_a_supported_arch_keeps_the_generic_index(gfx):
     calls = _run_install(gfx_devices = (gfx,))
@@ -225,7 +213,6 @@ def test_a_supported_arch_keeps_the_generic_index(gfx):
 
 
 def test_strix_still_takes_its_own_reroute():
-    """#7331's path runs through the extracted detection helper now; it must be unchanged."""
     calls = _run_install(gfx_devices = ("gfx1151",), inferred = "gfx1151")
     assert f"{_AMD}/gfx1151/" in calls, calls
     assert "torch>=2.11.0,<2.12.0" in calls, calls
@@ -240,19 +227,17 @@ def test_an_explicit_index_pin_wins():
 
 
 def test_the_gfx906_arch_override_wins():
-    """A pinned MI50 runtime target must not be rerouted by a gfx1103 sitting in the same box."""
     calls = _run_install(gfx_devices = ("gfx1103", "gfx906"), env = {"UNSLOTH_ROCM_GFX_ARCH": "gfx906"})
     assert _AMD not in calls, calls
 
 
 def test_a_mixed_host_whose_runtime_target_is_supported_keeps_the_generic_index():
-    """The mask selects the supported dGPU, so a gfx1103 reroute would pull the wrong wheel."""
     calls = _run_install(gfx_devices = ("gfx1100", "gfx1103"), env = {"HIP_VISIBLE_DEVICES": "0"})
     assert _GENERIC in calls, calls
     assert _AMD not in calls, calls
 
 
-# amd-smi 26.2.2 `list` has no gfx token, only `static --asic` does; both head devices 'GPU: N'.
+# amd-smi 26.2.2 shows gfx tokens only in `static --asic`, not in `list`.
 _AMD_SMI_LIST = "GPU: 0\n    BDF: 0000:03:00.0\n    KFD_ID: 40251\n    NODE_ID: 1\n"
 
 
@@ -268,8 +253,6 @@ def _amd_smi_asic(arches):
 
 
 def _amd_smi_only_host(arches):
-    """Patches making the real probes see an amd-smi-only host with ``arches``."""
-
     def _which(name):
         return None if name == "rocminfo" else f"/usr/bin/{name}"
 
@@ -295,7 +278,6 @@ def _detect_over_amd_smi(arches, dedup = False):
 
 
 def test_amd_smi_keeps_one_entry_per_device():
-    """dedup=False keeps two same-arch cards; collapsing them would shift every later ordinal."""
     assert _detect_over_amd_smi(("gfx1200", "gfx1200", "gfx1032")) == [
         "gfx1200",
         "gfx1200",
@@ -311,9 +293,6 @@ def test_amd_smi_still_reports_arches_when_asked_to_dedup():
 
 
 def test_a_repeated_arch_on_an_amd_smi_host_does_not_shift_the_mask():
-    """HIP_VISIBLE_DEVICES=1 over gfx1200, gfx1200, gfx1032 selects a gfx1200. Reading a
-    collapsed list would call it gfx1032 and install gfx103X-all wheels, stranding the
-    card that will actually run -- on a host the generic index already served."""
     probe = MagicMock()
     probe.returncode = 0
     probe.stdout = _CPU_TORCH
@@ -333,7 +312,6 @@ def test_a_repeated_arch_on_an_amd_smi_host_does_not_shift_the_mask():
 
     with (
         patch.object(stack_mod, "IS_WINDOWS", False),
-        # Pin Linux x86_64: on macOS or aarch64 the repair is a no-op.
         patch.object(stack_mod, "IS_MACOS", False),
         patch("platform.machine", return_value = "x86_64"),
         patch.object(stack_mod, "pip_install_try", return_value = True) as pip_try,
@@ -357,7 +335,6 @@ def test_a_repeated_arch_on_an_amd_smi_host_does_not_shift_the_mask():
 
 
 def test_kfd_topology_answers_when_neither_userland_probe_is_installed():
-    """Runtime-only ROCm has no rocminfo or amd-smi, yet the KFD topology still names the GPU."""
     calls = _run_install(gfx_devices = (), kfd = ("gfx1103",))
     assert f"{_AMD}/gfx110X-all/" in calls, calls
     assert _GENERIC not in calls, calls
@@ -369,14 +346,13 @@ def test_kfd_topology_answers_when_neither_userland_probe_is_installed():
 @pytest.mark.parametrize("value", ["", "-1"])
 @pytest.mark.parametrize("probe", [(), ("gfx1103",)])
 def test_a_mask_that_selects_no_gpu_takes_no_reroute(mask, value, probe):
-    """An empty or -1 device mask selects no GPU; no probe honours it, so a probe hit proves nothing."""
+    """No probe honours an empty or -1 device mask, so a probe hit proves nothing."""
     calls = _run_install(gfx_devices = probe, kfd = ("gfx1103",), env = {mask: value})
     assert f"{_AMD}/gfx110X-all/" not in calls, calls
     assert _GENERIC in calls, calls
 
 
 def test_a_mask_naming_a_device_still_reroutes():
-    """A mask naming an ordinal still reroutes; the guard covers only masks selecting nothing."""
     calls = _run_install(gfx_devices = (), kfd = ("gfx1103",), env = {"HIP_VISIBLE_DEVICES": "0"})
     assert f"{_AMD}/gfx110X-all/" in calls, calls
     calls = _run_install(gfx_devices = ("gfx1103",), env = {"HIP_VISIBLE_DEVICES": "0"})
@@ -391,9 +367,6 @@ def test_a_live_probe_outranks_kfd_topology():
 
 
 def test_the_named_arch_repairs_a_host_no_probe_can_see():
-    """UNSLOTH_ROCM_GFX_ARCH over a generic ROCm torch: the inferred-arch install is
-    gated on there being no HIP torch, so without this fallback the named GPU keeps a
-    wheel that has no kernels for it."""
     calls = _run_install(
         gfx_devices = (),
         kfd = (),
@@ -404,9 +377,6 @@ def test_the_named_arch_repairs_a_host_no_probe_can_see():
 
 
 def test_a_probed_arch_still_wins_over_the_inferred_one():
-    """The product-name fallback is last: a runtime that enumerates a GPU decides (#7305).
-    That precedence is about the CPU-model guess, which is the half _infer_linux_amd_gfx_arch
-    reaches only after the explicit variable, and the case below is the other half."""
     calls = _run_install(
         gfx_devices = ("gfx1100",),
         inferred = "gfx1103",
@@ -416,14 +386,12 @@ def test_a_probed_arch_still_wins_over_the_inferred_one():
 
 
 def test_an_explicit_arch_outranks_the_probe():
-    """UNSLOTH_ROCM_GFX_ARCH is read before any probe, so the hardware cannot overrule it."""
     calls = _run_install(
         gfx_devices = ("gfx1200",),
         env = {"UNSLOTH_ROCM_GFX_ARCH": "gfx1103"},
         torch_probe = _ROCM_GENERIC_TORCH,
     )
     assert f"{_AMD}/gfx110X-all/" in calls, calls
-    # Hiding every GPU is a statement about this run, and still outranks the arch.
     assert _AMD not in _run_install(
         gfx_devices = ("gfx1200",),
         env = {"UNSLOTH_ROCM_GFX_ARCH": "gfx1103", "HIP_VISIBLE_DEVICES": ""},
@@ -432,8 +400,6 @@ def test_an_explicit_arch_outranks_the_probe():
 
 
 def test_the_inferred_arch_install_is_not_repeated_by_the_reroute():
-    """#7305's inferred install resolves its index from the same arch the reroutes
-    would, so running both force-reinstalls the multi-GB stack twice in one call."""
     calls = _run_install(
         gfx_devices = (),
         inferred = "gfx1151",
@@ -444,7 +410,6 @@ def test_the_inferred_arch_install_is_not_repeated_by_the_reroute():
 
 
 def test_torch_already_on_the_right_per_arch_wheels_is_not_reinstalled():
-    """_ensure_rocm_torch runs twice per install; a reroute force-reinstalls multi-GB wheels."""
     calls = _run_install(
         gfx_devices = ("gfx1103",),
         torch_probe = _ROCM_ARCH_TORCH,
@@ -452,13 +417,12 @@ def test_torch_already_on_the_right_per_arch_wheels_is_not_reinstalled():
     )
     assert _AMD not in calls, calls
     assert _GENERIC not in calls, calls
-    # Skipping torch must still set rocm_torch_ready, or the AMD bitsandbytes repair stops running.
+    # Skipping torch must still set rocm_torch_ready, or AMD bitsandbytes repair stops.
     assert "bitsandbytes" in calls, calls
 
 
 @pytest.mark.parametrize("family", [None, "gfx103x-all"])
 def test_an_unknown_or_foreign_family_still_reinstalls(family):
-    """Act only on a family read back positively, never on a guess."""
     calls = _run_install(
         gfx_devices = ("gfx1103",),
         torch_probe = _ROCM_ARCH_TORCH,
@@ -468,13 +432,11 @@ def test_an_unknown_or_foreign_family_still_reinstalls(family):
 
 
 def test_a_stale_runtime_beside_a_non_rocm_torch_does_not_veto_the_repair():
-    """A leftover rocm-sdk-libraries family must not veto the repair when torch is CPU-only."""
     calls = _run_install(gfx_devices = ("gfx1103",), installed_family = "gfx110x-all")
     assert f"{_AMD}/gfx110X-all/" in calls, calls
 
 
 def test_a_leaf_that_needs_torch_211_keeps_its_floor():
-    """gfx1152 lands here on unreadable ROCm; pre-2.11 torch has the _grouped_mm bug."""
     calls = _run_install(gfx_devices = ("gfx1152",), inferred = "gfx1152", rocm_version = None)
     assert f"{_AMD}/gfx1152/" in calls, calls
     assert "torch>=2.11.0,<2.12.0" in calls, calls
@@ -482,7 +444,6 @@ def test_a_leaf_that_needs_torch_211_keeps_its_floor():
 
 
 def test_a_kfd_only_spoofed_host_clears_the_override_before_installing():
-    """Kernel KFD alone can corroborate a spoof; a contradicting override must then be cleared."""
     calls = _run_install(
         gfx_devices = (),
         kfd = ("gfx1151",),
@@ -494,7 +455,6 @@ def test_a_kfd_only_spoofed_host_clears_the_override_before_installing():
 
 
 def test_an_override_naming_the_real_arch_is_left_alone_on_the_kfd_path():
-    """11.5.1 names gfx1151, which is what the kernel reports: nothing is being masked."""
     _run_install(
         gfx_devices = (),
         kfd = ("gfx1151",),
@@ -505,7 +465,6 @@ def test_an_override_naming_the_real_arch_is_left_alone_on_the_kfd_path():
 
 
 def test_a_mixed_kernel_reading_never_clears_the_override():
-    """Two arches means the single-GPU premise the correction rests on does not hold."""
     _run_install(
         gfx_devices = (),
         kfd = ("gfx1151", "gfx1100"),
@@ -519,14 +478,12 @@ _SECRET_MIRROR = "https://user:s3cr3t-token@mirror.example/whl"
 
 
 def test_the_missing_kernel_banner_redacts_mirror_credentials():
-    """UNSLOTH_AMD_ROCM_MIRROR can carry userinfo, and installer output reaches CI logs."""
     calls = _run_install(gfx_devices = ("gfx1103",), env = {"UNSLOTH_AMD_ROCM_MIRROR": _SECRET_MIRROR})
     assert "mirror.example/whl/gfx110X-all/" in calls, calls
     assert "s3cr3t-token" not in _run_install.printed, _run_install.printed
 
 
 def test_the_strix_banner_redacts_mirror_credentials():
-    """Same carrier, same banner rule: the reroute this one shares its variables with."""
     _run_install(
         gfx_devices = ("gfx1151",),
         inferred = "gfx1151",
@@ -537,38 +494,32 @@ def test_the_strix_banner_redacts_mirror_credentials():
 
 @pytest.mark.parametrize("apu", ["gfx1103", "gfx1036", "gfx1035", "gfx1033"])
 def test_a_leading_integrated_gpu_does_not_pick_the_family(apu):
-    """The family serves one arch, so an APU listed first must not strand the dGPU; ref 7776."""
     calls = _run_install(gfx_devices = (apu, "gfx1100"))
     assert _GENERIC in calls, calls
     assert _AMD not in calls, calls
 
 
 def test_the_discrete_card_still_decides_when_it_needs_the_amd_index():
-    """Deposing the APU is about which card decides, not about avoiding the reroute."""
     calls = _run_install(gfx_devices = ("gfx1103", "gfx1032"))
     assert f"{_AMD}/gfx103X-all/" in calls, calls
 
 
 def test_a_visible_device_mask_still_wins_over_the_preference():
-    """A user device pin is honoured verbatim, as _visible_devices_pinned documents."""
     calls = _run_install(gfx_devices = ("gfx1103", "gfx1200"), env = {"HIP_VISIBLE_DEVICES": "0"})
     assert f"{_AMD}/gfx110X-all/" in calls, calls
 
 
 def test_a_lone_integrated_gpu_is_never_deposed():
-    """Nothing else to run on, so the APU is the runtime target."""
     calls = _run_install(gfx_devices = ("gfx1103",))
     assert f"{_AMD}/gfx110X-all/" in calls, calls
 
 
 def test_an_all_integrated_host_is_never_deposed():
-    """Every candidate is a shadowing APU, so there is no discrete card to prefer."""
     calls = _run_install(gfx_devices = ("gfx1103", "gfx1036"))
     assert f"{_AMD}/gfx110X-all/" in calls, calls
 
 
 def test_the_leaf_lands_on_the_path_not_inside_a_mirror_token():
-    """The arch must land on the path, not inside a mirror token in the query string."""
     assert (
         stack_mod._index_url_join("https://m.example/whl?token=x", "gfx110X-all")
         == "https://m.example/whl/gfx110X-all/?token=x"
@@ -584,9 +535,6 @@ def test_the_leaf_lands_on_the_path_not_inside_a_mirror_token():
 
 
 def test_the_split_lands_on_whichever_delimiter_comes_first():
-    """A fragment may itself contain "?". Reaching for "?" first then cuts inside the
-    fragment, so the leaf is appended to a fragment and the request still asks for the bare
-    path -- the same failure the query case above exists to prevent."""
     assert (
         stack_mod._index_url_join("https://m.example/whl#sha256=abc?download=1", "gfx110X-all")
         == "https://m.example/whl/gfx110X-all/#sha256=abc?download=1"
@@ -610,13 +558,11 @@ def test_a_query_mirror_reaches_the_arch_index_end_to_end():
 
 
 def test_every_strix_arch_has_a_leaf_in_the_shared_map():
-    """_amd_arch_index_url returns None for unmapped arches; each Strix arch must be mapped."""
     for arch in ("gfx1150", "gfx1151", "gfx1152"):
         assert stack_mod._GFX_TO_AMD_INDEX_ARCH.get(arch) == arch, arch
 
 
 def test_a_generic_torch_beside_a_stale_rocm_meta_package_is_still_repaired():
-    """Generic torch beside stale per-arch ROCm packages is detected only via torch's own requires."""
     calls = _run_install(
         gfx_devices = ("gfx1103",),
         torch_probe = _ROCM_GENERIC_TORCH,
@@ -626,7 +572,6 @@ def test_a_generic_torch_beside_a_stale_rocm_meta_package_is_still_repaired():
     assert f"{_AMD}/gfx110X-all/" in calls, calls
 
 
-# Verbatim metadata.requires('torch') from a real AMD host, generic rocm7.1 over gfx110X-all.
 _AMD_TORCH_REQUIRES = [
     "filelock",
     "typing-extensions>=4.10.0",
@@ -655,29 +600,23 @@ _GENERIC_TORCH_REQUIRES = [
     [(_AMD_TORCH_REQUIRES, True), (_GENERIC_TORCH_REQUIRES, False), ([], False)],
 )
 def test_the_ownership_check_reads_torchs_own_requires(requires, owns):
-    """Only AMD's torch declares `rocm[libraries]`. triton-rocm rides along on the generic
-    ROCm build and rocm-sdk-core is a sibling distribution, so neither may match."""
+    """triton-rocm and rocm-sdk-core must not match; only AMD's torch has `rocm[libraries]`."""
     with patch("importlib.metadata.requires", return_value = requires):
         assert stack_mod._torch_requires_rocm_sdk() is owns
 
 
 def test_an_unroutable_discrete_card_does_not_depose_a_routable_apu():
-    """gfx1010 (RDNA 1) is in neither wheel nor map, so it must not depose a routable APU."""
     calls = _run_install(gfx_devices = ("gfx1103", "gfx1010"))
     assert f"{_AMD}/gfx110X-all/" in calls, calls
 
 
 def test_an_all_unroutable_host_keeps_enumeration_order():
-    """Neither card has a route, so there is nothing to prefer and nothing to lose."""
     calls = _run_install(gfx_devices = ("gfx1013", "gfx1010"))
     assert _GENERIC in calls, calls
     assert _AMD not in calls, calls
 
 
 def test_a_stale_per_arch_family_is_replaced_when_the_target_goes_generic():
-    """An earlier gfx1103-only run installs gfx110X-all. Add a dGPU, or point
-    HIP_VISIBLE_DEVICES at one, and those wheels carry no kernels for the new target,
-    while torch.version.hip keeps rocm_torch_ready true and the fallback from running."""
     calls = _run_install(
         gfx_devices = ("gfx1030",),
         torch_probe = _ROCM_ARCH_TORCH,
@@ -687,7 +626,6 @@ def test_a_stale_per_arch_family_is_replaced_when_the_target_goes_generic():
 
 
 def test_a_target_inside_the_installed_family_is_left_alone():
-    """gfx1101 is served by the same gfx110X-all build; nothing to repick."""
     calls = _run_install(
         gfx_devices = ("gfx1101",),
         torch_probe = _ROCM_ARCH_TORCH,
@@ -708,7 +646,6 @@ def test_a_stale_family_is_replaced_by_the_right_per_arch_index_too():
 
 @pytest.mark.parametrize("family, owns", [(None, True), ("gfx110x-all", False)])
 def test_an_unreadable_family_never_forces_a_reinstall(family, owns):
-    """An unknowable family (None) or a torch not owning rocm must not churn a working venv."""
     calls = _run_install(
         gfx_devices = ("gfx1200",),
         torch_probe = _ROCM_ARCH_TORCH,
@@ -723,19 +660,14 @@ _ROCM_ARCH_TORCH_210 = stack_mod._TORCH_PROBE_MARKER + "2.10.0+rocm7.13.0|7.13|\
 
 
 def test_a_gfx906_dgpu_never_deposes_a_routable_apu():
-    """gfx906's only route fires solely when it is the ONE detected arch, so naming it the
-    target on a mixed host installs a rocm7.x wheel whose BLAS has no gfx906 kernels and
-    strands both cards. The APU keeps the selection; gfx906 keeps its env opt-in."""
+    """On a mixed host, gfx906's rocm7.x wheel lacks BLAS kernels."""
     calls = _run_install(gfx_devices = ("gfx1103", "gfx906"))
     assert f"{_AMD}/gfx110X-all/" in calls, calls
     assert "rocm6.3" not in calls and _GENERIC not in calls, calls
-    # Alone it still takes the legacy route, so the exclusion is scoped to the mixed host.
     assert "rocm6.3" in _run_install(gfx_devices = ("gfx906",), rocm_version = (7, 1))
 
 
 def test_a_sub_211_build_of_the_right_family_is_still_repaired():
-    """A matching family is the right shape, not a working build: a sub-2.11 wheel on a 2.11-floor
-    leaf has the _grouped_mm bug; with an unreadable ROCm version this is the only floor met."""
     calls = _run_install(
         gfx_devices = ("gfx1152",),
         inferred = "gfx1152",
@@ -747,7 +679,6 @@ def test_a_sub_211_build_of_the_right_family_is_still_repaired():
 
 
 def test_at_the_floor_the_matching_family_is_still_skipped():
-    """At torch 2.11+ a matching family wins, so up-to-date hosts skip the multi-GB reinstall."""
     calls = _run_install(
         gfx_devices = ("gfx1152",),
         inferred = "gfx1152",
@@ -760,7 +691,6 @@ def test_at_the_floor_the_matching_family_is_still_skipped():
 
 
 def test_a_stale_family_is_repaired_when_no_generic_tag_resolves():
-    """With ROCm unreadable, no generic tag resolves, so the stale family must be repaired."""
     calls = _run_install(
         gfx_devices = ("gfx1200",),
         inferred = "gfx1200",
@@ -773,7 +703,6 @@ def test_a_stale_family_is_repaired_when_no_generic_tag_resolves():
 
 @pytest.mark.parametrize("probe", [(), ("gfx1103",)])
 def test_an_unreadable_rocm_version_still_routes_a_missing_kernel_arch(probe):
-    """Unreadable ROCm must still route: no version-picked index ships these arches' kernels."""
     calls = _run_install(
         gfx_devices = probe,
         kfd = ("gfx1103",),
@@ -785,13 +714,11 @@ def test_an_unreadable_rocm_version_still_routes_a_missing_kernel_arch(probe):
 
 @pytest.mark.parametrize("mask", ["", "-1"])
 def test_an_empty_rocr_mask_under_a_named_hip_mask_still_selects_no_gpu(mask):
-    """Masks intersect: an empty ROCr mask under a named HIP mask selects no GPU; check both."""
     calls = _run_install(
         gfx_devices = ("gfx1103",),
         env = {"HIP_VISIBLE_DEVICES": "0", "ROCR_VISIBLE_DEVICES": mask},
     )
     assert _AMD not in calls, calls
-    # A mask that does name a device is untouched, so the guard is scoped to a hidden GPU.
     assert f"{_AMD}/gfx110X-all/" in _run_install(
         gfx_devices = ("gfx1103",),
         env = {"HIP_VISIBLE_DEVICES": "0"},
@@ -799,8 +726,6 @@ def test_an_empty_rocr_mask_under_a_named_hip_mask_still_selects_no_gpu(mask):
 
 
 def test_keeping_the_matching_wheels_also_clears_a_confirmed_spoof():
-    """Keeping matching wheels still needs the spoof cleared: they carry the PHYSICAL arch alone,
-    and a leftover spoof makes ROCr name an arch they have no code for (ref 7331)."""
     calls = _run_install(
         gfx_devices = ("gfx1100",),
         inferred = "gfx1152",
@@ -816,17 +741,16 @@ def test_keeping_the_matching_wheels_also_clears_a_confirmed_spoof():
 
 
 def test_the_rocr_layer_is_applied_before_the_hip_index_on_an_unfiltered_list():
-    """HIP indexes ROCr survivors; amd-smi and KFD are unfiltered, so HIP must not index them."""
+    """HIP indexes ROCr survivors, but amd-smi and KFD lists are unfiltered."""
     calls = _run_install(
         gfx_devices = ("gfx1200", "gfx1103"),
         env = {"ROCR_VISIBLE_DEVICES": "1", "HIP_VISIBLE_DEVICES": "0"},
     )
-    # ROCr leaves [gfx1103]; HIP index 0 is therefore the gfx1103, not the gfx1200.
     assert f"{_AMD}/gfx110X-all/" in calls, calls
 
 
 def test_a_rocr_filtered_probe_is_not_filtered_a_second_time():
-    """ROCr renumbers rocminfo under any mask, so the mask must not be applied to it again."""
+    """ROCr already renumbers rocminfo output, so the mask must not be applied again."""
     with (
         patch.object(stack_mod, "_detect_amd_gfx_codes", return_value = ["gfx1103"]),
         patch.object(stack_mod, "_kfd_gfx_targets", return_value = [], create = True),
@@ -841,9 +765,6 @@ def test_a_rocr_filtered_probe_is_not_filtered_a_second_time():
 
 
 def test_a_uuid_rocr_mask_on_one_architecture_still_routes():
-    """ROCR_VISIBLE_DEVICES also takes GPU UUIDs, and may mix them with indices. A UUID
-    names no position in a probe reporting arches, but on a host of one architecture it
-    cannot change which arch is selected, so the reroute proceeds."""
     calls = _run_install(
         gfx_devices = ("gfx1103", "gfx1103"),
         env = {"ROCR_VISIBLE_DEVICES": "GPU-8d1f2e3a4b5c6d7e"},
@@ -852,15 +773,12 @@ def test_a_uuid_rocr_mask_on_one_architecture_still_routes():
 
 
 def test_an_unmappable_uuid_declines_the_reroute_on_a_mixed_host():
-    """On a mixed host a ROCR_VISIBLE_DEVICES UUID that cannot be mapped decides everything;
-    guessing the first entry could serve a hidden GPU and strand the selected one."""
     calls = _run_install(
         gfx_devices = ("gfx1103", "gfx1200"),
         env = {"ROCR_VISIBLE_DEVICES": "GPU-8d1f2e3a4b5c6d7e"},
     )
     assert _AMD not in calls, calls
     assert "names a GPU by UUID" in _run_install.printed, _run_install.printed
-    # UNSLOTH_ROCM_GFX_ARCH is the documented way through, and the message says so.
     assert f"{_AMD}/gfx110X-all/" in _run_install(
         gfx_devices = ("gfx1103", "gfx1200"),
         env = {"ROCR_VISIBLE_DEVICES": "GPU-8d1f2e3a4b5c6d7e", "UNSLOTH_ROCM_GFX_ARCH": "gfx1103"},
@@ -868,7 +786,6 @@ def test_an_unmappable_uuid_declines_the_reroute_on_a_mixed_host():
 
 
 def test_a_stale_per_arch_family_is_repaired_even_when_the_rocm_version_is_unreadable():
-    """A stale gfx110X-all install (gfx1200 card) needs repair even if ROCm is unreadable."""
     calls = _run_install(
         gfx_devices = ("gfx1200",),
         inferred = None,
@@ -893,7 +810,6 @@ def _target(
     env,
     kfd = (),
 ):
-    """Resolve the runtime target from a named probe_source; with no KFD topology only its order remains."""
     with (
         patch.object(stack_mod, "_detect_amd_gfx_codes", return_value = list(gfx_devices)),
         patch.object(stack_mod, "_kfd_gfx_targets", return_value = list(kfd), create = True),
@@ -907,9 +823,7 @@ def _target(
 
 
 def test_a_mask_mixing_an_index_and_a_uuid_keeps_the_host_ambiguous():
-    """AMD documents "0,GPU-DEADBEEFDEADBEEF" as a valid mask. Judging ambiguity on the list
-    left AFTER the resolvable tokens were applied can leave one arch standing and hide the
-    very ambiguity the UUID created, so the question has to be asked of the original."""
+    """Judge ambiguity on the original list, or index filtering can hide what a UUID left open."""
     assert (
         _target(
             ["gfx1103", "gfx1200"],
@@ -929,18 +843,15 @@ def test_a_mask_mixing_an_index_and_a_uuid_keeps_the_host_ambiguous():
 
 
 def test_amd_smi_discovery_order_is_not_indexed_as_hip_order():
-    """amd-smi is in discovery order, not HIP order; an untranslated mask ordinal names the wrong arch."""
     assert _target(["gfx1103", "gfx1200"], "amd-smi", {"HIP_VISIBLE_DEVICES": "1"}) is None
-    # rocminfo and KFD sysfs are already in the order the masks use.
+    # rocminfo and KFD sysfs are already in mask order.
     assert _target(["gfx1103", "gfx1200"], "kfd", {"HIP_VISIBLE_DEVICES": "1"}) == "gfx1200"
-    # Nothing to mistranslate: like adapters give the same arch at every ordinal.
     assert _target(["gfx1200", "gfx1200"], "amd-smi", {"HIP_VISIBLE_DEVICES": "1"}) == "gfx1200"
-    # An unset mask still opens HIP ordinal 0, which may be the other card; setup.sh declines too.
+    # An unset mask still opens HIP ordinal 0, which may be the other card.
     assert _target(["gfx1103", "gfx1200"], "amd-smi", {}) is None
 
 
 def test_kfd_order_resolves_a_mask_amd_smi_order_cannot():
-    """KFD fallback: nodes share the mask order; declining strands a Ryzen APU-plus-dGPU box."""
     assert (
         _target(
             ["gfx1200", "gfx1103"],
@@ -950,7 +861,7 @@ def test_kfd_order_resolves_a_mask_amd_smi_order_cannot():
         )
         == "gfx1103"
     )
-    # A KFD list of another length is a different view, not a translation of this one.
+    # A KFD list of another length is a different view, not a translation.
     assert (
         _target(
             ["gfx1200", "gfx1103"],
@@ -960,7 +871,6 @@ def test_kfd_order_resolves_a_mask_amd_smi_order_cannot():
         )
         is None
     )
-    # A UUID names a device no source can place, so KFD does not rescue that one.
     assert (
         _target(
             ["gfx1200", "gfx1103"],
@@ -973,7 +883,6 @@ def test_kfd_order_resolves_a_mask_amd_smi_order_cannot():
 
 
 def test_an_explicit_arch_is_authoritative_for_the_repair_gate_too():
-    """Stacked masks can drop the override arch from the device list the repair gate reads."""
     calls = _run_install(
         gfx_devices = ("gfx1200", "gfx1103"),
         probe_source = "amd-smi",
@@ -987,7 +896,6 @@ def test_an_explicit_arch_is_authoritative_for_the_repair_gate_too():
 
 
 def test_a_generic_wheel_is_judged_by_its_own_rocm_tag():
-    """Judge generic wheels by their own rocm tag, not the host version; gfx1200 looks healthy."""
     calls = _run_install(
         gfx_devices = ("gfx1200",),
         rocm_version = (7, 2),
@@ -1004,9 +912,6 @@ def test_a_generic_wheel_is_judged_by_its_own_rocm_tag():
 
 
 def test_a_named_arch_resolves_an_ordering_no_probe_can():
-    """UNSLOTH_ROCM_GFX_ARCH is what the decline message tells the user to set, so it has to
-    resolve the host it is offered for. Read from the environment, not the product-name
-    inference, which is weaker than the probe and must not decide a host it left open."""
     assert (
         _target(
             ["gfx1103", "gfx1200"],
@@ -1026,7 +931,6 @@ def test_a_named_arch_resolves_an_ordering_no_probe_can():
     ],
 )
 def test_the_torch_floor_applies_to_the_family_not_to_the_missing_kernel_gate(gfx, leaf):
-    """The 2.11 floor keys on family, not missing kernels, else the _grouped_mm bug survives."""
     calls = _run_install(
         gfx_devices = (gfx,),
         inferred = None,
@@ -1048,7 +952,6 @@ def test_the_torch_floor_applies_to_the_family_not_to_the_missing_kernel_gate(gf
 
 @pytest.mark.parametrize("gfx", ["gfx942", "gfx950"])
 def test_a_generic_only_replacement_gpu_still_gets_a_wheel(gfx):
-    """gfx942 and gfx950 are generic-index only; an unreadable ROCm version resolves no tag."""
     calls = _run_install(
         gfx_devices = (gfx,),
         inferred = None,
@@ -1061,18 +964,14 @@ def test_a_generic_only_replacement_gpu_still_gets_a_wheel(gfx):
 
 
 def test_a_rocr_mask_index_out_of_range_keeps_todays_fallback():
-    """_pick_visible_index warns and falls back to GPU 0 for an out-of-range index, matching
-    setup.ps1's Resolve-VisibleGpuIndex. A stricter rule here would split the two and withdraw
-    the repair from single-GPU hosts: ROCR_VISIBLE_DEVICES=1 on a one-GPU box is a typo."""
+    """An out-of-range ROCr index falls back to GPU 0, like setup.ps1's Resolve-VisibleGpuIndex."""
     assert _target(["gfx1103"], "kfd", {"ROCR_VISIBLE_DEVICES": "1"}) == "gfx1103"
     assert _target(["gfx1103"], "kfd", {"ROCR_VISIBLE_DEVICES": "0,9"}) == "gfx1103"
     assert _target(["gfx1103", "gfx1200"], "kfd", {"ROCR_VISIBLE_DEVICES": "1"}) == "gfx1200"
 
 
 def test_a_target_no_index_can_serve_is_not_worth_a_reinstall():
-    """gfx1010 is in neither the generic wheel nor the AMD leaf map, so an empty leaf reads as
-    "every family is wrong" and spends a multi-GB reinstall on a wheel that cannot carry
-    kernels for it either. Demote only when there is somewhere to go."""
+    """gfx1010 is in neither the generic wheel nor the AMD leaf map."""
     calls = _run_install(
         gfx_devices = ("gfx1010",),
         inferred = None,
@@ -1095,7 +994,6 @@ def test_a_target_no_index_can_serve_is_not_worth_a_reinstall():
     [((6, 0), True), ((6, 2), True), ((6, 3), False), ((7, 1), False)],
 )
 def test_generic_kernel_support_is_keyed_by_the_tag_the_version_selects(rocm_version, rerouted):
-    """gfx1102 first ships in rocm6.3, so kernel support follows the version's tag."""
     calls = _run_install(gfx_devices = ("gfx1102",), rocm_version = rocm_version)
     if rerouted:
         assert f"{_AMD}/gfx110X-all/" in calls, calls
@@ -1112,15 +1010,13 @@ def test_rdna4_takes_the_amd_index_at_every_generic_tag(gfx, rocm_version):
 
 @pytest.mark.parametrize("rocm_version", [(6, 0), (7, 1)])
 def test_an_arch_with_no_recorded_minimum_is_unaffected_by_the_version(rocm_version):
-    """Version keys only arches known to postdate an older tag; others keep the generic index."""
     calls = _run_install(gfx_devices = ("gfx1100",), rocm_version = rocm_version)
     assert _AMD not in calls and _GENERIC in calls, calls
 
 
 @pytest.mark.parametrize("gfx", ["gfx1150", "gfx1151"])
 def test_strix_on_an_old_generic_wheel_is_rerouted_without_a_host_version(gfx):
-    """Strix arm needs a ROCm version (unreadable reads 0.0); rocm6.3 wheels lack gfx1150/gfx1151
-    (AMD dates support to 7.1), so omitting them from the map keeps a faulting build."""
+    """An unreadable ROCm version reads 0.0."""
     calls = _run_install(
         gfx_devices = (gfx,),
         rocm_version = None,
@@ -1128,7 +1024,6 @@ def test_strix_on_an_old_generic_wheel_is_rerouted_without_a_host_version(gfx):
         torch_owns_rocm = False,
     )
     assert f"{_AMD}/{gfx}/" in calls, calls
-    # Strix wants AMD's 7.13 fixes over any index below the floor.
     assert _AMD not in _run_install(
         gfx_devices = (gfx,),
         rocm_version = None,
@@ -1138,8 +1033,6 @@ def test_strix_on_an_old_generic_wheel_is_rerouted_without_a_host_version(gfx):
 
 
 def test_a_masked_gfx906_on_a_mixed_host_is_not_demoted_to_another_dead_wheel():
-    """gfx906's rocm6.3 route needs it as the sole detected arch; every tag above rocm6.3 dropped
-    its BLAS kernels, so demoting a masked MI50 on a mixed host only buys another dead torch."""
     calls = _run_install(
         gfx_devices = ("gfx1100", "gfx906"),
         env = {"HIP_VISIBLE_DEVICES": "1"},
@@ -1165,7 +1058,6 @@ def test_a_masked_gfx906_on_a_mixed_host_is_not_demoted_to_another_dead_wheel():
     ],
 )
 def test_an_ordinal_past_an_inferred_arch_resolves_nothing(env):
-    """An inferred arch is no device list: an ordinal past it resolves nothing, not the guess."""
     calls = _run_install(
         gfx_devices = (),
         kfd = (),
@@ -1186,7 +1078,6 @@ def test_an_ordinal_past_an_inferred_arch_resolves_nothing(env):
     ],
 )
 def test_an_inferred_arch_still_installs_where_no_ordinal_contradicts_it(env):
-    """Only a contradicting ordinal declines; an out-of-range ROCr index keeps the fallback."""
     calls = _run_install(
         gfx_devices = (),
         kfd = (),
@@ -1198,8 +1089,6 @@ def test_an_inferred_arch_still_installs_where_no_ordinal_contradicts_it(env):
 
 
 def test_a_named_arch_outranks_an_ordinal_the_inference_cannot_place():
-    """UNSLOTH_ROCM_GFX_ARCH is the user answering the question the ordinal left open, and
-    the decline message says to set it, so it has to be honoured here too."""
     calls = _run_install(
         gfx_devices = (),
         kfd = (),
@@ -1218,7 +1107,6 @@ def test_a_named_arch_outranks_an_ordinal_the_inference_cannot_place():
     ],
 )
 def test_a_masked_gfx906_is_judged_by_the_host_the_legacy_route_probes(env):
-    """A ROCr-masked gfx906 is judged by the host probe the legacy route uses, not the filtered list."""
     calls = _run_install(
         gfx_devices = ("gfx1100", "gfx906"),
         env = env,
@@ -1231,8 +1119,6 @@ def test_a_masked_gfx906_is_judged_by_the_host_the_legacy_route_probes(env):
 
 @pytest.mark.parametrize("gfx", ["gfx1150", "gfx1151"])
 def test_a_strix_host_with_no_readable_version_still_gets_rocm_torch(gfx):
-    """An unreadable version reads as 0.0, so the Strix arm and the missing-kernel fallback both
-    declined; with no generic tag either, a Strix host stayed on CPU torch permanently."""
     calls = _run_install(
         gfx_devices = (gfx,),
         rocm_version = None,
@@ -1242,7 +1128,7 @@ def test_a_strix_host_with_no_readable_version_still_gets_rocm_torch(gfx):
 
 
 def test_the_strix_reroute_keeps_the_wheels_it_would_have_fetched():
-    """Reroute force-reinstalls a multi-GB stack; _ensure_rocm_torch runs twice per install."""
+    """_ensure_rocm_torch runs twice per install, and a reroute refetches a multi-GB stack."""
     calls = _run_install(
         gfx_devices = ("gfx1151",),
         rocm_version = (7, 2),
@@ -1254,7 +1140,6 @@ def test_the_strix_reroute_keeps_the_wheels_it_would_have_fetched():
 
 
 def test_an_explicit_arch_keeps_its_feature_suffix_out_of_the_target():
-    """Lookups are keyed on the bare arch, so :sramecc-/:xnack- flags must be stripped from the override."""
     assert _target([], "rocminfo", {"UNSLOTH_ROCM_GFX_ARCH": "gfx1151:sramecc-:xnack-"}) == (
         "gfx1151"
     )
@@ -1269,14 +1154,13 @@ def test_an_explicit_arch_keeps_its_feature_suffix_out_of_the_target():
 
 
 def test_a_version_below_every_index_is_not_read_as_support():
-    """A ROCm version below every mapped tag resolves no tag, which is not kernel support."""
     assert stack_mod._generic_rocm_wheel_lacks_kernels("gfx1200", (5, 7))
     assert stack_mod._generic_rocm_wheel_lacks_kernels("gfx1200", (6, 3))
     assert not stack_mod._generic_rocm_wheel_lacks_kernels("gfx1200", (6, 4))
 
 
 def test_a_stale_host_version_does_not_pick_a_generic_tag_without_the_target():
-    """Only the generic index has gfx950; a stale /opt/rocm offering rocm6.3 would predate it."""
+    """A stale /opt/rocm may offer rocm6.3, which predates gfx950."""
     calls = _run_install(
         gfx_devices = ("gfx950",),
         rocm_version = (6, 3),
@@ -1297,14 +1181,12 @@ def test_a_stale_host_version_does_not_pick_a_generic_tag_without_the_target():
 )
 @pytest.mark.parametrize("value", ["", "-1"])
 def test_a_mask_that_selects_no_gpu_takes_no_gfx906_reroute_either(mask, value):
-    """Legacy gfx906 reroute checks sole-arch, which no mask filters; a masked GPU must not trigger it."""
     calls = _run_install(gfx_devices = ("gfx906",), rocm_version = (7, 2), env = {mask: value})
     assert "rocm6.3" not in calls, calls
     assert f"{_GENERIC}7.2" in calls, calls
     assert "bitsandbytes" in calls, calls
     _named = _run_install(gfx_devices = ("gfx906",), rocm_version = (7, 2), env = {mask: "0"})
     assert f"{_GENERIC}6.3" in _named, _named
-    # The mask outranks UNSLOTH_ROCM_GFX_ARCH, as in _runtime_gfx_target.
     _pinned = _run_install(
         gfx_devices = (),
         rocm_version = (7, 2),
@@ -1314,8 +1196,6 @@ def test_a_mask_that_selects_no_gpu_takes_no_gfx906_reroute_either(mask, value):
 
 
 def test_an_explicit_arch_still_reconciles_a_contradicting_spoof():
-    """Explicit arch still reconciles a contradicting HSA_OVERRIDE_GFX_VERSION, else ROCr exposes
-    gfx1100."""
     calls = _run_install(
         gfx_devices = (),
         kfd = ("gfx1151",),
@@ -1327,8 +1207,6 @@ def test_an_explicit_arch_still_reconciles_a_contradicting_spoof():
 
 
 def test_an_explicit_arch_reconciles_the_spoof_on_the_reroute_path_too():
-    """With ROCm torch installed the host takes the Strix reroute instead, reaching the clear via
-    _runtime_gfx_target's third return value; both paths need the override answered."""
     calls = _run_install(
         gfx_devices = (),
         kfd = ("gfx1151",),
@@ -1343,7 +1221,7 @@ def test_an_explicit_arch_reconciles_the_spoof_on_the_reroute_path_too():
 
 
 def test_an_arch_naming_what_the_override_spoofs_to_keeps_the_spoof():
-    """A spoof to gfx1100 on both is deliberate, not a leftover; clearing it strands wheels."""
+    """A spoof to gfx1100 named by both variables is deliberate, not a leftover."""
     _run_install(
         gfx_devices = (),
         kfd = ("gfx1103",),
@@ -1354,7 +1232,7 @@ def test_an_arch_naming_what_the_override_spoofs_to_keeps_the_spoof():
 
 
 def test_a_repin_between_per_arch_leaves_is_applied():
-    """Per-arch leaves share version strings, so a repinned UNSLOTH_TORCH_INDEX_URL is compared by leaf."""
+    """Per-arch leaves share version strings, so a repinned index is compared by leaf."""
     calls = _run_install(
         gfx_devices = ("gfx1200",),
         rocm_version = (7, 2),
@@ -1363,7 +1241,6 @@ def test_a_repin_between_per_arch_leaves_is_applied():
         env = {"UNSLOTH_TORCH_INDEX_URL": f"https://{_AMD}/gfx120X-all/"},
     )
     assert f"{_AMD}/gfx120X-all" in calls, calls
-    # A pin naming the installed family is not a reinstall: runs every update, stack is multi-GB.
     assert _AMD not in _run_install(
         gfx_devices = ("gfx1200",),
         rocm_version = (7, 2),
@@ -1374,7 +1251,7 @@ def test_a_repin_between_per_arch_leaves_is_applied():
 
 
 def test_a_pin_at_a_non_floor_leaf_keeps_the_build_from_that_leaf():
-    """A readable ROCm family decides the match; the 2.11 version heuristic misreads leaf builds."""
+    """The 2.11 version heuristic misreads leaf builds."""
     assert _AMD not in _run_install(
         gfx_devices = ("gfx1100",),
         rocm_version = (7, 2),
@@ -1392,7 +1269,6 @@ def test_a_pin_at_a_non_floor_leaf_keeps_the_build_from_that_leaf():
 
 
 def test_a_floor_leaf_still_repairs_a_sub_211_build_of_its_own_family():
-    """Sub-2.11 torch has the _grouped_mm bug; a matching family must not satisfy the floor."""
     assert f"{_AMD}/gfx1151" in _run_install(
         gfx_devices = ("gfx1151",),
         rocm_version = (7, 2),
@@ -1403,7 +1279,6 @@ def test_a_floor_leaf_still_repairs_a_sub_211_build_of_its_own_family():
 
 
 def test_a_generic_only_target_gets_its_tag_floor_on_a_fresh_install_too():
-    """gfx950 has no per-arch leaf, so only generic rocm7.0+ tags carry its kernels; arch sets the floor."""
     for _probe in (_CPU_TORCH, None):
         calls = _run_install(
             gfx_devices = ("gfx950",),
@@ -1418,7 +1293,6 @@ def test_a_generic_only_target_gets_its_tag_floor_on_a_fresh_install_too():
         torch_probe = _CPU_TORCH,
         torch_owns_rocm = False,
     )
-    # Every-tag arches have no arch floor; auto generic installs honor the bitsandbytes floor.
     assert f"{_GENERIC}6.4" in _run_install(
         gfx_devices = ("gfx1100",),
         rocm_version = (6, 3),
@@ -1428,7 +1302,6 @@ def test_a_generic_only_target_gets_its_tag_floor_on_a_fresh_install_too():
 
 
 def test_matching_per_arch_wheels_clear_a_confirmed_spoof_with_nothing_to_reroute():
-    """Spoof clearing must run even when per-arch wheels already match, not only on a reroute."""
     calls = _run_install(
         gfx_devices = ("gfx1100",),
         rocm_version = (7, 2),
@@ -1441,7 +1314,6 @@ def test_matching_per_arch_wheels_clear_a_confirmed_spoof_with_nothing_to_rerout
 
 
 def test_a_spoof_survives_wheels_that_are_not_the_targets_family():
-    """Only a rocm-owning torch of the target family clears the spoof; others may need it."""
     _run_install(
         gfx_devices = ("gfx1100",),
         rocm_version = (7, 2),
@@ -1454,7 +1326,7 @@ def test_a_spoof_survives_wheels_that_are_not_the_targets_family():
 
 
 def test_a_rocr_masked_mi50_beside_a_dgpu_keeps_the_generic_wheels():
-    """A ROCr-masked MI50 beside a dGPU keeps generic wheels, since the rocm6.3 downgrade persists."""
+    """The rocm6.3 downgrade persists, so a ROCr-masked MI50 keeps generic wheels."""
     calls = _run_install(
         gfx_devices = ("gfx906",),
         unmasked_gfx_devices = ("gfx1100", "gfx906"),
@@ -1465,7 +1337,6 @@ def test_a_rocr_masked_mi50_beside_a_dgpu_keeps_the_generic_wheels():
     assert "rocm6.3" not in calls, calls
     assert f"{_GENERIC}7.2" in calls, calls
     assert "bitsandbytes" in calls, calls
-    # The sole-arch question is about the machine, even under a mask naming no device.
     for _ordinal in ("0", "1"):
         _sole = _run_install(
             gfx_devices = ("gfx906",),
@@ -1478,7 +1349,6 @@ def test_a_rocr_masked_mi50_beside_a_dgpu_keeps_the_generic_wheels():
 
 
 def test_a_generic_only_target_on_a_stale_tag_is_repaired_on_update_too():
-    """gfx950 has no per-arch leaf; the install floor fails it, so update must repair it too."""
     for _tag, _hip, _repair in (
         ("2.9.1+rocm6.3", "6.3.0", True),
         ("2.11.0+rocm7.2", "7.2.0", False),
@@ -1506,7 +1376,6 @@ def test_a_generic_only_target_on_a_stale_tag_is_repaired_on_update_too():
 
 
 def test_a_generic_only_target_installs_when_the_rocm_version_is_unreadable():
-    """Unreadable ROCm version is no floor evidence; gfx950 has no leaf, so CPU torch stays."""
     assert f"{_GENERIC}7.2" in _run_install(
         gfx_devices = ("gfx950",),
         rocm_version = None,
@@ -1523,8 +1392,6 @@ def test_a_generic_only_target_installs_when_the_rocm_version_is_unreadable():
 
 
 def test_a_generic_only_target_pinned_to_a_stale_tag_is_reinstalled():
-    """An auto-selected generic +rocm6.3 build is below the bitsandbytes floor and is repaired to
-    the rocm7.2 family; compatible generic builds stay untouched, gfx950 controls included."""
     for _ver in ((7, 2), None):
         assert f"{_GENERIC}7.2" in _run_install(
             gfx_devices = ("gfx950",),
@@ -1540,7 +1407,6 @@ def test_a_generic_only_target_pinned_to_a_stale_tag_is_reinstalled():
             torch_owns_rocm = False,
         )
         assert "torch" not in _kept, (_ver, _kept)
-    # An arch the generic wheel serves at every tag still repairs a stale generic ABI tag.
     _served = _run_install(
         gfx_devices = ("gfx1100",),
         rocm_version = (7, 2),

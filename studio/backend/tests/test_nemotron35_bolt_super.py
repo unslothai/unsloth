@@ -1,22 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVIDIA Nemotron 3.5 Bolt and Super GGUF repos load the right files and sampling.
-
-Both repos ship files the quant parser did not know about:
-
-- Super has an ``NVFP4/`` quant folder. ``NVFP4`` was not a quant token (only MXFP was),
-  so the ``NVFP4`` variant resolved to ``LiLiCorr/lilicorr-...-NVFP4.gguf``, a 1.3 GB
-  drafter, and loaded it as the main model.
-- Super's ``LiLiCorr/`` drafter was listed as a selectable quant. Super uses its embedded
-  MTP head; the LiLiCorr drafter is never launched, so it must not appear as a variant.
-- A ``dspark-...-NVFP4.gguf`` / ``dflash-...-NVFP4.gguf`` sidecar kept ``-nvfp4`` in its pairing
-  stem, so a local folder load attached no drafter. Bolt ships its LiLiCorr drafter as
-  ``dflash-...-NVFP4.gguf``.
-
-Sampling follows NVIDIA's recommendation for both: temperature 1.0, top_p 0.95.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -60,7 +44,7 @@ SUPER_FILES = [
 
 BOLT_REPO = "unsloth/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-GGUF"
 BOLT = "NVIDIA-Nemotron-3.5-Bolt-74B-A9B"
-# NVIDIA's QAD IQ2_XXS, its LiLiCorr drafter (GGUF arch dflash, named for llama.cpp's dflash- sibling lookup) and mmproj.
+# The LiLiCorr drafter is GGUF arch dflash, named for llama.cpp's dflash- sibling lookup.
 BOLT_FILES = [
     ".gitattributes",
     "README.md",
@@ -102,7 +86,6 @@ def test_every_super_quant_resolves_to_its_own_folder(monkeypatch, quant):
 
 
 def test_lilicorr_is_a_drafter_not_a_variant():
-    """All three mirrors of the drafter predicate must agree, or one path lists it."""
     from core.inference import llama_cpp
     from hub.utils import gguf as hub_gguf
     from utils.models import model_config
@@ -140,7 +123,7 @@ def test_bolt_variant_menu_is_the_single_iq2_xxs(monkeypatch):
 
 
 def test_bolt_local_folder_finds_its_dflash_sidecar(tmp_path):
-    """detect_dflash_file trusts the header, not the prefix: the sidecar declares dflash."""
+    """detect_dflash_file trusts the GGUF header, not the filename prefix."""
     from test_kv_cache_estimation import _make_gguf_bytes
     from utils.models.drafters.dflash import detect_dflash_file
 
@@ -152,7 +135,6 @@ def test_bolt_local_folder_finds_its_dflash_sidecar(tmp_path):
 
 
 def test_nvfp4_suffixed_dspark_sidecar_pairs_with_its_weights(tmp_path):
-    """The quant token is stripped from the drafter's pairing stem, NVFP4 included."""
     from utils.models.model_config import detect_dspark_file
 
     for name in (f"{BOLT}-UD-IQ2_XXS.gguf", f"dspark-{BOLT}-NVFP4.gguf"):

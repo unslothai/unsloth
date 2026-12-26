@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every denoiser class Studio loads has a prompt-length policy (diffusion_dynamic_text.PROMPT_LENGTH_POLICY): either
-the text length follows the prompt (the dynamo sources that carry it), or the pipeline pads every prompt to one
-length. The whole-step CUDA graph keys on input shapes, so it reads this table to tell the two apart."""
+"""The whole-step CUDA graph keys on input shapes, so it needs each denoiser's length policy."""
 
 from __future__ import annotations
 
@@ -66,7 +64,6 @@ def test_prompt_length_varies_reads_the_policy():
 
 
 def test_the_compile_arms_only_its_own_sources():
-    # every classified family is armed
     assert set(dt._FAMILY_SOURCES) == {
         "FluxTransformer2DModel",
         "ZImageTransformer2DModel",
@@ -74,7 +71,7 @@ def test_the_compile_arms_only_its_own_sources():
         "QwenImage21Transformer2DModel",
         "QwenImageTransformer2DModel",
         "MiniMaxH3Transformer3DModel",
-        # MOSS-Image never pads its prompt (true text length per branch), so it is armed from day one.
+        # MOSS-Image never pads its prompt, so it is armed.
         "MOSSImageTransformer",
     }
     for name, sources in dt._FAMILY_SOURCES.items():

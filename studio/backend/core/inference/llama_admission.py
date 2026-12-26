@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import Deque, Optional
 
 
-# slots=True halves per-instance memory but needs 3.10+, and this package supports 3.9; gate it.
 _SLOTS = {"slots": True} if sys.version_info >= (3, 10) else {}
 
 
@@ -26,7 +25,7 @@ ADMISSION_QUEUE_PER_SLOT_ENV = "UNSLOTH_LLAMA_ADMISSION_QUEUE_PER_SLOT"
 # off restores slot-only admission, for a backend whose context length mismatches its cache
 ADMISSION_KV_BUDGET_ENV = "UNSLOTH_LLAMA_ADMISSION_KV_BUDGET"
 
-# Legacy UNSLOTH_OPENAI_COMPAT_* names still honored; the neutral name wins when both are set.
+# Legacy names are still honored; the neutral name wins when both are set.
 _LEGACY_ENV = {
     ADMISSION_CONTROL_ENV: "UNSLOTH_OPENAI_COMPAT_ADMISSION_CONTROL",
     ADMISSION_QUEUE_TIMEOUT_ENV: "UNSLOTH_OPENAI_COMPAT_ADMISSION_QUEUE_TIMEOUT",
@@ -35,38 +34,34 @@ _LEGACY_ENV = {
 }
 
 DEFAULT_ADMISSION_ENABLED = True
-# None: a queued request waits for its slot indefinitely rather than timing out.
+# None: a queued request waits indefinitely.
 DEFAULT_ADMISSION_QUEUE_TIMEOUT_S = None
 DEFAULT_ADMISSION_KEEPALIVE_INTERVAL_S = 5.0
-# None: no absolute cap, the wait line is sized from the pool instead.
 DEFAULT_ADMISSION_MAX_QUEUE = None
-# Wait line = 16 x serving slots; purely a memory guard, waiting is never timed out.
 DEFAULT_ADMISSION_QUEUE_PER_SLOT = 16
-# Floor so a 1-slot backend keeps its old depth instead of 16, which would reject queued callers.
+# Keeps a 1-slot backend from rejecting queued callers at 16.
 DEFAULT_ADMISSION_MIN_QUEUE = 64
-# --kv-unified allocates ONE n_ctx cache but reports n_ctx to every slot, so slot-only
-# admission overcommits; llama.cpp kills every colliding task.
+# --kv-unified shares one n_ctx cache across slots, so slot-only admission overcommits.
 DEFAULT_ADMISSION_KV_BUDGET = True
-# Generous: legit waits are bounded by the longest round; a cap stops a reparker holding the line.
+# A cap stops a reparker holding the line.
 DEFAULT_RECOST_WAIT_TIMEOUT_S = 300.0
 
 
 def _executor_workers() -> int:
-    """Sized from process_cpu_count, not cpu_count, so a container's affinity and cgroup quota apply."""
+    """process_cpu_count, unlike cpu_count, respects CPU affinity."""
     cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
     return min(32, cpus + 4)
 
 
 def _executor_reserve(workers: int) -> int:
-    """Scales with the pool; keeps generation and teardown threads clear of parked approvals."""
+    """Keeps generation and teardown threads clear of parked approvals."""
     return max(2, workers // 8)
 
 
 def _max_parked(capacity: int) -> int:
-    """Prompt-parked holders get spare threads only, floored at two; zero if --parallel fills the pool."""
     workers = _executor_workers()
     spare = workers - _executor_reserve(workers) - max(0, capacity)
-    # Quarter of the executor, floored at two but capped at spare; one park cannot cover two prompts.
+    # Floored at two: one park cannot cover two prompts.
     return max(0, min(max(2, workers // 4), spare))
 
 
@@ -91,7 +86,7 @@ def _drop_park() -> None:
 
 
 def _live_capacity(current: "LlamaAdmissionQueue") -> int:
-    """Sums slots across all live queues, since a reload runs old and new queues together."""
+    """A reload runs old and new queues together."""
     with _QUEUES_LOCK:
         queues = list(_QUEUES.values())
     # is_idle takes each queue's own lock, so never while holding _QUEUES_LOCK.
@@ -111,7 +106,6 @@ class LlamaAdmissionConfig:
     kv_budget: bool = DEFAULT_ADMISSION_KV_BUDGET
 
     def queue_limit(self, capacity: int) -> Optional[int]:
-        """Max waiters: explicit max_queue wins, else the floored per-slot line; None or <=0 is unbounded."""
         if self.max_queue is not None:
             return self.max_queue if self.max_queue > 0 else None
         if not self.queue_per_slot or self.queue_per_slot <= 0:
@@ -127,7 +121,7 @@ class LlamaAdmissionSnapshot:
     active: int
     queued: int
     free: int = 0
-    # budget 0 means token accounting is off, so committed carries no meaning.
+    # budget 0 means token accounting is off.
     committed: int = 0
     budget: int = 0
 
@@ -198,7 +192,6 @@ def _positive_float_env(name: str, default: float) -> float:
 
 
 def _queue_limits_from_env() -> tuple[Optional[int], Optional[int], Optional[int]]:
-    """Floor only for the default multiplier; explicit QUEUE_PER_SLOT is exact; MAX_QUEUE=0 is unbounded."""
     raw_per_slot = _raw_env(ADMISSION_QUEUE_PER_SLOT_ENV)
     try:
         per_slot = int((raw_per_slot or "").strip())
@@ -276,16 +269,15 @@ class LlamaAdmissionLease:
 
     @property
     def slot(self) -> Optional[int]:
-        """Pool slot this lease holds, or None when admission is disabled."""
         return self._slot
 
     def park(self) -> bool:
-        """Releases the slot during an approval wait; tokens stay committed. False means it was kept."""
+        """Tokens stay committed; False means the slot was kept."""
         queue = self._queue
         with self._release_lock:
             if queue is None or self._released or self._parked:
                 return False
-            # Under the lease lock so the decision and handover cannot split; lock order avoids deadlock.
+            # Under the lease lock so the decision and handover cannot split.
             park_id = queue.try_park(self._slot, tokens = self._tokens)
             if park_id is None:
                 return False
@@ -310,7 +302,7 @@ class LlamaAdmissionLease:
         return queue.reclaim_would_admit(tokens)
 
     def release_parked_cache(self) -> int:
-        """Hand back a parked holder's commitment, once llama-server confirms the erasure."""
+        """Returns a parked holder's tokens; call only once llama-server confirms its cache was erased."""
         queue = self._queue
         with self._release_lock:
             if queue is None or self._released or not self._parked or self._tokens <= 0:
@@ -321,7 +313,6 @@ class LlamaAdmissionLease:
         return returned
 
     def _drop_budget(self) -> None:
-        """Frees the executor budget as soon as the answer arrives, not when the slot is resumed."""
         with self._release_lock:
             if not self._budgeted:
                 return
@@ -329,7 +320,7 @@ class LlamaAdmissionLease:
         _drop_park()
 
     def unpark(self) -> None:
-        """Teardown only: drops parked state without reclaiming a slot; resumers must use unpark_async."""
+        """Teardown only: reclaims no slot; resumers must use unpark_async."""
         with self._release_lock:
             if not self._parked:
                 return
@@ -346,11 +337,10 @@ class LlamaAdmissionLease:
         poll_s: float = 0.02,
         timeout_s: Optional[float] = DEFAULT_RECOST_WAIT_TIMEOUT_S,
     ) -> None:
-        """Waits for room rather than resuming over capacity; gives up if the caller is cancelled."""
         queue = self._queue
         if queue is None or not self._parked:
             return
-        # Before the wait: this holder is already off the executor and must not keep others off it.
+        # Drop the budget before waiting: this holder is off the executor and must not keep others off it.
         self._drop_budget()
         tokens = self._parked_tokens
         park_id = self._park_id
@@ -366,7 +356,7 @@ class LlamaAdmissionLease:
             # release() may have run during the wait and done the unpark itself.
             parked, self._parked = self._parked, False
             if self._released:
-                # Released while waiting: return the slot here or it is stranded for good.
+                # Return the slot here or it is stranded for good.
                 stranded = slot
             else:
                 self._slot = slot
@@ -379,10 +369,9 @@ class LlamaAdmissionLease:
             queue.release(stranded, tokens)
 
     def recost(self, tokens: int) -> bool:
-        """Returns False when the cache cannot back the growth; the old commitment then still stands."""
+        """False: the cache cannot back the growth, and the old commitment stands."""
         want = max(0, int(tokens or 0))
-        # Held across try_recost or an interleaved release strands the difference as committed.
-        # release() takes this lock then the queue's, so the order cannot deadlock.
+        # Held across try_recost, or an interleaved release strands the difference as committed.
         with self._release_lock:
             if self._released or self._queue is None:
                 return True
@@ -402,7 +391,7 @@ class LlamaAdmissionLease:
         timeout_s: Optional[float] = DEFAULT_RECOST_WAIT_TIMEOUT_S,
         allow_yield: bool = True,
     ) -> bool:
-        """Waits for cache room; call between rounds; allow_yield needs --cache-idle-slots; False on timeout."""
+        """Waits for cache room; call between rounds; allow_yield needs --cache-idle-slots; False if it gets no room."""
         want = max(0, int(tokens or 0))
         if self.recost(want):
             return True
@@ -427,7 +416,7 @@ class LlamaAdmissionLease:
                             return True
                         self._tokens = want
                     return True
-                # Every pass: release() from route teardown does not set the cancel event.
+                # release() from route teardown does not set the cancel event.
                 if self._released:
                     queue.abandon_repark()
                     return False
@@ -441,10 +430,9 @@ class LlamaAdmissionLease:
             raise
 
     def _give_up_repark(self, queue, held: int, *, cancelled: bool) -> bool:
-        """Restores the held figure unconditionally; try_recost could refuse it on a full cache."""
+        """Restores unconditionally: try_recost could refuse it on a full cache."""
         with self._release_lock:
             if self._released:
-                # release() already gave back the 0 held while parked
                 queue.abandon_repark()
                 return False
             self._tokens = held
@@ -508,7 +496,7 @@ class LlamaAdmissionReservation:
         return self._lease
 
     async def wait(self, timeout_s: float) -> Optional[LlamaAdmissionLease]:
-        """Timeout keeps the reservation queued; abandoning it for good must call cancel() or leak the slot."""
+        """After a timeout, abandoning the reservation must call cancel() or the slot leaks."""
         lease = self.lease_nowait()
         if lease is not None:
             return lease
@@ -543,18 +531,7 @@ class LlamaAdmissionReservation:
 
 
 class LlamaAdmissionQueue:
-    """
-
-    The pool mirrors llama-server's own ``--parallel`` slots: ``capacity`` slot ids are each either
-    free or held by exactly one caller. This bounds only the callers
-    that reserve: chat completions and messages do, while /v1/completions, Unsloth's own chat
-    endpoint and RAG captioning all reach llama-server directly, so it is not a global cap.
-
-    Waiting is unbounded in time by default (``queue_timeout_s`` None); the wait line itself is
-    bounded, and only in how many may line up before new arrivals are rejected. By default that is
-    ``16 x slots`` floored at 64; an unbounded line takes ``max_queue`` or ``queue_per_slot`` set to
-    0. See ``LlamaAdmissionConfig.queue_limit``.
-    """
+    """Bounds only callers that reserve; /v1/completions and others reach llama-server directly."""
 
     __slots__ = (
         "key",
@@ -585,25 +562,23 @@ class LlamaAdmissionQueue:
         self._lock = threading.Lock()
         self._capacity = 1
         self._free: list[int] = [0]
-        # Bitmask of held slots; _held is its popcount since int.bit_count() is 3.10+.
+        # Bitmask of held slots; _held is its popcount (int.bit_count() needs 3.10+).
         self._in_use = 0
         self._held = 0
         self._waiters: Deque[_Waiter] = deque()
-        # Parked holders own no slot; this only keeps the queue off the idle-eviction list.
+        # Parked holders own no slot; this keeps the queue off the idle-eviction list.
         self._parked = 0
-        # FIFO tickets: a bare count deadlocked, every approved holder blocked every other one.
+        # FIFO tickets: with a bare count, approved holders deadlocked each other.
         self._unpark_tickets: Deque[int] = deque()
         self._unpark_tokens: dict[int, int] = {}
         self._unpark_lapsed: set = set()
         self._unpark_seq = 0
         self._parked_reclaimable: dict[int, int] = {}
         self._park_seq = 0
-        # 0 budget disables the check.
         self._committed = 0
         self._budget = 0
-        # Reparkers still hold a slot, so they are not in _waiters. See yield_commitment.
+        # Reparkers still hold a slot, so they are not in _waiters.
         self._reparking = 0
-        # Bumped by every _grant_waiters_locked; the poll stays for what never notifies (cancel event, deadline).
         self._changes = 0
         self._changed = threading.Condition(self._lock)
         self._change_sleepers = 0
@@ -617,7 +592,7 @@ class LlamaAdmissionQueue:
         self._free = [slot for slot in range(capacity) if not self._in_use >> slot & 1]
 
     def _fits_against_locked(self, committed: int, tokens: int) -> bool:
-        """Empty-cache escape tests commit tokens, not slots; admits a caller when nothing holds KV."""
+        """Tests committed tokens, not slots, so an empty cache admits any caller."""
         if self._budget <= 0 or tokens <= 0:
             return True
         if committed <= 0:
@@ -629,7 +604,6 @@ class LlamaAdmissionQueue:
         tokens: int,
         reserved_tokens: int = 0,
     ) -> bool:
-        """Whether ``tokens`` more KV fit over the ``reserved_tokens`` owed to resumes."""
         return self._fits_against_locked(self._committed + max(0, reserved_tokens), tokens)
 
     def _reserved_tokens_locked(self) -> int:
@@ -645,10 +619,9 @@ class LlamaAdmissionQueue:
         tokens: int = 0,
         reserved_tokens: int = 0,
     ) -> bool:
-        # Count every held slot against the ceiling; slots above a shrunk capacity still occupy the backend.
+        # Slots above a shrunk capacity still occupy the backend.
         if not (bool(self._free) and (self._held + reserved) < self._capacity):
             return False
-        # With --kv-unified every slot reports full n_ctx, so also check the token budget.
         return self._fits_budget_locked(tokens, reserved_tokens)
 
     def _take_slot_locked(
@@ -674,7 +647,7 @@ class LlamaAdmissionQueue:
         budget: Optional[int] = None,
         background: bool = False,
     ) -> LlamaAdmissionReservation:
-        """Unset tokens, budget or kv_budget reserves a slot only, as before token accounting existed."""
+        """Without tokens, budget or kv_budget, only a slot is reserved."""
         capacity = max(1, int(capacity or 1))
         if not config.enabled:
             return LlamaAdmissionReservation(
@@ -690,16 +663,15 @@ class LlamaAdmissionQueue:
         loop = asyncio.get_running_loop()
         with self._lock:
             self._resize_pool_locked(capacity)
-            # Re-read every reserve: a reload can relaunch llama-server at a different -c.
+            # A reload can relaunch llama-server at a different -c.
             self._budget = max(0, int(budget or 0))
             self._grant_waiters_locked()
-            # A pending repark closes the fast path, or arrivals take the room the reparker gave back.
+            # A pending repark closes the fast path, or arrivals take the room it gave back.
             if not self._waiters and self._reparking == 0:
                 slot = self._take_slot_locked(
                     len(self._unpark_tickets), cost, self._reserved_tokens_locked()
                 )
                 if slot is not None:
-                    # No snapshot per admit: callers use snapshot_now() instead, avoiding hot-path allocation.
                     return LlamaAdmissionReservation(
                         queue = self,
                         lease = LlamaAdmissionLease(self, slot, cost),
@@ -728,7 +700,6 @@ class LlamaAdmissionQueue:
             else:
                 self._waiters.insert(position, waiter)
                 if position == 0:
-                    # A smaller new head may fit the free KV immediately.
                     self._grant_waiters_locked()
             return LlamaAdmissionReservation(
                 queue = self,
@@ -736,7 +707,6 @@ class LlamaAdmissionQueue:
             )
 
     def _release_slot_locked(self, slot: Optional[int]) -> None:
-        # A slot id at or past a shrunk capacity retires instead of returning.
         if slot is None or not self._in_use >> slot & 1:
             return
         self._in_use &= ~(1 << slot)
@@ -756,7 +726,7 @@ class LlamaAdmissionQueue:
             self._grant_waiters_locked()
 
     def try_recost(self, tokens_from: int, tokens_to: int) -> bool:
-        """Never blocks, so it is safe inside a generator; growth that does not fit is refused."""
+        """Never blocks, so it is safe inside a generator."""
         tokens_from = max(0, int(tokens_from or 0))
         tokens_to = max(0, int(tokens_to or 0))
         with self._lock:
@@ -775,7 +745,7 @@ class LlamaAdmissionQueue:
             return False
 
     def yield_commitment(self, tokens: int) -> None:
-        """Releasing first cannot deadlock; the caller counts as reparking until it reclaims."""
+        """The caller counts as reparking until it reclaims or abandons."""
         with self._lock:
             self._committed = max(0, self._committed - max(0, int(tokens or 0)))
             self._reparking += 1
@@ -789,12 +759,11 @@ class LlamaAdmissionQueue:
                 return False
             self._committed += want
             self._reparking = max(0, self._reparking - 1)
-            # The decrement may have dropped the last repark barrier, and nothing else re-runs the grant.
             self._grant_waiters_locked()
             return True
 
     def abandon_repark(self, restore: int = 0) -> None:
-        """Re-commits restore unconditionally under the same lock: a correction, not a request for room."""
+        """Unconditional: a correction, not a request for room."""
         with self._lock:
             self._reparking = max(0, self._reparking - 1)
             self._committed += max(0, int(restore or 0))
@@ -806,7 +775,6 @@ class LlamaAdmissionQueue:
         *,
         tokens: int = 0,
     ) -> Optional[int]:
-        """Parked tokens stay committed so reclaim_would_admit knows what erasing frees; None keeps the slot."""
         if not _claim_park(_max_parked(_live_capacity(self))):
             return None
         with self._lock:
@@ -830,7 +798,6 @@ class LlamaAdmissionQueue:
             self._grant_waiters_locked()
 
     def _ticket_position_locked(self, ticket: int) -> tuple:
-        """A ticket ahead holds room only until its deadline, and a slot only if it can afford that room."""
         ahead = 0
         ahead_tokens = 0
         for queued in self._unpark_tickets:
@@ -855,7 +822,6 @@ class LlamaAdmissionQueue:
             )
 
     def reclaim_would_admit(self, tokens: int) -> bool:
-        """Judged in aggregate, so one too-big claimant cannot hide a smaller one that would fit."""
         if max(0, int(tokens or 0)) <= 0:
             return False
         with self._lock:
@@ -888,7 +854,6 @@ class LlamaAdmissionQueue:
         timeout_s: Optional[float] = DEFAULT_RECOST_WAIT_TIMEOUT_S,
         abandoned = None,
     ) -> Optional[int]:
-        """Ordered by ticket so approvals resume in return order; the claim never admits over budget."""
         tokens = max(0, int(tokens or 0))
         loop = asyncio.get_running_loop()
         changed = asyncio.Event()
@@ -902,7 +867,7 @@ class LlamaAdmissionQueue:
         try:
             while True:
                 with self._lock:
-                    # Cleared under the lock before the test: a later change sets it again.
+                    # Cleared before the test: a later change sets it again.
                     changed.clear()
                     if deadline is not None and time.monotonic() >= deadline:
                         self._unpark_lapsed.add(ticket)
@@ -948,7 +913,7 @@ class LlamaAdmissionQueue:
                     waiter.loop.call_soon_threadsafe(waiter.future.cancel)
                 except RuntimeError:
                     pass
-            # A cancel frees nothing, so nothing else re-runs admission for waiters it was blocking.
+            # Nothing else re-runs admission for waiters this ticket was blocking.
             self._grant_waiters_locked()
         if lease_to_release is not None:
             lease_to_release.release()
@@ -961,7 +926,7 @@ class LlamaAdmissionQueue:
     def is_idle(self) -> bool:
         with self._lock:
             self._prune_waiters_locked()
-            # A parked holder will return here; evicting would resume it against a fresh 1-slot pool.
+            # Evicting would resume a parked holder against a fresh 1-slot pool.
             return self._in_use == 0 and not self._waiters and not self._parked
 
     def wait_for_change(self, seen: int, timeout_s: float) -> None:
@@ -975,7 +940,6 @@ class LlamaAdmissionQueue:
 
     def _grant_waiters_locked(self) -> None:
         self._changes += 1
-        # notify_all probes lock ownership even with no sleeper, doubling reserve + release.
         if self._change_sleepers:
             self._changed.notify_all()
         if self._change_events:
@@ -984,10 +948,10 @@ class LlamaAdmissionQueue:
                     loop.call_soon_threadsafe(event.set)
                 except RuntimeError:
                     pass
-        # Reparkers go first, or steady arrivals hold a growing run at its old size.
+        # Reparkers go first, or steady arrivals starve them.
         if self._reparking > 0:
             return
-        # Test the head's own cost (FIFO, head-of-line blocking) so a large waiter is not starved.
+        # Test the head's own cost so a large waiter is not starved.
         while self._waiters and self._can_admit_locked(
             len(self._unpark_tickets), self._waiters[0].tokens, self._reserved_tokens_locked()
         ):
@@ -1002,13 +966,13 @@ class LlamaAdmissionQueue:
             try:
                 waiter.loop.call_soon_threadsafe(self._deliver_lease, waiter, lease)
             except RuntimeError:
-                # Reclaim the slot: _free is rebuilt from the bitmask, so a set bit would strand it.
+                # _free is rebuilt from the bitmask, so a set bit would strand the slot.
                 waiter.granted_lease = None
                 self._release_slot_locked(slot)
                 self._committed = max(0, self._committed - max(0, waiter.tokens))
 
     def _deliver_lease(self, waiter: _Waiter, lease: LlamaAdmissionLease) -> None:
-        # Runs on the waiter's own loop thread, the only one that cancels it, so unlocked is safe.
+        # Runs on the waiter's own loop thread, the only one that cancels it.
         if waiter.cancelled or waiter.future.done():
             waiter.granted_lease = None
             if not waiter.future.done():
@@ -1023,7 +987,7 @@ class LlamaAdmissionQueue:
             lease.release()
 
     def _prune_waiters_locked(self) -> None:
-        # Only rebuild the deque when a waiter died out of band; doing it every time dominated the hot path.
+        # Rebuild only when a waiter died: this is a hot path.
         for waiter in self._waiters:
             if waiter.cancelled or waiter.future.done():
                 break
@@ -1042,9 +1006,7 @@ class LlamaAdmissionQueue:
             key = self.key,
             capacity = self._capacity,
             active = self._held,
-            # Include resume tickets, or a full queue looks idle while one still waits.
             queued = len(self._waiters) + len(self._unpark_tickets),
-            # What another caller could actually take, matching _can_admit_locked.
             free = min(
                 len(self._free),
                 max(0, self._capacity - self._held - len(self._unpark_tickets)),
@@ -1064,7 +1026,7 @@ def get_llama_admission_queue(key: str) -> LlamaAdmissionQueue:
         if queue is None:
             queue = LlamaAdmissionQueue(key)
             _QUEUES[key] = queue
-            # base_url has a fresh port per load; drop idle queues from prior loads so the registry is bounded.
+            # base_url has a fresh port per load, so idle queues would pile up.
             for stale_key in [k for k in _QUEUES if k != key and _QUEUES[k].is_idle()]:
                 del _QUEUES[stale_key]
         return queue
@@ -1091,6 +1053,5 @@ def reset_llama_admission_queues() -> None:
     global _parked_total
     with _QUEUES_LOCK:
         _QUEUES.clear()
-    # The budget outlives its queues; dropping them without it leaks the count.
     with _PARK_LOCK:
         _parked_total = 0

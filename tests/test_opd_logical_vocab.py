@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""On-policy distillation with an output head padded past ``unpadded_vocab_size`` (Inkling): scores normalize over
-the logical vocabulary whether the forward trims the padding columns or returns them."""
-
 import collections
 import types
 
@@ -71,7 +68,6 @@ def _oracle(
     completion_mask,
     terminal = None,
 ):
-    """Row by row, no padding, float64, over the logical vocabulary only."""
     out = torch.zeros(completion_ids.shape, dtype = torch.float64)
     for b in range(completion_ids.shape[0]):
         p = prompt_ids[b][prompt_mask[b].bool()]
@@ -122,14 +118,12 @@ def _trainer(student, **args):
 
 def test_setup_compares_logical_vocab(monkeypatch):
     monkeypatch.setattr(opd, "_require_zoo", lambda flag, option: None)
-    # Same logical vocabulary, different padding: accepted (the tokenizer identity check still runs).
     seen = []
     monkeypatch.setattr(opd, "check_teacher_tokenizer", lambda *a: seen.append(a))
     teacher = PaddedHeadLM(physical = 32)
     trainer = _trainer(PaddedHeadLM())
     assert opd.grpo_setup_distillation(trainer, teacher) == 1.0
     assert trainer._unsloth_distillation_teacher is teacher and len(seen) == 1
-    # Same physical width, different logical vocabulary: refused.
     with pytest.raises(ValueError, match = "vocab_size 19 but the teacher has 17"):
         opd.grpo_setup_distillation(_trainer(PaddedHeadLM()), PaddedHeadLM(logical = 17))
 

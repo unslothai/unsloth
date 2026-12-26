@@ -8,7 +8,6 @@ export interface StepRecipe {
   guidance: number;
 }
 
-/** The steps / guidance a selected step-distilled LoRA runs at (e.g. Lightning 8 steps at CFG 1), or null. */
 export function loraPresetRecipe(
   selected: ReadonlyArray<{ id: string }>,
   catalog: ReadonlyArray<DiffusionLoraInfo>,
@@ -23,7 +22,6 @@ export function loraPresetRecipe(
   return null;
 }
 
-/** The recipe a model pick applies: a still-selected distilled LoRA keeps its own, else the model's. */
 export function pickRecipe(
   modelDefaults: StepRecipe,
   selected: ReadonlyArray<{ id: string }>,

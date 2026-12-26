@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mapped --moe-cache-mib auto vs a fixed size on hosts whose RAM cannot hold every routed expert."""
-
 from __future__ import annotations
 
 import re
@@ -62,7 +60,7 @@ def _low_ram_spilled_moe(
             classmethod(lambda cls, *a, **k: ["CPU", "ROCm0"]),
         )
     else:
-        # Pins the CUDA signals too: a ROCm torch or AMD host running the suite reads as ROCm.
+        # Pins the CUDA signals too: a ROCm torch or AMD host reads as ROCm.
         _rocm_without_torch(monkeypatch, "cuda_lib")
         monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: (13, 1))
         monkeypatch.setattr(
@@ -98,10 +96,7 @@ def _low_ram_spilled_moe(
 def test_fleet3_9060xt_15gb_host_gemma4_skips_mapped_moe_cache(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # Fleet3 9060 XT (16 GB card, 15 GiB host, ~13 GiB available) + Gemma-4-26B-A4B (18 GiB GGUF,
-    # 13.75 GiB routed experts): without --moe-cache-mib auto, --fit keeps ~6.4 GiB of experts in
-    # VRAM and spills ~9 GiB (fits RAM); with --moe-cache-mib auto, all 13.75 GiB of experts move
-    # to host RAM and page from disk (~2.6 tok/s).
+    # --moe-cache-mib auto puts all routed experts in host RAM, paging from disk.
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -119,8 +114,6 @@ def test_fleet3_9060xt_15gb_host_gemma4_skips_mapped_moe_cache(
 def test_fleet3_9060xt_15gb_host_qwen4_iq3_skips_mapped_moe_cache(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # 16 GB card + 15 GiB host (~13 GiB available) + Qwen4-35B-IQ3 (25 GiB GGUF = 10.7 GiB lazy
-    # lookup table + 13.5 GiB routed experts): all 13.5 GiB experts exceed usable RAM (11 GiB).
     monkeypatch.setenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, "1")
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
@@ -138,7 +131,6 @@ def test_fleet3_9060xt_15gb_host_qwen4_iq3_skips_mapped_moe_cache(
 
 
 def test_cuda_16gb_r16_qwen4_iq3_skips_mapped_moe_cache(tmp_path, _moe_cache_host, monkeypatch):
-    # 16 GB CUDA card + 16 GiB host (11.5 GiB available): 13.5 GiB routed experts exceed RAM.
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -152,13 +144,10 @@ def test_cuda_16gb_r16_qwen4_iq3_skips_mapped_moe_cache(tmp_path, _moe_cache_hos
         rocm = False,
     )
     assert not placement._has_moe_cache(cmd), cmd
-    # RAM does not even hold the plain mapped load: no cache at all.
     assert _flag(cmd, "--moe-cache-mib") is None, cmd
 
 
 def test_ample_ram_host_keeps_mapped_moe_cache(tmp_path, _moe_cache_host, monkeypatch):
-    # 16 GB card + 32 GiB host (24 GiB available, 22 GiB usable): all 20 GiB of routed experts fit
-    # beside the server baseline, so mapped --moe-cache-mib auto is still admitted.
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -176,9 +165,6 @@ def test_ample_ram_host_keeps_mapped_moe_cache(tmp_path, _moe_cache_host, monkey
 def test_boundary_host_where_plain_fit_fits_but_all_routed_experts_page_skips_cache(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # 16 GB card + 24 GiB host (20 GiB available, 18 GiB usable): 23 GiB Qwen4-Q4 with 20 GiB
-    # routed experts has ~9 GiB plain spill (<= 18 GiB), but --moe-cache-mib auto puts all 20 GiB
-    # routed experts on host (> 18 GiB usable), so Auto must omit --moe-cache-mib auto.
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -196,9 +182,7 @@ def test_boundary_host_where_plain_fit_fits_but_all_routed_experts_page_skips_ca
 def test_mapped_moe_cache_falls_back_to_lazy_table_when_resident_table_plus_experts_exceed_ram(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # 16 GB card + 32 GiB host (22 GiB available, 20 GiB usable): 13.5 GiB experts + 10.7 GiB
-    # resident table = 24.2 GiB > 20 GiB, so the mapped cache drops --lazy-mode off to keep the
-    # 10.7 GiB table streamed lazily while all 13.5 GiB routed experts stay in RAM.
+    # Dropping --lazy-mode off keeps the table streamed, so all routed experts fit RAM.
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -218,14 +202,10 @@ def test_mapped_moe_cache_falls_back_to_lazy_table_when_resident_table_plus_expe
 @pytest.mark.parametrize(
     "model_gib, expert_gib, vram_mib, avail_mib, with_cache, warns",
     [
-        # Fleet3 9060 XT Gemma-4: 18 GiB GGUF on 15.8 GiB free VRAM -> ordinary spill 2.2 GiB (no
-        # warn), but --moe-cache-mib auto puts all 13.75 GiB routed experts on host (> 11 GiB usable).
         (18.0, 13.75, 15_800, 13 * 1024, False, False),
         (18.0, 13.75, 15_800, 13 * 1024, True, True),
-        # Lazy-discounted model smaller than free VRAM (14.5 GiB vs 15.8 GiB) still warns with
-        # --moe-cache-mib auto because all 13.5 GiB routed experts reside on host (> 9.5 GiB usable).
+        # Still warns: --moe-cache-mib auto puts all routed experts on host.
         (14.5, 13.5, 15_800, int(11.5 * 1024), True, True),
-        # Ample RAM host (64 GiB): no false warning even with --moe-cache-mib auto.
         (18.0, 13.75, 15_800, 64 * 1024, True, False),
     ],
 )
@@ -259,15 +239,12 @@ _QWEN4_IQ3 = dict(
 @pytest.mark.parametrize(
     "avail_gib, total_gib, rocm, expected",
     [
-        # Fleet3 9060 XT host (15 GiB, 13 GiB available): the 2048 MiB cache measured there (Qwen4
-        # IQ3 53 tok/s, against 33 without a cache and 41 / 48 at 512 / 1024 MiB).
         (13, 15, True, "2048"),
         (14, 16, True, "2048"),
         (14, 16, False, "2048"),
         (15, 18, True, "2048"),
         (16, 20, True, "2048"),
         (16, 20, False, "2048"),
-        # RAM holds all 13.5 GiB of routed experts: auto as before.
         (17, 20, True, "auto"),
         (17, 20, False, "auto"),
     ],
@@ -566,7 +543,7 @@ def test_lowram_sweep_never_returns_the_flat_2048_problem(
 def test_23584_collapse_host_is_short_and_keeps_its_fixed_cache(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # #23584 host: 3.7% short by the CUDA measure, yet auto paged there, so ROCm takes no auto band.
+    # #23584: auto paged despite a tiny CUDA-measured shortfall, so ROCm takes no auto band.
     value, short, _calls = _sweep_launch(
         tmp_path, monkeypatch, _QWEN4_IQ3, 16, 13, True, total_gib = 15
     )
@@ -605,8 +582,7 @@ def test_cuda_auto_band_counts_a_named_prompt_cache(tmp_path, _moe_cache_host, m
 
 
 def test_cuda_sized_cache_leaves_room_for_host_kv(tmp_path, _moe_cache_host, monkeypatch):
-    # --no-kv-offload puts the whole KV cache in host RAM: the fit keeps that much more of the experts
-    # on the card, so the RAM left for the expert cache does not grow.
+    # --no-kv-offload keeps more experts on the card, so the expert cache does not grow.
     plain = _sweep_launch(tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False)[0]
     host_kv = _sweep_launch(
         tmp_path, monkeypatch, _QWEN4_Q4, 24, 17, False, extra_args = ["--no-kv-offload"]

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_grpo_ddp_gradient_sync.py. No unsloth import at module level: a spawned rank must set up the GPU-free harness first."""
+"""No module-level unsloth import: set up the GPU-free harness first."""
 
 from __future__ import annotations
 
@@ -29,8 +29,6 @@ def run_rank(rank, port, queue):
             return self.head(self.body(x))
 
     class Trainer:
-        """The generated GRPO trainer's loss runs the UNWRAPPED module (zoo's grpo_accumulated_loss)."""
-
         def __init__(self, through_ddp):
             self.through_ddp = through_ddp
 
@@ -62,7 +60,7 @@ def run_rank(rank, port, queue):
             results[mode] = torch.cat(
                 [p.grad.reshape(-1) for p in ddp.module.parameters()]
             ).tolist()
-        # bucket_bytes=1: every gradient exceeds a bucket, so each is reduced in place.
+        # bucket_bytes=1 makes every gradient exceed a bucket.
         ddp = torch.nn.parallel.DistributedDataParallel(LM())
         ddp.module(x).logsumexp(-1).mean().backward()
         rl._unsloth_average_gradients(ddp, bucket_bytes = 1)

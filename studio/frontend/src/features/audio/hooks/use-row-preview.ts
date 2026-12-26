@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "@/lib/toast";
 import { fetchGalleryAudioSignedUrl } from "../api";
 
-/** One shared player for history rows, so a past clip plays without replacing the one in the preview. */
 export function useRowPreview(
   srcById: Readonly<Record<string, string>>,
   active: boolean,
@@ -19,7 +18,7 @@ export function useRowPreview(
     const audio = new Audio();
     audioRef.current = audio;
     const onEnded = () => setPlayingId(null);
-    // The preview player (or any other on the page) starting stops the row.
+    // Any other player on the page starting stops the row.
     const onOtherPlay = (event: Event) => {
       if (event.target === audio) return;
       requestRef.current += 1;
@@ -37,7 +36,6 @@ export function useRowPreview(
     };
   }, []);
 
-  // Off-page, or its row left the list (selected, archived, deleted): nothing would show its Pause.
   const shown = active && (playingId === null || shownIds.includes(playingId));
   useEffect(() => {
     if (shown) return;
@@ -60,7 +58,6 @@ export function useRowPreview(
       audio.pause();
       setPlayingId(id);
       try {
-        // A later click, another player or leaving the page during a fetch wins.
         const cached = srcById[id];
         if (cached) {
           audio.src = cached;
@@ -68,7 +65,7 @@ export function useRowPreview(
             await audio.play();
             return;
           } catch {
-            // A cached signed URL can expire; remint once below.
+            // A cached signed URL can expire; remint once.
             if (request !== requestRef.current) return;
           }
         }

@@ -12,7 +12,7 @@ export type CompileResult =
   | { status: "error"; diagnostics: CompileDiagnostic[] }
   | { status: "unavailable"; reason: UnavailableReason };
 
-// The backend bounds a compile at 10 s; this leaves room for the queue in front of it.
+// Backend compile limit is 10 s, plus queueing.
 const COMPILE_TIMEOUT_MS = 15_000;
 
 export async function compileReactPreview(
@@ -20,12 +20,11 @@ export async function compileReactPreview(
   lang: "jsx" | "tsx",
   signal?: AbortSignal,
 ): Promise<CompileResult> {
-  // Linked by hand rather than with AbortSignal.any, which Safari only got in 17.4.
+  // Not AbortSignal.any: Safari only got it in 17.4.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), COMPILE_TIMEOUT_MS);
   const onAbort = () => controller.abort();
   signal?.addEventListener("abort", onAbort, { once: true });
-  // The body read stays inside the timeout and the caller's abort, not just the headers.
   try {
     const response = await authFetch(apiUrl("/api/inference/artifact-react-compile"), {
       method: "POST",

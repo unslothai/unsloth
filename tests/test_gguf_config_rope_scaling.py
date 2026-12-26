@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""transformers builds the config of a Gemma or Phi GGUF without the RoPE scaling the file states, so a model trained
-from the GGUF saw other positions than the released one (Gemma 3 4B / 12B / 27B: 8 times too fast in the global
-layers). Each file here is read as our loaders read it, and the model must score like one built from the released
-model's own config.json."""
+"""transformers drops a Gemma or Phi GGUF's RoPE scaling from the config it builds."""
 
 import numpy as np
 import pytest
@@ -97,7 +94,6 @@ def _load(path):
 
 
 def _scores_like(model, config):
-    """Logits of `model`, and of the same weights under the released config."""
     from transformers import AutoModelForCausalLM
 
     config._attn_implementation = "eager"
@@ -138,7 +134,7 @@ def test_gemma3_keeps_the_scaling_of_its_global_layers(tmp_path, scaled):
         rope_scaling = {"rope_type": "linear", "factor": 8.0} if scaled else None,
         layer_types = ["sliding_attention", "full_attention"],
     )
-    # Two layers have no global one in Gemma 3's pattern of six: give the loaded model the same pattern.
+    # Two layers have no global one in Gemma 3's pattern of six, so copy layer_types.
     from transformers import AutoConfig
 
     with gp._gguf_metadata_memo():

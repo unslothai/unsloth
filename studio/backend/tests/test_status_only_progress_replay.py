@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A status-only update must not replay the last step's metrics, which the parent appends again."""
-
 from __future__ import annotations
 
 import sys
@@ -14,8 +12,6 @@ if str(_BACKEND) not in sys.path:
 
 
 class _Progress:
-    """The fields _create_trainer_progress_callback reads off TrainingProgress."""
-
     def __init__(self, **fields):
         self.step = 0
         self.total_steps = 0
@@ -32,7 +28,6 @@ class _Progress:
 
 
 def _emitter():
-    """Publish rule of worker._create_trainer_progress_callback; returns the steps published."""
     last_metrics: list = [None]
     published: list = []
 
@@ -59,7 +54,6 @@ def _emitter():
 
 
 def test_evaluation_status_lines_do_not_replot_the_last_step():
-    # Eval status lines carry step 200's loss on the shared progress object; never replot.
     on_progress, published = _emitter()
     step_200 = _Progress(step = 200, total_steps = 1000, loss = 0.42, learning_rate = 1e-4)
     on_progress(step_200)

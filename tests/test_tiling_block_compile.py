@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Tiled MLP under per-decoder-block compile (old TiledMLP hit a no_grad view error on torch >= 2.11)."""
+"""Old TiledMLP hit a no_grad view error under per-block compile on torch >= 2.11."""
 
 import os
 
@@ -52,7 +52,7 @@ def test_tiled_mlp_trains_under_the_default_block_compile(spelling, monkeypatch,
     )
     try:
         from unsloth_zoo import tiling_registry
-    except ImportError:  # a zoo with the previous TiledMLP: the training loop below is the check
+    except ImportError:  # An older zoo: the training loop is the check.
         tiling_registry = None
     if tiling_registry is not None:
         assert tiling_registry.tiled_modules(model)

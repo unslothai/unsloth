@@ -22,7 +22,6 @@ function tokenCount(count: number, t: Translate, locale?: string): string {
   });
 }
 
-/** The newest part is a finished tool call, so the next pass has not streamed yet. Sources trail a recovered reply. */
 export function betweenToolRounds(
   running: boolean,
   content: readonly { type: string; result?: unknown }[],
@@ -36,7 +35,7 @@ export function betweenToolRounds(
   return false;
 }
 
-/** After a running reply's parts: 0 nothing, 1 assistant-ui's empty text part, 2 that and the next-round status. */
+/** Returns 0 for nothing, 1 for assistant-ui's empty text part, 2 for that and the next-round status. */
 export function runningReplyTail(
   running: boolean,
   content: readonly { type: string; result?: unknown }[],
@@ -65,7 +64,6 @@ function rate(value: unknown): number | null {
     : null;
 }
 
-/** Null for anything malformed, so a bad frame is dropped instead of drawing NaN. */
 export function readGenerationProgress(
   frame: unknown,
 ): GenerationProgressUpdate | null {
@@ -113,7 +111,6 @@ export function readGenerationProgress(
   return null;
 }
 
-/** Counted past the cached prefix, like the percent. */
 export function formatPrefillDetails(
   prefill: LivePrefillProgress,
   t: Translate,
@@ -129,7 +126,6 @@ export function formatPrefillDetails(
         })
       : tokenCount(done, t, locale),
   ];
-  // The label shows only once prefillLabelShown has a rate it trusts, so the rate is past the first sample.
   if (prefill.tokPerS !== null) {
     parts.push(`${Math.round(prefill.tokPerS).toLocaleString(locale)} tok/s`);
   }
@@ -230,9 +226,7 @@ export function prefillSecondsLeft(prefill: LivePrefillProgress): number | null 
   return rateSoFar;
 }
 
-/** Whether "Processing prompt" shows after this sample. Only a pass expected to keep it up for
- *  PREFILL_LABEL_MIN_SECONDS turns it on, so a fast prompt stays on Working... instead of flashing it,
- *  and it then stays for the rest of that pass instead of dropping as the estimate shrinks. */
+/** Once shown, the label stays for the rest of the pass even as the estimate shrinks. */
 export function prefillLabelShown(
   previous: LiveGenerationProgress | undefined,
   prefill: LivePrefillProgress,
@@ -247,7 +241,6 @@ export function formatPrefillTimeLeft(prefill: LivePrefillProgress, t: Translate
   return left !== null && left >= 1 ? t("generationStats.timeLeft", { eta: formatEta(left) }) : null;
 }
 
-/** "4,306 tokens · 58.3 tok/s · draft 1,791/5,030 accepted (36%)", every number in the reader's locale. */
 export function formatLiveDecode(
   decode: LiveDecodeProgress,
   t: Translate,
@@ -273,8 +266,7 @@ export function formatLiveDecode(
   return parts.join(" · ");
 }
 
-/** Percent of the part of the prompt the cache did not cover, llama.cpp's "timed progress": a
- *  follow-up in a long chat would otherwise start near 100% and crawl through the last few. */
+/** Percent of the uncached prompt only, so long-chat follow-ups do not start near 100%. */
 export function prefillPercent(prefill: LivePrefillProgress): number | null {
   if (!prefill.total) return null;
   const cached = prefill.cached ?? 0;

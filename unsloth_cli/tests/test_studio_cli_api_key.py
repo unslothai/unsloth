@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reuse the named CLI API key across `unsloth studio run` (#10595)."""
-
 from __future__ import annotations
 
 import sys
@@ -123,7 +121,6 @@ def test_different_names_keep_separate_keys(studio_home, monkeypatch):
     ],
 )
 def test_distinct_names_never_share_a_cache_file(studio_home, monkeypatch, first_name, second_name):
-    """A run asking for one label must never be handed the key minted for another."""
     studio_mod, _tmp_path = studio_home
     storage = _FakeStorage()
     monkeypatch.setattr(studio_mod, "_load_backend_auth_storage", lambda: storage)
@@ -173,8 +170,7 @@ def test_cache_path_is_a_safe_filename_inside_auth(studio_home, name):
     ],
 )
 def test_cache_write_failure_does_not_abort_the_launch(studio_home, monkeypatch, capsys, exc):
-    """The key is committed before the cache write, and the caller shuts the server
-    down on any exception, so a failed write must cost the NEXT launch, not this one."""
+    """The key is already committed and the caller shuts down on any exception, so never raise."""
     studio_mod, _tmp_path = studio_home
     storage = _FakeStorage()
     monkeypatch.setattr(studio_mod, "_load_backend_auth_storage", lambda: storage)

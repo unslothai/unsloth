@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Folders audio.cpp v0.9.2 runs that Unsloth Studio now offers: their name hints and the language
-each transcription request carries."""
-
 import sys
 from pathlib import Path
 
@@ -25,7 +22,6 @@ def _names(folder, gguf = None):
 @pytest.mark.parametrize(
     ("names", "family"),
     [
-        # Hub names on audio-cpp/audio.cpp-gguf; Voxtral TTS speaks, it is not the realtime ASR.
         (_names("Voxtral-4B-TTS-2603-GGUF"), None),
         (_names("Voxtral-4B-TTS-2603-GGUF", "voxtral-4b-tts-2603-q8_0.gguf"), None),
         (_names("Voxtral-4B-TTS-2603-GGUF", "voxtral-4b-tts-2603-bf16.gguf"), None),
@@ -36,7 +32,7 @@ def _names(folder, gguf = None):
         ),
         (_names("KittenTTS-GGUF"), "kitten_tts"),
         (("dignome/kitten_tts2", "kitten-tts2", "kitten-tts2-native-q8-multilingual.gguf"), None),
-        # A version dot is dropped before matching: IndexTTS2.5 is still index_tts2.
+        # Version dots are dropped before matching: IndexTTS2.5 is index_tts2.
         (_names("IndexTTS2.5-GGUF"), "index_tts2"),
         (_names("IndexTTS2.5-GGUF", "index-tts2_5-q8_0.gguf"), "index_tts2"),
     ],
@@ -87,7 +83,6 @@ def test_owsm_detects_the_language_rather_than_a_two_letter_code(v092_asr, side,
     result = side.transcribe_path(source, OWSM, language)
     (body,) = v092_asr.bodies
     assert body["language"] == "auto"
-    # The language the model reports hearing (the fake server answers English), not the ignored choice.
     assert result["language"] == "English"
 
 
@@ -98,7 +93,7 @@ def test_owsm_ctc_reports_the_choice_rather_than_an_echoed_auto(
     result = side.transcribe_path(source, f"{AUDIO_CPP_REPO}/OWSM-CTC-GGUF", language)
     (body,) = v092_asr.bodies
     assert body["language"] == "auto"
-    # OWSM-CTC detects nothing and echoes "auto"; that is never reported as a language.
+    # OWSM-CTC echoes auto; that is never a reported language.
     assert result["language"] == reported
 
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""native_clip_grad_norm_ matches torch.nn.utils.clip_grad_norm_ in dtype and value on a 2-rank gloo
-world; a float16 sharded norm above 256 stays finite."""
-
 import multiprocessing
 import os
 
@@ -30,10 +27,10 @@ CASES = {
     "bfloat16": (torch.bfloat16, 2**-6),
     "float16": (torch.float16, 2**-8),
     "mixed": (None, 1e-5),
-    # complex64 norms are float32: the rank with the empty shard must gather float32 too
+    # complex64 norms are float32, so an empty-shard rank must gather float32
     "complex64": (torch.complex64, 1e-5),
 }
-SHAPES = ((3, 4), (1, 5), (6, 2), (4,))  # (3, 4) uneven over 2 ranks, (1, 5) empty on rank 1
+SHAPES = ((3, 4), (1, 5), (6, 2), (4,))
 
 
 def _grads(dtype, scale):
@@ -45,7 +42,7 @@ def _grads(dtype, scale):
         if d.is_complex:
             t = torch.complex(t, torch.randn(*shape, generator = g) * scale)
         if i == 2:
-            t[0] = 0.0  # a zero row: p = 0 counts tensors, -inf sees a zero
+            t[0] = 0.0
         out.append(t.to(d))
     return out
 
@@ -65,7 +62,7 @@ def _case(native, rank):
                     q.grad = t.clone()
                 params = []
                 for i, t in enumerate(full):
-                    if i == len(full) - 1:  # a replicated (ignored_params) gradient
+                    if i == len(full) - 1:
                         q = torch.nn.Parameter(torch.zeros_like(t))
                         q.grad = t.clone()
                     else:

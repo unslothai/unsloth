@@ -1,22 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""
-Smoke test for the Unsloth ROCm image (AMD GPU build).
-
-What this checks (in order, fail-fast):
-  1. torch is a ROCm build (torch.version.hip is not None).
-  2. The runtime device is visible and its gfx arch is supported (RDNA2+).
-  3. bitsandbytes / triton import without ImportError.
-  4. unsloth imports and exposes FastLanguageModel.
-  5. A 5-step LoRA train on a tiny model actually runs forward + backward.
-
-Run inside the container:
-    UNSLOTH_WORKSPACE_VOLUME= bash docker/run.sh --rocm python /workspace/smoke_test_rocm.py
-
-Skip step 5 (faster, no model download):
-    ... python /workspace/smoke_test_rocm.py --skip-train
-"""
+"""Run with: UNSLOTH_WORKSPACE_VOLUME= bash docker/run.sh --rocm python /workspace/smoke_test_rocm.py"""
 
 from __future__ import annotations
 
@@ -55,7 +40,7 @@ def check_torch() -> None:
         bf16 = torch.cuda.is_bf16_supported()
         print(f"device {i}    {name}  arch={arch}  bf16={bf16}")
     print()
-    # ROCm capability can't map to gfx, so run a real kernel; listed but unusable devices fail.
+    # A listed device may still be unusable, so run a real kernel.
     x = torch.ones(64, 64, device = "cuda", dtype = torch.float16)
     y = (x @ x).float().sum().item()
     assert y == 64 * 64 * 64, f"FAIL: fp16 matmul on the GPU returned {y}, expected {64 * 64 * 64}"
@@ -72,8 +57,7 @@ def check_imports() -> None:
 
     print(f"unsloth_zoo {unsloth_zoo.__version__}")
 
-    # not optional: unsloth's fused kernels are triton, and the image's build
-    # check pinned it to the ROCm build torch links against
+    # Not optional: unsloth's fused kernels are triton.
     import triton
     import triton.backends
 
@@ -98,7 +82,6 @@ def check_imports() -> None:
 
     print(f"peft        {peft.__version__}")
 
-    # xformers has no ROCm wheel; its absence is expected.
     try:
         import xformers
         print(f"xformers    {xformers.__version__}")
@@ -116,7 +99,6 @@ def check_unsloth_import() -> None:
 
 
 def _bnb_expected() -> bool:
-    """A gfx906 build (ROCM_GFX=gfx906 in the build record) ships no bitsandbytes."""
     try:
         record = open("/etc/unsloth-rocm-build", encoding = "utf-8").read()
     except OSError:
@@ -159,7 +141,6 @@ def check_tiny_train() -> None:
     enc = tokenizer(prompts, return_tensors = "pt", padding = True, truncation = True, max_length = 64)
     enc = {k: v.cuda() for k, v in enc.items()}
     labels = enc["input_ids"].clone()
-    # the padding tokens are not a training target
     labels[enc["attention_mask"] == 0] = -100
 
     trainable = [p for p in model.parameters() if p.requires_grad]
@@ -187,7 +168,6 @@ def check_tiny_train() -> None:
 
     changed = sum(int(not torch.equal(a, b.detach())) for a, b in zip(before, trainable))
     assert changed, "FAIL: the optimizer steps left every LoRA weight unchanged"
-    # Five steps on one batch must cut the loss (lr 1e-3), else forward/backward is wrong.
     assert (
         losses[-1] < losses[0]
     ), f"FAIL: loss did not decrease over 5 steps on one batch: {losses}"

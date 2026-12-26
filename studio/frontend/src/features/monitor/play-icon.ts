@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// "play-linear" from the Solar icon set by 480 Design, CC BY 4.0 (creativecommons.org/licenses/by/4.0).
+// 480 Design, CC BY 4.0
 export const PlayIcon: IconSvgElement = [
   [
     "path",

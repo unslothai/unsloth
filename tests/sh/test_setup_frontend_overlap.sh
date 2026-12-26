@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-#
 # setup.sh runs the frontend build in the background on a source install (#8818).
-# These run the real helpers (and the real setup_fail) against a stand-in _build_frontend:
-# the join reports the build's output and exit code, a setup that fails or is interrupted
-# first takes the whole build with it, puts back what it hid and leaves the tree marked for
-# a rebuild, a new build waits for one still being stopped, and the gate keeps Desktop,
-# staged updates, verbose, opted-out and small machines serial.
 set -u
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -51,7 +45,6 @@ $1" 2>&1) || rc=$?
     printf '%s\nrc=%s\n' "$out" "$rc"
 }
 wait_gone() {
-    # Wait up to $2 s for pid $1 to disappear; 0 when it did.
     local _i=0
     while kill -0 "$1" 2>/dev/null && [ "$_i" -lt "$(( $2 * 5 ))" ]; do sleep 0.2; _i=$((_i + 1)); done
     ! kill -0 "$1" 2>/dev/null
@@ -123,7 +116,6 @@ echo "not-reached"')
 assert_contains "exit 5" "$out" "rc=5"
 assert_not_contains "setup stops at the boundary" "$out" "not-reached"
 
-# A build that marks the tree, hides an ancestor .gitignore, writes dist and ignores TERM.
 STUBBORN="_build_frontend() {
     _frontend_build_begin
     mv '$WORK/outer/.gitignore' '$WORK/outer/.gitignore._twbuild'
@@ -232,7 +224,7 @@ prime
 ( sleep 16 ) & owner=$!
 ps -o pid= -o lstart= -p "$owner" | sed 's/^ *//' > "$MARK"
 start=$(date +%s)
-# 0.1 s sleeps: a 30-poll cap gives up after 3-9 s (ps is slow on a busy host), before the owner ends.
+# The 0.1 s sleeps make a 30-poll cap give up before the owner ends.
 out=$(run_case 'sleep() { command sleep 0.1; }; _frontend_build_begin')
 waited=$(( $(date +%s) - start ))
 if [ "$waited" -ge 15 ]; then ok "waited for the live owner to finish (${waited}s)"; else bad "overtook a live owner (${waited}s)"; fi

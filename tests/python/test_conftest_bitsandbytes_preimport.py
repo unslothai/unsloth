@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bitsandbytes must be imported before the conftest cuda spoof; a failed import cannot be recovered."""
+"""bitsandbytes must be imported before the conftest cuda spoof; a failed import is unrecoverable."""
 
 from __future__ import annotations
 
@@ -54,7 +54,6 @@ def test_bitsandbytes_is_preimported_before_the_cuda_spoof():
 
 
 def test_preimport_swallows_a_genuinely_missing_wheel():
-    """An absent bitsandbytes stays unsloth's own degradation path, not a collection error."""
     tree = ast.parse(CONFTEST.read_text(encoding = "utf-8"))
     fn = next(
         n

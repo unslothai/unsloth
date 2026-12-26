@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The NF4 dequant cache's auto mode stays off while a vLLM engine runs in this process, not merely while vllm
-is imported: `import unsloth` probes vllm whenever it is installed, which turned auto mode off for every QLoRA
-run on such a machine. Loads dequant_cache.py from its file (no unsloth import)."""
+"""Importing vllm must not turn auto mode off; only a running engine in this process does."""
 
 import gc
 import importlib.util
@@ -76,7 +74,6 @@ def test_auto_mode_follows_a_loaded_engine_not_the_import(dc, monkeypatch, case,
 
 
 def test_engine_started_mid_training_turns_auto_off_at_the_next_safe_point(dc, monkeypatch):
-    """The check runs at every optimizer step, so an engine built after training starts still clears the cache."""
     _vllm(monkeypatch, "state_no_world")
     assert dc._auto_allowed()
     sys.modules["vllm.distributed.parallel_state"]._WORLD = object()

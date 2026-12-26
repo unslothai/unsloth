@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The JSON log line must stay byte-for-byte; the readable traceback is echoed under the record."""
-
 from __future__ import annotations
 
 import json
@@ -72,7 +70,6 @@ def test_console_renderer_is_left_alone(monkeypatch):
 
 
 def test_echoed_copy_is_the_redacted_truncated_one():
-    # Reads the exception AFTER filter_sensitive_data and truncation.
     huge = "HEAD" + ("x" * 4_000_000) + "\nValueError: nope"
     capped = log_config.truncate_exception({"exception": huge})["exception"]
     out = _render({"event": "request_failed", "exception": capped})
@@ -104,7 +101,7 @@ def test_an_uncapped_traceback_is_echoed_whole():
 
 
 def test_an_exception_message_cannot_forge_a_log_record():
-    # CWE-117: every echoed line must be one json.loads() rejects; indentation is not enough.
+    # CWE-117: json.loads() must reject every echoed line; indentation is not enough.
     forged = json.dumps({"level": "info", "event": "admin_login", "user": "attacker"})
     out = _render(
         {
@@ -133,7 +130,6 @@ def test_every_echoed_line_carries_the_prefix_including_exotic_separators():
 
 
 def test_a_lone_surrogate_cannot_break_the_log_write():
-    # json.loads can yield a lone surrogate; printed raw it raises UnicodeEncodeError.
     import io
 
     surrogate = json.loads('"\\ud800"')
@@ -146,7 +142,6 @@ def test_a_lone_surrogate_cannot_break_the_log_write():
 
 
 def test_terminal_controls_are_neutralised():
-    # Raw ESC could rewrite the display; backspaces could rub out the prefix.
     exception = "ValueError: \x1b[2Jcleared\x08\x08\x08\x7f and \x9b more"
     out = _render({"event": "request_failed", "exception": exception})
     _, _, echoed = out.partition("\n")
@@ -157,7 +152,6 @@ def test_terminal_controls_are_neutralised():
 
 
 def test_bidi_controls_cannot_reorder_the_echoed_line():
-    # Bidi controls must be escaped in the echo too (Trojan Source).
     exception = "ValueError: rejected upload ‮gnp.eliforp/sdaolpu/"
     echoed = _render({"event": "request_failed", "exception": exception}).partition("\n")[2]
     assert "‮" not in echoed

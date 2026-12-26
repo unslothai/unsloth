@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A busy engine queues a video submit server-side instead of answering 409; the page shows the
-// wait, lets the user cancel it, and resumes it after a reload.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -38,7 +35,6 @@ test("the queued label shows the place and the ETA rounded up to minutes", () =>
   assert.equal(queuedVideoLabel(1, 61), "Queued #1, about 2 min");
   assert.equal(queuedVideoLabel(3, 59), "Queued #3, less than a minute");
   assert.equal(queuedVideoLabel(3, 0), "Queued #3, less than a minute");
-  // Unknown ETA drops the ETA part; unknown place drops the number.
   assert.equal(queuedVideoLabel(4, null), "Queued #4");
   assert.equal(queuedVideoLabel(null, null), "Queued");
   assert.equal(queuedVideoLabel(null, 300), "Queued, about 5 min");
@@ -47,7 +43,7 @@ test("the queued label shows the place and the ETA rounded up to minutes", () =>
 test("a queue poll keeps waiting, starts, fails or clears", () => {
   const queued = queuedVideoNext([job("other", "queued"), job("v1", "queued", { queue_position: 2, eta_seconds: 90 })], "v1");
   assert.deepEqual(queued, { kind: "queued", job: { videoId: "v1", position: 2, etaSeconds: 90 } });
-  // Gone from the list means it renders now: switch to generate-progress.
+  // Gone from the list means it renders now.
   assert.deepEqual(queuedVideoNext([job("other", "queued")], "v1"), { kind: "started" });
   assert.deepEqual(queuedVideoNext([], "v1"), { kind: "started" });
   assert.deepEqual(

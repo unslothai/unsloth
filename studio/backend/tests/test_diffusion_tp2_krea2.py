@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TP-2 for Krea 2 (diffusion_tp2): a tiny real Krea2Transformer2DModel (GQA, sigmoid output gate, SwiGLU) split over
-two CPU "cards" matches the unsplit model, with the stock processor, the prefix K/V processor and the small-host
-int8 Linears; an Automatic plan that streams the denoiser engages TP with the env unset, everything else keeps it."""
-
 from __future__ import annotations
 
 import copy
@@ -52,7 +48,6 @@ def _model():
 
 
 def _positions(grid = GRID):
-    """``Krea2Pipeline.prepare_position_ids``' layout: text rows at the origin, image rows ``(0, h, w)``."""
     hh, ww = torch.meshgrid(torch.arange(grid), torch.arange(grid), indexing = "ij")
     img = torch.stack([torch.zeros_like(hh), hh, ww], dim = -1).reshape(-1, 3)
     return torch.cat([torch.zeros(TEXT, 3, dtype = img.dtype), img])
@@ -108,7 +103,6 @@ def test_krea2_tp2_with_prefix_kv_processor():
     tp = copy.deepcopy(ref)
     assert tp2.refusal(tp, CPU2) is None
     tp2.install(tp, CPU2)
-    # both cards' shards keep the shared prefix processor
     procs = {id(c[0].attn.processor) for c in tp.transformer_blocks[0].shards()}
     assert len(procs) == 1
     assert type(tp.transformer_blocks[0].shards()[0][0].attn.processor).__name__ == (
@@ -147,7 +141,6 @@ def test_krea2_tp2_small_host_int8_linears_shard_exactly(monkeypatch):
 
 
 def test_int8_linears_still_refused_for_qwen_image_21():
-    """The small-host int8 shard is verified for Krea 2 only; Qwen-Image-2.1 keeps its refusal."""
     lin = small_host.int8_linear_class()(
         torch.zeros(4, 4, dtype = torch.int8), torch.ones(4, 1), None, 4, 4
     )
@@ -188,7 +181,7 @@ def _two_cards(
 ):
     from core.inference import diffusion_multigpu as mg
 
-    # the Kaggle T4 load: 12245 MiB of int8 denoiser, 3262 MiB of it resident, the rest streamed every step
+    # Numbers from a Kaggle T4 load: int8 denoiser mostly streamed every step.
     monkeypatch.setattr(tp2, "_denoiser_mib", lambda tr: denoiser_mib, raising = False)
 
     monkeypatch.setattr(
@@ -222,13 +215,13 @@ def test_auto_engages_krea2_when_the_automatic_plan_streams_the_denoiser(monkeyp
 @pytest.mark.parametrize(
     "env,plan",
     [
-        ("0", _Plan()),  # turned off
+        ("0", _Plan()),
         ("off", _Plan()),
         (None, _Plan(offload_policy = "none", stream_transformer = True)),  # fits one card
         (None, _Plan(stream_transformer = False)),  # denoiser resident, encoders stream
         (None, _Plan(layer_split = "split")),  # the layer split already places it
-        (None, _Plan(offload_policy = "model")),  # whole-module offload
-        (None, _Plan(requested_mode = "low_vram")),  # an explicit memory mode
+        (None, _Plan(offload_policy = "model")),
+        (None, _Plan(requested_mode = "low_vram")),
     ],
 )
 def test_auto_keeps_the_plan_otherwise(monkeypatch, env, plan):
@@ -266,7 +259,7 @@ def test_auto_on_one_card_keeps_the_plan(monkeypatch):
 
 def test_decode_lend_is_a_no_op_without_two_cuda_cards_or_for_other_dits(monkeypatch):
     m = _model()
-    assert tp2.lend_for_decode(SimpleNamespace(transformer = m)) is None  # not tensor parallel
+    assert tp2.lend_for_decode(SimpleNamespace(transformer = m)) is None
     tp2.install(m, CPU2)
     assert tp2.lend_for_decode(SimpleNamespace(transformer = m)) is None  # CPU "cards"
     assert tp2.lend_for_decode(SimpleNamespace(transformer = None)) is None
@@ -293,7 +286,7 @@ def test_a_lend_left_open_is_returned_by_the_next_denoiser_call():
         (_Plan(resident_transformer_mib = 12245), 12245),  # group policy, whole denoiser pinned
         (_Plan(resident_transformer_mib = 12200), 12245),  # within the planner-vs-storage slack
         (_Plan(offload_policy = "streaming", resident_transformer_mib = 12245), 12245),
-        (_Plan(), None),  # a resident share with an unreadable denoiser size: treated as resident
+        (_Plan(), None),  # unreadable size: treated as resident
     ],
 )
 def test_auto_keeps_a_plan_that_holds_the_whole_denoiser_resident(monkeypatch, plan, denoiser_mib):
@@ -315,8 +308,7 @@ def test_auto_engages_when_every_group_streams(monkeypatch):
 
 
 def test_int8_row_split_under_fp16_autocast_stays_finite():
-    """Reported repro: int8 row [100, 100, -100, -100], unit scale, inputs of 400 under fp16 autocast. Unsplit the
-    sum is 0; each half alone is +-80000, past fp16's range, so the partials must leave in fp32."""
+    """Each half sums to +-80000, past fp16, so partials must leave in fp32; unsplit sum is 0."""
     host = small_host
     layer = host.int8_linear_class()(
         torch.tensor([[100, 100, -100, -100]], dtype = torch.int8), torch.ones(1, 1), None, 4, 1
@@ -343,8 +335,7 @@ HOME, AWAY = "card0", "card1"
 
 
 class _Mover:
-    """Stands in for ``_move_card`` on CPU: records where each tensor would be, failing on chosen calls (the
-    ``fail`` schedule: per destination, the 1-based call numbers that raise after moving ``partial`` tensors)."""
+    """fail maps destination to 1-based call numbers that raise after moving partial tensors."""
 
     def __init__(
         self,
@@ -367,15 +358,13 @@ class _Mover:
 
 
 def test_a_failed_lend_with_a_failed_rollback_is_recovered_by_the_next_call(monkeypatch):
-    """Fault injection: the lend OOMs after moving one tensor, then the first rollback OOMs too. The lend stays
-    recorded (never a silent mixed placement) and the next denoiser call brings every tensor home."""
     ref = _model()
     tp, stack, entries = _lend_setup()
     mover = _Mover({AWAY: (1,), HOME: (1,)})
     monkeypatch.setattr(tp2, "_move_card", mover)
     assert tp2._lend_card(stack, entries, HOME, AWAY) is False
-    assert mover.places(entries) == {HOME, AWAY}  # mixed after the failed rollback ...
-    assert stack.__dict__[tp2._LENT_ATTR] == (entries, HOME)  # ... but recorded
+    assert mover.places(entries) == {HOME, AWAY}
+    assert stack.__dict__[tp2._LENT_ATTR] == (entries, HOME)
     torch.testing.assert_close(_run(tp), _run(ref), rtol = 1e-5, atol = 1e-5)
     assert mover.places(entries) == {HOME} and tp2._LENT_ATTR not in stack.__dict__
 
@@ -386,11 +375,9 @@ def test_a_lend_whose_return_keeps_failing_raises_instead_of_running_mixed(monke
     monkeypatch.setattr(tp2, "_move_card", mover)
     assert tp2._lend_card(stack, entries, HOME, AWAY) is False
     with pytest.raises(torch.OutOfMemoryError):
-        _run(
-            tp
-        )  # the second return attempt fails loudly instead of running half the blocks off their card
+        _run(tp)  # the second failed return must raise, not run mixed
     assert tp2._LENT_ATTR in stack.__dict__
-    _run(tp)  # the third attempt works: home again
+    _run(tp)
     assert mover.places(entries) == {HOME} and tp2._LENT_ATTR not in stack.__dict__
 
 
@@ -400,12 +387,11 @@ def test_a_failed_lend_with_a_working_rollback_leaves_nothing_recorded(monkeypat
     monkeypatch.setattr(tp2, "_move_card", mover)
     assert tp2._lend_card(stack, entries, HOME, AWAY) is False
     assert mover.places(entries) == {HOME} and tp2._LENT_ATTR not in stack.__dict__
-    assert tp2._lend_card(stack, entries, HOME, AWAY) is True  # a clean lend records it
+    assert tp2._lend_card(stack, entries, HOME, AWAY) is True
     assert mover.places(entries) == {AWAY} and stack.__dict__[tp2._LENT_ATTR] == (entries, HOME)
 
 
 def test_outer_compile_of_a_tp_model_adds_no_recompiles():
-    """Whole-model torch.compile (eager backend), 4 calls at 2 resolutions: TP compiles as many frames as one card."""
     from torch._dynamo.testing import CompileCounter
 
     def frames(model):

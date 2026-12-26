@@ -95,7 +95,7 @@ export function CardCarousel<T>({
   }, [updateArrows]);
 
   useEffect(() => {
-    // Scaling moves scrollWidth, which the box observer does not see, so recompute here.
+    // Scaling changes scrollWidth, which the box observer does not see.
     updateArrows();
   }, [updateArrows, items, itemWidth, itemHeight, gapPx]);
 
@@ -136,7 +136,7 @@ export function CardCarousel<T>({
     if (!d.moved && Math.abs(dx) < 5) return;
     if (!d.moved) {
       d.moved = true;
-      // Snap fights the per-frame scrollLeft writes; disable it while dragging.
+      // Snap fights the per-frame scrollLeft writes.
       el.style.scrollSnapType = "none";
       el.setPointerCapture(d.id);
     }
@@ -174,7 +174,7 @@ export function CardCarousel<T>({
         onClickCapture={onClickCapture}
         onDragStart={(e) => e.preventDefault()}
         aria-label={ariaLabel}
-        // Padding gives card shadows room; scroll-px-2 keeps snap aligned with the heading.
+        // scroll-px-2 keeps snap aligned with the heading.
         className="hub-carousel -mx-2 flex cursor-grab snap-x scroll-px-2 gap-4 overflow-x-auto px-2 pb-4 pt-2 select-none active:cursor-grabbing"
       >
         {items.map((item) => (

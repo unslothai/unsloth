@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/utils/padding_choice.py: the padded vs padding-free rule, on CPU.
-
-The measured table is real data (Colab A100 / L4, Kaggle T4, Qwen3 0.6B / 4B LoRA r16 16 bit, 3 reps,
-torch 2.14.1; 4 bit agreed within the A/A band): padded + block compile throughput relative to padding-free. The rule must
-never pick padded where padded lost.
-"""
+"""The rule must never pick padded where padded measured slower than padding-free."""
 
 import importlib.util
 import pathlib
@@ -30,11 +25,11 @@ def _load():
 
 pc = _load()
 
-# Qwen3 LoRA linear FLOPs per token (gradient checkpointing) and attention FLOPs per pair, from mfu.py.
+# Qwen3 LoRA (linear FLOPs per token, attention FLOPs per pair), from mfu.py.
 Q06 = (3.26e9, 9.18e5)
 Q4 = (2.34e10, 2.36e6)
 PEAK = {"A100": 312.0, "L4": 121.0, "T4": 65.0}
-# Rows: gpu, model, padded tokens and pairs, measured gain %; Alpaca and 1-4k token docs.
+# Rows: gpu, model, (padded tokens, pairs), measured gain %.
 ALP2, ALP8, ALP16 = (472, 6.4e4), (2883, 6.6e5), (6665, 1.6e6)
 LONG2, LONG8 = (6176, 9.9e6), (30299, 5.8e7)
 MEASURED = [
@@ -74,8 +69,7 @@ def test_rule_picks_padded_in_clear_host_bound_cells():
         assert not use_pf, (gpu, t, reason)
 
 
-# Colab G4 = RTX PRO 6000 Blackwell Server Edition (sm120, 500 dense TFLOPs), 16 bit, 3 reps; 4 bit
-# agreed within the A/A band. (model, padded tokens / pairs, gain torch 2.14.1 %, gain torch 2.10.0 %)
+# sm120 rows: model, (padded tokens, pairs), gain % on torch 2.14.1, gain % on torch 2.10.0.
 SM120 = (12, 0)
 MEASURED_SM120 = [
     (Q06, ALP2, +5.4, +23.6), (Q06, ALP8, +5.4, +64.5), (Q06, ALP16, -29.2, +59.6),
@@ -93,12 +87,11 @@ def test_sm120_never_picks_padded_where_it_lost(flops, tokens, gain_214, gain_21
     )
     if min(gain_214, gain_210) < 0:
         assert use_pf, (tokens, gain_214, gain_210, reason)
-    if tokens is ALP2:  # the measured wins on both torch versions
+    if tokens is ALP2:
         assert not use_pf, (tokens, reason)
 
 
 def test_sm120_with_the_old_threshold_would_pick_a_losing_cell():
-    # At 0.10 s the old threshold picks the 0.6B Alpaca batch 16 cell (-29% on torch 2.14.1).
     assert pc.choose_padding(*Q06, *ALP16, 500.0, 10**9)[0] is False
     assert pc.choose_padding(*Q06, *ALP16, 500.0, 10**9, capability = SM120)[0] is True
 
@@ -112,13 +105,12 @@ def test_measured_capabilities_keep_their_decisions(gpu, cap):
 
 @pytest.mark.parametrize("cap", [(9, 0), (10, 0), (10, 3), (8, 6), (12, 1)])
 def test_unmeasured_capability_keeps_padding_free(cap):
-    # H100 / B200 / B300 / consumer Ampere: the datasheet peak alone would pick padded here.
+    # The datasheet peak alone would pick padded here.
     use_pf, reason, _ = pc.choose_padding(*Q06, *ALP2, 989.0, 10**9, capability = cap)
     assert use_pf and "not measured" in reason
 
 
 def test_short_runs_keep_padding_free():
-    # 60 steps x grad accum 4 cannot repay the extra block compile.
     use_pf, reason, _ = pc.choose_padding(*Q06, *ALP2, PEAK["A100"], total_microbatches = 240)
     assert use_pf and "too short" in reason
     use_pf, _, _ = pc.choose_padding(*Q06, *ALP2, PEAK["A100"], total_microbatches = 2000)
@@ -158,7 +150,6 @@ def test_effective_max_length_follows_trainer_precedence():
 
 
 def test_default_max_length_does_not_clip_long_rows():
-    # Codex P2 case: default max_length 1024, model loaded at 4096, rows of 2000 / 4000 tokens on A100.
     import dataclasses
 
     @dataclasses.dataclass
@@ -169,9 +160,7 @@ def test_default_max_length_does_not_clip_long_rows():
     _, padded, pairs = pc.estimate_microbatch_tokens([2000, 4000] * 50, 2, cap)
     assert pc.choose_padding(*Q06, padded, pairs, PEAK["A100"], 10**9)[0] is True
     _, padded, pairs = pc.estimate_microbatch_tokens([2000, 4000] * 50, 2, 1024)
-    assert (
-        pc.choose_padding(*Q06, padded, pairs, PEAK["A100"], 10**9)[0] is False
-    )  # the old clipped estimate
+    assert pc.choose_padding(*Q06, padded, pairs, PEAK["A100"], 10**9)[0] is False
 
 
 def test_estimate_microbatch_tokens():

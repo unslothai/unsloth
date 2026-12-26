@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL < 0.28 GRPO: _move_model_to_vllm is a no-op only for fast_inference, TRL's own vLLM still gets weights
-(dense as is, LoRA merged out of place); a quantized base raises instead of training against frozen rollouts."""
-
 import types
 from contextlib import nullcontext
 
@@ -164,9 +161,7 @@ _STALE_ENV = "UNSLOTH_VLLM_ALLOW_STALE_ROLLOUTS"
 
 
 def test_bnb_quantized_base_raises(monkeypatch):
-    # merge_adapter on a bitsandbytes base requantizes it from the fp32 LoRA delta and the next
-    # fast_lora backward fails on dtype, and packed bytes are not vLLM's layout: rollouts would stay
-    # at the initial weights, so refuse before the first rollout instead of training against them.
+    # bnb merge_adapter breaks the next backward and packed bytes are not vLLM's layout, so refuse.
     monkeypatch.delenv(_STALE_ENV, raising = False)
     trainer, rec = _trainer("colocate")
     trainer.model.weight = Params4bit(trainer.model.weight.data, requires_grad = False)
@@ -187,7 +182,7 @@ def test_bnb_quantized_base_opt_in_keeps_no_op(monkeypatch):
 
 @pytest.mark.parametrize("vllm_mode", ["colocate", "server"])
 def test_quantized_load_flag_raises(vllm_mode, monkeypatch):
-    # FSDP2 wraps Params4bit into a DTensor; the model's load flag still marks it quantized.
+    # FSDP2 wraps Params4bit into a DTensor; the load flag still marks it quantized.
     monkeypatch.delenv(_STALE_ENV, raising = False)
     trainer, rec = _trainer(vllm_mode)
     trainer.model.is_loaded_in_4bit = True
@@ -245,8 +240,6 @@ def _expected_merged(model):
 @pytest.mark.parametrize("vllm_mode", ["colocate", "server"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_lora_sync_pushes_merged_weights_every_step(vllm_mode, dtype):
-    # TRL's own vLLM engine (fast_inference = False) must sample from the trained adapter: push
-    # the merged weight under the base-layer name each step, as TRL's PEFT branch does.
     trainer, rec, model = _lora_trainer(vllm_mode, dtype)
     method = _patched_method()
     for step in range(2):
@@ -255,7 +248,7 @@ def test_lora_sync_pushes_merged_weights_every_step(vllm_mode, dtype):
         before = len(rec.tensors)
         assert method(trainer) is None
         pushed = dict(rec.tensors[before:])
-        # The frozen layer without an adapter is sent once; the engine keeps it after that.
+        # The frozen layer without an adapter is sent once; the engine keeps it.
         if step == 0:
             assert sorted(pushed) == ["0.weight", "1.bias", "1.weight"]
             assert torch.equal(pushed["1.weight"], model.base_model.model[1].weight)
@@ -268,8 +261,7 @@ def test_lora_sync_pushes_merged_weights_every_step(vllm_mode, dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_lora_sync_never_touches_frozen_base(dtype):
-    # merge_adapter + unmerge_adapter is a lossy round trip in fp16 / bf16, so the merged weights
-    # are built out of place and the frozen base stays bit-identical across syncs.
+    # merge_adapter + unmerge_adapter is lossy in fp16/bf16, so merge out of place.
     trainer, rec, model = _lora_trainer("colocate", dtype)
     layer = model.base_model.model[0]
     before = layer.base_layer.weight.detach().clone()
@@ -284,7 +276,7 @@ def test_lora_sync_never_touches_frozen_base(dtype):
 
 
 def test_dora_syncs_out_of_place():
-    # DoRA needs PEFT's own merge (magnitude vector): it runs on a copy of the base weight.
+    # DoRA needs PEFT's own merge, run on a copy of the base weight.
     trainer, rec, model = _lora_trainer("colocate", torch.float32, use_dora = True)
     assert _patched_method()(trainer) is None
     assert trainer._unsloth_vllm_sync_kind == "peft_merged"
@@ -293,7 +285,6 @@ def test_dora_syncs_out_of_place():
 
 
 def test_fp8_base_raises(monkeypatch):
-    # merge_adapter refuses FP8 grouped-linear bases, and a 1-byte float base is not a dense sync.
     if not hasattr(torch, "float8_e4m3fn"):
         pytest.skip("no float8 dtype")
     monkeypatch.delenv(_STALE_ENV, raising = False)
@@ -304,10 +295,6 @@ def test_fp8_base_raises(monkeypatch):
     with pytest.raises(RuntimeError, match = "fast_inference = True"):
         _patched_method()(trainer)
     assert rec.loaded == [] and rec.resets == 0
-
-
-# Codex review round 2: quantizers beyond bitsandbytes, non-LoRA PEFT, unmergeable LoRA variants,
-# target_parameters, custom modules_to_save adapter names, trainable tokens.
 
 
 class _PackedLinear(torch.nn.Module):
@@ -348,7 +335,6 @@ def test_gptq_awq_hqq_style_quantized_base_raises(mark, monkeypatch):
 
 
 def test_dequantized_config_still_syncs():
-    # A dequantize = True load leaves dense weights: it is a dense sync, not a quantized base.
     trainer, rec = _trainer("colocate")
     trainer.model.config = types.SimpleNamespace(
         quantization_config = {"quant_method": "fp8", "dequantize": True}
@@ -403,8 +389,7 @@ def _non_lora_config(kind):
 
 @pytest.mark.parametrize("kind", ["loha", "lokr", "ia3", "vera"])
 def test_non_lora_peft_syncs_merged_weights(kind):
-    # VeRA / LoHa / LoKr / IA3 have no lora_A: the plain LoRA merge would push the frozen base weight.
-    # PEFT's own merge must build what is pushed (on a copy of the base, see the drift test below).
+    # VeRA/LoHa/LoKr/IA3 have no lora_A, so a plain LoRA merge would push the frozen base.
     peft = pytest.importorskip("peft")
     model = peft.get_peft_model(_base_mlp(), _non_lora_config(kind))
     _perturb_trainable(model)
@@ -420,8 +405,7 @@ def test_non_lora_peft_syncs_merged_weights(kind):
 
 
 def test_alora_raises_instead_of_flattening(monkeypatch):
-    # aLoRA only applies after its invocation tokens; PEFT refuses to merge it, and a static merge
-    # would serve a different model than the one being trained.
+    # aLoRA applies only after its invocation tokens, so a static merge is wrong.
     peft = pytest.importorskip("peft")
     if "alora_invocation_tokens" not in peft.LoraConfig.__dataclass_fields__:
         pytest.skip("this PEFT has no aLoRA")
@@ -447,7 +431,7 @@ class _Experts(torch.nn.Module):
 
 
 def test_target_parameters_param_wrapper_syncs_merged_experts():
-    # ParamWrapper has no base_layer.weight, so the out-of-place merge pushed the untrained experts.
+    # ParamWrapper has no base_layer.weight, which an out-of-place LoRA merge needs.
     peft = pytest.importorskip("peft")
     if "target_parameters" not in peft.LoraConfig.__dataclass_fields__:
         pytest.skip("this PEFT has no target_parameters")
@@ -474,8 +458,7 @@ def test_target_parameters_param_wrapper_syncs_merged_experts():
 
 @pytest.mark.parametrize("second_adapter", [False, True])
 def test_modules_to_save_custom_adapter_name(second_adapter):
-    # TRL strips only "modules_to_save.default.": a custom name reached vLLM as is and the trained
-    # head was never synced. Push the active adapter's copy under the base name, and nothing else.
+    # TRL strips only "modules_to_save.default.", so custom adapter names must be mapped too.
     peft = pytest.importorskip("peft")
     config = peft.LoraConfig(
         r = 2, target_modules = ["0"], modules_to_save = ["1"], init_lora_weights = False
@@ -500,8 +483,6 @@ def test_modules_to_save_custom_adapter_name(second_adapter):
 
 
 def test_trainable_token_indices_raises(monkeypatch):
-    # The trained rows live in token_adapter.trainable_tokens_delta.<adapter>; neither TRL's names
-    # nor a LoRA merge map that onto vLLM's embedding, so refuse instead of dropping the rows.
     peft = pytest.importorskip("peft")
     if "trainable_token_indices" not in peft.LoraConfig.__dataclass_fields__:
         pytest.skip("this PEFT has no trainable_token_indices")
@@ -514,9 +495,6 @@ def test_trainable_token_indices_raises(monkeypatch):
     with pytest.raises(RuntimeError, match = "trainable"):
         _patched_method()(trainer)
     assert rec.loaded == [] and rec.resets == 0
-
-
-# Codex review round 3: layer_replication, and the in-place merge / unmerge drift of the frozen base.
 
 
 def _tiny_llama(dtype = torch.float32):
@@ -536,8 +514,7 @@ def _tiny_llama(dtype = torch.float32):
 
 
 def test_layer_replication_raises(monkeypatch):
-    # Replicas share one base tensor (named_parameters yields it once) but train separate adapters,
-    # and vLLM loads the checkpoint's layer count: no name can carry each replica's merged weight.
+    # layer_replication shares one base tensor across replicas, so no name can carry each merge.
     peft = pytest.importorskip("peft")
     if "layer_replication" not in peft.LoraConfig.__dataclass_fields__:
         pytest.skip("this PEFT has no layer_replication")
@@ -574,8 +551,6 @@ def _drift_config(kind):
 
 @pytest.mark.parametrize("kind", ["dora", "lora_bias", "loha", "lokr", "ia3", "vera"])
 def test_bf16_non_plain_peft_never_drifts_frozen_base(kind):
-    # TRL's in-place merge_adapter and unmerge_adapter on the live bf16 model are lossy and drift
-    # the frozen base; merging on a copy keeps frozen tensors bit-exact across syncs.
     peft = pytest.importorskip("peft")
     model = peft.get_peft_model(_tiny_llama(torch.bfloat16), _drift_config(kind))
     frozen = {n: p.detach().clone() for n, p in model.named_parameters() if not p.requires_grad}
@@ -647,8 +622,7 @@ def _sharded(
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_fsdp_peft_raises(dtype, monkeypatch):
-    # TRL calls merge_adapter before it gathers the FSDP shards, so the full-size deltas meet sharded
-    # base weights (and the in-place round trip drifts a 16-bit base): refuse instead.
+    # TRL merges before gathering FSDP shards, so full-size deltas meet sharded weights.
     monkeypatch.delenv(_STALE_ENV, raising = False)
     trainer, rec, model = _lora_trainer("colocate", dtype)
     _sharded(trainer, fsdp = True)
@@ -658,8 +632,7 @@ def test_fsdp_peft_raises(dtype, monkeypatch):
 
 
 def test_zero3_keeps_trl_body():
-    # ZeRO-3: TRL merges inside GatheredParameters(modifier_rank = None), whose in-place edits are
-    # discarded on exit.
+    # TRL's ZeRO-3 merge edits are discarded on exit of GatheredParameters.
     trainer, rec, model = _lora_trainer("colocate", torch.bfloat16)
     _sharded(trainer, zero3 = True)
     assert _patched_method()(trainer) is None
@@ -667,7 +640,6 @@ def test_zero3_keeps_trl_body():
 
 
 def test_lora_on_a_shared_base_weight_raises(monkeypatch):
-    # Tied input / output weights both adapted: one vLLM name cannot carry two different deltas.
     peft = pytest.importorskip("peft")
     monkeypatch.delenv(_STALE_ENV, raising = False)
     base = _base_mlp()
@@ -683,7 +655,6 @@ def test_lora_on_a_shared_base_weight_raises(monkeypatch):
 
 
 def test_lora_on_a_weight_tied_to_an_unadapted_module_raises(monkeypatch):
-    # Only one site of a tied weight adapted: vLLM still gets one tensor for both names.
     peft = pytest.importorskip("peft")
     monkeypatch.delenv(_STALE_ENV, raising = False)
     base = _base_mlp()
@@ -777,7 +748,6 @@ def test_block_swapped_model_raises(monkeypatch):
 
 
 def test_legacy_trl_without_name_fixer_still_syncs():
-    # TRL < 0.20 has no _fix_param_name_to_vllm and sends the names as they are.
     trainer, rec, model = _lora_trainer("colocate", torch.bfloat16)
     del trainer._fix_param_name_to_vllm
     assert _patched_method()(trainer) is None
@@ -825,7 +795,6 @@ def test_trainer_without_vllm_mode_uses_its_colocated_engine():
 
 
 def test_loha_rank_dropout_is_off_while_merging():
-    # Training mode with rank dropout: the pushed weight is the full inference-time merge.
     peft = pytest.importorskip("peft")
     model = peft.get_peft_model(
         _base_mlp(),

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 on a Mac: --ubatch-size 2048 where its larger compute buffers fit beside the context, else the default launch."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -39,13 +37,12 @@ MIB = 1024**2
 IQ3, Q4 = "Qwen4-35B-A3B-UD-IQ3_XXS", "Qwen4-35B-A3B-UD-Q4_K_XL"
 ENV = L._QWEN4_UBATCH_ENV
 _MAC = next(p for p in _matrix.PLATFORMS if "mac" in p[0].lower() or "darwin" in p[0].lower())
-# RAM of a Mac -> recommendedMaxWorkingSetSize in MiB (2/3 up to 32 GB, 3/4 above).
+# RAM in GB -> recommendedMaxWorkingSetSize in MiB (2/3 up to 32 GB, 3/4 above).
 WORKING_SET = {24: 16384, 32: 21845, 36: 27648, 48: 36864, 64: 49152, 128: 98304}
 
 
 @pytest.fixture(scope = "module")
 def models(tmp_path_factory):
-    """Sparse GGUF files with the real headers and sizes."""
     root = tmp_path_factory.mktemp("models")
     _fixtures.materialize(str(root))
     return root
@@ -64,7 +61,7 @@ def _backend(
     path = min(models.glob(f"**/{model}*.gguf"))
     budget = int(WORKING_SET[ram_gb] * MIB * L._APPLE_UNIFIED_MEMORY_FRACTION)
     accelerator = _matrix.Accelerator("apple-metal", False, (), apple_budget_bytes = budget)
-    # A Mac has no CUDA device; the lazy-mode probe must not open one on the test host.
+    # The lazy-mode probe must not open a CUDA device on the test host.
     monkeypatch.setattr(LlamaCppBackend, "_cuda_device_info", staticmethod(lambda: None))
     monkeypatch.setattr(LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set()))
     monkeypatch.setattr(
@@ -78,7 +75,6 @@ def _backend(
     backend, _gguf = _matrix.cell_backend(tmp_path, monkeypatch, _MAC, accelerator)
     # The cell clears the device mask, which would show the test host's own cards.
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
-    # The real header and the real estimates, not the harness's round numbers.
     for name in (
         "_get_gguf_size_bytes",
         "_read_gguf_metadata",
@@ -115,7 +111,6 @@ def _launch(
     mtp = True,
     **load,
 ):
-    """Studio's default load: Auto context, four slots, Auto speculation."""
     backend, path = _backend(models, tmp_path, monkeypatch, ram_gb, env = env, model = model, mtp = mtp)
     load = {
         "n_ctx": 0,
@@ -134,7 +129,6 @@ def _flag(cmd, *names):
 
 
 def _both(models, tmp_path, monkeypatch, ram_gb, **kw):
-    """(launch, launch with the switch off)"""
     return [
         _launch(models, _matrix._subdir(tmp_path, name), monkeypatch, ram_gb, env = env, **kw)
         for name, env in (("on", None), ("off", "0"))
@@ -171,7 +165,6 @@ def test_a_mac_with_the_memory_reads_prompts_in_steps_of_2048(
     now, off = _both(models, tmp_path, monkeypatch, ram_gb, model = model, n_ctx = n_ctx, mtp = mtp)
     assert _flag(now, "--ubatch-size") == "2048"
     assert _flag(off, "--ubatch-size") is None
-    # The draft head stays at 512; context, slots and everything else are the same.
     assert _flag(now, "--spec-draft-n-ubatch") == ("512" if mtp else None)
     assert _flag(now, "-c", "--ctx-size") == _flag(off, "-c", "--ctx-size")
     assert _without_batch(now) == _without_batch(off)
@@ -190,7 +183,7 @@ def test_a_mac_with_the_memory_reads_prompts_in_steps_of_2048(
 def test_the_raise_is_priced_above_the_buffers_a_mac_allocated(
     models, tmp_path, monkeypatch, n_ctx, mtp, before, after
 ):
-    """MTL0 + CPU compute buffers of the target in MiB, M5 Max, llama.cpp b13171, 4 slots (MTP) or 1."""
+    """MTL0 + CPU target compute buffers in MiB, M5 Max, llama.cpp b13171, 4 slots (MTP) or 1."""
     lines = []
     monkeypatch.setattr(L.logger, "info", lambda msg, *a, **_k: lines.append(msg % a if a else msg))
     slots = 4 if mtp else 1
@@ -259,7 +252,6 @@ def test_buffers_that_do_not_allocate_retry_at_the_default(models, tmp_path, mon
 
     assert _flag(spawned[0], "--ubatch-size") == "2048", spawned[0]
     assert len(spawned) > 1 and _flag(spawned[1], "--ubatch-size") is None, spawned
-    # Every startup retry also hands the lookup table back to llama.cpp.
     first = [
         t
         for i, t in enumerate(spawned[0])

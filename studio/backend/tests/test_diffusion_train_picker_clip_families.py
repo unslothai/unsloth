@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The picker narrows families to what its dataset list can feed; the API is not narrowed."""
-
 from __future__ import annotations
 
 import inspect
@@ -56,9 +54,7 @@ def _clip_families() -> set[str]:
 
 
 def _trainable_here() -> set[str]:
-    """The families this install can actually train. A diffusers without H3's transformer drops
-    it from ``family_train_infos()`` for an unrelated reason, and these tests are about the
-    picker gate, not about that probe."""
+    """A diffusers without H3's transformer drops H3 from the trainable families."""
     from core.training.diffusion_train_common import family_train_infos
     return {i["name"] for i in family_train_infos()}
 
@@ -68,7 +64,7 @@ def _report_clips(
     count: int,
     images: int | None = None,
 ) -> None:
-    """Clip count comes from DiffusionDatasetSummary.clip_count when present, else from a subclass."""
+    """Uses DiffusionDatasetSummary.clip_count if it exists, else a subclass that adds it."""
     import routes.training as tr
 
     has_field = "clip_count" in getattr(DiffusionDatasetSummary, "model_fields", {})
@@ -93,7 +89,6 @@ def _report_clips(
 
 
 def test_a_clip_family_is_not_offered_while_every_listed_dataset_is_stills(client, ds_root):
-    """H3 is withheld while only image folders are listed; Start would reject the pick."""
     clip_families = _clip_families() & _trainable_here()
     if not clip_families:
         pytest.skip("this install trains no clip family")
@@ -112,7 +107,6 @@ def test_a_clip_family_is_not_offered_while_every_listed_dataset_is_stills(clien
 def test_a_clip_family_is_offered_as_soon_as_a_clip_dataset_is_listable(
     client, ds_root, monkeypatch
 ):
-    """The gate reads the clip count, not a family name, so H3 shows once clips are reported."""
     clip_families = _clip_families() & _trainable_here()
     if not clip_families:
         pytest.skip("this install trains no clip family")
@@ -128,7 +122,6 @@ def test_a_clip_family_is_offered_as_soon_as_a_clip_dataset_is_listable(
 
 
 def test_a_zero_clip_report_is_not_a_clip_dataset(client, ds_root, monkeypatch):
-    """A zero clip count is the image-only case; every existing image dataset falls in it."""
     clip_families = _clip_families() & _trainable_here()
     if not clip_families:
         pytest.skip("this install trains no clip family")
@@ -140,9 +133,6 @@ def test_a_zero_clip_report_is_not_a_clip_dataset(client, ds_root, monkeypatch):
 
 
 def test_the_gate_withholds_exactly_the_clip_trained_families():
-    """Named from ``CLIP_TRAINED_FAMILIES`` -- the set that already says which families read
-    clips instead of stills -- so the gate cannot drift from the discovery split it mirrors, and
-    a family that trains from stills is never withheld for being video."""
     import routes.training as tr
     from core.training.diffusion_train_common import CLIP_TRAINED_FAMILIES, family_train_infos
 
@@ -153,7 +143,6 @@ def test_the_gate_withholds_exactly_the_clip_trained_families():
     if "ltx-2" in every:
         assert "ltx-2" not in withheld
 
-    # The gate must derive from the dataset report, not a hardcoded family name.
     src = (
         inspect.getsource(tr._ui_trainable_families)
         + inspect.getsource(tr._listed_dataset_clip_count)
@@ -163,7 +152,6 @@ def test_the_gate_withholds_exactly_the_clip_trained_families():
 
 
 def test_a_mixed_folder_does_not_advertise_a_clip_family():
-    """A mixed folder must not advertise a clip family, since Start refuses stills for clip families."""
     import routes.training as tr
     from core.training.diffusion_train_common import CLIP_TRAINED_FAMILIES, family_train_infos
 
@@ -183,7 +171,7 @@ def test_a_mixed_folder_does_not_advertise_a_clip_family():
     mixed_only = {i["name"] for i in tr._ui_trainable_families([summary("mixed", 4, 6)])}
     assert not (mixed_only & clip_families)
 
-    # The converse, so this cannot pass by withholding the family unconditionally.
+    # The converse, so withholding the family unconditionally cannot pass.
     with_clean = {
         i["name"]
         for i in tr._ui_trainable_families([summary("mixed", 4, 6), summary("clips", 0, 6)])
@@ -192,7 +180,6 @@ def test_a_mixed_folder_does_not_advertise_a_clip_family():
 
 
 def test_a_summary_with_an_unreadable_clip_count_is_treated_as_no_clips():
-    """A junk clip count must not raise from the info route; it is read as zero and withheld."""
     import routes.training as tr
 
     class _Junk:
@@ -207,7 +194,6 @@ def test_a_summary_with_an_unreadable_clip_count_is_treated_as_no_clips():
 
 
 def test_the_api_still_carries_the_family_the_picker_withholds(client, ds_root):
-    """The picker withholds H3 on stills-only hosts, but the start route still includes it."""
     import routes.training as tr
     from core.training.diffusion_train_common import (
         TRAINABLE_VIDEO_FAMILIES,
@@ -231,7 +217,6 @@ def test_the_api_still_carries_the_family_the_picker_withholds(client, ds_root):
 
 
 def test_the_start_preflight_still_takes_a_clip_dataset_for_the_withheld_family(tmp_path):
-    """The Start preflight still accepts clip folders for families the picker withholds."""
     from core.training.diffusion_train_common import discover_training_pairs
     for family in sorted(_clip_families()):
         (tmp_path / f"{family}.mp4").write_bytes(b"\x00" * 16)

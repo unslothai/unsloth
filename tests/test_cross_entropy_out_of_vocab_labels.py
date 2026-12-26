@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Out-of-vocabulary labels (not -100) are rejected by the Triton cross entropy like F.cross_entropy, through a
-device-side assert (no host sync); before, the kernel read the neighbouring row's logit and returned a loss."""
-
 import os
 import subprocess
 import sys
@@ -12,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def test_narrow_label_dtypes_compare_without_wrapping(dtype):
     from unsloth.kernels import cross_entropy_loss as ce
     vocab = 256 if dtype == torch.uint8 else 65536
-    ce._check_ce_labels(torch.tensor([0, 10], dtype = dtype), vocab)  # valid: no error
+    ce._check_ce_labels(torch.tensor([0, 10], dtype = dtype), vocab)
 
 
 @pytest.mark.parametrize("bad", [64, 64 + 7, -1, -101])
@@ -30,7 +27,7 @@ def test_check_rejects_out_of_vocab_labels_on_cpu_tensors(bad):
 
     assert Path(ce.__file__).resolve().is_relative_to(REPO_ROOT)
     labels = torch.tensor([3, -100, 63, 0])
-    ce._check_ce_labels(labels, 64)  # valid labels and -100 pass
+    ce._check_ce_labels(labels, 64)
     labels[2] = bad
     with pytest.raises(RuntimeError):
         ce._check_ce_labels(labels, 64)
@@ -92,11 +89,9 @@ def test_out_of_vocab_label_fires_the_device_assert(vocab, which):
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA Triton kernels required")
 @pytest.mark.parametrize("vocab", [256, 70000])
 def test_kill_switch_and_valid_labels(vocab):
-    # UNSLOTH_CE_CHECK_LABELS=0: the unchecked kernel still returns a loss (the old behaviour).
     unchecked = _child(vocab, _bad_labels(vocab), {"UNSLOTH_CE_CHECK_LABELS": "0"})
     assert unchecked.returncode == 0 and unchecked.stdout.count("LOSS") == 3, unchecked.stderr[
         -2000:
     ]
-    # Valid labels (-100 and the last id) pass, with no host sync.
     good = _child(vocab, [-100, vocab - 1, 0])
     assert good.returncode == 0 and good.stdout.count("LOSS") == 3, good.stderr[-2000:]

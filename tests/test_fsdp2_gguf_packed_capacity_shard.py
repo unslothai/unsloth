@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 shards packed GGUF blocks (UNSLOTH_FSDP2_SHARD_PACKED unset) only when replicating them would not fit
-a rank: `_gguf_packed_codes` picks the uint8 blocks of UnslothGGUFLinear and GGUF expert stacks and nothing else,
-`gguf_shard_packed_decision` flips on the estimated per-rank need vs usable memory, and an explicit 0 / 1 wins.
-The sharded gather itself is covered by test_gguf_packed_parallel_gloo."""
-
 import os
 import sys
 import types
@@ -28,8 +23,7 @@ def _modules():
 
 
 def _perf():
-    """fsdp2_perf as fsdp2_native will import it. fsdp2_native imports it lazily inside functions, so reading
-    sys.modules directly only worked when an earlier test in the same worker had already triggered that import."""
+    """fsdp2_native imports fsdp2_perf lazily, so sys.modules may not hold it yet."""
     from unsloth_models_loader import load_models_module
     return load_models_module("fsdp2_perf")
 
@@ -99,15 +93,15 @@ def test_shard_packed_env_tristate(monkeypatch, value, default):
 @pytest.mark.parametrize(
     "requested, need, usable, world, shard",
     [
-        (None, 6 * GiB, 14 * GiB, 2, False),  # fits whole: no all-gather of the packed bytes
-        (None, 13 * GiB, 14 * GiB, 2, True),  # would not fit whole: shard
+        (None, 6 * GiB, 14 * GiB, 2, False),
+        (None, 13 * GiB, 14 * GiB, 2, True),
         (None, 0.86 * 14 * GiB, 14 * GiB, 2, True),  # past the usable fraction
         (None, 0.84 * 14 * GiB, 14 * GiB, 2, False),
-        (None, 40 * GiB, 14 * GiB, 1, False),  # one rank: nothing to shard over
+        (None, 40 * GiB, 14 * GiB, 1, False),
         (None, 40 * GiB, None, 2, False),  # no readable device memory (CPU mesh)
         (None, None, 14 * GiB, 2, False),
-        (True, 1 * GiB, 80 * GiB, 2, True),  # =1 wins
-        (False, 40 * GiB, 14 * GiB, 2, False),  # =0 wins
+        (True, 1 * GiB, 80 * GiB, 2, True),
+        (False, 40 * GiB, 14 * GiB, 2, False),
     ],
 )
 def test_gguf_shard_packed_decision_flips(requested, need, usable, world, shard):
@@ -121,7 +115,7 @@ def _toy(gp, seq = 128):
     for _ in range(2):
         block = nn.Module()
         block.proj = _gguf_linear(gp, rows_out = 64, cols = 256)
-        block.lora = nn.Linear(256, 4, bias = False)  # trainable
+        block.lora = nn.Linear(256, 4, bias = False)
         block.norm = nn.LayerNorm(256)
         block.norm.requires_grad_(False)
         model.layers.append(block)
@@ -145,11 +139,10 @@ def test_replicated_need_counts_gguf_whole_and_the_rest_per_rank(monkeypatch):
     codes = sum(p.numel() for p in gguf)
     lora = sum(b.lora.weight.numel() * (2 * 4 + 8) for b in model.layers)
     norms = sum(p.numel() * 4 for b in model.layers for p in b.norm.parameters())
-    # Only the sharded part (LoRA with its gradient and Adam states, frozen float weights) shrinks with the ranks.
+    # Only the sharded part (LoRA, its gradient and Adam states, frozen floats) shrinks with ranks.
     assert need[1] - need[2] == pytest.approx((lora + norms) / 2)
     assert need[2] - need[4] == pytest.approx((lora + norms) / 4)
     assert need[4] > codes + native._activation_bytes_estimate(model)
-    # Longer sequences need more activation memory.
     assert native._activation_bytes_estimate(
         _toy(gp, seq = 1024)
     ) == 8 * native._activation_bytes_estimate(model)
@@ -209,7 +202,7 @@ def test_releasing_packed_frees_whole_bytes_once_every_holder_swapped():
     kept = nn.Parameter(torch.ones(16, dtype = torch.uint8), requires_grad = False)
     model.a.weight_packed = whole
     model.b.weight_packed = shared
-    model.c.weight_packed = shared  # held by two units
+    model.c.weight_packed = shared
     model.a.other = kept  # not sharded: never freed
 
     def fake_fully_shard(module, **kwargs):  # swaps every packed parameter for a new (shard) buffer
@@ -300,9 +293,7 @@ def test_float8_packed_codes_are_the_frozen_fp8_weights_only():
     native, _ = _modules()
     model = _fp8_toy()
     got = native._float8_packed_codes(model)
-    assert {id(p) for p in got} == {
-        id(b.proj.weight) for b in model.layers
-    }  # not the scales, not LoRA
+    assert {id(p) for p in got} == {id(b.proj.weight) for b in model.layers}
 
 
 @pytest.mark.skipif(_FP8 is None, reason = "torch without float8_e4m3fn")

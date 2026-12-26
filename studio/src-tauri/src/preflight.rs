@@ -69,8 +69,7 @@ fn stale_reason(managed: &ManagedProbe, reason: &str) -> String {
     reason.to_string()
 }
 
-/// While our own install/update/repair runs, the probe reads a half-written environment, so
-/// acting on it would mutate over the running operation.
+/// Our running install, update or repair leaves a half-written env; never mutate over it.
 pub fn busy_managed_environment(result: DesktopPreflightResult) -> DesktopPreflightResult {
     let disposition = match result.disposition {
         DesktopPreflightDisposition::AttachedReady
@@ -207,8 +206,7 @@ fn mutation_blocker_from_probe(
         BackendProbe::ExternalConflict { port, reason } => {
             Some(ExternalBackendConflict { port, reason })
         }
-        // An id-less backend may be this install from a terminal or a remote one over a port forward;
-        // the local per-port record, not the port, tells them apart.
+        // The per-port record tells an id-less local backend from a forwarded one.
         BackendProbe::Unrelated { port, reason } => match live_local_backend(port) {
             Some(pid) => {
                 info!("Desktop preflight: mutation blocked by local backend {pid} on port {port}");
@@ -246,8 +244,7 @@ pub async fn attachable_backend_on(port: u16, timeout: std::time::Duration) -> b
     )
 }
 
-/// The port `choose_preflight` would answer AttachedReady with. The managed install has no say in
-/// that, so its CLI is not started here.
+/// Never starts the managed install's CLI.
 pub async fn attached_backend_port() -> Option<u16> {
     match probe_existing_backends(&[]).await {
         BackendProbe::Ready { port } => Some(port),
@@ -317,8 +314,7 @@ pub async fn desktop_preflight_result_with_state(
                     );
                     return Ok((choose_preflight(managed, backend), None));
                 }
-                // Clear only a child that actually exited: a portless handle is usually a cold start,
-                // but a dead child whose stdout never hit EOF would otherwise block every launch.
+                // A dead child with no stdout EOF would block every launch.
                 if crate::process::clear_spawned_backend_if_exited(
                     state,
                     snapshot.generation,
@@ -761,8 +757,7 @@ mod tests {
     struct ManagedCapabilityCacheHome {
         path: PathBuf,
         previous: Option<std::ffi::OsString>,
-        /// Held while the override is installed: env writes must happen under `PROCESS_ENV_LOCK`.
-        /// Declared last so it outlives the restore in `Drop`.
+        /// Declared last so the env lock outlives the restore in `Drop`.
         _env: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -891,8 +886,6 @@ exit 1
         let _cache_home = ManagedCapabilityCacheHome::new("cache-hit");
 
         remove_managed_capability_cache();
-        // `modeh`/`modecap` break -h and the capability probe: -h runs every time, the capability
-        // probe only on a cold cache.
         let fake = fake_cli(
             "cap-cache-hit",
             r#"#!/bin/sh

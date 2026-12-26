@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sample-sigmas grid route (Qwen-Image-2.1-Turbo) on both transports."""
-
 from __future__ import annotations
 
 import pytest
@@ -65,7 +63,7 @@ def _oneshot_extra_args(grid, steps):
 
 def test_family_is_qwen_image_21_without_a_flow_shift():
     assert FAM is not None and FAM.base_repo == "Qwen/Qwen-Image-2.1"
-    # Custom sigmas replace sd.cpp's schedule outright, so there is no shift for them to fight.
+    # Custom sigmas replace sd.cpp's schedule, so there is no flow shift.
     assert FAM.sd_cpp_flow_shift is None
 
 
@@ -99,16 +97,14 @@ def test_oneshot_argv_without_a_grid_is_unchanged():
 @pytest.mark.parametrize("steps", [4, 12])
 def test_other_step_counts_resample_along_the_grid(steps):
     sigmas = _server_body(TURBO_GRID, steps)["sample_params"]["custom_sigmas"]
-    # sd.cpp takes the step count from len(sigmas) - 1, so it must match the request.
+    # sd.cpp takes the step count from len(sigmas) - 1.
     assert len(sigmas) == steps + 1
     assert sigmas[0] == 1.0 and sigmas[-2] == pytest.approx(TURBO_GRID[-1]) and sigmas[-1] == 0.0
     assert all(a > b for a, b in zip(sigmas, sigmas[1:]))
 
 
 def _patch_hub(monkeypatch, *, card_base, indexes):
-    """``indexes`` is keyed by the UPSTREAM base; the read lands on whichever id the fetch swap picks (its unsloth
-    mirror while the upstream is uncached, pinned here), so ``index`` records the base it stands for and ``read`` the
-    id actually read."""
+    """ "index" records the upstream base; "read" records the id actually read, such as its unsloth mirror."""
     from core.inference import diffusion_families as families
 
     calls = {"card": 0, "index": [], "read": []}
@@ -143,7 +139,6 @@ def test_community_gguf_finds_the_grid_through_its_card_base(monkeypatch):
         REPO, FAM.base_repo, None, family = FAM.name, explicit_base = False, local_files_only = False
     )
     assert grid == TURBO_GRID
-    # Reported as the load's base, so the Images form resets to Turbo's 8 steps, not 2.1's 25.
     assert base == "Qwen/Qwen-Image-2.1-Turbo"
 
 
@@ -155,7 +150,6 @@ def test_base_without_a_grid_and_untrusted_tags_give_none(monkeypatch):
         )[0]
         is None
     )
-    # An untrusted card tag is dropped, as on the diffusers route.
     calls = _patch_hub(
         monkeypatch,
         card_base = "someone/evil",
@@ -225,12 +219,11 @@ def test_other_families_never_read_the_card_or_index(monkeypatch):
 def test_a_cache_only_reload_follows_the_picks_own_name(monkeypatch):
     calls = _patch_hub(monkeypatch, card_base = "Qwen/Qwen-Image-2.1-Turbo", indexes = INDEXES)
     kw = dict(family = FAM.name, explicit_base = False, local_files_only = True)
-    # The OpenAI route's auto-switch reloads cache-only with no base: a Turbo-named pick keeps its grid and base.
+    # A cache-only auto-switch reload passes no base, so a Turbo-named pick must keep its grid.
     grid, base = bk._base_sample_sigmas(
         REPO, FAM.base_repo, None, named_base = "Qwen/Qwen-Image-2.1-Turbo", **kw
     )
     assert grid == TURBO_GRID and base == "Qwen/Qwen-Image-2.1-Turbo"
-    # A plain 2.1 file from the same repo gets 2.1's schedule, whatever an earlier Turbo load resolved.
     assert bk._base_sample_sigmas(REPO, FAM.base_repo, None, **kw) == (None, FAM.base_repo)
     assert calls["card"] == 0
 
@@ -252,8 +245,6 @@ def test_a_local_turbo_gguf_without_a_card_takes_the_named_grid(monkeypatch):
 
 @pytest.mark.parametrize("local_files_only", [False, True])
 def test_the_grid_is_read_from_the_bases_unsloth_mirror(monkeypatch, local_files_only):
-    """Qwen/Qwen-Image-2.1-Turbo's index ships inside unsloth/Qwen-Image-2.1-Turbo-FP8, which is where the plan stages
-    it. Reading the vendor id instead fetched it from Qwen, and a cache holding only the mirror lost Turbo's grid."""
     calls = _patch_hub(monkeypatch, card_base = None, indexes = INDEXES)
     grid, base = bk._base_sample_sigmas(
         REPO,
@@ -279,7 +270,7 @@ def test_the_grid_is_read_from_the_bases_unsloth_mirror(monkeypatch, local_files
     ],
 )
 def test_the_native_plan_stages_a_named_variants_index(monkeypatch, gguf, base_repo, staged):
-    # Locality approves a cache-only load from this plan, so the index the load reads for its grid is in it.
+    # Cache-only loads are approved from this plan, so it must include the grid's index.
     from core.inference import diffusion_families as families
     from core.inference.diffusion import DiffusionBackend
 
@@ -296,7 +287,6 @@ def test_the_native_plan_stages_a_named_variants_index(monkeypatch, gguf, base_r
         DiffusionBackend, "_hub_file_is_loadable", staticmethod(lambda *a, **k: False)
     )
     plan = b.download_plan(repo, gguf_filename = gguf, base_repo = base_repo, model_kind = "gguf")
-    # Staged under the mirror the load reads it from, never the vendor id.
     assert not [e for e in plan["entries"] if e["repo_id"].lower().startswith("qwen/")]
     index = [
         e for e in plan["entries"] if e["repo_id"].lower() == "unsloth/qwen-image-2.1-turbo-fp8"
@@ -309,7 +299,6 @@ def test_the_native_plan_stages_a_named_variants_index(monkeypatch, gguf, base_r
 
 
 def test_a_card_resolved_grid_base_is_linked_to_the_pick(monkeypatch):
-    # begin_load linked only the family default; the base the card named holds the index a cache-only reload needs.
     from hub.utils import companion_assets
 
     from .test_sd_cpp_backend import _shared_setup_1
@@ -338,7 +327,7 @@ def test_a_card_resolved_grid_base_is_linked_to_the_pick(monkeypatch):
 
 
 def test_a_cache_only_grid_read_falls_back_to_the_default_cache_root(monkeypatch):
-    # The plan's locality check and _fetch_assets accept a copy in either root; the grid read must too.
+    # The grid read must accept either cache root, as the locality check and _fetch_assets do.
     roots = []
 
     def _index(base, **kw):

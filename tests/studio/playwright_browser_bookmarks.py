@@ -18,8 +18,7 @@ SECOND = "https://bookmark.test/followed"
 
 
 def follow_link(panel, address, content):
-    # On a loaded Windows runner the click into the nested page sometimes never reaches the panel and the
-    # tab stays on the typed page. Click again only while it is still there, so a slow navigation is not doubled.
+    # On Windows a click may be lost; retry only if the tab has not moved.
     link = content.get_by_role("link", name = "Follow link")
     for attempt in range(3):
         link.click()

@@ -6,7 +6,7 @@ os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
 import transformers
 
-# Same accessor as unsloth.tokenizer_utils: the legacy sentencepiece_model_pb2 breaks on protobuf >= 4.
+# The legacy sentencepiece_model_pb2 breaks on protobuf >= 4.
 from transformers.convert_slow_tokenizer import import_protobuf
 
 sentencepiece_model_pb2 = import_protobuf()
@@ -35,8 +35,6 @@ def _read_pieces(path):
 
 
 class _FakeTokenizer:
-    """Stand-in slow tokenizer; save_pretrained writes tokenizer.model, which the fix reads back."""
-
     def __init__(
         self,
         name,
@@ -78,14 +76,13 @@ def _tokenizers():
 
 
 class _ReloadedTokenizer:
-    """Weakref-able stand-in for the tokenizer AutoTokenizer.from_pretrained returns."""
+    """Must be weakref-able."""
 
     def __init__(self, location):
         self.location = location
 
 
 def _stub_auto_tokenizer(monkeypatch):
-    """Stubs AutoTokenizer: the reload needs a full tokenizer on disk, which these tests do not build."""
     loaded = []
 
     class _StubAutoTokenizer:
@@ -99,7 +96,7 @@ def _stub_auto_tokenizer(monkeypatch):
 
 
 def test_old_tokenizer_is_saved_so_its_model_can_be_read(tmp_path, monkeypatch):
-    """The guard must not skip on a fresh scratch dir: tokenizer.model appears only after save_pretrained"""
+    """tokenizer.model appears only after save_pretrained."""
     _stub_auto_tokenizer(monkeypatch)
     old, new = _tokenizers()
     location = str(tmp_path / "_unsloth_sentencepiece_temp")
@@ -122,7 +119,6 @@ def test_token_mapping_is_applied_to_the_sentencepiece_model(tmp_path, monkeypat
 
 
 def test_tokenizer_without_a_sentencepiece_model_is_returned_untouched(tmp_path, monkeypatch):
-    """A fast-only tokenizer writes no tokenizer.model, so the guard returns new_tokenizer unchanged."""
     _stub_auto_tokenizer(monkeypatch)
     old = _FakeTokenizer("old", spm_bytes = None)
     new = _FakeTokenizer("new")
@@ -139,7 +135,6 @@ def test_tokenizer_without_a_sentencepiece_model_is_returned_untouched(tmp_path,
 
 
 def test_each_call_uses_a_fresh_isolated_subdirectory(tmp_path, monkeypatch):
-    """Each call gets a fresh subdirectory, so calls never share scratch files or delete the caller's."""
     loaded = _stub_auto_tokenizer(monkeypatch)
     location = str(tmp_path / "_unsloth_sentencepiece_temp")
     os.makedirs(location, exist_ok = True)
@@ -168,8 +163,7 @@ def test_each_call_uses_a_fresh_isolated_subdirectory(tmp_path, monkeypatch):
 
 
 def test_sentencepiece_scratch_dir_is_reclaimed_once_the_tokenizer_is_gone(tmp_path, monkeypatch):
-    """The scratch dir must outlive the returned tokenizer, whose vocab_file points into it, and be
-    reclaimed once the tokenizer is garbage collected."""
+    """The returned tokenizer's vocab_file points into the scratch dir."""
     loaded = _stub_auto_tokenizer(monkeypatch)
     old, new = _tokenizers()
     location = str(tmp_path / "_unsloth_sentencepiece_temp")
@@ -184,9 +178,6 @@ def test_sentencepiece_scratch_dir_is_reclaimed_once_the_tokenizer_is_gone(tmp_p
 
 
 class _CopyFromSubdirTokenizer:
-    """Source vocab may live outside the work dir; save_pretrained copies it in, as HF slow
-    tokenizers do."""
-
     def __init__(self, source_model_path):
         self.eos_token = "</s>"
         self.pad_token = "<pad>"
@@ -214,7 +205,6 @@ class _CopyFromSubdirTokenizer:
 
 
 def test_source_vocab_outside_the_work_directory_is_not_disturbed(tmp_path, monkeypatch):
-    """A source vocab outside the work dir is copied in and patched there; the original is left alone."""
     loaded = _stub_auto_tokenizer(monkeypatch)
     location = str(tmp_path / "_unsloth_sentencepiece_temp")
     subdir = os.path.join(location, "some_model")
@@ -239,8 +229,6 @@ def test_source_vocab_outside_the_work_directory_is_not_disturbed(tmp_path, monk
 
 
 def test_swap_mapping_swaps_both_pieces_without_duplicating(tmp_path, monkeypatch):
-    """A swap of eos and stop_word in the fast JSON must map both directions; a one-way mapping
-    would leave two stop_word pieces and no eos."""
     loaded = _stub_auto_tokenizer(monkeypatch)
     location = str(tmp_path / "_unsloth_sentencepiece_temp")
 
@@ -258,7 +246,6 @@ def test_swap_mapping_swaps_both_pieces_without_duplicating(tmp_path, monkeypatc
 
 
 def test_only_applied_mappings_are_patched(tmp_path, monkeypatch):
-    """Only mappings actually applied may be passed, or a skipped rename duplicates an existing target."""
     loaded = _stub_auto_tokenizer(monkeypatch)
     location = str(tmp_path / "_unsloth_sentencepiece_temp")
 
@@ -280,8 +267,7 @@ def test_only_applied_mappings_are_patched(tmp_path, monkeypatch):
 
 
 def test_a_scratch_directory_created_by_another_process_is_reused(tmp_path, monkeypatch):
-    """Two processes sharing a working directory can both see the scratch dir missing, so the second
-    makedirs must not raise; simulated by reporting it absent after creation."""
+    """Reporting the dir absent simulates two processes racing on makedirs."""
     import unsloth.tokenizer_utils as tokenizer_utils
 
     _stub_auto_tokenizer(monkeypatch)
@@ -301,8 +287,6 @@ def test_a_scratch_directory_created_by_another_process_is_reused(tmp_path, monk
 
 
 def test_every_scratch_makedirs_tolerates_an_existing_directory():
-    """convert_to_fast_tokenizer shares the pattern but needs a real slow tokenizer to reach
-    it, so pin the call shape for every makedirs in the module instead."""
     import ast
     import inspect
 

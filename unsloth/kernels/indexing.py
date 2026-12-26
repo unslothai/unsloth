@@ -5,14 +5,14 @@ __all__ = ["long_indexing"]
 
 try:
     from math import sumprod as _sumprod
-except ImportError:  # Python < 3.12
+except ImportError:
 
     def _sumprod(a, b):
         return sum(x * y for x, y in zip(a, b))
 
 
 def long_indexing(*tensors, block = 0):
-    # numel() is not enough for strided views (transposed Q / K): their offsets reach past it.
+    # numel() is not enough for strided views (transposed Q / K): offsets reach past it.
     for t in tensors:
         if t.is_contiguous():
             extent = t.numel()

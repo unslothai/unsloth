@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A compressed-tensors export that llm-compressor cannot do here says which exports work, and its second process finds the
-installed packages and keeps the LoRA with newer llm-compressor releases."""
-
 import importlib.util
 import os
 import subprocess
@@ -55,7 +52,7 @@ def test_a_failed_install_names_them_too(monkeypatch):
 
 @pytest.mark.parametrize("linked", [None, "folder", "file"])
 def test_the_runner_does_not_take_unsloths_folders_for_packages(tmp_path, linked):
-    """Run by path, Python puts the folder of the real file first on sys.path: `import kernels` then found unsloth/kernels."""
+    """Run by path, Python puts the real file's folder first on sys.path, shadowing packages."""
     source = (Path(save.__file__).parent / "_compressed_quantize.py").read_text(encoding = "utf-8")
     folder = tmp_path / "unsloth"
     (folder / "kernels").mkdir(parents = True)

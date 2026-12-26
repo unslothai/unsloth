@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Store Python sits in a TrustedInstaller-owned folder that icacls cannot edit; this reproduces it."""
+"""Store Python sits in a TrustedInstaller-owned folder that icacls cannot edit."""
 
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ def _record():
 
 
 def test_the_locked_folder_matches_the_store_python_acl(store_python):
-    # The fixture is only evidence if Windows really refuses icacls here, as on the reporter's host.
+    # The fixture is only evidence if Windows really refuses icacls here.
     ok, output = mxc_read_grants._grant(store_python)
     assert not ok, output
     assert mxc_read_grants._package_aces(store_python)[1] is False

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Playwright is imported lazily so --help and --doctor work on a machine with nothing installed."""
-
 from __future__ import annotations
 
 import importlib
@@ -13,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 
-# Match the desktop webview: WebView2 (msedge), WKWebView (webkit); Linux webkit is only a proxy.
+# Match the desktop webview engine; Linux webkit is only a proxy.
 def default_engine() -> tuple[str, dict, str]:
     system = platform.system()
     if system == "Windows":
@@ -31,7 +29,6 @@ def default_engine() -> tuple[str, dict, str]:
 
 
 def _robust() -> Any:
-    """`tests.studio._playwright_robust`, or None when running from the zipapp."""
     for name in ("tests.studio._playwright_robust", "_playwright_robust"):
         try:
             return importlib.import_module(name)
@@ -103,7 +100,6 @@ def launch(
         browser = factory.launch(headless = headless)
     context = browser.new_context(
         viewport = {"width": viewport[0], "height": viewport[1]},
-        # Clipboard read lets the Copy action prove it copied; without it the result is reported unproved.
         permissions = ["clipboard-read", "clipboard-write"] if chosen == "chromium" else None,
     )
     if robust is not None:
@@ -114,7 +110,7 @@ def launch(
     for script in init_scripts or []:
         context.add_init_script(script)
     page = context.new_page()
-    # Global ceiling on actionability waits; the 30s default overruns slot budgets.
+    # The 30s default actionability timeout overruns slot budgets.
     page.set_default_timeout(8000)
     cdp = None
     if chosen == "chromium":
@@ -147,7 +143,7 @@ def cdp_metrics(cdp) -> dict:
 
 
 def cdp_counters(before: dict, after: dict) -> dict:
-    """Chromium-only: off Chromium the counters are None and print as a dash, never as zero."""
+    """Off Chromium the counters are None, never zero."""
     if not before or not after:
         return {
             "layout_count": None,

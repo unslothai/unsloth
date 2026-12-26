@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gloo CPU: an uneven expert split builds only this rank's padded slice, never the whole zero padded stack."""
-
 import multiprocessing
 import os
 
@@ -19,7 +17,7 @@ import torch  # noqa: E402
 import torch.multiprocessing as mp  # noqa: E402
 import torch.nn as nn  # noqa: E402
 
-# (dim, groups, per) as _shard_moe_experts passes them: stack, lora_A, rank-major lora_B, expert-major lora_B.
+# (dim, groups, per) as _shard_moe_experts passes them: stack, lora_A, rank- and expert-major lora_B.
 LAYOUTS = ((0, 1, 1), (0, 1, 3), (1, 3, 1), (1, 1, 3))
 
 

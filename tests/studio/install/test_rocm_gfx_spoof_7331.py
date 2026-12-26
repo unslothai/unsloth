@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An HSA_OVERRIDE_GFX_VERSION spoof made Strix Halo probe as gfx1100 and the installer trusted it."""
-
 from __future__ import annotations
 
 import atexit
@@ -31,7 +29,6 @@ _STACK_SPEC.loader.exec_module(stack_mod)
 
 _INSTALL_SH = PACKAGE_ROOT / "install.sh"
 
-# The shell-parity tests run install.sh helpers under a POSIX /bin/sh (absent on Windows runners).
 requires_sh = pytest.mark.skipif(not os.path.exists("/bin/sh"), reason = "needs a POSIX /bin/sh")
 
 # torch probe stdout: "<version>|<hip>|<cuda>". An empty HIP field = CPU/CUDA torch.
@@ -40,8 +37,9 @@ _ROCM63_TORCH = "2.9.1+rocm6.3|6.3.42134|\n"
 
 
 @pytest.fixture(autouse = True)
-def _reset_torch_runtime_probe():
-    """Torch and ROCm probes are memoized; reset around each test so mocks do not leak."""
+def _reset_torch_runtime_probe(monkeypatch):
+    # A bitsandbytes at the floor is kept, so the runner's own must not count.
+    monkeypatch.setattr(stack_mod, "_installed_bnb_provenance", lambda: None)
     stack_mod._invalidate_torch_runtime_probe()
     stack_mod._invalidate_rocm_version_probe()
     yield
@@ -60,7 +58,6 @@ def _run_install(
     kfd_targets = (),
     env_probe = None,
 ):
-    """Runs _ensure_rocm_torch() on a mocked host; env_probe reads the override while torch installs."""
     probe = MagicMock()
     probe.returncode = 0
     probe.stdout = torch_probe_stdout
@@ -77,19 +74,20 @@ def _run_install(
         return list(dict.fromkeys(codes)) if dedup else codes
 
     _env = {"HSA_OVERRIDE_GFX_VERSION": "11.0.0"} if env is None else env
-    # The real function returns UNSLOTH_ROCM_GFX_ARCH first; a stub ignoring it asserts nothing.
+    # The real function returns UNSLOTH_ROCM_GFX_ARCH first, so the stub must too.
     if _env.get("UNSLOTH_ROCM_GFX_ARCH"):
         inferred = _env["UNSLOTH_ROCM_GFX_ARCH"]
 
     def _record_env(*a, **kw):
-        if env_probe is not None and "HSA_OVERRIDE_GFX_VERSION" not in env_probe:
+        # At the bitsandbytes step, after the torch reroute had its chance to clear it.
+        if env_probe is not None and "bitsandbytes" in str(a):
             env_probe["HSA_OVERRIDE_GFX_VERSION"] = os.environ.get("HSA_OVERRIDE_GFX_VERSION")
         return True
 
     with (
         patch.object(stack_mod, "IS_WINDOWS", False),
         patch.object(stack_mod, "pip_install_try", side_effect = _record_env) as pip_try,
-        patch.object(stack_mod, "pip_install") as pip,
+        patch.object(stack_mod, "pip_install", side_effect = _record_env) as pip,
         patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False),
         patch.object(stack_mod, "_has_rocm_gpu", return_value = True),
         patch.object(stack_mod, "_infer_linux_amd_gfx_arch", return_value = inferred),
@@ -117,19 +115,13 @@ def _run_install(
 
 
 class TestSpoofedStrixHaloRouting:
-    """gfx1151 spoofed to gfx1100 by HSA_OVERRIDE_GFX_VERSION must still get AMD's
-    per-gfx1151 wheels, on a fresh install and on a repair."""
-
     def test_kernel_settles_it(self):
-        """amdkfd sets gfx_target_version before ROCr reads env, so kernel gfx1151 settles it."""
+        """amdkfd sets gfx_target_version before ROCr reads the env."""
         calls = _run_install(kfd_targets = ["gfx1151"], reprobe_devices = None)
         assert "repo.amd.com/rocm/whl/gfx1151/" in calls, calls
         assert "torch>=2.11.0,<2.12.0" in calls, calls
 
     def test_fresh_install_routes_to_the_gfx1151_index(self):
-        """The reported path with no KFD sysfs, so the re-probe corroborates. Before the
-        fix this produced download.pytorch.org/whl/rocm6.3 with torch>=2.4,<2.11.0, the
-        2.9.1+rocm6.3 that segfaulted."""
         calls = _run_install(reprobe_devices = ["gfx1151"])
         assert "repo.amd.com/rocm/whl/gfx1151/" in calls, calls
         assert "torch>=2.11.0,<2.12.0" in calls, calls
@@ -137,34 +129,27 @@ class TestSpoofedStrixHaloRouting:
         assert "rocm6.3" not in calls, calls
 
     def test_repair_over_the_broken_rocm63_torch(self):
-        """rocm6.3 torch (has_hip_torch True) must still reroute Strix, or segfault survives."""
         calls = _run_install(torch_probe_stdout = _ROCM63_TORCH, reprobe_devices = ["gfx1151"])
         assert "repo.amd.com/rocm/whl/gfx1151/" in calls, calls
         assert "torch>=2.11.0,<2.12.0" in calls, calls
 
     def test_uncorroborated_spoof_is_left_alone(self):
-        """Without kernel evidence a real gfx1100 dGPU looks like the spoof, so routing is kept."""
         calls = _run_install(reprobe_devices = None, rocm_version = (7, 1))
         assert "repo.amd.com" not in calls, calls
         assert "rocm7.1" in calls, calls
 
     def test_gfx1150_strix_point_spoofed_the_same_way(self):
-        """11.0.0 workaround covers every RDNA 3.5 part; Strix Point (gfx1150) gets the same fix."""
         calls = _run_install(inferred = "gfx1150", reprobe_devices = ["gfx1150"])
         assert "repo.amd.com/rocm/whl/gfx1150/" in calls, calls
 
 
 class TestPrecedenceStillHolds:
-    """Runtime-visible arch wins outside the one narrow spoof shape (the #7305 precedence)."""
-
     def test_no_override_set_keeps_todays_behaviour(self):
-        """Without the override there is no spoof evidence, so the probe is taken at face value."""
         calls = _run_install(env = {}, rocm_version = (7, 1))
         assert "gfx1151" not in calls, calls
         assert "rocm7.1" in calls, calls
 
     def test_kernel_showing_a_second_gpu_vetoes_the_correction(self):
-        """Spoofed probe merges Strix APU and gfx1100 dGPU; KFD sees both, so no correction."""
         calls = _run_install(
             kfd_targets = ["gfx1151", "gfx1100"],
             rocm_version = (7, 1),
@@ -173,7 +158,6 @@ class TestPrecedenceStillHolds:
         assert "rocm7.1" in calls, calls
 
     def test_mixed_host_with_two_devices_is_never_corrected(self):
-        """Two visible devices must decline the correction, so today's visible-mask selection decides."""
         calls = _run_install(
             gfx_devices = ("gfx1100", "gfx1100"),
             reprobe_devices = ["gfx1151", "gfx1100"],
@@ -183,13 +167,11 @@ class TestPrecedenceStillHolds:
         assert "rocm7.1" in calls, calls
 
     def test_probe_unrelated_to_the_inferred_arch_is_not_a_spoof(self):
-        """11.0.0 cannot make a part report gfx1030; gfx1030 on gfx1151 box is a second GPU."""
         calls = _run_install(gfx_devices = ("gfx1030",), rocm_version = (7, 1))
         assert "repo.amd.com" not in calls, calls
         assert "rocm7.1" in calls, calls
 
     def test_override_matching_the_physical_arch_is_not_a_spoof(self):
-        """Override 11.5.1 on a real gfx1151 masks nothing, so the ordinary reroute applies."""
         calls = _run_install(
             gfx_devices = ("gfx1151",),
             env = {"HSA_OVERRIDE_GFX_VERSION": "11.5.1"},
@@ -197,7 +179,6 @@ class TestPrecedenceStillHolds:
         assert "repo.amd.com/rocm/whl/gfx1151/" in calls, calls
 
     def test_real_gfx1100_dgpu_in_a_ryzen_ai_max_chassis(self):
-        """Real gfx1100 dGPU in a Ryzen AI Max chassis: the kernel tells it from the spoof."""
         calls = _run_install(
             kfd_targets = ["gfx1100"],
             reprobe_devices = ["gfx1100"],
@@ -208,14 +189,12 @@ class TestPrecedenceStillHolds:
         assert "rocm7.1" in calls, calls
 
     def test_real_gfx1100_dgpu_with_no_kfd_sysfs(self):
-        """Without KFD sysfs, a gfx1100 re-probe alone is evidence for the real card."""
         calls = _run_install(kfd_targets = (), reprobe_devices = ["gfx1100"], rocm_version = (7, 1))
         assert "repo.amd.com" not in calls, calls
         assert "gfx1151" not in calls, calls
         assert "rocm7.1" in calls, calls
 
     def test_deliberate_rdna2_override_is_not_a_strix_spoof(self):
-        """10.3.0 is the RX 6800 override; gfx1030 is no spoof, even if name-inferred gfx1151."""
         calls = _run_install(
             gfx_devices = ("gfx1030",),
             reprobe_devices = ["gfx1030"],
@@ -226,8 +205,7 @@ class TestPrecedenceStillHolds:
         assert "gfx1151" not in calls, calls
 
     def test_override_naming_a_third_arch_is_never_a_spoof(self):
-        """ROCr only renames an agent to the target the variable names, so 10.3.0 beside a gfx1100
-        reading came from the silicon, so no spoof to undo even if the kernel is silent."""
+        """ROCr only renames an agent to the target the override variable names."""
         calls = _run_install(
             env = {"HSA_OVERRIDE_GFX_VERSION": "10.3.0"},
             reprobe_devices = ["gfx1151"],
@@ -236,7 +214,6 @@ class TestPrecedenceStillHolds:
         assert "repo.amd.com" not in calls, calls
 
     def test_masked_mixed_host_reprobes_the_whole_machine(self):
-        """The re-probe must clear ROCR_VISIBLE_DEVICES too, or a masked second GPU stays hidden."""
         calls = _run_install(
             env = {
                 "HSA_OVERRIDE_GFX_VERSION": "11.0.0",
@@ -248,9 +225,6 @@ class TestPrecedenceStillHolds:
         assert "repo.amd.com" not in calls, calls
 
     def test_explicit_gfx_arch_override_still_wins(self):
-        """UNSLOTH_ROCM_GFX_ARCH is the documented escape hatch and outranks every
-        inference: a gfx906 host also carrying a stale override still gets the gfx906
-        legacy routing, never Strix wheels."""
         calls = _run_install(
             gfx_devices = ("gfx1100",),
             kfd_targets = ["gfx1151"],
@@ -261,11 +235,11 @@ class TestPrecedenceStillHolds:
             rocm_version = (7, 1),
         )
         assert "gfx1151" not in calls, calls
-        assert "rocm6.3" in calls, calls  # the gfx906 legacy index
+        assert "rocm6.3" in calls, calls
 
 
 class TestHsaOverrideArch:
-    """ROCr builds the target name as gfx<major><minor><hex(stepping)>, so 9.0.10 is gfx90a."""
+    """ROCr builds the target name as gfx<major><minor><hex(stepping)>."""
 
     @pytest.mark.parametrize(
         "value,expected",
@@ -276,7 +250,7 @@ class TestHsaOverrideArch:
             ("9.0.10", "gfx90a"),
             ("9.4.2", "gfx942"),
             ("  11.0.0  ", "gfx1100"),
-            ("11.0", None),  # not a triple
+            ("11.0", None),
             ("", None),
             ("garbage", None),
             ("11.0.x", None),
@@ -287,7 +261,7 @@ class TestHsaOverrideArch:
 
 
 class TestKfdGfxTargets:
-    """gfx_target_version=major*10000+minor*100+hex stepping; gfx1151=110501, 110511 is bogus."""
+    """gfx_target_version is major*10000+minor*100+stepping."""
 
     def _nodes(self, tmp_path, monkeypatch, nodes):
         root = tmp_path / "nodes"
@@ -298,7 +272,7 @@ class TestKfdGfxTargets:
         monkeypatch.setattr(stack_mod.sys, "platform", "linux")
         real_listdir, real_open = os.listdir, open
 
-        # os.path.join uses backslashes on Windows: match the sysfs path with either separator.
+        # os.path.join uses backslashes on Windows, so match either separator.
         def _listdir(path):
             return real_listdir(
                 str(root) if str(path).replace("\\", "/").endswith("topology/nodes") else path
@@ -318,7 +292,7 @@ class TestKfdGfxTargets:
             tmp_path,
             monkeypatch,
             [
-                "cpu_cores_count 16\nvendor_id 0\ngfx_target_version 0\n",  # CPU node
+                "cpu_cores_count 16\nvendor_id 0\ngfx_target_version 0\n",
                 "simd_count 640\nvendor_id 4098\ngfx_target_version 110501\n",
             ],
         )
@@ -329,16 +303,15 @@ class TestKfdGfxTargets:
             tmp_path,
             monkeypatch,
             [
-                "vendor_id 4098\ngfx_target_version 90010\n",  # gfx90a
-                "vendor_id 4318\ngfx_target_version 110000\n",  # NVIDIA KFD node
-                "vendor_id 4098\ngfx_target_version 110000\n",  # gfx1100
+                "vendor_id 4098\ngfx_target_version 90010\n",
+                "vendor_id 4318\ngfx_target_version 110000\n",
+                "vendor_id 4098\ngfx_target_version 110000\n",
             ],
         )
         assert stack_mod._kfd_gfx_targets() == ["gfx90a", "gfx1100"]
 
 
 def _sh_func(name: str) -> str:
-    """Extract one top-level POSIX function definition out of install.sh."""
     source = _INSTALL_SH.read_text(encoding = "utf-8")
     start = source.find(f"\n{name}() {{\n")
     assert start != -1, f"{name}() not found in install.sh"
@@ -349,7 +322,7 @@ def _sh_func(name: str) -> str:
 
 @functools.lru_cache(maxsize = None)
 def _no_rocm_tools_dir() -> str:
-    """Empty rocminfo/amd-smi stubs go ahead of PATH so the re-probe never reads the real GPU."""
+    """Failing stubs go ahead of PATH so the re-probe never reads the real GPU."""
     path = tempfile.mkdtemp(prefix = "no_rocm_tools_")
     atexit.register(shutil.rmtree, path, True)
     for tool in ("rocminfo", "amd-smi"):
@@ -360,7 +333,6 @@ def _no_rocm_tools_dir() -> str:
 
 
 def _run_sh(script: str, env = None) -> str:
-    """Run /bin/sh snippets with install.sh helpers sourced; rocminfo/amd-smi fakes go on PATH."""
     import subprocess as _sp
 
     preamble = (
@@ -383,8 +355,6 @@ def _run_sh(script: str, env = None) -> str:
 
 
 class TestInstallShParity:
-    """install.sh must match install_python_stack.py's verdict; these tests execute its shell helpers."""
-
     @pytest.mark.parametrize(
         "value,expected",
         [
@@ -424,7 +394,6 @@ class TestInstallShParity:
     )
     @requires_sh
     def test_decision_matches_python(self, inferred, probed, kfd, override, expected, why):
-        """The same named shapes on both paths. `why` names the rule each pins."""
         env = {"FAKE_KFD": kfd}
         if override:
             env["HSA_OVERRIDE_GFX_VERSION"] = override
@@ -444,7 +413,6 @@ class TestInstallShParity:
         assert (py or "") == expected, f"{why}: shell said {got!r}, python said {py!r}"
 
     def test_reroute_consults_the_correction(self):
-        """The helper existing is not enough; the Strix reroute has to call it."""
         source = _INSTALL_SH.read_text(encoding = "utf-8")
         # rfind: an earlier case on the same variable sets UNSLOTH_TORCH_BACKEND.
         idx = source.rfind('case "$_torch_index_leaf" in')
@@ -480,7 +448,6 @@ class TestInstallShParity:
     )
     @requires_sh
     def test_kfd_reader_matches_python(self, tmp_path, nodes, expected):
-        """KFD parser must decode gfx_target_version like Python, or Strix hosts are misrouted."""
         root = tmp_path / "nodes"
         root.mkdir()
         for i, body in enumerate(nodes):
@@ -493,7 +460,6 @@ class TestInstallShParity:
 
     @requires_sh
     def test_reprobe_falls_through_to_amd_smi_like_python_does(self, tmp_path):
-        """Older ROCm rocminfo fails without the override; install.sh falls back to amd-smi."""
         _bin = tmp_path / "bin"
         _bin.mkdir()
         (_bin / "rocminfo").write_text(
@@ -509,7 +475,7 @@ class TestInstallShParity:
         for _f in ("rocminfo", "amd-smi"):
             (_bin / _f).chmod(0o755)
         env = {
-            "FAKE_KFD": "",  # no /sys/class/kfd, so the re-probe is the only witness
+            "FAKE_KFD": "",
             "HSA_OVERRIDE_GFX_VERSION": "11.0.0",
             "PATH": str(_bin) + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
         }
@@ -528,13 +494,9 @@ class TestInstallShParity:
         assert py == got, (py, got)
 
     def test_reprobe_clears_the_visible_masks_too(self):
-        """install.sh's re-probe runs `unset HSA_OVERRIDE_GFX_VERSION
-        ROCR_VISIBLE_DEVICES HIP_VISIBLE_DEVICES`, so the Python one must drop all three
-        too: a mask left in place hides the second GPU that vetoes the correction."""
         _unset = [
             ln for ln in _sh_func("_hsa_spoofed_physical_gfx").splitlines() if "(unset " in ln
         ]
-        # One per re-probe tool; fewer would re-probe a masked or spoofed machine.
         assert _unset, _unset
         for _line in _unset:
             for _var in (
@@ -575,8 +537,7 @@ class TestInstallShParity:
             assert _var not in seen["env"], _var
 
 
-# Shared fake rocminfo: ROCr renames agents to HSA_OVERRIDE_GFX_VERSION's target and repeats
-# the token per Name/ISA line, so the shell's raw grep yields several lines per GPU.
+# Fake ROCr renames agents to the override target; rocminfo repeats the token per Name/ISA line.
 _FAKE_ROCMINFO = r"""#!/bin/sh
 _phys="${FAKE_PHYSICAL:-}"
 _spoof=$(printf '%s' "${HSA_OVERRIDE_GFX_VERSION:-}" | awk '
@@ -614,7 +575,6 @@ def fake_rocminfo(tmp_path_factory):
 
 
 def _shapes(seed: int, count: int):
-    """Randomized host matrix; override values include empty, malformed and absurd strings users produce."""
     import random
 
     rng = random.Random(seed)
@@ -657,8 +617,6 @@ def _shapes(seed: int, count: int):
 
 @requires_sh
 class TestRandomizedParity:
-    """install.sh and install_python_stack.py must agree on every host shape, including the re-probe."""
-
     @pytest.mark.parametrize("seed", [0, 1])
     def test_verdicts_agree(self, seed, fake_rocminfo):
         divergences = []
@@ -701,7 +659,6 @@ class TestRandomizedParity:
 
     @pytest.mark.parametrize("seed", [0])
     def test_never_corrects_without_corroboration(self, seed, fake_rocminfo):
-        """A verdict needs the kernel or an unspoofed rocminfo to name that exact arch alone."""
         for shape in _shapes(seed, 100):
             env = {
                 "FAKE_KFD": "\n".join(shape["kfd"]),
@@ -727,7 +684,6 @@ class TestRandomizedParity:
                 )
             if py is None:
                 continue
-            # Corroborated by the kernel or the unspoofed re-probe, never by the variable alone.
             assert shape["kfd"] == [py] or list(dict.fromkeys(shape["physical"])) == [py], (
                 shape,
                 py,
@@ -827,12 +783,11 @@ class TestCallSiteParity:
                 )
         assert not divergences, divergences[:5]
         if override == "11.0.0":
-            # 11.0.0 on a gfx1151 chassis is the reported case and must correct somewhere.
             assert corrections, f"no shape corrected across {shapes} shapes"
 
 
 class TestConfirmedSpoofIsClearedBeforeLaunch:
-    """ROCr rebuilds the agent from HSA_OVERRIDE_GFX_VERSION in later processes; clear a disproved one."""
+    """ROCr rebuilds the agent from HSA_OVERRIDE_GFX_VERSION in later processes."""
 
     def test_reroute_clears_the_variable_it_disproved(self):
         probe = {}
@@ -841,7 +796,6 @@ class TestConfirmedSpoofIsClearedBeforeLaunch:
         assert probe["HSA_OVERRIDE_GFX_VERSION"] is None, probe
 
     def test_declined_spoof_keeps_the_users_override(self):
-        """Declined spoof keeps generic wheels and the user's HSA override; nothing disproved."""
         probe = {}
         calls = _run_install(
             kfd_targets = ["gfx1100"],
@@ -853,7 +807,6 @@ class TestConfirmedSpoofIsClearedBeforeLaunch:
         assert probe["HSA_OVERRIDE_GFX_VERSION"] == "11.0.0", probe
 
     def test_unspoofed_strix_reroute_leaves_the_environment_alone(self):
-        """Honest gfx1151 reroutes normally; with no confirmed spoof, the clear must not fire."""
         probe = {}
         calls = _run_install(
             gfx_devices = ("gfx1151",),
@@ -864,9 +817,7 @@ class TestConfirmedSpoofIsClearedBeforeLaunch:
         assert probe["HSA_OVERRIDE_GFX_VERSION"] == "11.5.1", probe
 
     def test_install_sh_clears_it_on_the_same_branch(self):
-        """The shell path is what matters for the reported flow: install.sh execs Unsloth
-        from this very shell and install_python_stack.py runs as a grandchild, so a pop
-        there cannot reach the launch."""
+        """install_python_stack.py runs as install.sh's grandchild, so a pop there cannot reach the launch."""
         source = _INSTALL_SH.read_text(encoding = "utf-8")
         start = source.find('if [ -n "$_strix_gfx" ] && _rocm_leaf_below')
         assert start != -1, "install.sh's Strix reroute branch moved"
@@ -897,7 +848,6 @@ class TestConfirmedSpoofIsClearedBeforeLaunch:
 
 
 def _spoof_clear_guard() -> str:
-    """The real `if` condition guarding the HSA_OVERRIDE_GFX_VERSION unset, out of install.sh."""
     source = _INSTALL_SH.read_text(encoding = "utf-8")
     marker = "\n                unset HSA_OVERRIDE_GFX_VERSION\n"
     at = source.find(marker)
@@ -909,7 +859,6 @@ def _spoof_clear_guard() -> str:
 
 @requires_sh
 def test_no_torch_keeps_the_override_because_no_per_gfx_wheels_are_installed():
-    """Clearing the spoof is sound only when per-gfx wheels are installed; with --no-torch it must stay."""
     guard = _spoof_clear_guard()
     assert "SKIP_TORCH" in guard, guard
 

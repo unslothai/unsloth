@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Run functions from unsloth/kernels/utils.py without importing unsloth (which needs a GPU)."""
+"""Importing unsloth needs a GPU."""
 
 import ast
 from pathlib import Path
@@ -10,7 +10,6 @@ SOURCE = Path(__file__).parents[2] / "unsloth" / "kernels" / "utils.py"
 
 
 def load_function(name, namespace):
-    """Exec `name` and the utils.py functions it reaches into `namespace`, which supplies the other globals."""
     tree = ast.parse(SOURCE.read_text(encoding = "utf-8"))
     top = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
     assert name in top, f"unsloth/kernels/utils.py no longer defines {name}"

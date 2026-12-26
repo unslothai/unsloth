@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO packs rows longer than the model's sliding window where a packed row keeps that window (Gemma 3)."""
-
 import sys
 import types
 from pathlib import Path
@@ -120,7 +118,6 @@ def test_a_pipeline_is_not_probed(packing_module):
 
 
 def test_every_layer_must_keep_the_window(packing_module, monkeypatch):
-    """The first layer keeps the window, the last one drops it only in packed rows."""
     model = _tiny("mistral")
     keeps = _packing().packed_rows_keep_window
     assert keeps(model) is True
@@ -153,7 +150,7 @@ def test_models_that_stay_padded(packing_module):
     model.config.model_type = "gpt_oss"  # its own attention
     assert keeps(model) is False
     model = _tiny("gemma3")
-    model.config.sliding_window = None  # nothing to check
+    model.config.sliding_window = None
     assert keeps(model) is False
 
 
@@ -196,7 +193,6 @@ def test_scoring_packs_long_rows_only_with_the_checked_attention(checked, now, p
 
 
 def _block_compile(monkeypatch, scopes):
-    """Stands in for unsloth.models._block_compile: records what runs uncompiled."""
     import contextlib
 
     @contextlib.contextmanager
@@ -228,7 +224,7 @@ def test_checks_that_run_once_do_not_compile(packing_module, monkeypatch):
     reference = _packing().packing_reference_forward
     row = torch.zeros(1, 100, dtype = torch.long)
     assert reference(forward, input_ids = row) is row
-    assert calls == [True, False]  # falls back to the compiled forward
+    assert calls == [True, False]
     del calls[:]
     long = torch.zeros(1, 2049, dtype = torch.long)
     assert reference(forward, input_ids = long) is long

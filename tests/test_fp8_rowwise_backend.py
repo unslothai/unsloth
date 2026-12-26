@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Rowwise FP8 must run where FBGEMM has no kernel (sm120 raises "cutlass cannot initialize").
+# sm120 has no FBGEMM rowwise FP8 kernel; rowwise FP8 must still run there.
 import os
 
 import pytest
@@ -71,7 +71,6 @@ def test_every_backend_matches_reference(F, backend, monkeypatch):
     torch.manual_seed(0)
     w, s = _rowwise_weight(768, 512)
     X = torch.randn(2, 48, 512, device = dev, dtype = torch.bfloat16, requires_grad = True)
-    # FbgemmFp8Linear stores its bias in float32.
     bias = torch.randn(768, device = dev, dtype = torch.float32)
     y = F.FbgemmFp8Linear_matmul.apply(X, w, s, bias, backend)
     W = w.float() * s
@@ -97,7 +96,7 @@ def test_quantize_matches_fbgemm(F):
     for scale_ub in (None, torch.tensor([30.0], device = dev)):
         q_ref, s_ref = torch.ops.fbgemm.quantize_fp8_per_row(x, scale_ub = scale_ub)
         q, s = F._quantize_fp8_per_row(x, scale_ub)
-        # FBGEMM's fast-math division can land 1 ulp lower, flipping exact rounding ties by one FP8 step.
+        # FBGEMM's fast-math division can land 1 ulp lower, flipping rounding ties by one FP8 step.
         torch.testing.assert_close(s.view(-1), s_ref, rtol = 1e-6, atol = 0)
         assert (q.float() != q_ref.float()).float().mean() < 1e-3
         steps = (q.float() - q_ref.float()).abs() / q_ref.float().abs().clamp(min = 2**-9)

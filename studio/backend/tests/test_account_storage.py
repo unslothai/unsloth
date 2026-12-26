@@ -586,8 +586,6 @@ def test_a_symlinked_database_resolves_its_path_once(account_home, tmp_path):
 def test_no_account_database_recreates_a_retired_workspace(
     account_home, monkeypatch, module_name, connect_name
 ):
-    """A create or update in flight at account deletion must not restore the renamed-aside
-    workspace; its private headers would sit in a directory no identity owns."""
     from routes.accounts import retire_account_roots
 
     monkeypatch.setattr("core.inference.mcp_client.close_mcp_sessions", lambda: None)

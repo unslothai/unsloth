@@ -13,7 +13,7 @@ const { ggufQuantLabel } = await import(
 );
 
 test("a quant picked from the list reads as its quant key, not the file name llama echoes", () => {
-  // The loader sends the file name, llama status echoes it, and picker rows key the quant.
+  // llama echoes the file name; picker rows key by quant.
   const loaded = (gguf_variant: string | null) =>
     audioLoadedSelection(
       { active_model: "unsloth/orpheus-3b-0.1-ft-GGUF", gguf_variant },

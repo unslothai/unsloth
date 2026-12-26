@@ -35,8 +35,7 @@ from core.training.training import TrainingBackend
 
 @pytest.fixture(autouse = True)
 def _stub_worker_module():
-    """Stub ``core.training.worker`` so the respawn's lazy import of the
-    torch-heavy worker is never required."""
+    """Avoid the torch-heavy worker import."""
     prev = sys.modules.get("core.training.worker")
     stub = _types.ModuleType("core.training.worker")
     stub.run_training_process = lambda **kwargs: None

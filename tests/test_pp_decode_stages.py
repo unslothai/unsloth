@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth's one-token decode step cut between pipeline stages: a stage before the last hands on the residual stream,
-the next one starts from it in place of an embedding. Same bits as the uncut step."""
-
 import contextlib
 import types
 
@@ -41,7 +38,7 @@ def _attention(
     attention_mask = None,
     rotary_seq_len = None,
 ):
-    """Stands in for the GPU attention: depends on the layer's weights, its cache and the positions."""
+    """Stands in for GPU attention: depends on layer weights, cache and positions."""
     keys, values = past_key_value
     out = self.o_proj(self.q_proj(hidden_states)) + keys.mean() * position_ids[..., None]
     grown = torch.cat([keys, keys[:, :, -1:]], dim = 2)
@@ -101,7 +98,7 @@ def test_a_decode_step_cut_between_stages_matches_the_whole_step(cut, dtype, mon
 
 
 def test_the_driver_takes_the_step_with_the_arguments_of_unsloths_generate():
-    """Unsloth's prepare_inputs_for_generation always passes cache_position: it kept the fast step from ever running."""
+    """Unsloth's generate always passes cache_position, which the fast step must accept."""
     from unsloth.models import pp_driver
 
     model = _model(torch.float32)
@@ -138,7 +135,6 @@ def test_the_driver_takes_the_step_with_the_arguments_of_unsloths_generate():
     with torch.no_grad():
         assert pp_driver.PipelineDriver._decode(driver, cache, kwargs) is not None
         assert driver.stats["fast_decode_steps"] == 1 and cache.length == PAST + 1
-        # What the step does not know takes the whole forward.
         assert (
             pp_driver.PipelineDriver._decode(
                 driver, cache, {**kwargs, "token_type_ids": kwargs["input_ids"]}
@@ -148,7 +144,6 @@ def test_the_driver_takes_the_step_with_the_arguments_of_unsloths_generate():
 
 
 def test_a_stage_reads_like_a_model_for_captured_steps():
-    """What _decode_graphs reads of a model: this stage's weights only, and hidden states for the token."""
     from unsloth.models import _decode_graphs, pp_driver
 
     model = _model(torch.float32)
@@ -174,8 +169,7 @@ def test_a_stage_reads_like_a_model_for_captured_steps():
 
 
 def test_a_stage_knows_the_padding_and_positions_without_reading_the_gpu(monkeypatch):
-    """Every stage gets the token's mask on the processor: a step with padding takes the padded graph and asks the GPU
-    for nothing, and the padding stays on the GPU for the whole generate."""
+    """Every stage gets the token's mask on the CPU, so padding needs no GPU read."""
     from unsloth.models import _decode_graphs, pp_driver
 
     model = _model(torch.float32)
@@ -236,8 +230,7 @@ def test_a_stage_knows_the_padding_and_positions_without_reading_the_gpu(monkeyp
 
 @pytest.mark.parametrize("swapped", [None, 0, 1])
 def test_all_stages_take_the_one_token_step_or_none(swapped, monkeypatch, capsys):
-    """offload_layers can put layers of one stage alone into host RAM: that stage has no one-token step, so the other
-    one must not ask it for one."""
+    """offload_layers can leave one stage alone without a one-token step."""
     from unsloth.models import pp_driver
 
     drivers = []

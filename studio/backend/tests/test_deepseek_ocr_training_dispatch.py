@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeepSeek-OCR training (Torch collator, MLX resize skip) is picked from the loaded architecture."""
-
 import ast
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,13 +21,11 @@ def _model(architectures):
     [
         (["DeepseekOCRForCausalLM"], "deepseek-ai/DeepSeek-OCR", True),
         (["DeepseekOCR2ForCausalLM"], "deepseek-ai/DeepSeek-OCR-2", True),
-        # A renamed local copy or fork keeps its architecture.
         (["DeepseekOCR2ForCausalLM"], "/data/models/receipt-reader", True),
         (["DeepseekOCRForCausalLM"], "team/invoice-v3", True),
         # A text model whose name holds both words is not OCR.
         (["LlamaForCausalLM"], "team/deepseek-ocr-notes", False),
         (["DeepseekV3ForCausalLM"], "someone/DeepSeek-V3-ocr-distill", False),
-        # No architecture listed: the name still decides, as before.
         (None, "unsloth/DeepSeek-OCR", True),
         ([], "unsloth/Llama-3.2-1B", False),
     ],

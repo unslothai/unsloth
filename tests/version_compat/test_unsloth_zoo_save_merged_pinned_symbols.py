@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Pinned-symbol canary for unsloth-zoo save_pretrained_merged guards
-(unslothai/unsloth-zoo#647 / unslothai/unsloth#5410). Skips until #647
-lands, then becomes a hard gate. CPU-only static fetch."""
+"""Skips until unsloth-zoo#647 lands, then becomes a hard gate."""
 
 from __future__ import annotations
 

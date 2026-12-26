@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Read GGUF tensors with several threads: transformers' own copy faults a memory map in page by page, ~0.5 GB/s.
-
-A hard disk or a network drive may prefer one thread, so the first pieces of a file system are timed both ways. Small
-tensors, anything unusual and any failed read take the stock copy. UNSLOTH_GGUF_PARALLEL_READ=0 turns it off."""
+"""Read GGUF tensors with several threads. UNSLOTH_GGUF_PARALLEL_READ=0 turns it off."""
 
 import functools
 import mmap

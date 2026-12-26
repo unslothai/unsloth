@@ -49,8 +49,8 @@ def _fake_convert(**kwargs):
     os.makedirs(directory, exist_ok = True)
     stem = os.path.basename(directory)
     files = []
-    for suffix in ("Q8_0.gguf", "BF16-mmproj.gguf"):
-        path = os.path.join(directory, f"{stem}.{suffix}")
+    for name in (f"{stem}.Q8_0.gguf", f"{stem}.BF16.gguf", f"mmproj-{stem}.BF16.gguf"):
+        path = os.path.join(directory, name)
         open(path, "wb").write(b"GGUF")
         files.append(path)
     open(os.path.join(directory, "config.json"), "w").write("{}")
@@ -82,7 +82,8 @@ def push(monkeypatch):
 
 EXPECTED_PATHS = {
     "my-model.Q8_0.gguf",
-    "my-model.BF16-mmproj.gguf",
+    "my-model.BF16.gguf",
+    "mmproj-my-model.BF16.gguf",
     "config.json",
     "Modelfile",
     "README.md",

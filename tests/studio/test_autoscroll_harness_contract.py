@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The two autoscroll harnesses must compare every metric they record, or they go false-green."""
-
 import ast
 import types
 
@@ -15,7 +13,7 @@ STUDIO_TESTS = ROOT / "tests" / "studio"
 
 
 def _require_playwright_page():
-    """Test the symbol the harness imports, since a bare playwright package imports as a namespace."""
+    """A bare playwright package imports as a namespace, so check for `Page`."""
     sync_api = pytest.importorskip("playwright.sync_api")
     if not hasattr(sync_api, "Page"):
         pytest.skip(
@@ -30,28 +28,24 @@ def source(name: str) -> str:
 
 
 def verdict(name: str) -> str:
-    """Everything from `def main()` on: the only place a metric turns into an exit code."""
     text = source(name)
     start = text.index("def main()")
     return text[start:]
 
 
 def test_chat_autoscroll_asserts_the_detached_stream_actually_grew() -> None:
-    # `stillDetached` means nothing unless the stream added height (`grewWhileDetached`).
     main = verdict("playwright_chat_autoscroll.py")
     assert 'intent["stillDetached"]' in main
     assert 'intent["grewWhileDetached"]' in main
 
 
 def test_research_freeze_asserts_the_dialog_took_the_modal_layer() -> None:
-    # The stranded `pointer-events: none` checks only test something if the dialog went modal first.
     main = verdict("playwright_research_freeze.py")
     assert 'modal["body_pointer_events_after_approve"]' in main
     assert 'modal["body_pointer_events_while_open"]' in main
 
 
 def test_research_freeze_asserts_the_stream_had_something_to_follow() -> None:
-    # An empty activity list measures nothing; compare against the pre-stream baseline, not zero.
     main = verdict("playwright_research_freeze.py")
     assert 'stream["raf_per_second"]' in main
     assert 'stream["activities"]' in main
@@ -59,14 +53,14 @@ def test_research_freeze_asserts_the_stream_had_something_to_follow() -> None:
 
 
 def test_research_freeze_asserts_the_report_stall_and_its_own_probe() -> None:
-    # A stall of zero (no second sample) must fail too, or the budget passes on any tree.
+    # A stall of zero (no second sample) must fail too.
     main = verdict("playwright_research_freeze.py")
     assert 'results["report"]["main_thread_stall_ms"] > MAIN_THREAD_STALL_BUDGET_MS' in main
     assert 'results["report"]["main_thread_stall_ms"] <= 0' in main
 
 
 def test_research_freeze_keeps_a_hit_tested_click_in_the_report_phase() -> None:
-    # A synthetic element.click() skips hit testing, so the verdict must read actionability.
+    # A synthetic element.click() skips hit testing.
     source_text = source("playwright_research_freeze.py")
     assert "page.click('[data-smoke=\"click-probe\"]'" in source_text
     main = verdict("playwright_research_freeze.py")
@@ -75,7 +69,6 @@ def test_research_freeze_keeps_a_hit_tested_click_in_the_report_phase() -> None:
 
 
 def test_harnesses_report_why_the_page_failed() -> None:
-    # A thrown entry module and a slow one both look like a locator timeout with no output.
     for name in (
         "playwright_chat_autoscroll.py",
         "playwright_research_freeze.py",
@@ -87,7 +80,6 @@ def test_harnesses_report_why_the_page_failed() -> None:
 
 
 def test_ansi_smoke_keeps_the_failed_page_and_the_server_output() -> None:
-    # Keep the screenshot, body excerpt and vite transform errors; the live log dies with the runner.
     text = source("playwright_strip_ansi_smoke.py")
     assert "dump(page, vite)" in text, "the assertions do not run under the dump"
     assert "dump_diagnostics(page, ART" in text
@@ -95,7 +87,6 @@ def test_ansi_smoke_keeps_the_failed_page_and_the_server_output() -> None:
 
 
 def test_the_ansi_dump_survives_a_vite_server_that_is_still_talking(tmp_path, monkeypatch) -> None:
-    # A daemon thread fills the tail deque while vite lives; the dump runs before the server stops.
     import importlib.util
     import threading
     from collections import deque
@@ -134,7 +125,7 @@ def test_the_ansi_dump_survives_a_vite_server_that_is_still_talking(tmp_path, mo
 
 
 def test_stream_pacing_asserts_its_long_task_probe_measured_something() -> None:
-    # longTaskMs is 0 both when the render is free and when the observer never ran (non-Chromium).
+    # longTaskMs is also 0 when the observer never ran (non-Chromium).
     main = verdict("playwright_stream_pacing.py")
     assert 'results.get("longTaskSupported")' in main
     assert 'results["longTasks"] <= 0' in main
@@ -143,7 +134,6 @@ def test_stream_pacing_asserts_its_long_task_probe_measured_something() -> None:
 
 
 def test_stream_pacing_asserts_the_reply_was_actually_painted() -> None:
-    # A page that rendered nothing scores zero on every budget, so assert the workload first.
     main = verdict("playwright_stream_pacing.py")
     assert 'results["paintedChars"] < floor' in main
     assert 'results["arrivals"]' in main
@@ -152,7 +142,6 @@ def test_stream_pacing_asserts_the_reply_was_actually_painted() -> None:
 
 
 def test_harnesses_own_their_dev_server() -> None:
-    # A shared server outlives a killed wrapper and strands the port; each harness owns its own.
     for name in (
         "playwright_chat_autoscroll.py",
         "playwright_research_freeze.py",
@@ -167,19 +156,15 @@ def test_harnesses_own_their_dev_server() -> None:
         assert "wait_for_smoke_page" in text, f"{name} gates on status rather than on content"
 
 
-# The thread-weight harness asserts no budgets, so every metric it records must be printed.
 THREAD_WEIGHT = "playwright_thread_weight.py"
 
 
 def thread_weight_verdict() -> str:
-    """Everything from `def harness_failures(` on. Unlike the harnesses above, this one turns
-    metrics into an exit code there rather than in `main()`."""
     text = source(THREAD_WEIGHT)
     return text[text.index("def harness_failures(") :]
 
 
 def _dict_keys(node: ast.AST, helpers: dict[str, set[str]]) -> set[str]:
-    """String keys of a dict literal, following `**helper(...)` into the helper's return dict."""
     keys: set[str] = set()
     if not isinstance(node, ast.Dict):
         return keys
@@ -195,7 +180,6 @@ def _dict_keys(node: ast.AST, helpers: dict[str, set[str]]) -> set[str]:
 
 
 def _thread_weight_recorded() -> dict[str, set[str]]:
-    """{action: recorded metric names} for every `result["action"] = {...}` in the harness."""
     tree = ast.parse(source(THREAD_WEIGHT))
     helpers: dict[str, set[str]] = {}
     for node in ast.walk(tree):
@@ -224,16 +208,13 @@ def _thread_weight_recorded() -> dict[str, set[str]]:
 
 
 def test_thread_weight_records_the_four_actions() -> None:
-    # An empty result set would let the coverage test below pass vacuously.
     recorded = _thread_weight_recorded()
     assert {"keystroke", "scroll", "menu", "delete"} <= set(recorded)
-    # Each action records its timings plus five CDP counters and three long-task fields.
     for action, keys in recorded.items():
         assert len(keys) >= 10, f"{action} recorded only {len(keys)} metrics: {sorted(keys)}"
 
 
 def test_thread_weight_row_shapes_stay_distinct() -> None:
-    """TABLE_ROWS is (label, pick); GROWTH_AXES adds floored; a mix-up breaks print_table late."""
     import importlib
     import sys
 
@@ -261,24 +242,20 @@ def test_thread_weight_prints_every_metric_it_records() -> None:
 
 
 def test_thread_weight_proves_it_discriminates_rather_than_gating_on_a_budget() -> None:
-    # Fails with no clicks; scoped to the verdict region, since the text recurs in the source.
     main = thread_weight_verdict()
     assert "GROWTH_AXES" in main
     assert "no measured axis rose with N" in main
-    # The menu opens non-modally; the verdict must reject a run mixing modes across N.
     assert 'menu["body_pointer_events_while_open"]' in main
     assert 'menu["items_while_open"]' in main
     assert 'deleted["messages_after"]' in main
     # A keystroke that never reached the runtime still reports the double-rAF paint floor.
     assert 'row["paint_floor_ms"]' in main
     assert 'keystroke["runtime_text"] != keystroke["dom_text"]' in main
-    # Network requests and console warnings each cost a CDP round trip that grows with N.
     assert 'row["stray_api_requests"]' in main
     assert 'row["console_warnings"]' in main
 
 
 def _thread_weight_row(deleted: bool = True, layer: str = "auto") -> dict:
-    """One healthy column of the thread-weight table, optionally with a delete that did nothing."""
     return {
         "counts": {
             "messages": 10_000,
@@ -311,7 +288,6 @@ def _thread_weight_row(deleted: bool = True, layer: str = "auto") -> dict:
 
 
 def test_thread_weight_rejects_a_dead_delete_at_every_size() -> None:
-    """Delete checks go in the per-size loop so each measured column proves its own delete."""
     import importlib
     import sys
 

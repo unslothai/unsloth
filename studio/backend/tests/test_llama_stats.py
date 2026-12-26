@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the llama-server /metrics -> engine_stats translator: generation
-throughput comes from generated-token metrics (not llama_decode() calls), and
-the unexposed kv_cache_usage_ratio is never fabricated into the log line."""
-
 from core.inference.llama_stats import LlamaServerStatsLogger
 
 
@@ -20,7 +16,6 @@ class _Capture:
 
 
 def _drive(snaps):
-    """Run _run() synchronously over `snaps`, then stop deterministically."""
     cap = _Capture()
     lg = LlamaServerStatsLogger("http://127.0.0.1:0", cap)
     lg._interval = 0.001  # bypass the 1s floor

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GPU: full fine-tuning GRPO with beta > 0 and UNSLOTH_OFFLOAD_REF_MODEL=1 keeps the reference in pinned host
-memory, scores it from a GPU copy, and the reference log-probs are bit-identical to a resident reference."""
-
 from __future__ import annotations
 
 import json
@@ -109,6 +106,6 @@ def test_grpo_full_finetune_reference_offload(tmp_path):
     assert origin == os.path.realpath(os.path.join(REPO, "unsloth", "__init__.py")), (origin, REPO)
     assert out["devices_after_init"] == ["cpu"] and out["pinned"], out
     assert out["devices_after_train"] == ["cpu"], out
-    # One engaged call per generation batch; the scoring method recurses per chunk with the copy resident.
+    # One engaged call per generation batch; scoring recurses per chunk with the copy resident.
     assert out["engaged"] >= 2 and out["ref_calls"] >= out["engaged"], out
     assert all(out["equal"]), out

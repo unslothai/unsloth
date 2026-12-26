@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -72,8 +73,7 @@ test("the frontend and backend copies of the gate pattern stay in sync", () => {
     read("../src/features/model-picker/components/model-selector/reasoning-enabled-pin.ts").match(
       /const sizeRe = \/(.+?)\/;/,
     ),
-    // The backend gate lives in _default_thinking_for_identifier (#23919); read the size
-    // pattern it searches each path segment with.
+    // The backend gate is in _default_thinking_for_identifier (#23919).
     read("../../backend/core/inference/llama_cpp.py").match(
       /def _default_thinking_for_identifier\([\s\S]*?re\.search\(r"(.+?)", segment\)/,
     ),

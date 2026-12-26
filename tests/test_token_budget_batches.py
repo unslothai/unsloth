@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_TOKEN_BALANCE / UNSLOTH_TOKEN_BUDGET: partitioner, step invariants, exact split loss. CPU only."""
-
 from __future__ import annotations
 
 import contextlib
@@ -284,15 +282,13 @@ def test_budgeted_training_step_sums_chunks_and_syncs_once(monkeypatch):
     # Without a token count the loss is a per-call mean, so the batch is not split.
     seen.clear()
     with pytest.raises(TypeError):
-        # The fake divides by num_items_in_batch: reaching it unsplit with None proves the pass-through.
+        # The fake divides by num_items_in_batch, so an unsplit None call proves the pass-through.
         trainer.training_step(None, batch, None)
     assert seen == [(40, None)]
 
 
 def test_budget_leaves_pipeline_parallel_steps_whole(monkeypatch, capsys):
-    """models/pp_env.py's training_step splits each batch into its own micro-batches and folds the GA window;
-    a budget chunk would reach it as a short batch (an explicit UNSLOTH_PP_MICROBATCHES then need not divide
-    it, and the first chunk of a window's last batch would flush the window)."""
+    """PP's training_step makes its own micro-batches, so a budget chunk would reach it as a short batch."""
     monkeypatch.setenv("UNSLOTH_TOKEN_BUDGET", "16")
     monkeypatch.delenv("UNSLOTH_TOKEN_BALANCE", raising = False)
     trainer, seen = _fake_trainer()
@@ -349,7 +345,7 @@ def test_balanced_dataloader_end_to_end_with_accelerate_shards(monkeypatch):
 
 
 class _MeanLabelSmoother:
-    # transformers < 5 LabelSmoother.__call__ signature: no num_items_in_batch, returns a per-call mean.
+    # transformers < 5 LabelSmoother signature: no num_items_in_batch, returns a per-call mean.
     def __call__(
         self,
         model_output,
@@ -411,7 +407,7 @@ def test_split_refuses_media_keys_and_per_sample_metadata():
         "labels": torch.ones(4, 8, dtype = torch.long),
     }
     assert len(tb.split_batch_by_token_budget(rows, 8)) == 4
-    # Flattened images that happen to total B rows still must not be paired row by row.
+    # Flattened images that happen to total B rows must not be paired row by row.
     for extra in (
         {"pixel_values": torch.ones(4, 3)},
         {"image_grid_thw": torch.ones(4, 3, dtype = torch.long)},
@@ -645,8 +641,7 @@ dist.destroy_process_group()
 """
 
 
-# "8,8" fits the budget and has only 2 sequences, too few to match rank 0's 3 chunks; "4,4,4" also
-# fits but can be cut into 3 chunks, so both ranks split.
+# "8,8" has too few sequences to match rank 0's 3 chunks; "4,4,4" can be cut into 3.
 @pytest.mark.parametrize(
     "other, expected", [("8,8", (1, 1)), ("4,5,3,6,2,4,6,4,6", (3, 3)), ("4,4,4", (3, 3))]
 )
@@ -708,8 +703,7 @@ def test_length_dependent_rope_steps_aside_for_split_and_balance(key, kind):
 
 
 def test_balance_steps_aside_for_padded_batches(monkeypatch, capsys):
-    # Padded rows: balancing token sums spreads the long rows over every micro-batch, so the
-    # padded token count grows while the longest micro-batch, and so the peak, stays the same.
+    # Balancing padded rows grows the padded token count without lowering the peak.
     datasets = pytest.importorskip("datasets")
     monkeypatch.setenv("UNSLOTH_TOKEN_BALANCE", "1")
     monkeypatch.delenv("UNSLOTH_TOKEN_BUDGET", raising = False)
@@ -765,7 +759,7 @@ def test_label_steps_keep_rows_and_even_out_step_labels():
     after = [sum(counts[i] for i in out[s : s + 16]) for s in range(0, 256, 16)]
     assert sum(before) == sum(after)
     assert _cv(after) < 0.25 * _cv(before)
-    # Steps come out in order of their earliest row, rows keep their relative order inside a step.
+    # Steps are ordered by earliest row, and rows keep their relative order inside a step.
     position = {index: p for p, index in enumerate(indices)}
     firsts = [min(position[i] for i in out[s : s + 16]) for s in range(0, 256, 16)]
     assert firsts == sorted(firsts)
@@ -777,7 +771,7 @@ def test_label_steps_keep_rows_and_even_out_step_labels():
 
 
 def test_label_steps_are_never_less_even_than_the_order_given():
-    # The heuristic regroups these into steps of 11 and 7 labels; the order given has 8 and 10.
+    # The heuristic alone gives steps of 11 and 7 labels; the given order has 8 and 10.
     counts = [2, 3, 3, 9, 0, 1]
     out = tb.balance_label_steps(list(range(6)), counts, 3)
     sums = [sum(counts[i] for i in out[s : s + 3]) for s in (0, 3)]
@@ -838,7 +832,7 @@ def test_label_sampler_keeps_the_multiset_and_regroups_only_inside_windows(n, ke
     if keep_first_window:
         assert out[:step] == list(range(step))
         start = step
-    # Rows only move inside their window of `window` steps; the partial tail step is untouched.
+    # Rows only move inside their window of `window` steps; the partial tail is untouched.
     full = (n - start) // step * step
     for a in range(start, start + full, step * window):
         b = min(a + step * window, start + full)
@@ -913,7 +907,7 @@ def test_labels_mode_steps_aside_without_a_label_column(monkeypatch, capsys):
 def test_dataset_label_counts_apply_every_collator_mask():
     datasets = pytest.importorskip("datasets")
 
-    # labels and assistant_masks together: TRL's collator applies both, so only the last token counts.
+    # TRL's collator applies both labels and assistant_masks, so only the last token counts.
     both = datasets.Dataset.from_dict(
         {"input_ids": [[1, 2, 3, 4]], "labels": [[1, 2, 3, 4]], "assistant_masks": [[0, 0, 0, 1]]}
     )
@@ -933,12 +927,12 @@ def test_dataset_label_counts_apply_every_collator_mask():
         }
     )
     assert tb._dataset_label_counts(three) == [2]
-    # Packed row of two 4-token documents, all labels kept: the second document's first token is masked (6, not 7).
+    # The second packed document's first token is masked, so 6 labels, not 7.
     packed = datasets.Dataset.from_dict(
         {"input_ids": [list(range(8))], "labels": [list(range(8))], "seq_lengths": [[4, 4]]}
     )
     assert tb._dataset_label_counts(packed) == [6]
-    # Formatted datasets hand back tensors / arrays per row (a multi-document seq_lengths tensor cannot be truth-tested).
+    # Formatted datasets return tensors, and a multi-document seq_lengths tensor cannot be truth-tested.
     three_docs = datasets.Dataset.from_dict(
         {"input_ids": [list(range(9))], "labels": [list(range(9))], "seq_lengths": [[3, 3, 3]]}
     )

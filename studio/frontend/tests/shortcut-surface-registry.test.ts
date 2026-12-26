@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Checks read self-registered elements plus what sits outside the app root, never its subtree; a
-// whole-tree walk cost tens of ms per press on a long chat.
+// Checks read self-registered elements and nodes outside the app root; a whole-tree walk is too slow.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -36,7 +35,6 @@ const OPEN_DIALOG_SELECTOR = /const OPEN_DIALOG_SELECTOR =\n\s*'([^']+)'/.exec(
   readSrc("components/ui/sidebar.tsx"),
 )?.[1] as string;
 
-// Enough of the DOM for these selectors: attribute, :not(attribute), class, id; comma lists.
 type Simple = {
   not: boolean;
   attr?: string;
@@ -152,7 +150,6 @@ class FakeDocument {
   }
 }
 
-/** A long chat: thousands of rows inside the root, plus the surfaces the checks look for. */
 function longChat() {
   fakeDocument = new FakeDocument();
   const root = new FakeElement({ id: "root" });
@@ -183,7 +180,6 @@ function longChat() {
   };
 }
 
-/** Radix portals a modal to <body> and aria-hides the root. */
 function openModal(
   root: FakeElement,
   kind: "dialog" | "alert-dialog" | "sheet" = "dialog",
@@ -219,7 +215,6 @@ function openModal(
   };
 }
 
-/** Every answer the shortcut checks give, read from the live (fake) document. */
 function viaDocument() {
   const q = (s: string) =>
     fakeDocument.querySelectorAll(s) as unknown as Element[];
@@ -282,7 +277,7 @@ test("checks on a long chat answer without a single document query or root walk"
         0,
         `${label}: a document query`,
       );
-      // Only what is outside the root may be walked: portals, a handful of nodes.
+      // Only nodes outside the root, such as portals, may be walked.
       assert.ok(walks < 20, `${label}: walked ${walks} nodes`);
     };
     check("idle");
@@ -295,7 +290,7 @@ test("checks on a long chat answer without a single document query or root walk"
       check(`${kind} gone`);
     }
 
-    // A third-party portal (a fullscreen table) cannot register; it is outside the root, so read.
+    // A third-party portal cannot register; it is outside the root, so it is read.
     const fullscreen = new FakeElement({ "aria-modal": "true" });
     fakeDocument.body.append(fullscreen);
     check("unregistered aria-modal portal");
@@ -344,8 +339,7 @@ test("registration is refcounted and its unregister idempotent", () => {
   });
 });
 
-// The registry is only as good as its producers: every element in the app a check can match must
-// register through useSurfaceRef, or a check would miss it inside the root.
+// Every app element a check can match must register through useSurfaceRef, or checks miss it.
 test("every producer of a tracked selector registers itself", () => {
   const srcDir = fileURLToPath(new URL("../src", import.meta.url));
   const files: string[] = [];
@@ -379,7 +373,7 @@ test("every producer of a tracked selector registers itself", () => {
       if (/^\s*(\/\/|\*)/.test(line) || !producers.some((re) => re.test(line)))
         return;
       seen += 1;
-      // From the element's opening "<Tag" to just past the attribute: a ref may sit either side.
+      // Scan from the opening tag to past the attribute: a ref may sit either side.
       let start = i;
       while (start > 0 && !/^\s*<[A-Za-z][\w.]*(\s|$)/.test(lines[start]))
         start -= 1;

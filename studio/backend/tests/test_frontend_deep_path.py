@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The unauthenticated frontend route resolves the request path on the event loop; a very deep
-path costs the square of its parts there, so it is answered 404 before any resolve()."""
+"""Resolving a very deep path is quadratic on the event loop."""
 
 import sys
 from pathlib import Path

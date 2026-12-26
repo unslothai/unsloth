@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reversible, failure-safe, compile-safe, accuracy-neutral patches of shared diffusers classes;
-uninstalled on off-tier loads and unload; one active pipe makes class-level state safe."""
+"""Class-level patches are safe because one pipe is active at a time."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = logging.getLogger(__name__)
 
-# Kill-switch: UNSLOTH_DIFFUSION_EAGER_PATCHES=0 disables the patches (default on).
 _ENV_ENABLE = "UNSLOTH_DIFFUSION_EAGER_PATCHES"
 
 
@@ -43,11 +41,9 @@ except Exception:  # noqa: BLE001
     _NPU = False
 
 
-# Patched forwards use fused addcmul(input, t1, t2): input plus t1 times t2, as in diffusers.
 def _adaln_continuous_forward(self, x, conditioning_embedding):
     emb = self.linear(self.silu(conditioning_embedding).to(x.dtype))
     scale, shift = torch.chunk(emb, 2, dim = 1)
-    # original: self.norm(x) * (1 + scale)[:, None, :] + shift[:, None, :]
     return torch.addcmul(shift[:, None, :], self.norm(x), 1 + scale[:, None, :])
 
 
@@ -63,7 +59,6 @@ def _adaln_zero_forward(
         emb = self.emb(timestep, class_labels, hidden_dtype = hidden_dtype)
     emb = self.linear(self.silu(emb))
     shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = emb.chunk(6, dim = 1)
-    # original: self.norm(x) * (1 + scale_msa[:, None]) + shift_msa[:, None]
     x = torch.addcmul(shift_msa[:, None], self.norm(x), 1 + scale_msa[:, None])
     return x, gate_msa, shift_mlp, scale_mlp, gate_mlp
 
@@ -79,7 +74,6 @@ def _adaln_zero_single_forward(
     return x, gate_msa
 
 
-# Filled at install with the ORIGINAL RMSNorm.forward, for the fast path's fallback.
 _orig_rmsnorm_forward: Optional[Callable] = None
 
 
@@ -91,13 +85,11 @@ def _rmsnorm_forward(self, hidden_states):
     if weight is None:
         return F.rms_norm(hidden_states, self.dim, None, self.eps)
     if weight.dtype in (torch.float16, torch.bfloat16) and hidden_states.dtype == weight.dtype:
-        # Common DiT path (bf16 acts + bf16 weight). Not bit-identical to diffusers: F.rms_norm rounds to bf16 once
-        # (diffusers rounds twice), so it is closer to fp64 per call; ComfyUI's comfy/rmsnorm.py uses the same op.
+        # Not bit-identical to diffusers: F.rms_norm rounds to bf16 once, diffusers twice.
         return F.rms_norm(hidden_states, self.dim, weight, self.eps)
     return _orig_rmsnorm_forward(self, hidden_states)  # type: ignore[misc]
 
 
-# True for families needing multiple denoisers no single file carries (Ideogram 4), so only a full pipeline load is valid
 def _specs():
     return [
         (_AdaLayerNormContinuous, _adaln_continuous_forward),
@@ -107,12 +99,10 @@ def _specs():
     ]
 
 
-# Classes whose `forward` we successfully patched, so uninstall reverts exactly those.
 _patched: list[type] = []
 
 
 def install_compile_safe_patches() -> int:
-    """Returns the number of patches applied; a second call while installed is a no-op."""
     global _orig_rmsnorm_forward
     if not _patches_enabled():
         uninstall_patches()
@@ -147,7 +137,6 @@ def install_compile_safe_patches() -> int:
 
 
 def uninstall_patches() -> None:
-    """Restore every patched class to its exact original ``forward`` (idempotent)."""
     global _orig_rmsnorm_forward
     for cls in list(_patched) + list(_fp16_rmsnorm_only):
         revert_patch(cls, "forward")
@@ -156,7 +145,7 @@ def uninstall_patches() -> None:
     _orig_rmsnorm_forward = None
 
 
-# RMSNorm only for fp16 off tier; F.rms_norm rounds once (diffusers twice), not bit-identical.
+# Patches RMSNorm only, for fp16 on the off tier.
 FP16_RMSNORM_ENV = "UNSLOTH_DIFFUSION_FP16_RMSNORM"
 FP16_RMSNORM_CLASSES = ("ZImageTransformer2DModel",)
 _fp16_rmsnorm_only: list[type] = []
@@ -208,8 +197,7 @@ def uninstall_fp16_rmsnorm() -> None:
     _fp16_rmsnorm_only.clear()
 
 
-# Per-instance forwards, not the class patch above: that one is process-wide and would reach a co-loaded video DiT.
-# LTX-2.x weightless norms take F.rms_norm on a speed tier (diffusers#15458); the rest stay on diffusers' forward.
+# Per-instance forwards: a class patch is process-wide and would reach a co-loaded video DiT.
 VIDEO_RMSNORM_ENV = "UNSLOTH_DIFFUSION_VIDEO_RMSNORM"
 VIDEO_RMSNORM_CLASSES = ("LTX2VideoTransformer3DModel",)
 _VIDEO_FLAG = "_unsloth_video_rmsnorm"

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""LongRope must switch to the long factor only when seq_len exceeds original_max_position_embeddings."""
 
 from __future__ import annotations
 
@@ -20,8 +19,6 @@ MAX_POSITION = 128
 
 
 class _CPUTorch:
-    """`torch`, with a bare-int device pinned to CPU so the test runs anywhere."""
-
     def __getattr__(self, name):
         return getattr(torch, name)
 
@@ -30,20 +27,18 @@ class _CPUTorch:
         spec,
         index = None,
     ):
-        # bool is an int, and torch.device(True) would be index 1, which CPU rejects.
         if isinstance(spec, int) and not isinstance(spec, bool):
             return torch.device("cpu", spec)
         return torch.device(spec) if index is None else torch.device(spec, index)
 
     def empty(self, *args, **kwargs):
-        # `device = <int>` means CUDA, so scratch buffers would land on a GPU the runner may lack.
         kwargs["device"] = "cpu"
         return torch.empty(*args, **kwargs)
 
 
 def _load_longrope():
     tree = ast.parse(LLAMA.read_text(encoding = "utf-8"))
-    # ast.walk, not tree.body: a class nested in an `if` would otherwise make this a silent skip.
+    # ast.walk: a class nested in an `if` would otherwise make this a silent skip.
     cls = next(
         (
             n
@@ -57,7 +52,6 @@ def _load_longrope():
             "LongRopeRotaryEmbedding is gone from unsloth/models/llama.py. If it moved or was "
             "renamed, repoint this test rather than deleting it."
         )
-    # The per-device cache helpers it inherits from, when this checkout has them.
     helpers = [
         n
         for n in tree.body
@@ -69,7 +63,6 @@ def _load_longrope():
         "math": __import__("math"),
         "DEVICE_COUNT": 1,
         "DEVICE_TYPE_TORCH": "cpu",
-        # int, matching unsloth/device_type.py: get_cached() indexes a list with it.
         "get_current_device": lambda: 0,
         "is_bfloat16_supported": lambda: False,
         "_get_rope_theta": lambda config, default = 10000: default,
@@ -119,7 +112,6 @@ def test_long_factor_past_the_pretraining_length():
 
 
 def test_get_cached_agrees_with_forward_across_the_boundary():
-    # Every attention path reads cos/sin through get_cached, so it must pick forward's branch.
     for seq_len in (ORIGINAL_MAX - 1, ORIGINAL_MAX, ORIGINAL_MAX + 1):
         rope = _make()
         x = _fake_input()
@@ -132,7 +124,6 @@ def test_get_cached_agrees_with_forward_across_the_boundary():
 
 
 def test_the_boundary_holds_when_the_window_was_never_extended():
-    # original_max == max_position (Phi-3-mini-4k), so the long cache is never filled here.
     rope = _make(max_position = ORIGINAL_MAX)
     x = _fake_input()
     rope.extend_rope_embedding(x, ORIGINAL_MAX)
@@ -141,7 +132,6 @@ def test_the_boundary_holds_when_the_window_was_never_extended():
 
 
 def test_a_warm_long_cache_does_not_capture_the_boundary():
-    # Once the long cache exists the boundary silently returns the wrong factor instead.
     rope = _make()
     x = _fake_input()
     rope.extend_rope_embedding(x, ORIGINAL_MAX * 4)
@@ -155,7 +145,6 @@ def test_a_warm_long_cache_does_not_capture_the_boundary():
 
 @pytest.mark.parametrize("seq_len", [None, 0])
 def test_an_unknown_or_empty_length_reads_the_short_cache(seq_len):
-    # transformers takes the long factor only on `seq_len and seq_len > original_max`.
     rope = _make()
     x = _fake_input()
     cos, sin = rope.forward(x, seq_len = seq_len)
@@ -167,14 +156,12 @@ def test_an_unknown_or_empty_length_reads_the_short_cache(seq_len):
 
 
 def test_get_cached_defaults_its_device_index():
-    # device_index = None falls back to get_current_device(), an int list index.
     rope = _make()
     cos, sin = rope.get_cached(seq_len = ORIGINAL_MAX)
     assert cos is not None and sin is not None
 
 
 def test_the_two_factors_really_do_differ():
-    # Without this the tests above pass vacuously.
     rope = _make()
     x = _fake_input()
     rope.extend_rope_embedding(x, ORIGINAL_MAX + 1)
