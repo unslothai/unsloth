@@ -183,19 +183,16 @@ def _packed_rows_verdict(
 
 
 def _split_before_check(model, arguments):
-    """The check runs the model, which a load for tensor / expert parallel refuses until it is split. `arguments`: the
-    trainer's, by name, with its keyword arguments under "kwargs"."""
     if all(
         os.environ.get(x, "1").strip() in ("", "1") for x in ("UNSLOTH_TP_SIZE", "UNSLOTH_EP_SIZE")
     ):
         return
     from .models.tp_env import split_before_forward
-
     split_before_forward(model, {**arguments, **(arguments.get("kwargs") or {})})
 
 
 def _check_failed(error):
-    """An error of the check says nothing about the model: rows stay padded, and the message gives this reason."""
+    """An error of the check is no verdict on whether the rows mix."""
     text = " ".join(str(error).split())
     return f"the check for mixed rows could not run: {type(error).__name__}: {text[:300]}"
 

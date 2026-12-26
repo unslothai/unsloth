@@ -6518,8 +6518,7 @@ class _LayerCheck(_CompiledBlockCheck):
 
 
 def _same_on_every_rank(backbone):
-    """Each forward of a split model is a collective, so its ranks must run the same rows: a step of the check holds
-    when it holds on all of them. Rounding differs per rank under expert parallel."""
+    """Each forward of a split model is a collective, so a step of the check holds only if it holds on every rank: rounding differs per rank under expert parallel."""
     dist = torch.distributed
     if not (dist.is_available() and dist.is_initialized()):
         return bool

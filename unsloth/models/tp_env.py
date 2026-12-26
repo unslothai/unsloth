@@ -601,9 +601,7 @@ def tensor_parallel_env_trainer_pre(model):
 
 
 def split_before_forward(model, arguments):
-    """Split a sharded load now (full finetuning: otherwise only Trainer.__init__ does), for a check that has to run
-    the model earlier. `arguments` are the trainer's. Collective, and not for a LoRA or an optimizer that the trainer
-    brings: those hold or replace the weights as they were loaded."""
+    """Split a sharded load now, for a check that must run the model first. Collective; not for a LoRA or optimizer the trainer brings, which hold or replace the weights as loaded."""
     if (
         not isinstance(model, torch.nn.Module)
         or arguments.get("peft_config") is not None

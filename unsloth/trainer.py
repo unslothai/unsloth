@@ -2184,7 +2184,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
             setattr(config_arg, "_unsloth_padding_free_auto", False)
 
         model = args[0] if len(args) >= 1 else kwargs.get("model")
-        # The checks below run the model, which a load for tensor / expert parallel refuses until it is split.
         by_position = inspect.signature(original_init).bind_partial(self, *args).arguments
         _split_before_check(model, {**by_position, "kwargs": kwargs})
         model_config = None

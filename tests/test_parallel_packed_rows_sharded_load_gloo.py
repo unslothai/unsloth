@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full finetuning under tensor and expert parallel keeps packing = True and DPO's padding_free = True. The check for mixed rows runs the model, and a
-sharded load refuses to run until its shards are applied: that error read as "mixes tokens across packed documents"."""
+"""The check for mixed rows must not read a sharded load's refusal to run as "mixes tokens across packed documents"."""
 
 import json
 import os
@@ -147,7 +146,7 @@ def _run(
         {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")},
         CUDA_VISIBLE_DEVICES = "",
         PYTHONPATH = os.pathsep.join([str(_ROOT), os.environ.get("PYTHONPATH", "")]),
-        UNSLOTH_ALLOW_CPU = "1",  # Unsloth's GPU trainer code on gloo ranks
+        UNSLOTH_ALLOW_CPU = "1",
         UNSLOTH_IS_PRESENT = "1",
         UNSLOTH_DISABLE_STATISTICS = "1",
         HF_HUB_OFFLINE = "1",
@@ -206,14 +205,12 @@ def test_full_finetuning_keeps_packing(tmp_path, kind):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 def test_rounding_on_one_rank_does_not_stop_the_other(tmp_path):
-    # Every forward is a collective: a rank that needs one more row to decide would wait for the others forever.
     results, text = _run(tmp_path, "ep", "noise")
     assert [x["packing"] for x in results] == [True, True], (results, text)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 def test_an_optimizer_of_the_script_is_still_refused(tmp_path):
-    # It holds the weights as loaded: after a silent early split it would train nothing.
     results, text = _run(tmp_path, "tp", "optimizer")
     for result in results:
         assert result["error"] is not None and "optimizer" in result["error"], (result, text)
@@ -221,7 +218,7 @@ def test_an_optimizer_of_the_script_is_still_refused(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS")
 def test_a_check_that_cannot_run_does_not_blame_the_model(tmp_path):
-    # The trainer attaches the LoRA before the split, so nothing can run this model yet: padded rows, and the reason.
+    # The trainer attaches LoRA before the split, so the check cannot run: rows stay padded, with the reason.
     results, text = _run(tmp_path, "tp", "lora")
     for result in results:
         assert result["error"] is None and result["packing"] is False, (result, text)
@@ -235,7 +232,6 @@ def test_a_check_that_cannot_run_does_not_blame_the_model(tmp_path):
 def test_dpo_keeps_padding_free(tmp_path, own):
     results, text = _run(tmp_path, "tp", own, "dpo")
     if own == "nothing" and results[0]["copies"]:
-        # This TRL copies the model for its reference, before anything may split it: refused, and it says what to call.
         for result in results:
             assert "apply_tensor_parallel" in result["error"], (result, text)
         assert "mixes tokens" not in text
