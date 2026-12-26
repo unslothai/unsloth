@@ -51,7 +51,7 @@ function fakeTargets(hidden = false) {
 }
 
 test("the profile stats hook refreshes when the tab returns to the foreground", () => {
-  // Source-asserted: one line of wiring, but dropping it silently restores the stale-stats bug.
+  // Source-asserted: dropping this one line of wiring silently restores stale stats.
   assert.match(HOOK, /subscribeResidentStatusRefresh/);
   assert.match(
     HOOK,
@@ -62,7 +62,7 @@ test("the profile stats hook refreshes when the tab returns to the foreground", 
 });
 
 test("the hook does not watch the settings dialog store", () => {
-  // DialogContent is not force-mounted, so the panel remounts and refetches; a watcher is dead code.
+  // DialogContent is not force-mounted, so the panel remounts and refetches without a watcher.
   assert.doesNotMatch(HOOK, /useSettingsDialogStore/);
 });
 

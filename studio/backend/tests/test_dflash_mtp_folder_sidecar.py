@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DFlash sidecar shipped under MTP/ (unsloth/Qwen4-35B-A3B-GGUF: MTP/dflash-Qwen4-35B-A3B-{Q8_0,Q4_K_M}.gguf beside MTP/mtp-*.gguf and MTP/DFLASH_LICENSE, MTP/DFLASH_NOTICE)."""
+"""DFlash sidecars under MTP/ in unsloth/Qwen4-35B-A3B-GGUF, beside the MTP files."""
 
 from __future__ import annotations
 
@@ -44,7 +44,6 @@ def _write_gguf(
     kv: dict | None = None,
     size: int = 0,
 ) -> Path:
-    """A GGUF header: string and uint32 values, zero padded to size."""
     entries = [("general.architecture", arch), *(kv or {}).items()]
     out = [struct.pack("<IIQQ", 0x46554747, 3, 0, len(entries))]
     for key, val in entries:
@@ -90,7 +89,6 @@ def test_dflash_sidecar_path(path, expected):
     assert _is_dflash_sidecar_path(path, qwen4 = True) is expected
     # MTP/ is Qwen4-only: off by default, root-only as released Studio.
     assert _is_dflash_sidecar_path(path) is (expected and "/" not in path.replace("\\", "/"))
-    # Released Studio's root-only predicate is unchanged.
     assert _is_root_dflash_drafter_path(path) is (expected and "/" not in path.replace("\\", "/"))
 
 
@@ -322,7 +320,7 @@ def test_plan_uses_the_repo_id_for_a_generically_named_qwen4_weight():
         SimpleNamespace(rfilename = n, size = s, lfs = {"sha256": n})
         for n, s in (("model-Q4_K_M.gguf", 20_000), (MTP_Q8, 900))
     ]
-    # Same family decision as _download_dflash (repo id + weight name): the repo makes it Qwen4.
+    # Same family rule as _download_dflash: the repo id makes it Qwen4.
     assert MTP_Q8 in build_gguf_variant_plans(siblings, REPO)["q4_k_m"].target_filenames
     assert MTP_Q8 in resolve_variant_plan(siblings, "Q4_K_M", REPO).target_filenames
     assert MTP_Q8 not in build_gguf_variant_plans(siblings)["q4_k_m"].target_filenames
@@ -341,7 +339,6 @@ def test_mtp_folder_sidecar_is_never_a_main_quant(tmp_path):
     assert set(plans) == {"ud-q4_k_xl", "q8_0"}
     for plan in plans.values():
         assert not any("dflash" in f.lower() for f in plan.main_filenames)
-    # The planned sidecar is the one the loader fetches (Q8_0 first), and it is counted in the size.
     assert MTP_Q8 in plans["ud-q4_k_xl"].target_filenames
     assert MTP_Q4 not in plans["ud-q4_k_xl"].target_filenames
     assert _is_companion_gguf_path(MTP_Q8)
@@ -353,16 +350,16 @@ def test_mtp_folder_sidecar_is_never_a_main_quant(tmp_path):
 
 
 def test_plan_prefers_root_sidecar():
-    from hub.utils.gguf_plan import preferred_dflash_sibling
+    from hub.utils.gguf_plan import dflash_plan_files
 
     siblings = [
-        SimpleNamespace(rfilename = n)
+        SimpleNamespace(rfilename = n, size = 100, lfs = {"sha256": n})
         for n in (WEIGHT, MTP_Q8, "dflash-Qwen4-35B-A3B-Q4_K_M.gguf", "quants/dflash-x.gguf")
     ]
-    assert (
-        preferred_dflash_sibling(siblings, WEIGHT).rfilename == "dflash-Qwen4-35B-A3B-Q4_K_M.gguf"
-    )
-    assert preferred_dflash_sibling(siblings[:2], WEIGHT).rfilename == MTP_Q8
+    (root,) = dflash_plan_files(siblings, WEIGHT, max_bytes = 10_000)
+    assert root.path == "dflash-Qwen4-35B-A3B-Q4_K_M.gguf"
+    (nested,) = dflash_plan_files(siblings[:2], WEIGHT, max_bytes = 10_000)
+    assert nested.path == MTP_Q8
 
 
 def test_remote_estimator_counts_the_mtp_folder_sidecar(monkeypatch):
@@ -435,7 +432,7 @@ def _load_route():
 
 
 def test_qwen4_auto_gate_applies_to_the_mtp_folder_sidecar(tmp_path):
-    """#22357: Auto uses the MTP/ sidecar only on a build with the LLAMA_DFLASH2_HC_MEAN fix."""
+    """#22357: Auto uses the MTP/ sidecar only on builds with the LLAMA_DFLASH2_HC_MEAN fix."""
     import core.inference.llama_cpp as llama_cpp_module
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -472,16 +469,13 @@ def test_qwen4_auto_gate_applies_to_the_mtp_folder_sidecar(tmp_path):
             patch.dict(os.environ, {}, clear = False),
         ):
             os.environ.pop("LLAMA_DFLASH2_HC_MEAN", None)
-            # Auto prices DFlash only under the UNSLOTH_AUTO_DFLASH opt-in (12-10); otherwise it keeps MTP.
             if opt_in is None:
                 os.environ.pop("UNSLOTH_AUTO_DFLASH", None)
             else:
                 os.environ["UNSLOTH_AUTO_DFLASH"] = opt_in
             return route._estimate_gguf_required_gb(cfg, speculative_type = spec)
 
-    # (build has the tap fix, speculative type, UNSLOTH_AUTO_DFLASH) -> bytes charged: target 2000, + sidecar 3000.
-    # Unset (#22765): Qwen4 Auto may pick DFlash2 at load by free VRAM, so the estimate charges the drafter; "0"
-    # keeps Auto on MTP. Without the tap fix Auto never loads DFlash; choosing DFlash always charges it.
+    # Auto may pick DFlash2 at load (#22765), so it is charged; UNSLOTH_AUTO_DFLASH=0 keeps MTP.
     expected = {
         (True, "auto", "1"): 5000,
         (True, "auto", None): 5000,
@@ -500,7 +494,7 @@ def test_qwen4_auto_gate_applies_to_the_mtp_folder_sidecar(tmp_path):
 
 
 def test_depth_defaults_read_the_mtp_folder_sidecar(tmp_path):
-    """#22235: draft depth is capped by the sidecar's dflash.block_size wherever it sits."""
+    """#22235: draft depth is capped by dflash.block_size wherever the sidecar sits."""
     from core.inference.llama_cpp import _dflash_block_size, _dflash_default_draft_n_max
 
     sidecar = _write_gguf(tmp_path / MTP_Q8, "dflash", {"dflash.block_size": 3})
@@ -509,7 +503,7 @@ def test_depth_defaults_read_the_mtp_folder_sidecar(tmp_path):
 
 
 def test_estimate_probe_pick_matches_the_launch_pick(tmp_path):
-    """/kv-cache-estimate's Auto probe uses the launch ranking: root or MTP/ only, Q8_0 first, not lexical."""
+    """The estimate probe uses the launch ranking: root or MTP/ only, Q8_0 first, not lexical."""
     from core.inference.llama_cpp import _companion_snapshot_sibling, _pick_dflash_sidecar
 
     assert _pick_dflash_sidecar(LISTING, WEIGHT) == MTP_Q8
@@ -537,8 +531,7 @@ def test_a_non_prefixed_dflash_name_under_mtp_is_not_a_drafter_launch():
     assert _pick_mtp([WEIGHT, name, "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"]) != name
 
 
-# Non-Qwen4 repos (Qwen3.8-Flash-Next shares arch qwen4exp; Gemma): MTP/dflash-*.gguf is NOT a sidecar
-# anywhere, exactly as on origin/main; only a root dflash-*.gguf counts.
+# Outside Qwen4, MTP/dflash-*.gguf is not a sidecar, as on origin/main; only root counts.
 NON_QWEN4 = [
     ("unsloth/Qwen3.8-Flash-Next-GGUF", "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf", "Qwen3.8-Flash-Next"),
     ("unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it-UD-Q4_K_XL.gguf", "gemma-4-31B-it"),
@@ -577,7 +570,7 @@ def test_non_qwen4_remote_sizes_list_mtp_folder_but_launch_ignores_it(
     monkeypatch.setattr(
         huggingface_hub, "model_info", lambda *a, **k: SimpleNamespace(siblings = siblings)
     )
-    # Sizes are a lookup; the non-Qwen4 launch pick still ignores MTP/ (test_non_qwen4_launch_pick_ignores_mtp_folder).
+    # Sizes include MTP/ sidecars even where the launch pick ignores them.
     assert LlamaCppBackend._remote_root_gguf_sizes(repo) == {
         weight: 10,
         f"MTP/dflash-{stem}-Q8_0.gguf": 20,
@@ -586,11 +579,7 @@ def test_non_qwen4_remote_sizes_list_mtp_folder_but_launch_ignores_it(
 
 @pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
 def test_non_qwen4_download_plan_ignores_mtp_folder(repo, weight, stem):
-    from hub.utils.gguf_plan import (
-        build_gguf_variant_plans,
-        dflash_plan_files,
-        preferred_dflash_sibling,
-    )
+    from hub.utils.gguf_plan import build_gguf_variant_plans, dflash_plan_files
 
     listing = _non_qwen4_listing(weight, stem)
     siblings = [SimpleNamespace(rfilename = n, size = 100, lfs = {"sha256": n}) for n in listing]
@@ -598,10 +587,10 @@ def test_non_qwen4_download_plan_ignores_mtp_folder(repo, weight, stem):
     assert plans
     for plan in plans.values():
         assert not any(f.lower().startswith("mtp/dflash-") for f in plan.target_filenames)
-    assert preferred_dflash_sibling(siblings, weight, model_names = [repo]) is None
     assert dflash_plan_files(siblings, weight, max_bytes = 10_000, model_names = [repo]) == ()
     root = SimpleNamespace(rfilename = f"dflash-{stem}-Q8_0.gguf", size = 50, lfs = {"sha256": "r"})
-    assert preferred_dflash_sibling([*siblings, root], weight).rfilename == root.rfilename
+    (picked,) = dflash_plan_files([*siblings, root], weight, max_bytes = 10_000)
+    assert picked.path == root.rfilename
 
 
 @pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)

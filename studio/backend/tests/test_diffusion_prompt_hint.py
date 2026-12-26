@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``prompt_hint``: the per-family prompt tip, from the family row to every image engine's status.
-
-Only vetted families carry a tip. Each engine's loaded status copies the family's value, and
-``DiffusionStatusResponse`` has to declare the key, since the route builds it with ``**status``
-and Pydantic drops undeclared keys.
-"""
+"""DiffusionStatusResponse must declare prompt_hint: Pydantic drops undeclared keys."""
 
 from __future__ import annotations
 
@@ -24,7 +19,6 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
-# Reuse each engine's own fixtures so the status read here is the real one.
 from test_diffusion_backend import (  # noqa: E402,F401
     _loaded_backend as _loaded_diffusers_backend,
     _unmeasured_torchao,

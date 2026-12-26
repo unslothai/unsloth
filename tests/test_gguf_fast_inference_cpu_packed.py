@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two GGUF requests that used to fail or be dropped silently.
-
-1. `fast_inference = True` with `gguf_file`: vLLM is handed only the repo or folder name (`load_vllm` has no
-   `gguf_file` argument), so it loaded the safetensors beside the GGUF or failed on a GGUF-only repo, and the
-   training model shared those weights instead of the GGUF's.
-2. `gguf_packed` on the CPU backend: the keyword reached transformers' model constructor and failed there with
-   `__init__() got an unexpected keyword argument 'gguf_packed'` (also for `gguf_packed = False`) after the GGUF
-   was read. `gguf_packed = True` now loads packed on CPU and trains like the dense load.
-"""
-
 import importlib.util
 import inspect
 import json
@@ -32,9 +22,6 @@ def _gguf_load():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-# ---------------------------------------------------------------- 1. fast_inference with a GGUF
 
 
 @pytest.mark.parametrize(
@@ -67,7 +54,7 @@ def test_both_gpu_loaders_refuse_before_vllm():
     call = 'refuse_gguf_fast_inference(model_name, kwargs.get("gguf_file"), fast_inference)'
     assert loader.count(call) == 2  # FastLanguageModel, FastModel
     first, second = loader.index(call), loader.rindex(call)
-    # Each before its loader's vLLM setup, and after the gguf_packed check (which names its own refusals).
+    # Each call must precede its loader's vLLM setup and follow the gguf_packed check.
     assert (
         loader.index("check_gguf_packed_request(\n", 0)
         < first
@@ -75,9 +62,6 @@ def test_both_gpu_loaders_refuse_before_vllm():
     )
     assert loader.rindex("check_gguf_packed_request(\n") < second
     assert second > loader.index("def from_pretrained(", first)
-
-
-# ---------------------------------------------------------------- 2. gguf_packed on the CPU backend
 
 
 _CPU_PROBE = r"""
@@ -178,11 +162,7 @@ def _write_word_tokenizer(folder, vocab):
     ids = ["triton", "no-triton", "macos-mps-no-triton"],
 )
 def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton, mps):
-    """`gguf_packed = True` on the CPU backend keeps the quantized Linears packed (decoded by the pure torch
-    reference) and trains LoRA on them like the dense load of the same file; it used to be refused. Without Triton
-    (macOS) `unsloth.models` cannot import, so the packed module loads without its package __init__. On a Mac
-    with only UNSLOTH_FORCE_GPU_PATH=1 torch reports mps; the CPU backend is selected and must stay selected when
-    the packed module loads, instead of unsloth.device_type raising "does not currently work on mps"."""
+    """Without Triton `unsloth.models` cannot import, so the packed module skips its package __init__."""
     if mps and not hasattr(__import__("torch"), "accelerator"):
         pytest.skip(reason = "the mps spoof patches torch.accelerator, added in torch 2.6")
     pytest.importorskip("gguf")
@@ -195,9 +175,7 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton, mps):
     # Llama 3.1+ GGUFs keep their RoPE scaling only in rope_freqs.weight.
     base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
     factors = gp._llama3_rope_factors(base, 8.0)
-    _write_llama_gguf(
-        folder / "tiny.gguf", rope_freqs = factors.numpy()
-    )  # Q4_K / Q8_0 / Q6_K / IQ4_XS / Q5_0 / Q4_0 / Q5_K projections
+    _write_llama_gguf(folder / "tiny.gguf", rope_freqs = factors.numpy())
     _write_word_tokenizer(folder, _VOCAB)
     env = {
         k: v
@@ -253,7 +231,7 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton, mps):
         torch.testing.assert_close(torch.tensor(row["inv_freq"]), base / factors)
     assert packed["losses"] == pytest.approx(dense["losses"], rel = 1e-4), probe
     assert packed["losses"][-1] < packed["losses"][0], probe
-    # An adapter export dequantizes nothing, so it also runs without Triton (it used to be refused there).
+    # An adapter export dequantizes nothing, so it also runs without Triton.
     assert packed["lora_gguf"] == ["f16"], probe
     from unsloth_zoo.cpu import loader as zoo_loader
 
@@ -282,12 +260,7 @@ print("PROBE " + json.dumps([model.save_pretrained_gguf("out"), clone.save_pretr
 
 
 def test_cpu_merged_gguf_export_follows_deepcopy():
-    """The CPU save_pretrained_gguf wrapper delegates merged exports to the instance it is called on, so a deepcopy
-    with changed weights exports its own weights, not the original's.
-
-    In a subprocess: importing unsloth._cpu_init installs the CPU backend for the whole process (its own
-    unsloth.trainer module among it), which in this worker would replace the real unsloth.trainer for every
-    later test."""
+    """Subprocess: importing unsloth._cpu_init installs the CPU backend for the whole process."""
     pytest.importorskip("unsloth_zoo")
     if importlib.util.find_spec("unsloth._cpu_init") is None:
         pytest.skip("this unsloth has no CPU backend")
@@ -322,8 +295,6 @@ def test_cpu_merged_gguf_export_follows_deepcopy():
 
 
 def test_the_deepcopy_check_leaves_this_process_trainer_alone():
-    """The regression that moved the check above into a subprocess: nothing in this file imports unsloth._cpu_init
-    here, so a later `import unsloth.trainer` in this worker still gets the file-backed module."""
     source = Path(__file__).read_text(encoding = "utf-8")
     body = source.split('_DEEPCOPY_PROBE = r"""', 1)[0]
     assert 'importorskip("unsloth._cpu_init")' not in body

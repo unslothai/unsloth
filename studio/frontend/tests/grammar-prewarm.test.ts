@@ -11,7 +11,7 @@ import {
   createGrammarPrewarm,
 } from "../src/components/assistant-ui/grammar-prewarm.ts";
 
-const harness = (options: { quiet?: () => boolean; skip?: (language: string) => boolean; sync?: boolean } = {}) => {
+const harness = (options: { quiet?: () => boolean; skip?: (language: string) => boolean; sync?: boolean; finished?: () => void } = {}) => {
   const idle: (() => void)[] = [];
   const waits: { callback: () => void; ms: number }[] = [];
   const calls: { code: string; language: string }[] = [];
@@ -42,6 +42,7 @@ const harness = (options: { quiet?: () => boolean; skip?: (language: string) => 
       },
       quiet: options.quiet ?? (() => true),
       skip: options.skip ?? (() => false),
+      finished: options.finished,
     },
     [
       { language: "python", lines: ["# a", "import os"] },
@@ -79,6 +80,22 @@ test("one step per idle task, each tokenizing one more line, sample by sample", 
   assert.equal(h.idle.length, 0, "the chain ends after the last line");
   h.prewarm.start();
   assert.equal(h.idle.length, 0, "and never restarts");
+});
+
+test("the end is reported once, only after the last line, also when input held it up", () => {
+  let quiet = true;
+  let finished = 0;
+  const h = harness({ quiet: () => quiet, finished: () => { finished += 1; } });
+  h.prewarm.start();
+  for (let left = 5; left > 0; left -= 1) h.idle.shift()!();
+  quiet = false;
+  assert.equal(h.calls.length, 5);
+  assert.equal(finished, 0, "the last line was only just handed over");
+  h.idle.shift()!();
+  assert.equal(finished, 1);
+  h.prewarm.start();
+  assert.equal(h.idle.length, 0);
+  assert.equal(finished, 1);
 });
 
 test("a stream or recent input defers the step without tokenizing", () => {

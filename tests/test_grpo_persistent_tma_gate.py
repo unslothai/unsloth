@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The GRPO trainer's `triton.enable_persistent_tma_matmul` follows unsloth_zoo's torch < 2.12
-gate (unslothai/unsloth-zoo#2043), so torch 2.10 / 2.11 emit exactly the previous options."""
+"""Persistent TMA follows unsloth_zoo's torch < 2.12 gate (unslothai/unsloth-zoo#2043)."""
 
 import ast
 import sys
@@ -65,7 +64,6 @@ def _fake_zoo(monkeypatch, version, with_helper):
 
 
 def _emit(gate_value):
-    # The CUDA options text the GRPO patch builds, run from the live rl.py source.
     start = SOURCE.index("            tma_matmul = ")
     end = SOURCE.index("            new_options = base_options + cuda_options", start)
     block = "if True:\n" + SOURCE[start:end]
@@ -102,7 +100,6 @@ def test_gate_matches_real_zoo(monkeypatch, version, ok):
 
 
 def test_options_keep_sm90_expression_below_2_12():
-    # torch 2.10 / 2.11: the emitted option is unchanged, still the every-card sm90+ check.
     assert f"{KEY}: {SM90}," in _emit(True)
 
 
@@ -119,7 +116,7 @@ def test_options_skip_cutlass_build_knobs():
 
 
 def test_grpo_options_keep_cudagraphs_off_like_the_template():
-    # The GRPO patch replaces the trainer's torch_compile_options; it must keep the template's cudagraphs key.
+    # The GRPO patch must keep the template's cudagraphs key.
     start = SOURCE.index('        base_options = """torch_compile_options = {')
     end = SOURCE.index('        if DEVICE_TYPE == "cuda":', start)
     ns = {}

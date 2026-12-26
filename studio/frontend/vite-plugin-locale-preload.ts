@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Preload the non-English catalog before the entry (a file, not inline: script-src is 'self').
-// A wrong or failed hint costs one wasted fetch: the app still imports the same URL.
+// Preload from a file, not inline: script-src is 'self'.
 
 import { createHash } from "node:crypto";
 import type { Plugin } from "vite";
@@ -10,7 +9,7 @@ import { LOCALES, matchLocaleTag } from "./src/i18n/locale-tags";
 
 const LOCALE_MODULE = /\/src\/i18n\/locales\/([^/]+)\.ts$/;
 const ENTRY_TAG = /<script type="module"[^>]*\ssrc="[^"]+"[^>]*><\/script>/;
-// Mirror locale-store.ts: LOCALE_STORAGE_KEY and AUTO_LOCALE (tests/locale-preload.test.ts).
+// Mirror locale-store.ts: LOCALE_STORAGE_KEY and AUTO_LOCALE.
 const STORAGE_KEY = "unsloth_locale";
 const AUTO = "auto";
 
@@ -40,8 +39,7 @@ function staticClosure(
   return order;
 }
 
-// Ships matchLocaleTag's own source so the boot script and app cannot drift. crossOrigin ""
-// matches Vite's own modulepreload credentials mode.
+// Embeds matchLocaleTag's source so boot script and app cannot drift.
 export function localePreloadScript(files: Record<string, string[]>): string {
   return `(function () {
   try {

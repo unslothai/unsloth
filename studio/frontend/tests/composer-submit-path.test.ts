@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
@@ -9,6 +10,7 @@ import {
   imeKeydownBlocksComposerSubmit,
   parkedSendSteer,
 } from "../src/features/chat/utils/composer-preferences.ts";
+import { createPastedTextFile, draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
 import { enText } from "./helpers/en-text.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -68,6 +70,12 @@ const reservedSendCallback = lift(
     ts.isArrowFunction(n) &&
     n.getText(source).startsWith("(...alsoGuard: string[]) =>") &&
     n.getText(source).includes("reservePreStreamRun"),
+);
+const captureUnsentCallback = lift(
+  (n) =>
+    ts.isArrowFunction(n) &&
+    n.getText(source).includes("const unsentFrom = {") &&
+    ts.isCallExpression(n.parent),
 );
 const steerParkedSendCallback = lift(
   (n) =>
@@ -452,6 +460,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
         getState: () => ({
           params: { checkpoint: "local/model" },
           incognito: false,
+          draftMemoryOff: [],
           activeGgufVariant: null,
         }),
       },
@@ -465,10 +474,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       releasePreStreamRunReservation: () => true,
       notifyPromptQueueRunFailed: () => undefined,
       referenceThreadId: "chat",
-      composerIdentity: "chat",
-      draftKeyRef: { current: "draft" },
-      draftScopeRef: { current: "draft:chat" },
-      INCOGNITO_DRAFT_SCOPE: "temporary",
+      captureUnsent: () => undefined,
     };
     const send = createCallback(reservedSendCallback, deps);
     send();
@@ -486,22 +492,23 @@ test("main cancels an audio upload only after a normal send reservation succeeds
 
 test("a message whose file fails while sending comes back, above what was typed since", () => {
   const file = new File(["x"], "report.pdf");
-  const run = (openChat: string, typedSince: string, scope = "draft:chat") => {
+  const [paste, hugePaste] = [createPastedTextFile("A long pasted log"), createPastedTextFile("x".repeat(250_001))];
+  const run = (openChat: string, typedSince: string, scope = "draft:chat", files = [file]) => {
     let failed = () => {};
-    let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: [{ id: "a", file }] };
+    let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: files.map((file) => ({ file })) };
     const added: File[] = [];
     const stored: unknown[][] = [];
     const nothing = () => undefined;
+    const aui = {
+      threads: () => ({}),
+      composer: () => ({
+        getState: () => draft,
+        setText: (text: string) => (draft = { ...draft, text }),
+        send: () => (draft = { text: "", attachments: [] }),
+      }),
+    };
     createCallback(reservedSendCallback, {
-      aui: {
-        threads: () => ({}),
-        composer: () => ({
-          getState: () => draft,
-          setText: (text: string) => (draft = { ...draft, text }),
-          addAttachment: async (next: File) => added.push(next),
-          send: () => (draft = { text: "", attachments: [] }),
-        }),
-      },
+      aui,
       reservePreStreamRun: (_ids: string[], options: { failed: () => void }) => {
         failed = options.failed;
         return Symbol("reservation");
@@ -510,23 +517,29 @@ test("a message whose file fails while sending comes back, above what was typed 
       submittedChoice: { current: null },
       preStreamThreadIds: ["chat"],
       parseExternalModelId: () => null,
-      useChatRuntimeStore: { getState: () => ({ params: {} }) },
+      useChatRuntimeStore: { getState: () => ({ params: {}, draftMemoryOff: [] }) },
       preStreamRunReservationRef: { current: null },
       cancelAudioUpload: nothing,
       claimThreadCreation: nothing,
       projectScope: null,
       armJustSent: nothing,
-      justSentRef: { current: {} },
-      composerIdentity: "chat",
-      stillOnScreen: (identity: string) => identity === openChat,
-      draftKeyRef: { current: "draft" },
-      draftScopeRef: { current: scope },
-      INCOGNITO_DRAFT_SCOPE: "temporary",
-      pastedTextOf: () => undefined,
-      draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
-      keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
-      latestDraft: () => typedSince,
-      writeComposerDraft: (...entry: string[]) => stored.push(entry),
+      captureUnsent: createCallback(captureUnsentCallback, {
+        aui,
+        justSentRef: { current: {} },
+        composerIdentity: "chat",
+        stillOnScreen: (identity: string) => identity === openChat,
+        draftKeyRef: { current: "draft" },
+        pasteDraftKeyRef: { current: "pastes" },
+        draftScopeRef: { current: scope },
+        INCOGNITO_DRAFT_SCOPE: "temporary",
+        restoreDraftFiles: (files: File[]) => added.push(...files),
+        draftPasteOf,
+        latestPasteDraft: () => ["Pasted since"],
+        writePasteDraft: (...entry: unknown[]) => stored.push(entry),
+        addDraftFiles: (...entry: unknown[]) => stored.push(entry),
+        latestDraft: () => typedSince,
+        writeComposerDraft: (...entry: string[]) => stored.push(entry),
+      }),
     })();
     draft = { ...draft, text: typedSince };
     failed();
@@ -535,6 +548,14 @@ test("a message whose file fails while sending comes back, above what was typed 
   assert.deepEqual(run("chat", "More"), ["Sent\n\nMore", [file], []]);
   assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent\n\nMore"], ["draft", [file]]]]);
   assert.deepEqual(run("other", "More", "temporary"), ["More", [], []]);
+  const mixed = [file, paste, hugePaste];
+  assert.deepEqual(run("chat", "More", undefined, mixed), ["Sent\n\nMore", mixed, []]);
+  assert.deepEqual(run("other", "More", undefined, mixed), [
+    "More",
+    [],
+    [["draft", "Sent\n\nMore"], ["pastes", ["A long pasted log", "Pasted since"]], ["draft", [file, hugePaste]]],
+  ]);
+  assert.deepEqual(run("other", "More", "temporary", mixed), ["More", [], []]);
 });
 
 test("the composer's right controls keep their element across keystrokes", () => {

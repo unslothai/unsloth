@@ -41,7 +41,6 @@ def named_turn(turn: dict, source: Any) -> dict:
 
 
 def pasted_text_body(text: str) -> str:
-    """Body of a wrapped paste, or "" for anything else."""
     if not text.startswith(_PASTED_TEXT_OPEN):
         return ""
     body_start = text.find("\n")
@@ -71,7 +70,7 @@ def message_text_with_pastes(message: Any) -> str:
 
 
 def with_attachments(message: dict) -> Any:
-    """Content plus the attachment text and image parts Chat sends with it (`collectTextParts`, `collectImageParts`)."""
+    """Mirrors the parts Chat sends (`collectTextParts`, `collectImageParts`)."""
     content = message.get("content")
     attachments = message.get("attachments")
     if not isinstance(attachments, list) or str(message.get("role") or "") == "assistant":

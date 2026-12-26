@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A non-reentrant checkpoint compares what its recompute saves with what the forward saved: both must run one graph."""
-
 import threading
 
 import pytest
@@ -15,7 +13,6 @@ from unsloth.models import _block_compile as bc
 
 @pytest.fixture
 def ran(monkeypatch):
-    """Block compile on the CPU: the graph number of every compiled call, and one entry per graph."""
     from torch._dynamo.backends.debugging import aot_eager_decomp_partition
 
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
@@ -39,7 +36,7 @@ def ran(monkeypatch):
 
 
 def _backward(loss):
-    """In a thread of its own, as CUDA's backward runs."""
+    """CUDA's backward runs in its own thread."""
     errors = []
 
     def run():
@@ -80,8 +77,40 @@ def test_recompute_runs_the_forward_graph_when_a_later_graph_fits_too(ran):
         h, forward = torch.randn(2, 6, 8, requires_grad = True), []
         for layer in layers:
             h = checkpoint(layer, h, use_reentrant = False)
-            forward.append(calls[-1])  # the first call's trial ran before it
+            forward.append(calls[-1])
         calls.clear()
         _backward(h.sum())
         assert calls[::-1] == forward
     assert len(compiled) == 2, "both graphs must fit one layer, else this shows nothing"
+
+
+@pytest.fixture
+def one_rank():
+    config = pytest.importorskip("torch.compiler.config")
+    entry = getattr(config, "_config", {}).get("compile_on_one_rank")
+    if entry is None:
+        pytest.skip(reason = "this torch has no compile_on_one_rank")
+    before = entry.env_value_force
+    yield config, entry
+    entry.env_value_force = before
+
+
+def test_every_thread_reads_the_same_compile_on_one_rank(one_rank):
+    config, entry = one_rank
+    bc.pin_compile_on_one_rank()
+    seen = [entry.env_value_force]
+    with config.patch(compile_on_one_rank = False):
+        thread = threading.Thread(target = lambda: seen.append(entry.env_value_force))
+        thread.start()
+        thread.join()
+    assert seen == [False, False] and config.compile_on_one_rank is False
+
+
+def test_compile_on_one_rank_that_is_on_is_not_pinned(one_rank):
+    """Torch turns the option off while tracing patterns; a pinned True would stay on."""
+    config, _ = one_rank
+    with config.patch(compile_on_one_rank = True):
+        bc.pin_compile_on_one_rank()
+        assert config.compile_on_one_rank is True
+        with config.patch(compile_on_one_rank = False):
+            assert config.compile_on_one_rank is False

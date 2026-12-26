@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Not \p{M}: Japanese, Devanagari and Thai marks distinguish words.
 // biome-ignore lint/suspicious/noMisleadingCharacterClass: an escaped range of combining accents, not a glyph.
 const ACCENTS = /[\u0300-\u036f]/g;
 const WHITESPACE = /\s+/;
-// "/" kept: anchors owner searches like "Qwen/".
 const SEPARATORS = /[\s_.\-:]+/g;
 const DOTS = /\./g;
 
@@ -53,7 +51,7 @@ export function matchesSearch(
   );
 }
 
-/** Keyed by identity: items must be replaced, not mutated, when their text changes. */
+/** Cached by identity: replace an item, don't mutate it, when its text changes. */
 export function createHaystackCache<T extends object>(
   fields: (item: T) => Field[],
   build: (...fields: Field[]) => string = searchHaystack,

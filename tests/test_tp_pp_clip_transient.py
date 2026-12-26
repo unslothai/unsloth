@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TP / PP gradient clipping: bounded square-sum transient, same norm and scaled gradients (CPU)."""
-
 import importlib.machinery
 import importlib.util
 import os
@@ -12,7 +10,7 @@ import weakref
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves
 
@@ -22,7 +20,7 @@ NUMEL = 1 << 16  # 16 chunks
 
 
 def _load(name):
-    """unsloth/models/<name>.py without importing the unsloth package (which needs a GPU)."""
+    """Avoids importing the unsloth package, which needs a GPU."""
     full = f"unsloth.models.{name}"
     if full in sys.modules:
         return sys.modules[full]
@@ -49,8 +47,6 @@ ppn = _load("pp_native")
 
 
 class _LiveBytes(TorchDispatchMode):
-    """Peak bytes held by tensors the ops under this mode allocate (outputs that alias no input)."""
-
     def __init__(self):
         super().__init__()
         self.live, self.current, self.peak = {}, 0, 0
@@ -114,13 +110,12 @@ def _clip(kind, params, max_norm):
 @pytest.mark.parametrize("kind", ["tp", "pp"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_clip_transient_is_bounded_by_the_chunk(kind, dtype):
-    """Before: the whole gradient cast and squared (TP 4x, PP 8x a 16-bit gradient's bytes). After: slices."""
     params = _params(dtype)
     biggest = max(p.grad.numel() * p.grad.element_size() for p in params)
     with _LiveBytes() as mode:
         _clip(kind, params, 1e-3)
     acc = 4 if kind == "tp" else 8  # fp32 / fp64 accumulation
-    # A slice cast plus its square, and a few scalars; far below one gradient.
+    # A slice cast plus its square, and a few scalars.
     assert mode.peak <= 2 * CHUNK * acc + 4096, (kind, dtype, mode.peak, biggest)
     assert mode.peak < biggest
 
@@ -133,7 +128,7 @@ def test_clip_matches_the_whole_tensor_reduction(kind, dtype):
     expected = sum(p.grad.to(acc).square().sum() for p in params).sqrt()
     before = [p.grad.clone() for p in params]
     total = _clip(kind, params, 1e-3)
-    # Summation order changes only inside the accumulation dtype's rounding (PP returns float32).
+    # Summation order changes only within the accumulation dtype's rounding; PP returns float32.
     torch.testing.assert_close(total.double(), expected.double(), rtol = 1e-6, atol = 0)
     coef = (1e-3 / (expected.double() + 1e-6)).item()
     for p, g in zip(params, before):
@@ -142,7 +137,6 @@ def test_clip_matches_the_whole_tensor_reduction(kind, dtype):
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_tp_scaling_is_bitwise_the_whole_tensor_formula(dtype):
-    """Scaling is elementwise: slicing the fp32 copy changes no element."""
     params = _params(dtype)
     before = [p.grad.clone() for p in params]
     total = torch.tensor(1234.5)
@@ -158,7 +152,6 @@ def test_tp_scaling_is_bitwise_the_whole_tensor_formula(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32, torch.float64])
 def test_small_tensors_keep_the_single_reduction_bitwise(dtype):
-    """At most one chunk: the exact same call as before."""
     g = torch.randn(CHUNK, dtype = torch.float32, generator = torch.Generator().manual_seed(1)).to(
         dtype
     )
@@ -171,7 +164,7 @@ def test_square_sum_leaves_the_gradient_untouched():
     g = torch.randn(64, 1100)
     keep = g.clone()
     tpn._square_sum(g, torch.float32)
-    strided = g[:, :1000]  # non-contiguous, above one chunk
+    strided = g[:, :1000]
     torch.testing.assert_close(
         tpn._square_sum(strided, torch.float64), strided.double().square().sum(), rtol = 1e-12, atol = 0
     )
@@ -179,8 +172,6 @@ def test_square_sum_leaves_the_gradient_untouched():
 
 
 class _MaxAlloc(TorchDispatchMode):
-    """Largest fresh tensor (elements) any op under this mode allocates, however briefly it lives."""
-
     def __init__(self):
         super().__init__()
         self.numel = 0
@@ -206,7 +197,7 @@ class _MaxAlloc(TorchDispatchMode):
 
 
 def _strided_params(dtype, seed = 0):
-    """Transposed gradients (the layout autograd keeps for a transposed parameter), above one chunk."""
+    """Transposed gradients, the layout autograd keeps for a transposed parameter."""
     g = torch.Generator().manual_seed(seed)
     out = []
     for rows, cols in ((256, 384), (300, 129), (3, 5)):
@@ -220,7 +211,6 @@ def _strided_params(dtype, seed = 0):
 @pytest.mark.parametrize("kind", ["tp", "pp"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_strided_gradient_is_never_copied_whole(kind, dtype):
-    """Before: reshape(-1) copied a strided gradient whole, and 16-bit scaling cast it whole to fp32."""
     params = _strided_params(dtype)
     before = [p.grad.clone() for p in params]
     acc = torch.float32 if kind == "tp" else torch.float64
@@ -232,9 +222,7 @@ def test_strided_gradient_is_never_copied_whole(kind, dtype):
     coef = torch.clamp(1e-3 / (total.float() + 1e-6), max = 1.0)
     for p, g in zip(params, before):
         if kind == "tp" and dtype in (torch.float16, torch.bfloat16):
-            assert torch.equal(
-                p.grad, g.float().mul_(coef).to(dtype)
-            ), dtype  # bitwise, slice by slice
+            assert torch.equal(p.grad, g.float().mul_(coef).to(dtype)), dtype
         else:
             torch.testing.assert_close(
                 p.grad.double(), g.double() * coef.item(), rtol = 1e-2, atol = 1e-6
@@ -306,7 +294,6 @@ def test_cuda_direct_scaling_is_bitwise_the_fp32_formula(dtype):
 
 @pytest.mark.parametrize("kind", ["tp", "pp"])
 def test_sparse_gradient_above_the_chunk(kind):
-    """Before: reshape is not implemented for sparse tensors (a COO embedding gradient above the cutoff)."""
     rows, dim = NUMEL // 64, 64
     p = torch.nn.Parameter(torch.zeros(rows, dim))
     idx = torch.tensor([[3, 17, 900]])
@@ -324,7 +311,7 @@ def test_sparse_gradient_above_the_chunk(kind):
 
 @pytest.mark.parametrize("numel", [37, NUMEL])
 def test_norm_does_not_track_a_grad_that_requires_grad(numel):
-    """Before: TP squared a requires_grad gradient under autograd, saving every slice for backward."""
+    """A gradient that requires grad must not be squared under autograd."""
     p = torch.nn.Parameter(torch.zeros(numel))
     p.grad = torch.randn(numel).requires_grad_()
     sq = tpn._square_sum(p.grad)
@@ -334,7 +321,6 @@ def test_norm_does_not_track_a_grad_that_requires_grad(numel):
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_single_chunk_holds_one_buffer(dtype):
-    """Before: a fresh cast and its square were both live at the cutoff."""
     g = torch.randn(CHUNK).to(dtype)
     with _LiveBytes() as mode:
         out = tpn._square_sum(g, torch.float32)
@@ -363,7 +349,6 @@ def _multi_lora():
 
 @pytest.mark.parametrize("contiguous", [True, False])
 def test_multi_lora_expert_factor_is_squared_in_slices(monkeypatch, contiguous):
-    """Before: per-adapter clipping cast and squared a whole expert factor gradient."""
     ml = _multi_lora()
     monkeypatch.setattr(ml, "_SQUARE_SUM_CHUNK", CHUNK)
     g = (torch.randn(16, 64, 96) * 3).to(torch.bfloat16)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Images of a batch that render one after the other reach the gallery as they finish. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -36,8 +34,6 @@ GALLERY = "/api/inference/images/gallery"
 
 
 class _Run:
-    """A page's Generate whose fake engine finishes one image each time the test lets it."""
-
     def __init__(
         self,
         client,
@@ -131,13 +127,11 @@ def test_each_image_is_in_the_gallery_while_the_rest_still_render(client, monkey
         shown = run.gallery()
         assert len(ids) == count and set(ids) == set(shown)
         assert run.response is None
-        # in batch order, each under its own seed
         assert [shown[i]["batch_index"] for i in ids] == list(range(count))
         assert [shown[i]["seed"] for i in ids] == [7 + k for k in range(count)]
     run.finish_image()
     response = run.join()
 
-    # An API client still gets one answer with every image, in order, and nothing was saved twice.
     images = response.json()["images"]
     assert response.status_code == 200
     assert [image["seed"] for image in images] == [7, 8, 9, 10]
@@ -176,7 +170,7 @@ def test_progress_stays_active_while_an_early_save_is_still_writing(client, monk
     run.finish_image()
     assert writing.wait(20)
     run.finish_image()
-    # The fake engine reports idle throughout: only the route's own marker can say active.
+    # The fake engine reports idle, so only the route's own marker can say active.
     deadline = time.monotonic() + 5
     active = False
     while not active and time.monotonic() < deadline:
@@ -323,7 +317,7 @@ def test_an_account_sees_only_its_own_finished_images():
 
 
 def _collect(render):
-    """Runs ``render`` inside a scope; returns its result and the (indices, seeds so far) of each offer."""
+    """Returns render's result, the (indices, seeds) offers and each offer's engine."""
     offers, engines = [], []
 
     def save(result, indices, _seconds):
@@ -375,7 +369,6 @@ def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811
 
 
 def _native_backend(monkeypatch):
-    """The native engine after its real load, with a stand-in for the sd-server process. -> (backend, server)"""
     import core.inference.sd_cpp_backend as native
 
     backend, servers = native.SdCppDiffusionBackend(), []
@@ -495,11 +488,12 @@ def test_an_edit_keeps_one_request_so_its_input_images_are_encoded_once(monkeypa
     assert [p["batch_count"] for p in server.payloads] == [4]
 
 
-def test_a_mac_that_keeps_the_weights_in_memory_gets_one_request_per_image(monkeypatch):
+@pytest.mark.parametrize("device", ["mps", "cuda", "vulkan"])
+def test_a_card_or_mac_that_keeps_the_weights_gets_one_request_per_image(monkeypatch, device):
     import dataclasses
 
     backend, server = _native_backend(monkeypatch)
-    backend._state = dataclasses.replace(backend._state, device = "mps")
+    backend._state = dataclasses.replace(backend._state, device = device)
     server.weights_on_device = True
     _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 3)
     assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
@@ -531,7 +525,8 @@ def test_a_batch_with_a_lora_hands_over_each_image_and_stages_the_file_once(monk
 
 
 @pytest.mark.parametrize(
-    "change", ["offload", "budget", "card", "small mac", "switch", "one image"]
+    "change",
+    ["offload", "budget", "small card", "small mac", "no plan", "switch", "one image"],
 )
 def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothing(
     monkeypatch, change
@@ -541,11 +536,10 @@ def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothi
     backend, server = _native_backend(monkeypatch)
     if change == "offload":
         backend._state = dataclasses.replace(backend._state, offload_flags = ("--offload-to-cpu",))
-    elif change == "card":
-        backend._state = dataclasses.replace(backend._state, device = "cuda")
-    elif change == "small mac":
-        backend._state = dataclasses.replace(backend._state, device = "mps")
-        server.weights_on_device = False
+    elif change in ("small card", "small mac", "no plan"):
+        device = "mps" if change == "small mac" else "cuda"
+        backend._state = dataclasses.replace(backend._state, device = device)
+        server.weights_on_device = None if change == "no plan" else False
     elif change == "budget":
         backend._state = dataclasses.replace(backend._state, vram_budget = "4")
     elif change == "switch":
@@ -582,8 +576,31 @@ def test_a_pc_short_of_memory_reads_the_model_again_once_and_not_per_image(
     assert [seed for _, seed, _ in saved] == early
 
 
+def test_a_card_restarted_with_less_memory_gets_the_rest_as_one_request(monkeypatch):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    backend._state = dataclasses.replace(backend._state, device = "cuda")
+    server.weights_on_device = True
+    render, refused = server.img_gen, []
+
+    def img_gen(payload, **kwargs):
+        if len(server.payloads) == 1 and not refused:
+            refused.append(payload["seed"])
+            raise RuntimeError("the card has no room for this picture")
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    monkeypatch.setattr(backend, "_restart_server_with_vram_headroom", lambda *_args: (server, "4"))
+    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args: None)
+    result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
+    assert refused == [8]
+    assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [(7, 1), (8, 1), (9, 2)]
+    assert result["seeds"] == [7, 8, 9, 10]
+
+
 def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):
-    """Without sd-server, sd-cli runs once per picture on every device: each is there when its run ends."""
+    """Without sd-server, sd-cli runs once per picture."""
     from test_sd_cpp_backend import _loaded_backend
 
     backend, saved, saved_before = _loaded_backend(), [], []

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
-// A bare duration-* transitions `all`, so the distant-row flex-shrink flip collapses the row for a frame.
+// duration-* animates all
 test("the user message row does not transition its layout", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const start = thread.indexOf("const UserMessage: FC");
