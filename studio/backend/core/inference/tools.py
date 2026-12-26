@@ -25644,7 +25644,6 @@ _EXIT_ONE_MEANS = {
 _EXIT_STATUS_LINE = re.compile(
     rf"(?:Exit code -?\d+|(?:{'|'.join(sorted(set(_EXIT_ONE_MEANS.values())))}) \(exit code 1\)):\n"
 )
-# These can end a script or change its exit code, wherever they stand.
 _SETS_THE_EXIT_CODE = frozenset({"exit", "exec", "function", "return", "set", "shopt", "trap"})
 _OPENS_A_BLOCK = frozenset({"{", "if", "for", "while", "until", "case", "select"})
 _SHELL_COMPLAINT = re.compile(
@@ -25653,7 +25652,6 @@ _SHELL_COMPLAINT = re.compile(
 
 
 def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str:
-    """What exit code 1 says when only a search, a comparison or a test can have given it, else ""."""
     if (
         len(command) > _MAX_TERMINAL_SCAN_CHARS
         or _SHELL_COMPLAINT.search(output)
@@ -25667,7 +25665,6 @@ def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str
     for kind, text, quoted in [*(_shell_line_tokens(command) or ()), ("op", ";", False)]:
         if kind == "word":
             if text.startswith("\n"):
-                # A backslash at the end of the line before.
                 text, quoted = text.lstrip("\n"), False
                 if not text:
                     continue
@@ -25676,7 +25673,6 @@ def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str
             ):
                 return ""
             if over:
-                # Only the last statement gives the exit code.
                 said, over = set(), False
             if (said or negated) and not quoted and text in _OPENS_A_BLOCK:
                 # A ";" in the block would end the line that began before it.
@@ -25693,7 +25689,6 @@ def _exit_one_as_answer(command: str, output: str, env: "dict[str, str]") -> str
                 if program in ("source", ".", "eval"):
                     return ""
             elif program == "pgrep" and re.match(r"-(?:-p|\w*F)", text):
-                # Exits with 1 for an unreadable pid file too.
                 unsure = True
         elif kind != "op":
             continue
