@@ -20,7 +20,10 @@ __all__ = [
     "NVFP4QuantState",
     "nvfp4_dequantize",
     "NVFP4Linear_matmul",
+    "NVFP4Linear_add",
     "nvfp4_linear",
+    "nvfp4_linear_add",
+    "nvfp4_lora_first",
 ]
 
 NVFP4_GROUP_SIZE = 16
@@ -727,14 +730,20 @@ def _per_split(k_red, split, block):
     return triton.cdiv(triton.cdiv(k_red, split), block) * block
 
 
-def _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale):
+def _nvfp4_matmul_fwd_fused(
+    X,
+    packed,
+    scale,
+    global_scale,
+    dtype = None,
+):
     K = X.shape[-1]
     N = packed.shape[0]
     X2 = X.reshape(-1, K)
     M = X2.shape[0]
     scale, e4m3 = _scale_args(scale)
     BM, BN, BK, warps, stages, split = _CONFIG_HOOK(M, N, K, X.device, False)
-    Y, buf, stride_s = _split_out(M, N, split, X.dtype, X.device)
+    Y, buf, stride_s = _split_out(M, N, split, dtype or X.dtype, X.device)
     int64 = _needs_int64(X2, buf, packed, scale)
     grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN), split)
     with _fp8_triton_device_context(packed):
@@ -1224,6 +1233,33 @@ def nvfp4_lora_first(
     return out.addmm_(X, decode(packed, scale, global_scale, X.dtype).t())
 
 
+# Up to this many rows (tokens of the batch) the LoRA is added after the 4-bit product, which is faster there.
+LORA_ADD_FEW_ROWS = 256
+
+
+@_opaque_under_compile(
+    "nvfp4_matmul_add_fwd",
+    lambda delta, X, packed, scale, global_scale: delta.new_empty((X.shape[0], packed.shape[0])),
+)
+def _nvfp4_matmul_add_fwd(
+    delta: torch.Tensor,
+    X: torch.Tensor,
+    packed: torch.Tensor,
+    scale: torch.Tensor,
+    global_scale: torch.Tensor,
+) -> torch.Tensor:
+    """delta + X @ W.t() for X [M, K], rounded once. Where UNSLOTH_NVFP4_FUSED_MAX_ROWS lets the packed kernel run for
+    that many rows it still does, and hands over its float32 sum."""
+    raw = not _fake_or_dispatched(delta, X, packed, scale, global_scale)
+    if raw and _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
+        Y = _nvfp4_matmul_fwd_fused(
+            X, packed, scale, global_scale.reshape(-1)[:1], dtype = torch.float32
+        )
+        return Y.add_(delta).to(delta.dtype)
+    decode = nvfp4_dequantize if raw else functools.partial(_nvfp4_dequantize, raw = False)
+    return torch.addmm(delta, X, decode(packed, scale, global_scale, X.dtype).t())
+
+
 @_opaque_under_compile(
     "nvfp4_matmul_bwd",
     lambda grad, packed, scale, global_scale: grad.new_empty(
@@ -1326,3 +1362,50 @@ def _nvfp4_linear_dispatched(X, packed, scale, global_scale, bias):
         if output.dtype != X_mm.dtype:
             output = output.to(X_mm.dtype)
     return output
+
+
+class NVFP4Linear_add(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, delta, X, packed, scale, global_scale):
+        X_mm = _autocast_operand(X)
+        delta_mm = delta if delta.dtype == X_mm.dtype else delta.to(X_mm.dtype)
+        output = _nvfp4_matmul_add_fwd(delta_mm, X_mm, packed, scale, global_scale)
+        ctx.save_for_backward(packed, scale, global_scale)
+        ctx.x_dtype = X.dtype
+        ctx.delta_dtype = delta.dtype
+        return output
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        packed, scale, global_scale = ctx.saved_tensors
+        if not torch.compiler.is_compiling() and grad_output.is_neg():
+            grad_output = grad_output.resolve_neg()
+        grad_delta = None
+        if ctx.needs_input_grad[0]:
+            grad_delta = (
+                grad_output
+                if grad_output.dtype == ctx.delta_dtype
+                else grad_output.to(ctx.delta_dtype)
+            )
+        grad_X = None
+        if ctx.needs_input_grad[1]:
+            grad_X = _nvfp4_matmul_bwd(grad_output, packed, scale, global_scale)
+            if grad_X.dtype != ctx.x_dtype:
+                grad_X = grad_X.to(ctx.x_dtype)
+        return grad_delta, grad_X, None, None, None
+
+
+def nvfp4_linear_add(delta, X, packed, scale, global_scale):
+    if not torch.compiler.is_compiling():
+        if _raw_launch_declined(delta, X, packed, scale, global_scale):
+            X_mm = _autocast_operand(X)
+            delta_mm = delta if delta.dtype == X_mm.dtype else delta.to(X_mm.dtype)
+            W = _nvfp4_dequantize(
+                packed.detach(), scale.detach(), global_scale.detach(), X_mm.dtype, raw = False
+            )
+            return torch.addmm(delta_mm, X_mm, W.t())
+        if X.is_neg():
+            X = X.resolve_neg()
+        if delta.is_neg():
+            delta = delta.resolve_neg()
+    return NVFP4Linear_add.apply(delta, X, packed, scale, global_scale)

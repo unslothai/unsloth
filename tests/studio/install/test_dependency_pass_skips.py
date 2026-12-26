@@ -1267,7 +1267,10 @@ def test_neither_helper_leaves_single_env_on_sys_path(monkeypatch, tmp_path, fn)
 def test_the_metadata_patch_still_runs_whenever_data_designer_did() -> None:
     """Fresh installs must not gate on the pending scan, which reads data-designer's METADATA."""
     source = STACK_PATH.read_text(encoding = "utf-8")
-    assert "_finalize_ran = _dd_deps_ran or _dd_ran or _patch_metadata_is_pending()" in source
+    (gate,) = re.findall(r"^    _finalize_ran = (.+)$", source, re.MULTILINE)
+    reasons = gate.split(" or ")
+    assert reasons[0] == "_dd_ran", "the pending scan must not come before it"
+    assert {"_full_deps_requested()", "_patch_metadata_is_pending()"} <= set(reasons)
 
 
 def test_pip_check_is_gated_on_this_pass_having_changed_something() -> None:

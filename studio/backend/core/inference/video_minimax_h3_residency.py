@@ -8,6 +8,8 @@ import os
 import sys
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 H3_DIT_RESIDENT_ENV = "UNSLOTH_H3_DIT_RESIDENT"
 
 # Decimal GB each H3 render phase needs on top of the resident set (B200 peaks).
@@ -963,53 +965,6 @@ def release_all(residency: "H3Residency", *, logger: Any = None) -> None:
         torch.cuda.empty_cache()
 
 
-def h3_held_host_bytes(*modules: Any) -> dict[str, int]:
-    """Host bytes the modules hold, pinned vs pageable; pinned rounds up to a power of two, as torch reserves it."""
-    seen: set = set()
-    pinned = 0
-    pageable = 0
-
-    def _add(tensor: Any) -> None:
-        nonlocal pinned, pageable
-        flatten = getattr(tensor, "__tensor_flatten__", None)
-        if callable(flatten) and type(tensor).__name__ not in ("Tensor", "Parameter"):
-            try:
-                for name in flatten()[0]:
-                    _add(getattr(tensor, name))
-                return
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            if tensor.device.type != "cpu":
-                return
-            storage = tensor.untyped_storage()
-            key = storage.data_ptr()
-            if key in seen or storage.nbytes() == 0:
-                return
-            seen.add(key)
-            nbytes = int(storage.nbytes())
-            if tensor.is_pinned():
-                pinned += 1 << (nbytes - 1).bit_length()
-            else:
-                pageable += nbytes
-        except Exception:  # noqa: BLE001
-            return
-
-    for module in modules:
-        if module is None:
-            continue
-        try:
-            for tensor in list(module.parameters()) + list(module.buffers()):
-                _add(tensor)
-            for sub in module.modules():
-                group = getattr(_group_hook(sub), "group", None)
-                for tensor in (getattr(group, "cpu_param_dict", None) or {}).values():
-                    _add(tensor)
-        except Exception:  # noqa: BLE001
-            continue
-    return {"pinned": pinned, "pageable": pageable}
-
-
 H3_COMPILE_BELOW_HOOKS_ENV = "UNSLOTH_H3_COMPILE_BELOW_HOOKS"
 
 
@@ -1125,6 +1080,7 @@ def pin_streamed_top_level_group(transformer: Any, logger: Any = None) -> bool:
             top.non_blocking,
             top.cpu_param_dict,
         ) = saved
+        raise_if_load_stopped()
         if logger is not None:
             logger.warning(
                 "video.h3_top_group: pinned copy refused, keeping the pageable group: %s", exc
@@ -1191,6 +1147,7 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
                 group.cpu_param_dict = group._init_cpu_param_dict()
             except Exception as exc:  # noqa: BLE001 -- this group and the rest stay lazily pinned
                 group.low_cpu_mem_usage, group.cpu_param_dict = saved
+                raise_if_load_stopped()
                 if logger is not None:
                     logger.warning("video.h3_block_pin: stopped at a group: %s", exc)
                 break
