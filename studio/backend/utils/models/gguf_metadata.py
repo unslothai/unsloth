@@ -1365,8 +1365,7 @@ def mmproj_functional_match(weight_path: str, mmproj_path: str) -> tuple[Optiona
     if projector_type not in _FUNCTIONAL_PROJECTOR_TYPES.get(arch, ()):
         return None, ""
     if projector_type == "qwen3vl_merger":
-        # Qwen3-VL shares type and width with later Qwens, but llama-server refuses its deepstack
-        # projectors on them and theirs on it.
+        # Qwen3-VL and later Qwens share type and width; llama-server rejects deepstack mismatches.
         deepstack = _read_gguf_bool(mmproj_path, "clip.vision.is_deepstack_layers")
         needs_deepstack = arch.startswith("qwen3vl")
         if deepstack is None and needs_deepstack:

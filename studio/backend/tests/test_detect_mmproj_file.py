@@ -469,7 +469,6 @@ def test_qwen35_projector_from_another_quantizer_pairs_by_function(
 
 @pytest.mark.parametrize("projection_dim, paired", [(3840, True), (2560, False)])
 def test_gemma4_12b_unified_projector_pairs_by_function(tmp_path, projection_dim, paired):
-    """Regression #6305: headers of SC117/gemma-4-12B-it-heretic-QAT-GGUF."""
     model = _gguf_with_general(
         tmp_path / "gemma-4-12B-it-heretic-QAT-UD-Q4_K_XL.gguf",
         {
