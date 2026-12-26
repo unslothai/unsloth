@@ -37,7 +37,7 @@ from storage import library_db
 from utils.paths import relocations, storage_roots
 from utils.paths.path_utils import is_network_or_device_path, is_path_within, same_path
 from utils.paths.storage_roots import account_path
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, memoized
 
 logger = get_logger(__name__)
 
@@ -793,8 +793,10 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     finally:
         conn.close()
     thread_ids = {row["id"] for row in threads}
-    # A saved owner location lives in the DB; read it once, not once per project.
-    project_roots = project_workspaces_roots() if projects else ()
+    # A saved owner location lives in the DB; read it once per listing, not once per project.
+    project_roots = (
+        memoized("project_workspaces_roots", project_workspaces_roots) if projects else ()
+    )
     unsaved = temporary_media.unsaved_chats() if threads else ()
     return [
         _SandboxSession(row["id"], row["id"], row["title"], pair_id = row["pair_id"])
@@ -1080,7 +1082,28 @@ def _listed_copy_fingerprint(
     return None
 
 
-def _merge_chat_copies(items: list[dict]) -> list[dict]:
+def _live_sandbox_items(items: list[dict], sessions: set[str]) -> list[dict]:
+    """The sandbox source is remembered for seconds, so a chat may be gone since."""
+
+    def live(item: dict) -> bool:
+        kind, _, ref = item["id"].partition(":")
+        return kind != "sandbox" or unquote(ref.partition(":")[0]) in sessions
+
+    return [item for item in items if live(item)]
+
+
+def _sandbox_session_ids(items: list[dict]) -> set[str]:
+    """Read once per listing; when unreadable, no chat file is listed."""
+    if not any(item["id"].startswith("sandbox:") for item in items):
+        return set()
+    try:
+        return {session.session_id for session in _sandbox_sessions()}
+    except Exception:
+        logger.warning("library.sandbox_sessions_failed", exc_info = True)
+        return set()
+
+
+def _merge_chat_copies(items: list[dict], sessions: set[str]) -> list[dict]:
     originals = {}
     for item in items:
         kind, _, ref = item["id"].partition(":")
@@ -1088,22 +1111,15 @@ def _merge_chat_copies(items: list[dict]) -> list[dict]:
             originals[(chat_copy_name(kind, ref), item["sizeBytes"])] = item
     if not originals:
         return items
-    sessions: Optional[set[str]] = None
-
-    def eligible(session_id: str) -> bool:
-        """_sandbox_session_eligible for this one listing, read once instead of once per copy."""
-        nonlocal sessions
-        if sessions is None:
-            sessions = {session.session_id for session in _sandbox_sessions()}
-        return session_id in sessions
-
     kept = []
     for item in items:
         kind, _, ref = item["id"].partition(":")
         original = kind == "sandbox" and originals.get((ref.partition(":")[2], item["sizeBytes"]))
         if original:
             source_kind, _, source_ref = original["id"].partition(":")
-            copy_fingerprint = _listed_copy_fingerprint(source_kind, source_ref, ref, eligible)
+            copy_fingerprint = _listed_copy_fingerprint(
+                source_kind, source_ref, ref, sessions.__contains__
+            )
             if copy_fingerprint is None:
                 original = None
         if not original:
@@ -1408,7 +1424,8 @@ def list_items() -> list[dict]:
             _log_unavailable(exc)
         except Exception:
             logger.warning("library.source_failed: %s", source.__name__, exc_info = True)
-    items = _merge_chat_copies(items)
+    sessions = _sandbox_session_ids(items)
+    items = _merge_chat_copies(_live_sandbox_items(items, sessions), sessions)
     adopt: list[tuple[str, str]] = []
     stale: list[tuple[str, str]] = []
     copies: list[tuple[str, str]] = []

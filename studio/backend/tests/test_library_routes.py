@@ -874,8 +874,39 @@ def test_each_listing_checks_again_that_a_pictures_chat_is_still_there(
     conn.execute("DELETE FROM chat_threads WHERE id = 't-lib'")
     conn.commit()
     conn.close()
-    assert _items(client)[0][f"image:{image}"]["threadId"] is None
+    listed = _items(client)[0]
+    assert list(listed) == [f"image:{image}"]
+    assert listed[f"image:{image}"]["threadId"] is None
     assert _download(client, sandbox).status_code == 404
+
+
+@pytest.mark.parametrize("gone", ["chat", "project", "history", "temporary", "unreadable"])
+def test_a_remembered_listing_never_shows_files_of_a_chat_that_is_gone(client, monkeypatch, gone):
+    from core.inference import temporary_media
+    from core.inference.tools import resolve_sandbox_workdir
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._remembered("_sandbox_items", 60.0),))
+    if gone == "project":
+        studio_db.upsert_chat_project({"id": "p-gone", "name": "P", "createdAt": 1, "updatedAt": 1})
+        thread = "project-p-gone"
+        directory = resolve_sandbox_workdir(thread)
+        Path(directory, "plan.txt").write_bytes(b"mine")
+    else:
+        thread = "t-gone"
+        _sandbox_chat("plan.txt", b"mine", thread = thread)
+    assert list(_items(client)[0]) == [f"sandbox:{thread}:plan.txt"]
+    if gone == "chat":
+        studio_db.delete_chat_threads([thread])
+    elif gone == "project":
+        studio_db.delete_chat_project("p-gone")
+    elif gone == "history":
+        studio_db.clear_chat_history()
+    elif gone == "temporary":
+        monkeypatch.setattr(temporary_media, "unsaved_chats", lambda: {thread})
+    else:
+        monkeypatch.setattr(library, "_sandbox_sessions", _fail)
+    assert _items(client)[0] == {}
 
 
 def test_a_copy_rewritten_in_the_clock_tick_it_was_compared_in_is_noticed(client, monkeypatch):
@@ -1835,6 +1866,9 @@ def test_the_slow_sources_are_remembered_briefly_and_forgotten_on_a_write(client
         raise RuntimeError("gallery unreadable")
 
     monkeypatch.setattr(library, "_sandbox_items", walked)
+    monkeypatch.setattr(
+        library, "_sandbox_sessions", lambda: [library._SandboxSession("t", "t", "T")]
+    )
     monkeypatch.setattr(library, "_SOURCES", (library._remembered("_sandbox_items", 60), broken))
     monkeypatch.setattr(library, "fingerprint", lambda _item_id: "1:1")
     _patch(client, id = "sandbox:t:a.txt", favorite = True)
