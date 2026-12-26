@@ -4607,6 +4607,27 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
         extra_args += check_num_generations
 
+    # These evaluate a prompt's answers together, so every evaluation batch must hold whole groups (TRL raises otherwise).
+    if (
+        trainer_file in ("grpo_trainer", "rloo_trainer", "sdft_trainer")
+        and "per_device_eval_batch_size" in call_args
+        and "num_generations" in call_args
+    ):
+        eval_generations = (
+            "num_generations_eval or num_generations"
+            if "num_generations_eval" in call_args
+            else "num_generations"
+        )
+        extra_args += (
+            f"_unsloth_eval_group = {eval_generations}\n"
+            "if (per_device_eval_batch_size * int(os.environ.get('WORLD_SIZE', '1'))) % _unsloth_eval_group != 0:\n"
+            "    _unsloth_eval_batch = -(-per_device_eval_batch_size // _unsloth_eval_group) * _unsloth_eval_group\n"
+            "    if str(getattr(eval_strategy, 'value', eval_strategy)) != 'no':\n"
+            "        print(f'Unsloth: Evaluation compares all {_unsloth_eval_group} answers of a prompt, so `per_device_eval_batch_size` changes from {per_device_eval_batch_size} to {_unsloth_eval_batch}.')\n"
+            "    per_device_eval_batch_size = _unsloth_eval_batch\n"
+            "\n"
+        )
+
     if "eval_steps" in call_args and "eval_strategy" in call_args:
         check_eval_steps = (
             "if eval_steps is not None and eval_strategy != 'steps':\n"

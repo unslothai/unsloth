@@ -277,7 +277,7 @@ elif kind == "dpo":
 else:
     from trl import GRPOConfig, GRPOTrainer
 
-    rewarded, generated = [], []
+    rewarded, generated, answers = [], [], {}
 
     def reward(prompts, completions, completion_ids, **kwargs):
         rewarded.append(len(completion_ids))
@@ -313,6 +313,9 @@ else:
         # completion is then replaced by one its prompt and its place in the generation group decide.
         out = list(single_turn(prompts, *args, **kwargs))
         completions, seen_prompts = out[place], {}
+        for i, answer in enumerate(completions):
+            prompt = str(prompts[i * len(prompts) // len(completions)])
+            answers.setdefault(prompt, []).append([int(token) for token in answer])
         for i in range(len(completions)):
             prompt = str(prompts[i * len(prompts) // len(completions)])
             nth = seen_prompts[prompt] = seen_prompts.get(prompt, -1) + 1
@@ -331,10 +334,12 @@ class Grab(transformers.TrainerCallback):
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
         if grads:
             return
+        layouts = tp_native._param_layouts(trainer.model)
         for name, p in trainer.model.named_parameters():
             if p.requires_grad and p.grad is not None:
                 g = p.grad
-                g = g.full_tensor() if hasattr(g, "full_tensor") else g
+                if hasattr(g, "full_tensor"):  # a shard of a fused layer holds parts of both halves
+                    g = tp_native._full(g, p, layouts.get(id(p)))
                 grads[name.replace("module.", "").replace("_orig_mod.", "")] = g.detach().clone()
 
 
@@ -396,6 +401,53 @@ if run.get("save"):  # the files a user writes after training, from every rank
     trainer.model.save_pretrained(os.path.join(out, f"adapter_{world}"))
     if dist.is_initialized():
         dist.barrier()
+after = None
+if run.get("generate_after"):
+    batch = {k: torch.tensor([[104, 204, 304]]) for k in ("input_ids",)}
+    batch["attention_mask"] = torch.ones(1, 3, dtype = torch.long)
+    greedy = dict(max_new_tokens = 8, do_sample = False)
+    from unsloth.models import tp_replica
+    from unsloth.models.llama import (
+        FastLlamaModel,
+    )  # the CPU loader's for_inference gathers nothing
+
+    after = dict(refused = [])
+    if world > 1:  # one rank without room: every rank stops, and the model still works
+        free_bytes = tp_replica._free_bytes
+        if dist.get_rank() == 1:
+            tp_replica._free_bytes = lambda device: (0, "free")
+        for call in (
+            lambda: trainer.model.generate(**batch, **greedy),
+            lambda: FastLlamaModel.for_inference(trainer.model),
+        ):
+            try:
+                call()
+            except RuntimeError as error:
+                after["refused"].append(str(error))
+        tp_replica._free_bytes = free_bytes
+    after["plain"] = trainer.model.generate(**batch, **greedy).tolist()
+    FastLlamaModel.for_inference(trainer.model)
+    after["whole"] = [tp_replica.replica_active(trainer.model)]
+    after["inference"] = trainer.model.generate(**batch, **greedy).tolist()
+    saved = os.path.join(out, f"saved_{world}")
+    from unsloth.save import patch_saving_functions
+
+    patch_saving_functions(trainer.model)  # as every GPU load does
+    trainer.model.save_pretrained(saved)
+    if dist.is_initialized():
+        dist.barrier()
+    from safetensors.torch import load_file
+
+    after["saved"] = load_file(os.path.join(saved, "adapter_model.safetensors"))
+    after["whole"].append(tp_replica.replica_active(trainer.model))
+    FastLlamaModel.for_inference(trainer.model)
+    after["loss"] = []
+    for _ in range(2):
+        loss = trainer.model(**batch, labels = batch["input_ids"]).loss
+        loss.backward()
+        after["loss"].append(float(loss))
+        after["whole"].append(tp_replica.replica_active(trainer.model))
+        trainer.model.zero_grad()
 is_tp = tp_native.is_tensor_parallel(trainer.model)
 if is_tp:
     state = tp_native.tp_full_state_dict(trainer.model, adapters_only = not full)
@@ -434,6 +486,8 @@ torch.save(
         cp_group = None if manager is None else sorted(manager.mesh.mesh.flatten().tolist()),
         generated = generated if kind == "grpo" else None,
         rewarded = rewarded if kind == "grpo" else None,
+        answers = answers if kind == "grpo" else None,
+        after = after,
         metrics = {
             k: v
             for h in trainer.state.log_history

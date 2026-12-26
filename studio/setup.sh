@@ -2725,7 +2725,7 @@ _setup_persist_uv_path() {
     if mkdir -p "$_supp_fish_dir" 2>/dev/null; then
         _supp_fish="$_supp_fish_dir/unsloth.fish"
         _supp_quoted=$(printf '%s' "$_supp_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
-        # fish_add_path prepends; -a -P makes it a PATH append and -m moves an existing entry.
+        # fish_add_path prepends; -a -P makes it a PATH append and -m moves an existing entry: https://fishshell.com/docs/current/cmds/fish_add_path.html
         _supp_fish_line="fish_add_path '$_supp_quoted'"
         if _unsloth_conda_env_active; then
             _supp_fish_line="fish_add_path -a -P -m '$_supp_quoted'"
