@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tool call usually has "content": null. Qwen3, QwQ, Devstral 2507 and Magistral 2507 templates stop on it."""
+"""Qwen3, QwQ, Devstral 2507 and Magistral 2507 templates stop on "content": null."""
 
 import copy
 

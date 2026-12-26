@@ -33,7 +33,6 @@ ALL = (
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
     "GGML_SCHED_PREFETCH_HEADROOM_MIB",
-    # Qwen4 on 10, 12 and 16 GB
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
@@ -100,6 +99,7 @@ ALL = (
     "GGML_HIP_PROMPT_GFX11",
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_DFLASH_PROMPT_TAIL",  # Muse Glimmer
     "LLAMA_SERVER_CKPT_MIN_SPAN",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
     "LLAMA_SERVER_CKPT_MIN_SPAN",
@@ -108,7 +108,12 @@ ALL = (
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
-    # Inkling 2 on gfx1201 and gfx1151
+    # Inkling 2: gfx1201 and gfx1151 on Linux, gfx1151 on Windows
+    "GGML_HIP_FA_128_BANDED",
+    "GGML_HIP_MOE_FFN_SITU",
+    "GGML_HIP_PROMPT_GFX11",
+    "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
     "GGML_HIP_FA_128_BANDED",
     "GGML_HIP_MOE_FFN_SITU",
     "GGML_HIP_PROMPT_GFX11",
@@ -666,7 +671,6 @@ GRAPH_LIBS = {**FLOOR_LIBS, "libggml-cuda.so.1.2.0": (GRAPHS,)}
 LOCKED = ["--load-mode", "none"]
 Q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
 DFLASH_SPEC = ["--spec-type", "draft-dflash"]
-# Studio's launches: quant, free MiB, context, micro-batch, --fit-target, the rest
 Q4_10 = ("Q4_K_XL", 9680, "32768", "1536", "512", (*Q8, "--spec-type", "none"))
 IQ3_12 = ("IQ3_XXS", 11700, "32768", "1536", "512", (*MTP, *LOCKED))
 Q4_16 = ("Q4_K_XL", 15750, "65536", "1024", "512", (*MTP, *LOCKED))
@@ -691,7 +695,6 @@ def _but(launch, **changed):
         (Q4_10, ("128", "288"), None),
         (IQ3_12, ("384", "384"), None),
         (Q4_16, ("288", "224"), "608"),
-        # Not measured: they keep today's launch.
         (_but(Q4_10, free = 7650), (None, None), None),
         (_but(Q4_10, ubatch = "1024"), (None, None), None),
         (_but(Q4_10, more = ("--spec-type", "none")), (None, None), None),
@@ -742,7 +745,6 @@ def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, laun
     assert raised({}) is None and raised(env_of(), free = (free, free)) is None
     generic = ("192", None) if 15360 < free <= 17408 else (None, None)
     if want != generic:
-        # A CUDA library without the graph limit, another system and a floor the user set keep today's launch.
         assert values(old) == generic
         assert values(env = {"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "300"}) == generic
         assert values(env = {GRAPHS: "100"})[1] == "100"

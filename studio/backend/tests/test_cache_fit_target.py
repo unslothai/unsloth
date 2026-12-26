@@ -497,6 +497,5 @@ def test_qwen4_q4_on_16_gb_moves_the_fit_target_and_both_limits_together(tmp_pat
     assert H.normalize(on["argv"], None) == H.normalize(want, None)
     today = {k: v for k, v in off["env_added"].items() if k != switch}
     assert on["env_added"] == {**today, pool: "288", graphs: "224"}
-    # A target the user set stays, and so does today's floor.
     assert H.flag(user["argv"], "--fit-target") != "608"
     assert user["env_added"].get(pool) == "192" and graphs not in user["env_added"]

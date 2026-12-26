@@ -333,7 +333,7 @@ def test_probe_head_dims_ignore_dims_sage_cannot_serve():
     assert att._sage_probe_head_dims({True, 96, 128}) == (96, 128)
 
 
-# Sage is CUDA-only, slower than AOTriton SDPA on gfx1151 (AMD ComfyUI FA-backends README).
+# Sage is CUDA-only, slower than AOTriton SDPA on gfx1151 (https://rocm.blogs.amd.com/software-tools-optimization/comfyui-fa-backends/README.html).
 
 
 @pytest.mark.parametrize(
