@@ -106,7 +106,7 @@ async def listed_gguf(
         return True
     if repo.lower().endswith(".gguf"):
         return True
-    listing = await _variants(caller, repo, listings)
+    listing = await _listing(caller, repo, listings)
     if listing is None:
         return None
     listing = as_dict(listing)
@@ -137,7 +137,7 @@ async def require_cpu_gguf(
         raise ToolError("gpu_layers is only for GGUF models that run on llama-server.")
     repo, variant = _split(model, variant)
     if gguf and variant and not is_local(repo):
-        listing = await _variants(caller, repo, listings)
+        listing = await _listing(caller, repo, listings)
         if isinstance(listing, dict) and pick_variant(listing, variant) is None:
             raise ToolError(f"{repo} has no GGUF variant {variant}")
     return gguf
@@ -268,20 +268,19 @@ def _split(model: str, variant: Optional[str]) -> tuple[str, Optional[str]]:
     return model, variant
 
 
-async def _variants(
-    caller: Caller,
-    model: str,
-    listings: Optional[dict] = None,
-) -> Any:
-    """``listings`` keeps the answers of one tool call: each read asks Hugging Face again."""
-    if listings is not None and model in listings:
-        return listings[model]
-    listing = await try_json(
+async def _variants(caller: Caller, model: str) -> Any:
+    return await try_json(
         caller, "/api/hub/gguf-variants", params = {"repo_id": model}, hub_header = True
     )
-    if listings is not None and listing is not None:
-        listings[model] = listing
-    return listing
+
+
+async def _listing(caller: Caller, model: str, listings: Optional[dict]) -> Any:
+    """``listings`` keeps the answers of one tool call: each read asks Hugging Face again."""
+    if listings is None:
+        return await _variants(caller, model)
+    if listings.get(model) is None:
+        listings[model] = await _variants(caller, model)
+    return listings[model]
 
 
 async def refuse_partial_variant(
@@ -297,7 +296,7 @@ async def refuse_partial_variant(
     repo, variant = _split(model, variant)
     if kind in MEDIA_PROGRESS and not is_gguf(repo, variant):
         return
-    row = pick_variant(await _variants(caller, repo, listings), variant)
+    row = pick_variant(await _listing(caller, repo, listings), variant)
     if row is None or row.get("partial") is not True or row.get("downloaded") is True:
         return
     quant = opt_text(row.get("quant"))
@@ -453,7 +452,7 @@ async def plan_load(
     rows: list[dict] = []
     row = listing = None
     if kind != "stt" and not (is_local(repo) and repo.lower().endswith(".gguf")):
-        listing = await _variants(caller, repo, listings)
+        listing = await _listing(caller, repo, listings)
         rows = [r for r in as_dict(listing).get("variants") or [] if isinstance(r, dict)]
         row = pick_variant(listing, variant)
         if variant and row is None and isinstance(listing, dict):
