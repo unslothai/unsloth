@@ -29,6 +29,7 @@ import httpx
 import numpy as np
 
 from utils import gpu_stop
+from utils.hidden_cuda import hidden_cuda
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.process_lifetime import (
@@ -794,7 +795,7 @@ class LlamaServerBackend:
         # Not else: a macOS CPU start still has to blank the devices.
         if not use_gpu:
             # Blank devices so a CUDA build stays on CPU and reserves no VRAM.
-            env["CUDA_VISIBLE_DEVICES"] = ""
+            env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
             # HIP ignores CUDA_VISIBLE_DEVICES when HIP_VISIBLE_DEVICES is set; leave ROCR mask alone (#7624).
             env["HIP_VISIBLE_DEVICES"] = "-1"
             # A stale LLAMA_ARG_DEVICE/MAIN_GPU naming a hidden device makes llama.cpp exit, not fall back.

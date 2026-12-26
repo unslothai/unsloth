@@ -4528,6 +4528,7 @@ _LOADER_STATE_ATTRIBUTES = (
     "quantization_method",
     "hf_quantizer",
     "_is_quantized_training_enabled",
+    "_unsloth_fp8_source",
 )
 
 

@@ -291,6 +291,8 @@ class TPConfig:
     # Shard the untied lm_head by vocab rows and compute the loss vocab-parallel (env UNSLOTH_TP_VOCAB_PARALLEL=1
     # also turns it on): (tp - 1) / tp of the head per rank saved, and 1 / tp of its logits / matmuls per rank.
     vocab_parallel_head: bool = False
+    # apply_expert_parallel splits the routed experts over ep x tp ranks: leave them whole.
+    expert_parallel: int = 0
 
 
 @dataclasses.dataclass
@@ -346,6 +348,8 @@ class TPPlan:
     # MoE blocks: routed experts sharded by index where exact (moe_sharded), else replicated with outputs averaged.
     moe_blocks: list = dataclasses.field(default_factory = list)
     moe_sharded: list = dataclasses.field(default_factory = list)
+    expert_parallel: int = 0
+    moe_expert_parallel: list = dataclasses.field(default_factory = list)
 
     @property
     def replicated_moe(self):
@@ -4346,12 +4350,24 @@ def _sync_rng(group, dist_rank0):
         backend.set_rng_state(states[1].cpu())
 
 
-def _sync_trainable(model, group, src):
+def _sync_trainable(
+    model,
+    group,
+    src,
+    skip = (),
+):
+    """Every tp rank starts from rank `src`'s trainable weights. skip: ids of the ones only some ranks hold."""
     import torch.distributed as dist
     with torch.no_grad():
         for param in model.parameters():
+            if id(param) in skip:
+                continue
             # sharded_loading slices differ per rank (read from the same checkpoint)
-            if param.requires_grad and _preloaded(param) is None:
+            if (
+                param.requires_grad
+                and _preloaded(param) is None
+                and getattr(param, _EXPERT_PRELOAD, None) is None
+            ):
                 dist.broadcast(param.data, src = src, group = group)
 
 
@@ -5638,7 +5654,8 @@ def apply_tensor_parallel(
     if any(level.__dict__.get("_unsloth_ep") is not None for level in _tp_chain(model)):
         raise NotImplementedError(
             "Unsloth: apply_tensor_parallel cannot shard an expert parallel model (apply_expert_parallel): its "
-            "experts are already split by index over the ranks. ep with tensor parallel is not supported."
+            "experts are already split by index over the ranks. Apply tensor parallel first, with "
+            "TPConfig(expert_parallel = <ep x tp>)."
         )
     from .layout_offload import refuse_swapped
 
@@ -5714,8 +5731,16 @@ def apply_tensor_parallel(
     # Experts are decided, 4-bit preloads checked first; refusal leaves the model as loaded.
     shard_experts = moe_shard_enabled() and tp > 1
     mesh_ranks = tuple(tp_mesh.mesh.tolist())
-    moe_decisions, covered_experts = [], set()
+    moe_decisions, covered_experts, covered_by_ep, listed = [], set(), set(), set()
+    tp_plan.expert_parallel = config.expert_parallel
+    if config.expert_parallel > 1:
+        tp_plan.moe_expert_parallel, covered_by_ep, listed = _left_to_expert_parallel(
+            model, tp_plan.moe_blocks, config.expert_parallel
+        )
+    taken = {id(block) for block in tp_plan.moe_expert_parallel}
     for block in tp_plan.moe_blocks:
+        if id(block) in taken:
+            continue
         if tp <= 1:
             problem = f"tp={tp}"
         elif not shard_experts:
@@ -5744,7 +5769,11 @@ def apply_tensor_parallel(
         n
         for n, p in model.named_parameters()
         if (_preloaded(p) is not None and id(p) not in covered)
-        or (getattr(p, _EXPERT_PRELOAD, None) is not None and id(p) not in covered_experts)
+        or (
+            getattr(p, _EXPERT_PRELOAD, None) is not None
+            and id(p) not in covered_experts
+            and id(p) not in covered_by_ep
+        )
     ]
     if stray:
         raise ValueError(
@@ -5764,7 +5793,7 @@ def apply_tensor_parallel(
         _serve_embedding_from_host(model, host_embed, rank)
     if config.sync_trainable and tp > 1:
         import torch.distributed as dist
-        _sync_trainable(model, group, dist.get_global_rank(group, 0))
+        _sync_trainable(model, group, dist.get_global_rank(group, 0), skip = listed)
     hooked_norms = (
         set()
     )  # a norm weight shared by several regions gets one tp sum, not one per region
@@ -5897,6 +5926,35 @@ def apply_tensor_parallel(
     return model
 
 
+def _expert_parallel_takes(block, ranks):
+    """apply_expert_parallel will split this block's routed experts over `ranks` (as its own plan decides)."""
+    from . import ep_expert_lists as lists
+    return (
+        expert_shard_problem(block, ranks) is None
+        or lists.list_shard_problem(block, ranks) is None
+        or lists.fused_list_problem(block, ranks) is None
+    )
+
+
+def _left_to_expert_parallel(model, blocks, ranks):
+    """(Blocks whose experts apply_expert_parallel splits, their parameter ids, and ids of those in per-expert modules,
+    where a rank may hold only its own.) Gemma 4's experts are the layer's child: its block is the experts (or wrapper)."""
+    owned, listed = set(), set()
+    for owner in moe_blocks_with_experts(model):
+        if _expert_parallel_takes(owner, ranks):
+            ids = {id(p) for p in owner._modules["experts"].parameters()}
+            owned |= ids
+            if expert_shard_problem(owner, ranks) is not None:
+                listed |= ids
+    taken = []
+    for block in blocks:
+        ids = {id(p) for p in block.parameters()}
+        if _expert_parallel_takes(block, ranks) or (ids and ids <= owned):
+            taken.append(block)
+            owned |= ids
+    return taken, owned, listed
+
+
 def _moe_note(tp_plan):
     note = ""
     if tp_plan.sharded_moe:
@@ -5905,7 +5963,9 @@ def _moe_note(tp_plan):
             f", {tp_plan.sharded_moe} mixture-of-experts blocks with routed experts sharded by index "
             f"({shard.per_rank} of {shard.experts} per rank; {_MOE_SHARD_ENV}=0 replicates them)"
         )
-    replicated = len(tp_plan.moe_blocks) - tp_plan.sharded_moe
+    if tp_plan.moe_expert_parallel:
+        note += f", {len(tp_plan.moe_expert_parallel)} mixture-of-experts blocks left to expert parallel"
+    replicated = len(tp_plan.moe_blocks) - tp_plan.sharded_moe - len(tp_plan.moe_expert_parallel)
     if replicated:
         note += f", {replicated} mixture-of-experts blocks replicated (experts not sharded)"
     return note
@@ -9098,6 +9158,11 @@ def tp_trainer_setup(
         # the gradients are averaged over the dp mesh before clipping (Accelerator.clip_grad_norm_ below) or,
         # without clipping, at the optimizer step.
         sync = {"mesh": ddp_mesh, "synced": False}
+        if tp_plan_expert_parallel(model):
+            from .ep_native import _reset_keep_state
+
+            # Its experts' gradients are summed over the expert groups' replicas.
+            sync["model"], sync["keep_state"] = model, _reset_keep_state(model)
         trainer.accelerator.__dict__[_DP_SYNC] = sync
     create_optimizer = trainer.create_optimizer
 
@@ -9134,6 +9199,11 @@ def tp_trainer_setup(
     return True
 
 
+def tp_plan_expert_parallel(model):
+    from .ep_native import is_expert_parallel
+    return is_expert_parallel(model)
+
+
 def _tp_localize_bnb(optimizer):
     from .fsdp2_native import _inner_optimizer, _is_bnb_optimizer_class, _localize_bnb_optimizer
     from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
@@ -9159,7 +9229,8 @@ def _dp_average(params, mesh):
 
     from .ep_native import _REPLICA_BUCKET_BYTES, _copy_reduced_bucket, _replica_buckets
 
-    params = [p for p in params if p.requires_grad]
+    # One expert parallel rank's own experts already hold every rank's gradient (ep_native).
+    params = [p for p in params if p.requires_grad and getattr(p, "_unsloth_ep", None) is None]
     if not params:
         return
     group, n = mesh.get_group(), mesh.size()
@@ -9200,10 +9271,17 @@ def _dp_average(params, mesh):
 
 
 def _dp_sync_before_step(sync, optimizer, args, kwargs):
+    if (
+        "keep_state" in sync
+    ):  # ep_native._room_for_rows: the optimizer's memory is part of the peak from here on
+        sync["keep_state"]["steps"] += 1
     if sync["synced"]:
         sync["synced"] = False  # clip_grad_norm_ already averaged this step's gradients
         return None
     _dp_average([p for group in optimizer.param_groups for p in group["params"]], sync["mesh"])
+    if sync.get("model") is not None:
+        from .ep_native import ep_sync_expert_grads
+        ep_sync_expert_grads(sync["model"])
     return None
 
 
@@ -9362,6 +9440,10 @@ def _tp_ownership(trainer):
         out["tp_rank"] = int(tp_mesh.get_local_rank())
     if dp_mesh is not None and _ddp_mesh(trainer.model) is None:
         out["dp_rank"] = int(dp_mesh.get_local_rank())
+    from .ep_native import _mesh, is_expert_parallel
+
+    if is_expert_parallel(trainer.model):
+        out["ep_rank"] = int(_mesh(trainer.model).get_local_rank())
     return out
 
 
@@ -9974,7 +10056,9 @@ def _tp_trainer_save_model(
     """Trainer.save_model for a tensor parallel model: the 1-GPU PEFT adapter, or for full finetuning the whole
     1-GPU model (collective, rank 0 writes)."""
     output_dir = output_dir if output_dir is not None else self.args.output_dir
-    if _has_peft_config(self.model):
+    if tp_plan_expert_parallel(self.model):
+        self.model.save_pretrained(output_dir)  # ep_native's: collective, rank 0 writes
+    elif _has_peft_config(self.model):
         save_tp_adapter(self.model, output_dir)
     else:
         from .tp_replica import tp_collective
@@ -10235,6 +10319,16 @@ def _install_tp_accelerate_hooks():
         if sync is not None:
             _dp_average(parameters, sync["mesh"])
             sync["synced"] = True
+            if sync.get("model") is not None:
+                from .ep_native import _mesh, ep_clip_grad_norm_, ep_sync_expert_grads
+
+                ep_sync_expert_grads(sync["model"])
+                for p in parameters:
+                    if _is_dtensor(p.grad):
+                        p.grad = _replicate_grad(p.grad)
+                return ep_clip_grad_norm_(
+                    parameters, max_norm, group = _mesh(sync["model"]).get_group()
+                )
         return tp_clip_grad_norm_(parameters, max_norm)
 
     def gather_for_metrics(
