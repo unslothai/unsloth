@@ -69,7 +69,7 @@ fn watchdog_should_confirm_before_death(
     consecutive_failures >= budget && probe_timed_out
 }
 
-/// Recheck after probes // before killing: a restart or stop may have landed meanwhile.
+/// Recheck after the probes: a restart or stop may have landed meanwhile.
 fn watchdog_may_still_act(
     current_generation: u64,
     watched_generation: u64,
