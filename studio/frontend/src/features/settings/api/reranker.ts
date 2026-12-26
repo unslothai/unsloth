@@ -20,6 +20,9 @@ async function readSettings(
     throw new Error(await readFastApiError(res, failure));
   }
   const body = await res.json();
+  if (!body?.repo || !body.file) {
+    throw new Error(failure);
+  }
   return {
     enabled: body.enabled,
     downloaded: body.downloaded,
