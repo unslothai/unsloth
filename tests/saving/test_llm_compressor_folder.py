@@ -5,6 +5,7 @@
 the environment, and a failed download leaves no half of the folder behind."""
 
 import importlib.metadata
+import importlib.util
 import os
 import subprocess
 from pathlib import Path
@@ -84,7 +85,7 @@ def test_the_wheels_go_into_the_folder_and_nothing_else_moves(home, monkeypatch,
     assert problem is None and _left(home) == ["0.16.0-0.21.0"]
     assert path == str(home / ".unsloth" / "llm-compressor" / "0.16.0-0.21.0")
     install = next(cmd for cmd, _ in calls if "--target" in cmd)
-    for option in ("--no-deps", "--require-hashes", "--only-binary"):
+    for option in ("--no-deps", "--only-binary"):
         assert option in install
     assert "torch" not in " ".join(install) and "transformers" not in " ".join(install)
     said = capsys.readouterr().out
@@ -92,6 +93,21 @@ def test_the_wheels_go_into_the_folder_and_nothing_else_moves(home, monkeypatch,
     calls.clear()  # the second export fetches nothing and says nothing
     assert folder.llm_compressor_folder("5.27.1", allow_download = False) == (path, None)
     assert not any("--target" in cmd for cmd, _ in calls) and not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("pip", [True, False])
+def test_both_installers_check_the_hashes(home, monkeypatch, pip):
+    calls, find_spec = _fake_run(monkeypatch), importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: (object() if pip else None) if name == "pip" else find_spec(name, *a),
+    )
+    monkeypatch.setattr(folder.shutil, "which", lambda name: name)
+    assert folder.llm_compressor_folder("5.27.1")[1] is None
+    install = next(cmd for cmd, _ in calls if "--target" in cmd)
+    assert ("pip" in install[:3]) and (install[0] == "uv") is not pip
+    assert ("--require-hashes" if pip else "--verify-hashes") in install
 
 
 @pytest.mark.parametrize("code, probe", [(1, 0), (0, 1)])

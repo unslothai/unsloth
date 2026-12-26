@@ -111,7 +111,7 @@ def _imports(folder):
     try:
         run = subprocess.run(
             [sys.executable, "-c", _PROBE],
-            env = env,
+            env = {**os.environ, "PIP_USER": "0"},  # a `user = true` in pip.conf forbids --target
             stdout = subprocess.DEVNULL,
             stderr = subprocess.PIPE,
             text = True,
@@ -150,7 +150,7 @@ def _install(packages, folder):
     import importlib.util
 
     lines = "".join(f"{name} --hash=sha256:{digest}\n" for name, digest in packages)
-    options = ["--target", folder, "--no-deps", "--only-binary", ":all:", "--require-hashes"]
+    options = ["--target", folder, "--no-deps", "--only-binary", ":all:"]
     if importlib.util.find_spec("pip") is not None:
         installer = [
             sys.executable,
@@ -160,9 +160,10 @@ def _install(packages, folder):
             "--no-input",
             "--disable-pip-version-check",
         ]
-        installer += ["--retries", "1", "--timeout", "20"]
+        installer += ["--retries", "1", "--timeout", "20", "--require-hashes"]
     elif shutil.which("uv") is not None:
-        installer = ["uv", "pip", "install", "--python", sys.executable]
+        # --require-hashes would refuse a user's own constraint file; the hashes given here are checked without it too.
+        installer = ["uv", "pip", "install", "--python", sys.executable, "--verify-hashes"]
     else:
         return "this environment has neither pip nor uv"
     wanted = Path(folder) / "requirements.txt"
