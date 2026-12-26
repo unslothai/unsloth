@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Small batch NF4 decode under Unsloth's bitsandbytes stand-in: 2 to 16 inference rows take the rows GEMV
-(programs of up to 8 rows) or the tl.dot rows kernel (sm80+) instead of dequantizing the whole weight, where
-bitsandbytes >= 0.50 runs its fused gemm_4bit; results match an fp32 reference of the same weights. Fresh
-interpreters with this checkout first on sys.path."""
-
 import json
 import os
 import subprocess
@@ -87,15 +82,13 @@ def test_rows_paths_match_reference_and_engage():
         elif out["mma_ok"]:
             assert took == ["mma"], (N, K, M, took)
         if err is not None:
-            # 16-bit output rounding of fp32 sums: one bf16 ulp of the largest output.
+            # One bf16 ulp of the largest output.
             assert err < 2**-7, (N, K, M, err)
         else:
             assert not took
 
 
 def test_matmul_4bit_inference_skips_full_dequantize():
-    # bitsandbytes.matmul_4bit is what the patched Linear4bit forward falls back to: up to 16 inference rows
-    # must not dequantize the weight (main did, for every decode step).
     out = run(
         """
         calls = {"n": 0}
@@ -124,7 +117,7 @@ def test_matmul_4bit_inference_skips_full_dequantize():
         M = int(M)
         assert shape == [M, 1, 6912]
         assert err < 2**-7, (M, err)
-        # Without tensor cores through Triton (T4) more than 8 rows still dequantize.
+        # Without Triton tensor cores (T4), more than 8 rows still dequantize.
         assert dequantized == (1 if M > 16 or (M > 8 and not mma) else 0), (M, dequantized)
 
 
@@ -151,19 +144,18 @@ def test_fp16_bias_cancelling_a_large_sum_stays_finite():
     )
     for M, took, ref_finite, equal, sample in out["cases"]:
         assert ref_finite, M
-        # The rows GEMV adds the bias to its fp32 sums before rounding, as the tl.dot kernel and F.linear do.
         assert equal, (M, took, sample)
         if out["mma"] and M <= 4:
             assert took == ["gemv"], (M, took, sample)
         elif out["mma"]:
             assert took == ["mma"], (M, took, sample)
         elif M <= 8:
-            # No tl.dot kernel (sm75): programs of up to 8 rows take the GEMV.
+            # No tl.dot kernel (sm75): up to 8 rows take the GEMV.
             assert took == ["gemv"], (M, took, sample)
 
 
 def test_fast_linear_forward_stand_in_stops_at_the_rule_rows():
-    # sm120 GeForce: real bitsandbytes fuses up to 8 rows, so the stand-in must dequantize 9 to 16 there.
+    # sm120 GeForce: real bitsandbytes fuses up to 8 rows, so the stand-in must dequantize 9 to 16.
     out = run(
         """
         U._gemv_rows_cap = lambda device: 4
@@ -263,7 +255,6 @@ def test_mma_kernel_one_variant_per_config():
 
 
 def test_rows_paths_trace_without_graph_breaks():
-    # Unsloth compiles some decoder MLPs (Gemma 3): the rows kernels must be traced, not dequantized there.
     out = run(
         """
         import torch._dynamo
@@ -296,13 +287,11 @@ def test_rows_paths_trace_without_graph_breaks():
     )
     for M, (breaks, traced_dequantize, err) in out.items():
         assert breaks == 0, (M, breaks)
-        # The compiled graph holds the GEMV / rows op, not a dequantize.
         assert traced_dequantize == 0, (M, traced_dequantize)
         assert err < 2**-7, (M, err)
 
 
 def test_dynamic_batch_traces_one_graph():
-    # Gemma 3 style: a compiled MLP sees several decode batches, so Dynamo makes the batch symbolic.
     out = run(
         """
         from torch._dynamo.testing import CompileCounter
@@ -323,8 +312,7 @@ def test_dynamic_batch_traces_one_graph():
 
 
 def test_linear4bit_dynamic_compile_keeps_the_frame():
-    # A compiled decoder MLP (Gemma 3) under dynamic shapes hands the weight sizes to the rows op as SymInts;
-    # an unhashable SymInt in the config lookup made Dynamo drop the whole frame to eager.
+    # An unhashable SymInt in the config lookup made Dynamo drop the whole frame to eager.
     out = run(
         """
         import torch._dynamo
@@ -351,8 +339,7 @@ def test_linear4bit_dynamic_compile_keeps_the_frame():
 
 
 def test_autocast_to_another_dtype_keeps_the_dense_path():
-    # Under autocast F.linear computes in the autocast dtype; the rows kernels compute in X's, so they must
-    # step aside, compiled or not.
+    # Under autocast, rows kernels compute in X's dtype, not autocast's, so they must step aside.
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("needs bf16 autocast")
     out = run(
@@ -375,8 +362,7 @@ def test_autocast_to_another_dtype_keeps_the_dense_path():
 
 
 def test_vmap_keeps_the_dense_path():
-    # A vmap BatchedTensor is a plain Tensor without storage: the raw-pointer kernels must decline it, also after
-    # ordinary decode cached a plan for the same weight.
+    # BatchedTensor has no storage: raw-pointer kernels must decline it, even with a cached plan.
     out = run(
         """
         Wq, qs = weight(1024, 1152)

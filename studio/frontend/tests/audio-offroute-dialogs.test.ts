@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
-// Audio stays mounted off-route (app/routes/__root.tsx) and these dialogs portal to body.
+// Dialogs portal to body; Audio stays mounted.
 test("the Delete all confirmations close when the Audio page is hidden", () => {
   const card = readSrc("features/audio/components/clips-card.tsx");
   assert.match(card, /if \(!active\) setOpen\(false\)/);

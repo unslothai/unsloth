@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO repeat each prompt's images: the image processor sees each distinct one once, with the same output."""
-
 import gc
 import importlib.util
 import pathlib
@@ -66,7 +64,6 @@ class Holder:
 
 
 def spied(processor, monkeypatch):
-    """Counts the images that reach the class's own preprocess."""
     seen = []
     original = type(processor).preprocess
 
@@ -103,7 +100,7 @@ def test_same_output_for_every_layout(name, nested, monkeypatch):
         first_call = "pt"
     seen = spied(processor, monkeypatch)
     outs = []
-    for _ in range(3):  # steps
+    for _ in range(3):
         with once.repeated_images_once(Holder(processor)):
             listed = processor(images = rows, return_tensors = first_call)
             outs.append(processor(images = rows, return_tensors = "pt"))
@@ -113,7 +110,7 @@ def test_same_output_for_every_layout(name, nested, monkeypatch):
         assert all(once._same(full[key], out[key]) for key in full)
     assert "preprocess" not in vars(processor)
     if once.STATS["refused"] is None:
-        # Step 1 checks both calls against the full output, later steps process 3 images instead of 18.
+        # Step 1 checks both calls against the full output; later steps process only 3 images.
         assert seen == [3, 9, 9, 3, 3]
     else:
         assert seen[-1] == 9
@@ -216,7 +213,7 @@ def test_dpo_collator_processes_each_image_once(monkeypatch):
 
     monkeypatch.setattr(dpo_trainer, "DataCollatorForVisionPreference", Collator, raising = False)
     once.install_repeated_images(object)
-    once.install_repeated_images(object)  # wraps once
+    once.install_repeated_images(object)
     for _ in range(2):
         out = Collator().torch_call([image(0), image(1)])
     assert len(out["image_grid_thw"]) == 4 and seen == [2, 4, 2]

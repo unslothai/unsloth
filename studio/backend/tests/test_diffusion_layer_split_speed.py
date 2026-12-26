@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speed paths on a layer split denoiser, CPU only: per-card block graphs, the step cache across cards, and the int8
-GEMM swap per card. The split is placed with the weights left on the CPU (``_move_weights`` stubbed); where a card
-must be read off a weight, the test names it."""
+"""Split weights stay on CPU (_move_weights stubbed); tests name the card where needed."""
 
 from __future__ import annotations
 

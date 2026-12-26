@@ -232,6 +232,25 @@ def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times):
     sys.modules.pop("torch", None)
 
 
+@pytest.mark.parametrize(
+    "package, python, named",
+    [("torch", (3, 12), True), ("torch", (3, 13), False), ("scipy", (3, 12), False)],
+)
+def test_refused_torch_names_python_313_only_where_it_helps(
+    windows, monkeypatch, package, python, named
+):
+    file = f"C:\\env\\Lib\\site-packages\\{package}\\lib\\some.dll"
+    error = OSError(22, GERMAN)
+    error.winerror = 4551
+    windows.plan[file] = [error] * 99
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "version_info", (*python, 1, "final", 0))
+        with pytest.raises(OSError, match = "try again in a while") as caught:
+            ctypes.CDLL(file)
+    assert ("environment with Python 3.13" in str(caught.value)) is named
+    assert GERMAN in str(caught.value)
+
+
 @pytest.mark.parametrize("refused", [True, False])
 def test_hf_xet_is_switched_off_only_when_it_cannot_load(windows, monkeypatch, refused):
     monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
@@ -395,6 +414,53 @@ def test_triton_compiles_its_refused_helper_again(windows, monkeypatch, tmp_path
     )
     module = build._compile_so(b"", "", name, [], [], [], [], load_module = True, language = "c")
     assert module.__name__ == name and built == [name]
+
+
+def test_the_next_start_does_not_wait_again_for_a_refused_triton_helper(
+    windows, monkeypatch, tmp_path
+):
+    def start(
+        folder,
+        build,
+        allowed = (),
+    ):
+        """A new process: Triton tries its cached file, then builds a new one, whose bytes always differ."""
+        module = windows.module
+        module._spent, module._still_refused[:], module.time.now = 0.0, [], 0.0
+        file = tmp_path / folder / "cuda_utils.pyd"
+        file.parent.mkdir(exist_ok = True)
+
+        def load(self, spec):
+            if file.read_bytes() not in allowed:
+                raise _refusal("cuda_utils")
+            return "loaded"
+
+        windows.load[0] = load
+        loaded = None
+        for data in (None, build):
+            if data is not None:
+                file.write_bytes(data)
+            elif file.exists():
+                os.utime(file, (1, 1))
+            else:
+                continue
+            try:
+                loaded = ExtensionFileLoader("cuda_utils", str(file)).create_module(
+                    ModuleSpec("cuda_utils", None, origin = str(file))
+                )
+                break
+            except ImportError as error:
+                assert "Smart App Control" in str(error)
+        return loaded, module.time.now
+
+    assert start("a", b"1") == (None, 27.0)
+    assert start("a", b"2") == (None, 0.0)
+    assert start("a", b"3", allowed = [b"2"]) == (
+        "loaded",
+        0.0,
+    )  # Windows allowed the last build since
+    assert start("a", b"4", allowed = [b"4"]) == ("loaded", 0.0)
+    assert start("b", b"5") == (None, 27.0)  # another Triton has another folder
 
 
 # Refuses files matching REFUSE on their first TIMES loads; the module under test sees Windows and a fake clock.
@@ -783,6 +849,87 @@ def test_a_refused_rocm_sdk_of_another_python_counts_as_missing(windows, monkeyp
         subprocess.check_output(["rocm-sdk", "path", "--root"], stderr = subprocess.DEVNULL)
     with pytest.raises(_Refused):
         subprocess.check_output(["rocm-sdk", "version"])
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+def test_web_packages_are_plain_python_only_with_smart_app_control(windows, monkeypatch, enforced):
+    module = windows.module
+    monkeypatch.setattr(module, "_smart_app_control_is_on", lambda: enforced)
+    switches = [f"{package}_NO_EXTENSIONS" for package in module._PLAIN_BY_SWITCH]
+    for switch in switches:
+        monkeypatch.setenv(switch, "")
+        monkeypatch.delenv(switch)
+    monkeypatch.setenv("YARL_NO_EXTENSIONS", "")  # the user's own choice stays
+    module._use_plain_web_packages()
+    assert [os.environ.get(switch) for switch in switches[:-1]] == ["1" if enforced else None] * 4
+    assert os.environ["YARL_NO_EXTENSIONS"] == ""
+    for name in sorted(module._PLAIN_BY_IMPORT_ERROR):
+        if enforced:
+            with pytest.raises(ImportError) as caught:
+                _open(name)
+            assert not module.came_from_refusal(caught.value)
+        else:
+            assert _open(name) == f"loaded {name}"
+    assert windows.calls == ([] if enforced else sorted(module._PLAIN_BY_IMPORT_ERROR))
+
+
+def test_the_web_packages_work_without_their_compiled_files():
+    """The real packages: a renamed switch or a dropped fallback shows up here."""
+    for package in ("aiohttp", "markupsafe", "websockets"):
+        pytest.importorskip(package)
+    code = """
+import asyncio, ctypes, sys
+from importlib.machinery import ExtensionFileLoader
+from importlib.util import module_from_spec, spec_from_file_location
+
+spec = spec_from_file_location("refused", sys.argv[1])
+refused = module_from_spec(spec)
+spec.loader.exec_module(refused)
+refused._smart_app_control_is_on = lambda: True
+platform, sys.platform = sys.platform, "win32"
+assert refused.install()
+sys.platform = platform
+
+import aiohttp
+import markupsafe
+import websockets.frames
+from aiohttp import web
+from multidict import CIMultiDict
+from yarl import URL
+
+
+async def answer(request):
+    return web.json_response({"word": request.query["word"], "got": await request.text()})
+
+
+async def main():
+    app = web.Application()
+    app.router.add_post("/say", answer)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    url = URL(f"http://127.0.0.1:{port}/say").with_query(word = "h\u00e9 llo")
+    async with aiohttp.ClientSession(headers = CIMultiDict(a = "b")) as session:
+        async with session.post(url, data = "x" * 100000) as response:
+            body = await response.json()
+    await runner.cleanup()
+    assert body == {"word": "h\u00e9 llo", "got": "x" * 100000}
+
+
+asyncio.run(main())
+assert markupsafe.escape("<a>") == "&lt;a&gt;"
+assert websockets.frames.apply_mask(b"abcde", b"1234") == bytes(a ^ b for a, b in zip(b"abcde", b"12341"))
+plain = ("aiohttp", "frozenlist", "markupsafe", "multidict", "propcache", "websockets", "yarl")
+print(sorted(name for name, module in sys.modules.items() if name.partition(".")[0] in plain
+             and isinstance(getattr(getattr(module, "__spec__", None), "loader", None), ExtensionFileLoader)))
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", code, str(MODULE)], capture_output = True, text = True, timeout = 120
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "[]"
 
 
 def test_both_files_read_the_same_switch():

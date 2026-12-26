@@ -322,8 +322,7 @@ def _snapshot_entry_stays_in_cache(snapshot: Path, entry: Path) -> bool:
 
 
 def _snapshot_links_stay_in_cache(snapshot: Path) -> bool:
-    """Tool sandboxes can write the Hub cache and datasets follows every link in a folder (and globs a file
-    path it is handed), so a snapshot holding a link out of the cache is not read at all."""
+    """Tool sandboxes can write the Hub cache and datasets follows links."""
     try:
         snapshot = snapshot.resolve(strict = True)
     except (OSError, RuntimeError, ValueError):

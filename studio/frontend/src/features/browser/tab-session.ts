@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Open tabs and each chat's panel, kept in sessionStorage: for a reload of this window only.
+// Open tabs and each chat's panel, kept in sessionStorage for a reload of this window only.
 
 import { accountDatabaseName } from "@/lib/account-transition";
 import { isWebUrl } from "./address";
@@ -26,7 +26,6 @@ export type TabSessionSource = {
 export type TabSession = {
   tabs: BrowserTab[];
   chats: Record<string, ChatBrowser>;
-  /** The chat that was on screen, if it had tabs (store.ts `claimRestored`). */
   shown: string | null;
 };
 
@@ -65,7 +64,6 @@ function webUrl(value: unknown): string | null {
 const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
 const id = (value: unknown) => (typeof value === "string" && value.length > 0 && value.length <= MAX_ID_CHARS ? value : null);
 
-/** null for what a reload can't show: a file, a form post, a temporary chat's page. */
 function keptEntry(entry: unknown): BrowserEntry | null {
   if (!entry || typeof entry !== "object") return null;
   const { kind, page, url, method, body, from, temporary, surface, runId, web } = entry as Record<string, unknown>;
@@ -88,7 +86,7 @@ function keptHistory(entries: unknown[], at: number, displayUrl: unknown): { his
   entries.forEach((item, position) => {
     const entry = keptEntry(item);
     if (!entry) return;
-    // Where the page got to: native-view clicks and router moves update only displayUrl.
+    // Native-view clicks and router moves update only displayUrl.
     const moved = position === at && entry.kind === "web" ? webUrl(displayUrl) : null;
     history.push(moved ? { kind: "web", url: moved } : entry);
     if (position <= at) index = history.length - 1;
@@ -111,7 +109,6 @@ function keptTab(value: unknown): BrowserTab | null {
   const { history, index } = keptHistory(tab.history, at, tab.displayUrl);
   const shown = history[index];
   if (!shown) return null;
-  // Kept only while it still names the page shown, so opening that page again focuses this tab.
   const openKey =
     shown.kind === "web"
       ? `url:${shown.url}`
@@ -150,7 +147,6 @@ function kept(tabList: unknown, panels: unknown, first?: string): TabSession {
     seen.add(tab.id);
     return [tab];
   });
-  // Past the cap, the chat on screen keeps its tabs first.
   const budget = new Set([...all.filter((tab) => tab.chat === first), ...all.filter((tab) => tab.chat !== first)].slice(0, MAX_TABS));
   const tabs = all.filter((tab) => budget.has(tab));
   const chats: Record<string, ChatBrowser> = {};
@@ -214,9 +210,8 @@ export function saveTabSession(state: TabSessionSource, key = TAB_SESSION_KEY, s
   }
 }
 
-/** Whether `chat` (a store chat key) was never saved, so no reload brings it back under that key. */
 export async function chatIsUnsaved(chat: string): Promise<boolean> {
-  // A project's new chat is keyed by a nonce made on mount (chat-page.tsx); saved, it is a single: chat.
+  // A project's new chat has a mount-time nonce key; once saved it is a single: chat.
   if (chat.startsWith("project:")) return true;
   if (!chat.startsWith("single:")) return false;
   try {
@@ -227,7 +222,6 @@ export async function chatIsUnsaved(chat: string): Promise<boolean> {
   }
 }
 
-/** A project's unsaved chat hands its tabs only to that project's new chat. */
 export function sameKindOfChat(from: string, to: string): boolean {
   const scope = (chat: string) => (chat.startsWith("project:") ? chat.slice(0, chat.lastIndexOf(":") + 1) : chat.slice(0, chat.indexOf(":") + 1));
   return scope(from) === scope(to);

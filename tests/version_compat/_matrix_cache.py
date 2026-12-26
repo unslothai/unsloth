@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One version matrix per pytest run. A module that parametrizes from PyPI is imported by every xdist worker, and
-a worker whose fetch times out falls back to its hand-kept list; the workers then collect different tests and xdist
-aborts the whole run. The workflow resolves the matrix once into the file named by `env`; workers read it."""
+"""Every xdist worker needs the same matrix or the run aborts."""
 
 from __future__ import annotations
 
@@ -14,7 +12,6 @@ from typing import Callable
 
 
 def cached(env: str) -> list[str] | None:
-    """The shared matrix, or None when there is no cache or it is unreadable."""
     path = os.environ.get(env)
     if not path:
         return None
@@ -26,7 +23,6 @@ def cached(env: str) -> list[str] | None:
 
 
 def publish(env: str, tags: list[str]) -> None:
-    """Write `tags` for the other workers, atomically, so no worker reads a partial file."""
     path = os.environ.get(env)
     if not path:
         return
@@ -42,7 +38,6 @@ def publish(env: str, tags: list[str]) -> None:
 
 
 def resolve(env: str, fetch: Callable[[], list[str]]) -> list[str]:
-    """The cached matrix if there is one, else `fetch()`, published unless another worker got there first."""
     tags = cached(env)
     if tags is not None:
         return tags

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Decides whether a request may load its model, from its LoadPolicy and the models already loaded."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -31,8 +29,6 @@ _WHAT = {
 
 @dataclass(frozen = True)
 class Load:
-    """The load may run; ``beside`` keeps the models already loaded."""
-
     beside: bool
 
 
@@ -68,7 +64,7 @@ Outcome = Union[Load, Refusal]
 
 
 MULTI_MODEL_SETTING = "Keep multiple models loaded (Settings > System > Model memory)"
-# (why it is refused, what the user can change so a retry works), for a credential that may only load beside.
+# (why it is refused, what the user can change so a retry works), for a credential that may only load beside
 SWITCH_OFF_FOR_ACCOUNT = (
     "'Switch model by request' is off for this account",
     "have the owner turn it on in Settings > API",
@@ -88,7 +84,6 @@ def _why_refused(kind: str) -> tuple[str, Optional[str]]:
 
 
 def _why_it_would_unload() -> tuple[str, Optional[str]]:
-    """Why a load would unload the chat model, and the setting that would keep it, by the current mode."""
     from utils.multi_model_settings import get_multi_model_mode
 
     try:
@@ -137,7 +132,6 @@ def needs_user_load(
 
 
 def needs_download(kind: str, model: str) -> Refusal:
-    """A named model that is not on disk, for a credential that may not start a download by loading it."""
     page = PAGES.get(kind, "Chat")
     return Refusal(
         code = "needs_download",
@@ -153,7 +147,6 @@ def needs_download(kind: str, model: str) -> Refusal:
 
 
 def not_resident_with_switch_off(kind: str, model: str) -> Refusal:
-    """A named model that is not loaded while "Switch model by request" is off."""
     page = PAGES.get(kind, "Chat")
     if current_load_policy() is not LoadPolicy.ANY:
         return needs_user_load(kind, model, reason = SWITCH_OFF_FOR_ACCOUNT)
@@ -194,7 +187,6 @@ def ensure_load(
     unloads_chat: bool,
     path: Optional[str] = None,
 ) -> Load:
-    """``decide_load`` that raises its refusal; ``path`` picks the error shape."""
     if may_switch_chat_model():
         return Load(beside = beside)
     outcome = decide_load(kind = kind, model = model, beside = beside, unloads_chat = unloads_chat)
@@ -218,8 +210,7 @@ def media_load_keeps_chat(owner: str) -> bool:
 def media_load_spares_chat(
     owner: str, kind: str, model: Optional[str], mode: Optional[str]
 ) -> bool:
-    """True when a direct image or video load must keep the chat model (a chat's own tools key), so the
-    arbiter refuses instead of evicting; refuses at once when Off would surely evict."""
+    """True if a direct image/video load must keep the chat model; raises at once when Off would surely evict."""
     policy = current_load_policy()
     if policy is LoadPolicy.ANY:
         return False
@@ -235,7 +226,6 @@ def chat_kept_refusal(
     *,
     priced: bool = True,
 ) -> Any:
-    """The refusal for a load that would unload the chat model, naming only a change that lets it load."""
     if mode == "off":
         reason = (
             f"{MULTI_MODEL_SETTING} is Off, so loading it would unload the model serving this chat",
@@ -256,7 +246,6 @@ def chat_kept_refusal(
 
 
 def ensure_media_load(owner: str, kind: str, model: str, *, openai_errors: bool) -> None:
-    """Refuses an image or video switch the request's policy does not allow."""
     policy = current_load_policy()
     if policy is LoadPolicy.ANY:
         return

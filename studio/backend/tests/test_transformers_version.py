@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for transformers version detection with local checkpoint fallbacks."""
-
 import json
 import logging
 import os
@@ -88,11 +86,10 @@ from utils.transformers_version import (
 )
 
 
-_SELF = object()  # stands in for "the checkpoint directory itself" inside a parametrized config
+_SELF = object()  # stands for the checkpoint directory itself
 
 
 def _write_config(directory: Path, cfg: dict) -> str:
-    """Write ``cfg`` as ``directory/config.json`` and return the directory as a string path."""
     directory.mkdir(parents = True, exist_ok = True)
     (directory / "config.json").write_text(json.dumps(cfg))
     return str(directory)
@@ -100,7 +97,7 @@ def _write_config(directory: Path, cfg: dict) -> str:
 
 @pytest.fixture(autouse = True)
 def _no_ambient_proxy(monkeypatch):
-    """These tests patch urlopen, which a configured proxy opener bypasses; clear the proxy env vars."""
+    """A configured proxy opener bypasses the patched urlopen."""
     for key in (
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -116,7 +113,7 @@ def _no_ambient_proxy(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _capturable_logger(monkeypatch):
-    """Binds a real stdlib logger per test, so caplog captures output whatever the import order."""
+    """Real stdlib logger so caplog captures whatever the import order."""
     monkeypatch.setattr(
         "utils.transformers_version.logger",
         logging.getLogger("utils.transformers_version"),
@@ -124,8 +121,6 @@ def _capturable_logger(monkeypatch):
 
 
 class TestResolveBaseModel:
-    """Tests for _resolve_base_model() local config fallbacks."""
-
     @pytest.mark.parametrize(
         "cfg, adapter_cfg, expected",
         [
@@ -174,22 +169,18 @@ class TestResolveBaseModel:
         )
 
     def test_no_config_files(self, tmp_path: Path):
-        """Returns original name when no config files are present."""
         result = _resolve_base_model(str(tmp_path))
         assert result == str(tmp_path)
 
     def test_plain_hf_id_passthrough(self):
-        """Plain HuggingFace model IDs pass through unchanged."""
         result = _resolve_base_model("meta-llama/Llama-3-8B")
         assert result == "meta-llama/Llama-3-8B"
 
 
 class TestRemoteLoraBase:
-    """_remote_lora_base reads a remote adapter's base from its Hub adapter_config.json."""
-
     @pytest.fixture(autouse = True)
     def _selected_cache_follows_env(self, monkeypatch):
-        # get_hf_cache_paths snapshots env at import; make it follow the HF_HUB_CACHE set here.
+        # get_hf_cache_paths snapshots env at import; make it follow HF_HUB_CACHE set here.
         monkeypatch.setattr(
             "utils.transformers_version.get_hf_cache_paths",
             lambda: _types.SimpleNamespace(
@@ -231,7 +222,6 @@ class TestRemoteLoraBase:
         assert _remote_lora_base("plainname") is None
 
     def test_respects_hf_endpoint(self, monkeypatch):
-        # Enterprise mirror: the fetch must target HF_ENDPOINT, not hardcoded huggingface.co.
         monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
         monkeypatch.setenv("HF_ENDPOINT", "https://hf.mirror.internal")
         seen = {}
@@ -287,8 +277,7 @@ class TestRemoteLoraBase:
             assert _remote_lora_base("org/not-an-adapter") is None
 
     def test_existing_relative_path_not_treated_as_repo(self, monkeypatch):
-        # An existing one-slash relative path (e.g. outputs/run1) is a local checkpoint, not
-        # a Hub repo: no request, no risk of matching an unrelated remote/cached adapter.
+        # An existing relative path like outputs/run1 is a local checkpoint, not a Hub repo.
         import utils.paths as paths
         monkeypatch.setattr(paths, "is_local_path", lambda p: True)
         with patch("utils.utils.auth_safe_open") as mock_url:
@@ -298,8 +287,7 @@ class TestRemoteLoraBase:
     def test_404_returns_none_not_stale_cache(self, tmp_path: Path, monkeypatch):
         import urllib.error
 
-        # The repo is now a full model (adapter_config.json 404s) but a stale LoRA snapshot is
-        # cached: a definitive 404 must return None, not the stale base.
+        # A definitive 404 must return None, not the stale cached LoRA base.
         self._seed_adapter_cache(tmp_path, "user/was-a-lora", "old/base")
         monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
         monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
@@ -319,13 +307,10 @@ class TestRemoteLoraBase:
 
 
 class TestCheckTokenizerConfigNeedsV5:
-    """Tests for local tokenizer_config.json fallback."""
-
     def setup_method(self):
         _tokenizer_class_cache.clear()
 
     def test_local_tokenizer_config_v5(self, tmp_path: Path):
-        """Local tokenizer_config.json with v5 tokenizer should return True."""
         tc = {"tokenizer_class": "TokenizersBackend"}
         (tmp_path / "tokenizer_config.json").write_text(json.dumps(tc))
 
@@ -333,7 +318,6 @@ class TestCheckTokenizerConfigNeedsV5:
         assert result is True
 
     def test_local_tokenizer_config_v4(self, tmp_path: Path):
-        """Local tokenizer_config.json with standard tokenizer should return False."""
         tc = {"tokenizer_class": "LlamaTokenizerFast"}
         (tmp_path / "tokenizer_config.json").write_text(json.dumps(tc))
 
@@ -341,7 +325,6 @@ class TestCheckTokenizerConfigNeedsV5:
         assert result is False
 
     def test_local_file_skips_network(self, tmp_path: Path):
-        """When local file exists, no network request should be made."""
         tc = {"tokenizer_class": "LlamaTokenizerFast"}
         (tmp_path / "tokenizer_config.json").write_text(json.dumps(tc))
 
@@ -351,7 +334,6 @@ class TestCheckTokenizerConfigNeedsV5:
         assert result is False
 
     def test_result_is_cached(self, tmp_path: Path):
-        """Subsequent calls should use the cache."""
         tc = {"tokenizer_class": "TokenizersBackend"}
         (tmp_path / "tokenizer_config.json").write_text(json.dumps(tc))
 
@@ -361,7 +343,7 @@ class TestCheckTokenizerConfigNeedsV5:
         assert _tokenizer_class_cache[key] is True
 
     def test_token_cache_isolation_and_auth_fetch(self, monkeypatch):
-        # The unauthenticated miss must not block a later authed fetch (separate cache key).
+        # The unauthenticated miss must not block a later authed fetch.
         import utils.transformers_version as tv
 
         monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
@@ -391,7 +373,7 @@ class TestCheckTokenizerConfigNeedsV5:
         assert _check_tokenizer_config_needs_v5("org/gated") is False
         assert _check_tokenizer_config_needs_v5("org/gated", "tok") is True
         assert seen_auth == [None, "Bearer tok"]
-        assert _tokenizer_class_cache[("org/gated", None)] is False  # miss not poisoning
+        assert _tokenizer_class_cache[("org/gated", None)] is False
 
     def test_remote_fetch_respects_hf_endpoint(self, monkeypatch):
         import utils.transformers_version as tv
@@ -422,8 +404,6 @@ class TestCheckTokenizerConfigNeedsV5:
 
 
 class TestNeedsTransformers5:
-    """Integration tests for the top-level needs_transformers_5() function."""
-
     def setup_method(self):
         _tokenizer_class_cache.clear()
 
@@ -437,7 +417,6 @@ class TestNeedsTransformers5:
         assert needs_transformers_5("mistralai/Ministral-3-8B-Instruct-2512") is True
 
     def test_llama_does_not_need_v5(self):
-        """Standard models should not trigger v5."""
         with patch(
             "utils.transformers_version._check_tokenizer_config_needs_v5",
             return_value = False,
@@ -445,19 +424,15 @@ class TestNeedsTransformers5:
             assert needs_transformers_5("meta-llama/Llama-3-8B") is False
 
     def test_local_checkpoint_resolved_via_config(self, tmp_path: Path):
-        """Local checkpoint with config.json pointing to Qwen3.5 needs v5."""
         config_cfg = {"model_name": "Qwen/Qwen3.5-9B"}
         (tmp_path / "config.json").write_text(json.dumps(config_cfg))
 
-        # needs_transformers_5 only does substring matching, so test the
-        # full resolution chain via _resolve_base_model here.
+        # needs_transformers_5 only substring-matches, so resolve with _resolve_base_model first.
         resolved = _resolve_base_model(str(tmp_path))
         assert needs_transformers_5(resolved) is True
 
 
 class TestCheckConfigNeeds550:
-    """Tests for _check_config_needs_550() local config.json checks."""
-
     def setup_method(self):
         _config_json_cache.clear()
         _config_needs_550_cache.clear()
@@ -533,13 +508,11 @@ class TestCheckConfigNeeds550:
         assert _check_config_needs_550(_write_config(tmp_path, cfg)) is expected
 
     def test_no_config_json(self, tmp_path: Path):
-        """Missing config.json should return False (fail-open)."""
         with patch("utils.utils.auth_safe_open") as mock_urlopen:
             mock_urlopen.side_effect = Exception("no network")
             assert _check_config_needs_550(str(tmp_path)) is False
 
     def test_result_is_cached(self, tmp_path: Path):
-        """Subsequent calls should use the cache."""
         cfg = {"architectures": ["Gemma4ForConditionalGeneration"]}
         (tmp_path / "config.json").write_text(json.dumps(cfg))
 
@@ -549,7 +522,6 @@ class TestCheckConfigNeeds550:
         assert _config_needs_550_cache[key] is True
 
     def test_local_file_skips_network(self, tmp_path: Path):
-        """When local config.json exists, no network request should be made."""
         cfg = {"architectures": ["LlamaForCausalLM"]}
         (tmp_path / "config.json").write_text(json.dumps(cfg))
 
@@ -559,8 +531,6 @@ class TestCheckConfigNeeds550:
 
 
 class TestCheckConfigNeeds510:
-    """Tests for _check_config_needs_510() local config.json checks."""
-
     def setup_method(self):
         _config_json_cache.clear()
         _config_needs_510_cache.clear()
@@ -613,13 +583,11 @@ class TestCheckConfigNeeds510:
         assert _check_config_needs_510(_write_config(tmp_path, cfg)) is expected
 
     def test_no_config_json(self, tmp_path: Path):
-        """Missing config.json should return False (fail-open)."""
         with patch("utils.utils.auth_safe_open") as mock_urlopen:
             mock_urlopen.side_effect = Exception("no network")
             assert _check_config_needs_510(str(tmp_path)) is False
 
     def test_result_is_cached(self, tmp_path: Path):
-        """Subsequent calls should use the cache."""
         cfg = {"architectures": ["Gemma4UnifiedForConditionalGeneration"]}
         (tmp_path / "config.json").write_text(json.dumps(cfg))
 
@@ -629,7 +597,6 @@ class TestCheckConfigNeeds510:
         assert _config_needs_510_cache[key] is True
 
     def test_local_file_skips_network(self, tmp_path: Path):
-        """When local config.json exists, no network request should be made."""
         cfg = {"architectures": ["LlamaForCausalLM"]}
         (tmp_path / "config.json").write_text(json.dumps(cfg))
 
@@ -697,8 +664,6 @@ class TestNemotronHNeedsMlpSupport:
 
 
 def _hf_response(cfg: dict):
-    """A urlopen() context-manager stand-in returning *cfg* as JSON bytes."""
-
     class _Resp:
         def __enter__(self):
             return self
@@ -713,11 +678,11 @@ def _hf_response(cfg: dict):
 
 
 class TestConfigJsonHfCacheFallback:
-    """HF hub cache is consulted only offline or after a failed fetch (never stale online)."""
+    """The HF hub cache is read only offline or after a failed fetch, never stale online."""
 
     @pytest.fixture(autouse = True)
     def _selected_cache_follows_env(self, monkeypatch):
-        # As above: get_hf_cache_paths snapshots env at import.
+        # get_hf_cache_paths snapshots env at import.
         monkeypatch.setattr(
             "utils.transformers_version.get_hf_cache_paths",
             lambda: _types.SimpleNamespace(
@@ -802,7 +767,6 @@ class TestConfigJsonHfCacheFallback:
         assert _config_json_from_hf_cache("plainname") is None
 
     def test_no_refs_main_picks_newest_snapshot(self, tmp_path: Path, monkeypatch):
-        # No refs/main: pick the newest snapshot by mtime, not lexicographic SHA.
         repo = tmp_path / "models--org--model"
         old = repo / "snapshots" / "0000old"
         new = repo / "snapshots" / "ffffnew"
@@ -821,7 +785,6 @@ class TestConfigJsonHfCacheFallback:
         self._seed_cache(tmp_path, "org/model", stale)
         monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
         monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
-        # Network fails -> serve the cached snapshot, but it must not be memoized.
         with patch("utils.utils.auth_safe_open", side_effect = OSError("boom")):
             assert _load_config_json("org/model") == stale
         with patch("utils.utils.auth_safe_open", return_value = _hf_response(fresh)):
@@ -830,7 +793,7 @@ class TestConfigJsonHfCacheFallback:
     def test_auth_failure_does_not_serve_cache(self, tmp_path: Path, monkeypatch):
         import urllib.error
 
-        # Config cached from an authorized session must not be served after an unauthenticated 4xx.
+        # Config cached while authorized must not be served after an unauthenticated 4xx.
         cfg = {"model_type": "nemotron_h", "hybrid_override_pattern": "M-M*-"}
         self._seed_cache(tmp_path, "private/model", cfg)
         monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
@@ -848,15 +811,13 @@ class TestConfigJsonHfCacheFallback:
         self._seed_cache(tmp_path, "org/model", cfg)
         monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
         monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
-        # A 5xx is transient, not an access decision: keep serving the cache.
+        # A 5xx is transient, not an access decision.
         err = urllib.error.HTTPError("url", 503, "busy", {}, None)
         with patch("utils.utils.auth_safe_open", side_effect = err):
             assert _load_config_json("org/model") == cfg
 
 
 class TestTierCheckTransientRetry:
-    """tier-needs checks must not memoize a transient fetch fallback."""
-
     def setup_method(self):
         _config_json_cache.clear()
         _config_needs_510_cache.clear()
@@ -882,7 +843,6 @@ class TestTierCheckTransientRetry:
         self._seed_cache(tmp_path, "org/model", stale)
         monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
         monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
-        # Network blip -> serve the cache, but do NOT pin the tier result.
         with patch("utils.utils.auth_safe_open", side_effect = OSError("boom")):
             assert _check_config_needs_510("org/model") is False
         assert ("org/model", None) not in _config_needs_510_cache
@@ -909,8 +869,6 @@ class TestHigherTier:
 
 
 class TestGetTransformersTier:
-    """Tests for get_transformers_tier() tiered version detection."""
-
     def setup_method(self):
         _tokenizer_class_cache.clear()
         _config_json_cache.clear()
@@ -928,7 +886,7 @@ class TestGetTransformersTier:
                 id = "gemma4_assistant_substring_returns_510",
             ),
             pytest.param("unsloth/gemma4-E4B-it", "550", id = "gemma4_alt_substring_returns_550"),
-            # 5.5.0 is checked before 5.3.0 - a model matching both gets 550.
+            # 5.5.0 is checked before 5.3.0.
             pytest.param("gemma-4-model", "550", id = "550_checked_before_530"),
         ],
     )
@@ -978,7 +936,6 @@ class TestGetTransformersTier:
         assert get_transformers_tier(str(tmp_path)) == expected
 
     def test_dense_nemotron_h_config_json_returns_510(self, tmp_path: Path):
-        """Local dense NemotronH checkpoint → 510 (MLP layers need >= 5.10)."""
         cfg = {
             "model_type": "nemotron_h",
             "hybrid_override_pattern": "M-M-M*-M-",
@@ -994,8 +951,6 @@ class TestGetTransformersTier:
             mock_urlopen.assert_not_called()
 
     def test_dense_nemotron_h_remote_config_returns_510(self):
-        """Remote dense NemotronH (HF id) → 510 via config.json fetch, not 530."""
-
         class _Response:
             def __enter__(self):
                 return self
@@ -1015,7 +970,6 @@ class TestGetTransformersTier:
             assert get_transformers_tier("unsloth/NVIDIA-Nemotron-3-Nano-4B") == "510"
 
     def test_local_config_json_short_circuits_path_substrings(self, tmp_path: Path):
-        """Local config.json should prevent false matches from parent directory names."""
         model_dir = tmp_path / "gemma-4-12b-experiment" / "llama-checkpoint"
         model_dir.mkdir(parents = True)
         (model_dir / "config.json").write_text(
@@ -1035,8 +989,6 @@ class TestGetTransformersTier:
             mock_urlopen.assert_not_called()
 
     def test_remote_config_json_is_fetched_once_for_config_tiers(self):
-        """510 and 550 slow-path checks should share one config.json fetch."""
-
         class _Response:
             def __enter__(self):
                 return self
@@ -1147,7 +1099,6 @@ class TestGetTransformersTier:
         assert "550" in text and "local config.json" in text, f"local tier not logged: {text!r}"
 
     def test_needs_transformers_5_compat(self):
-        """needs_transformers_5 should return True for 510, 530, and 550 models."""
         assert needs_transformers_5("unsloth/gemma-4-12b-it") is True
         assert needs_transformers_5("google/gemma-4-E2B-it") is True
         with (
@@ -1184,8 +1135,6 @@ def _proc(returncode, stderr = ""):
 
 
 class TestProbeTier:
-    """_probe_tier resolves the tier by parsing config in each sidecar and escalating."""
-
     def setup_method(self):
         _probe_tier_cache.clear()
 
@@ -1234,7 +1183,7 @@ class TestProbeTier:
         assert _probe_tier("org/m", None, "x") == "550"
 
     def test_nothing_parses_stays_530_and_caches(self, monkeypatch):
-        # All tiers probed, none parse -> remote-code model; keep 530, cached.
+        # No tier parses: a remote-code model.
         self._patch_common(monkeypatch)
         monkeypatch.setattr(
             "utils.transformers_version.subprocess.run",
@@ -1244,7 +1193,6 @@ class TestProbeTier:
         assert _probe_tier_cache["org/m"] == "530"
 
     def test_partial_sidecars_no_parse_is_530_uncached(self, monkeypatch):
-        # 510 sidecar missing and 530/550 fail to parse: inconclusive, return 530 uncached.
         monkeypatch.delenv("UNSLOTH_DISABLE_TIER_PROBE", raising = False)
         for fn in ("_ensure_venv_t5_530_exists", "_ensure_venv_t5_550_exists"):
             monkeypatch.setattr(f"utils.transformers_version.{fn}", lambda: True)
@@ -1257,7 +1205,6 @@ class TestProbeTier:
         assert "org/m" not in _probe_tier_cache
 
     def test_success_not_cached_when_lower_tier_skipped(self, monkeypatch):
-        # 530 unavailable but 550 parses: return 550 uncached.
         monkeypatch.delenv("UNSLOTH_DISABLE_TIER_PROBE", raising = False)
         monkeypatch.setattr("utils.transformers_version._ensure_venv_t5_530_exists", lambda: False)
         for fn in ("_ensure_venv_t5_550_exists", "_ensure_venv_t5_510_exists"):
@@ -1351,8 +1298,6 @@ class TestProbeTier:
         assert _stderr_is_transient("ValueError: bad pattern") is False
 
     def test_get_tier_threads_token_to_checks(self, monkeypatch):
-        # A gated/private model: the token must reach the config/tokenizer checks (and the
-        # probe), otherwise the authed-only signal is missed and it falls to default 4.x.
         seen = {}
         monkeypatch.setattr(
             "utils.transformers_version._check_config_needs_510",
@@ -1374,8 +1319,6 @@ class TestProbeTier:
         assert seen == {"510": "hf_abc", "550": "hf_abc", "tok": "hf_abc", "probe": "hf_abc"}
 
     def test_activate_threads_token_to_tier(self, monkeypatch):
-        # activate_transformers_for_subprocess must forward hf_token to tier detection, or
-        # the gated-model checks above run unauthenticated and the fix is unreachable.
         seen = {}
         monkeypatch.setattr("utils.transformers_version._resolve_base_model", lambda m: m)
         monkeypatch.setattr(
@@ -1386,7 +1329,6 @@ class TestProbeTier:
         assert seen == {"model": "org/gated", "token": "hf_xyz"}
 
     def test_local_checkpoint_reprobes_after_config_change(self, monkeypatch, tmp_path):
-        # The cache key folds in the config.json signature.
         self._patch_common(monkeypatch)
         cfg = tmp_path / "config.json"
         cfg.write_text(json.dumps({"model_type": "a"}))
@@ -1404,8 +1346,7 @@ class TestProbeTier:
         assert len(calls) == 2
 
     def test_probe_child_enables_implicit_token(self, monkeypatch):
-        # With a token, the probe child must clear an inherited HF_HUB_DISABLE_IMPLICIT_TOKEN=1
-        # so HF_TOKEN authenticates the gated config fetch instead of 401ing to 530.
+        # An inherited HF_HUB_DISABLE_IMPLICIT_TOKEN=1 would make the gated fetch 401 to 530.
         self._patch_common(monkeypatch)
         monkeypatch.setenv("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
         captured = {}
@@ -1421,9 +1362,6 @@ class TestProbeTier:
 
 
 class TestProbeGating:
-    """probe=False skips sidecar probes (log-only needs_transformers_5 path); 5.x-saved configs
-    probe default-first so new 5.x-only archs are caught without misrouting 4.57.x models."""
-
     def setup_method(self):
         _probe_tier_cache.clear()
         _config_json_cache.clear()
@@ -1473,7 +1411,7 @@ class TestProbeGating:
 
     def test_version_field_probe_stays_default_when_default_parses(self, monkeypatch):
         _shared_setup_1(monkeypatch, self)
-        # A default-shipped model_type; the mapping must not upgrade it before the probe runs.
+        # llama ships in default; the mapping must not upgrade it before the probe runs.
         _config_json_cache[("org/new", None)] = {
             "model_type": "llama",
             "transformers_version": "5.0.0",
@@ -1506,7 +1444,6 @@ class TestProbeGating:
     def test_a_model_type_the_default_lacks_never_reaches_the_version_field_probe(
         self, monkeypatch
     ):
-        """The mapping check must answer first, so latest-only model types never reach the version probe."""
         import utils.transformers_version as tv
 
         _shared_setup_1(monkeypatch, self)
@@ -1515,7 +1452,7 @@ class TestProbeGating:
             "_config_model_types",
             lambda tier: frozenset({"llama"} if tier == "default" else {"llama", "brandnew"}),
         )
-        # Declares 5.x too, so the version-field probe below WOULD fire if it were reached.
+        # Declares 5.x too, so the version-field probe would fire if it were reached.
         _config_json_cache[("org/brandnew", None)] = {
             "model_type": "brandnew",
             "transformers_version": "5.0.0",
@@ -1565,7 +1502,6 @@ class TestProbeGating:
         assert needs_transformers_5("org/new") is True
 
     def test_default_first_result_not_reused_for_tokenizer_path(self, monkeypatch, tmp_path):
-        # A later floor=530 call must re-probe, not reuse a cached "default".
         self._patch_venvs(monkeypatch)
         (tmp_path / "config.json").write_text(
             json.dumps({"model_type": "brandnew", "transformers_version": "5.0.0"})
@@ -1585,9 +1521,6 @@ class TestProbeGating:
 
 
 class TestLocalCheckpointFilesAppear:
-    """A local checkpoint dir inspected before its files exist must not cache the miss or hit the
-    network; later-written files are still read."""
-
     def setup_method(self):
         _tokenizer_class_cache.clear()
         _config_json_cache.clear()
@@ -1599,7 +1532,6 @@ class TestLocalCheckpointFilesAppear:
             raise AssertionError("a local checkpoint must not be fetched from the Hub")
 
         monkeypatch.setattr("utils.utils.auth_safe_open", boom)
-        # Before the file exists: not 5.x, no network, and the miss must not be pinned.
         assert _check_tokenizer_config_needs_v5(local) is False
         (tmp_path / "tokenizer_config.json").write_text(
             json.dumps({"tokenizer_class": "TokenizersBackend"})
@@ -1618,12 +1550,7 @@ class TestLocalCheckpointFilesAppear:
         assert _load_config_json(local) == {"model_type": "gemma4"}
 
 
-# activate_transformers_for_subprocess: the early log only covers the sys.path prepend.
-
-
 class TestActivateLoggingClarity:
-    """issue #6103: 'Activated transformers' was misleading (path-prepend only)."""
-
     def _snapshot_env(self):
         return list(sys.path), os.environ.get("PYTHONPATH")
 
@@ -1755,12 +1682,8 @@ class TestActivateLoggingClarity:
         assert "default transformers" in text, f"adapter wrongly upgraded: {text!r}"
 
 
-# _venv_dir_is_valid: a version mismatch wipes and reinstalls, so log at WARNING.
-
-
 class TestVenvDirIsValidLogging:
     def _make_venv(self, venv_dir: Path, pkg: str, version: str):
-        """Create a fake target-dir install of *pkg* at *version*."""
         (venv_dir / pkg).mkdir(parents = True)
         di = venv_dir / f"{pkg}-{version}.dist-info"
         di.mkdir()
@@ -1797,10 +1720,6 @@ class TestVenvDirIsValidLogging:
         ], "no warning expected when the installed version matches"
 
 
-# _venv_dir_is_valid_and_undamaged: METADATA can survive a disk-full or interrupted pip
-# while files are damaged.
-
-
 class TestVenvDirFileIntegrity:
     def _make_venv(
         self,
@@ -1810,7 +1729,6 @@ class TestVenvDirFileIntegrity:
         files: dict | None = None,
         record_extra: list | None = None,
     ) -> Path:
-        """Fake target-dir install of *pkg* with a RECORD matching what it wrote."""
         di = venv_dir / f"{pkg}-{version}.dist-info"
         di.mkdir(parents = True)
         (di / "METADATA").write_text(f"Name: {pkg}\nVersion: {version}\n")
@@ -1834,7 +1752,7 @@ class TestVenvDirFileIntegrity:
 
     def test_truncated_file_is_detected(self, tmp_path: Path, caplog):
         venv_dir = self._make_venv(tmp_path / "venv")
-        (venv_dir / "transformers" / "__init__.py").write_text("x")  # disk-full shape
+        (venv_dir / "transformers" / "__init__.py").write_text("x")
 
         caplog.set_level(logging.INFO)
         result = _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
@@ -1888,14 +1806,13 @@ class TestVenvDirFileIntegrity:
     @pytest.mark.parametrize(
         "rel",
         [
-            # The tag sits in a DIRECTORY component; the binary itself is untagged and fine.
+            # The tag sits in a directory name; the binary itself is untagged and fine.
             "vendor/build.cp312/libhelper.so",
             "pkg.cp312.libs/libfoo.so",
             "data/v.cp39/native.pyd",
         ],
     )
     def test_a_version_tag_in_a_directory_name_is_not_damage(self, tmp_path: Path, rel: str):
-        """Matching the whole RECORD path wipes the sidecar over a directory name."""
         venv_dir = self._make_venv(
             tmp_path / "venv",
             files = {"transformers/__init__.py": "x" * 40, rel: "y" * 40},
@@ -1909,8 +1826,7 @@ class TestVenvDirFileIntegrity:
     def test_stable_abi_is_damage_only_on_a_free_threaded_build(
         self, tmp_path: Path, monkeypatch, current_tag: str, expect_damage: bool
     ):
-        """A GIL build loads any older .abi3.so. A free-threaded one segfaults on it, and
-        the file survives an in-place interpreter swap because nothing else changes."""
+        """A GIL build loads older .abi3.so files; a free-threaded one segfaults on them."""
         monkeypatch.setattr("utils.transformers_version._CURRENT_EXT_TAG", current_tag)
         venv_dir = self._make_venv(
             tmp_path / "venv",
@@ -1928,8 +1844,7 @@ class TestVenvDirFileIntegrity:
     @pytest.mark.parametrize(
         ("current_tag", "ext_tag"),
         [
-            # Both directions of the GIL/free-threaded swap, on a fixed pair of versions so
-            # the case cannot collapse into "current tag" on whichever build runs the suite.
+            # A fixed version pair keeps the case from becoming "current tag" on some builds.
             ("313t", "313"),
             ("313", "313t"),
             ("314t", "314"),
@@ -1950,7 +1865,6 @@ class TestVenvDirFileIntegrity:
         assert not _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
     def test_damage_in_an_unpinned_dependency_is_detected(self, tmp_path: Path):
-        """Whole dir is prepended to sys.path: a shadowing dep breaks imports like transformers."""
         venv_dir = self._make_venv(tmp_path / "venv")
         self._make_venv(venv_dir, pkg = "regex", version = "2026.7.19")
         assert _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
@@ -1958,7 +1872,7 @@ class TestVenvDirFileIntegrity:
         assert not _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
     def test_console_script_rows_are_ignored(self, tmp_path: Path):
-        """pip --target records unresolvable script rows; trusting them fails closed on healthy sidecars."""
+        """pip --target records unresolvable script rows; trusting them rejects healthy sidecars."""
         venv_dir = self._make_venv(
             tmp_path / "venv",
             record_extra = [
@@ -1969,8 +1883,7 @@ class TestVenvDirFileIntegrity:
         assert _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
     def test_shared_non_runtime_rows_are_ignored(self, tmp_path: Path):
-        """Top-level test/ tree is shared, so one wheel's uninstall deletes another's files; nothing
-        imports it: stdlib shadows test, tests/scripts lack __init__.py."""
+        """The top-level test/ tree is shared, so one wheel's uninstall deletes another's files."""
         venv_dir = self._make_venv(
             tmp_path / "venv",
             record_extra = ["test/conftest.py,sha256=deadbeef,20650"],
@@ -1978,8 +1891,7 @@ class TestVenvDirFileIntegrity:
         assert _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
     def test_shared_non_runtime_rows_are_ignored_for_our_own_wheels_too(self, tmp_path: Path):
-        """Unreliable ownership is a path property: unsloth_zoo up to 2026.8.5 shipped a top-level
-        tests/ into it, so exempting only third parties left it reported forever."""
+        """unsloth_zoo up to 2026.8.5 shipped a top-level tests/, so our wheels are exempt too."""
         venv_dir = self._make_venv(
             tmp_path / "venv",
             pkg = "unsloth_zoo",
@@ -1988,7 +1900,6 @@ class TestVenvDirFileIntegrity:
         assert _venv_dir_is_valid_and_undamaged(str(venv_dir), ("unsloth_zoo==5.3.0",))
 
     def test_our_own_runtime_tree_is_still_checked(self, tmp_path: Path):
-        """Only shared roots are exempt: damage in our own tests/ tree still forces a rebuild."""
         venv_dir = self._make_venv(
             tmp_path / "venv",
             pkg = "unsloth_zoo",
@@ -2006,10 +1917,10 @@ class TestVenvDirFileIntegrity:
         )
         lock = venv_dir / rel
         lock.parent.mkdir(parents = True, exist_ok = True)
-        lock.write_text("x" * 27225)  # shrunk by npm, not damage
+        lock.write_text("x" * 27225)
         assert _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
-        lock.unlink()  # gone entirely, which npm never does
+        lock.unlink()
         assert not _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
     def test_in_target_script_rows_are_ignored(self, tmp_path: Path):
@@ -2024,7 +1935,6 @@ class TestVenvDirFileIntegrity:
         assert _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
     def test_skipping_scripts_does_not_mask_real_damage(self, tmp_path: Path):
-        """The skip must be scoped to script rows, not a blanket exemption."""
         venv_dir = self._make_venv(
             tmp_path / "venv", record_extra = ["../../bin/hf,sha256=deadbeef,343"]
         )
@@ -2071,7 +1981,6 @@ class TestVenvDirFileIntegrity:
         assert not _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
     def test_missing_record_is_not_damage(self, tmp_path: Path):
-        """Fails open: the answer to a finding is to delete hundreds of MB."""
         venv_dir = self._make_venv(tmp_path / "venv")
         (venv_dir / "transformers-5.3.0.dist-info" / "RECORD").unlink()
         assert _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
@@ -2093,7 +2002,6 @@ class TestVenvDirFileIntegrity:
         assert _venv_dir_is_valid_and_undamaged(str(venv_dir), ("transformers==5.3.0",))
 
     def test_default_is_package_level_only(self, tmp_path: Path):
-        """Routing predicate stays cheap: it runs several times per /validate, uncached."""
         venv_dir = self._make_venv(tmp_path / "venv")
         (venv_dir / "transformers" / "__init__.py").write_text("x")
         assert _venv_dir_is_valid(str(venv_dir), ("transformers==5.3.0",)) is True
@@ -2107,7 +2015,6 @@ class TestVenvDirFileIntegrity:
     def test_ensure_venv_dir_wipes_and_reinstalls_a_damaged_sidecar(
         self, tmp_path: Path, monkeypatch
     ):
-        """End to end: the damage reaches the repair that already exists."""
         venv_dir = self._make_venv(tmp_path / "venv")
         (venv_dir / "transformers" / "__init__.py").write_text("x")
 
@@ -2127,7 +2034,6 @@ class TestVenvDirFileIntegrity:
     def test_ensure_venv_dir_repairs_a_symlinked_sidecar_in_place(
         self, tmp_path: Path, monkeypatch
     ):
-        """Repair must reach the directory a symlinked sidecar points at, and keep the link itself."""
         monkeypatch.setenv("UNSLOTH_STUDIO_APP", str(tmp_path / "app"))
         real = self._make_venv(tmp_path / "app" / "venv")
         (real / "transformers" / "__init__.py").write_text("x")
@@ -2153,8 +2059,6 @@ class TestVenvDirFileIntegrity:
     def test_ensure_venv_dir_does_not_wipe_behind_a_link_that_is_not_the_image_tree(
         self, tmp_path: Path, monkeypatch
     ):
-        """A user who moved a sidecar to another disk and linked it is not the Docker
-        layout, so the repair must not follow that link into a tree it does not own."""
         monkeypatch.delenv("UNSLOTH_STUDIO_APP", raising = False)
         real = self._make_venv(tmp_path / "elsewhere" / "venv")
         (real / "transformers" / "__init__.py").write_text("x")
@@ -2183,7 +2087,7 @@ class TestVenvDirFileIntegrity:
         assert (real / "keep.txt").exists(), "a link outside the app tree was followed"
 
     def test_ensure_venv_dir_restores_the_studio_owned_marker(self, tmp_path: Path, monkeypatch):
-        """Repair must restore .unsloth-studio-owned, or the next studio update aborts on the sidecar."""
+        """Without .unsloth-studio-owned, the next studio update aborts on the sidecar."""
         venv_dir = self._make_venv(tmp_path / "venv")
         (venv_dir / ".unsloth-studio-owned").touch()
         (venv_dir / "transformers" / "__init__.py").write_text("x")
@@ -2192,9 +2096,6 @@ class TestVenvDirFileIntegrity:
         assert _ensure_venv_dir(str(venv_dir), ("transformers==5.3.0",), "transformers 5.3.0")
 
         assert (venv_dir / ".unsloth-studio-owned").is_file()
-
-
-# _ensure_venv_dir must log each package so a slow install is not taken for a hang.
 
 
 class TestEnsureVenvDirProgressLogging:
@@ -2248,9 +2149,6 @@ class TestEnsureVenvDirProgressLogging:
 
 
 class TestTierFromName:
-    """Unit tests for _tier_from_name(), which backs both the fast substring
-    path and the config _name_or_path fallback."""
-
     @pytest.mark.parametrize(
         "name, tier, match_fragment",
         [
@@ -2264,7 +2162,6 @@ class TestTierFromName:
             ),
             pytest.param("unsloth/gemma-4-12b-it", "510", None, id = "gemma4_12b_returns_510"),
             pytest.param("Qwen/Qwen3.5-7B", "530", "qwen3.5", id = "qwen35_returns_530"),
-            # The existing substring "ministral-3-" matches the 2512 naming style.
             pytest.param(
                 "mistralai/Ministral-3-8B-Instruct-2512", "530", None, id = "ministral3_returns_530"
             ),
@@ -2274,7 +2171,6 @@ class TestTierFromName:
                 None,
                 id = "qwen3_moe_substring_returns_530",
             ),
-            # gemma-4-12b matches 510 (checked first), not 550.
             pytest.param("google/gemma-4-12b-it", "510", None, id = "510_beats_550"),
             pytest.param("gemma-4-model", "550", None, id = "550_beats_530"),
             pytest.param("Qwen/Qwen3_5-7B", "530", None, id = "qwen3_underscore_5_returns_530"),
@@ -2301,9 +2197,6 @@ class TestTierFromName:
         assert result[0] == tier
         if match_fragment is not None:
             assert match_fragment in result[1]
-
-
-# Matching local config.json wins; else the HF id in _name_or_path/model_name uses name rules.
 
 
 class TestLocalConfig530Tier:
@@ -2441,7 +2334,7 @@ class TestLocalConfig530Tier:
                 {"model_type": "llama", "_name_or_path": _SELF},
                 id = "hf_id_fallback_skipped_when_same_as_path",
             ),
-            # Abs vs relative spellings differ, so recurse into the config, not substring-match.
+            # Absolute and relative spellings differ, so substring-matching the path is wrong.
             pytest.param(
                 "qwen3.5-experiment",
                 {"model_type": "llama", "_name_or_path": _SELF},
@@ -2465,8 +2358,6 @@ class TestLocalConfig530Tier:
 
 
 class TestCheckConfigNeeds530:
-    """Slow HF-ID fallback for private or renamed repos whose names lack a 5.3 substring."""
-
     def setup_method(self):
         _config_json_cache.clear()
         _config_needs_530_cache.clear()
@@ -2497,7 +2388,6 @@ class TestCheckConfigNeeds530:
             assert _check_config_needs_530("org/unreachable-model") is False
 
     def test_result_is_cached(self, tmp_path: Path):
-        """A definitive (local) read is cached by (model, token), mirroring 510/550."""
         cfg = {"model_type": "qwen3_5"}
         (tmp_path / "config.json").write_text(json.dumps(cfg))
 
@@ -2524,18 +2414,12 @@ class TestNormSeparators:
 
 
 class TestTierFromNameSeparatorNorm:
-    """Underscore/dot aliases in model IDs resolve to the same tier as their canonical
-    hyphen/dot counterparts; see test_tier_from_name for the alias cases themselves."""
-
     def test_canonical_dot_still_works(self):
         tier, _ = _tier_from_name("Qwen/Qwen3.5-7B")
         assert tier == "530"
 
 
 class TestResolveBaseModelNameOrPathFallback:
-    """When config.json has both 'model_name' (self-referential local path) and
-    '_name_or_path' (original HF ID), _resolve_base_model must use _name_or_path."""
-
     def test_name_or_path_used_when_model_name_is_self_ref(self, tmp_path: Path):
         d = tmp_path / "my-qwen35-finetune"
         d.mkdir()
@@ -2563,8 +2447,6 @@ class TestResolveBaseModelNameOrPathFallback:
         assert _resolve_base_model(str(d)) == "unsloth/Qwen3.5-7B-bnb-4bit"
 
     def test_tier_resolved_via_name_or_path_when_model_name_self_refs(self, tmp_path: Path):
-        """End-to-end: get_transformers_tier picks up the sidecar tier from
-        _name_or_path even when model_name is set to the checkpoint's own path."""
         d = tmp_path / "my-custom-finetune"
         d.mkdir()
         (d / "config.json").write_text(
@@ -2579,7 +2461,6 @@ class TestResolveBaseModelNameOrPathFallback:
         assert get_transformers_tier(str(d)) == "530"
 
     def test_local_config_tier_not_bypassed_by_private_name_or_path(self, tmp_path: Path):
-        """A full qwen3_5 checkpoint routes to 530 even under a private name_or_path with no tier name."""
         d = tmp_path / "my-finetuned-model"
         d.mkdir()
         (d / "config.json").write_text(
@@ -2595,10 +2476,6 @@ class TestResolveBaseModelNameOrPathFallback:
 
 
 class TestAdapterModelOnlyLoRA:
-    """A LoRA dir with adapter_model*.safetensors but no adapter_config.json must
-    still be detected as an adapter and resolved to its base model so the worker
-    activates the base model's sidecar instead of tiering off the adapter folder."""
-
     def test_has_adapter_weights_detects_safetensors_and_bin(self, tmp_path: Path):
         d = tmp_path / "adapter"
         d.mkdir()
@@ -2626,15 +2503,12 @@ class TestAdapterModelOnlyLoRA:
         assert _is_lora_adapter_dir(tmp_path / "missing") is False
 
     def test_resolve_adapter_only_lora_via_unsloth_dir_name(self, tmp_path: Path):
-        """adapter_model-only LoRA with the unsloth_<model>_<ts> naming resolves to
-        unsloth/<model> through the import-light directory-name parse."""
         d = tmp_path / "unsloth_Qwen3.5-7B_20260620"
         d.mkdir()
         (d / "adapter_model.safetensors").write_text("")
         assert _resolve_base_model(str(d)) == "unsloth/Qwen3.5-7B"
 
     def test_activation_pre_resolves_adapter_only_lora(self, tmp_path: Path):
-        """An adapter_model-only LoRA dir must be pre-resolved, not tiered off the adapter folder itself."""
         d = tmp_path / "my-custom-lora"
         d.mkdir()
         (d / "adapter_model.safetensors").write_text("")
@@ -2660,15 +2534,7 @@ class TestAdapterModelOnlyLoRA:
         mock_resolve.assert_called_once_with(str(d))
 
 
-# ---------------------------------------------------------------------------
-# 530-config override must not be flipped by stale local path hints
-# ---------------------------------------------------------------------------
-
-
 class TestConfig530OverrideGuard:
-    """A correct 530 config must not be flipped to 550 by a 5.5-looking substring in
-    a stale/renamed local path; only a real Hub id or the folder basename may override."""
-
     def test_stale_local_path_does_not_flip_530_to_550(self, tmp_path: Path):
         d = tmp_path / "my-qwen35-run"
         d.mkdir()
@@ -2701,7 +2567,6 @@ class TestConfig530OverrideGuard:
         assert get_transformers_tier(str(d)) == "550"
 
     def test_remote_qwen36_name_or_path_overrides_530(self):
-        """Slow path: a fetched qwen3_5 config naming Qwen3.6 in _name_or_path -> 550."""
         _config_needs_530_cache.clear()
         _config_json_cache.clear()
         with patch(
@@ -2738,8 +2603,6 @@ class TestLooksLikeHfId:
 
 
 class TestMalformedInputRobustness:
-    """Tier detection fails open to default instead of crashing on bad input."""
-
     def setup_method(self):
         _config_json_cache.clear()
         _config_needs_530_cache.clear()
@@ -2762,7 +2625,7 @@ class TestMalformedInputRobustness:
             assert get_transformers_tier(str(d)) == "default"
 
     def test_pathological_long_name_does_not_crash(self):
-        # An over-long name makes is_file() raise OSError; must fail open.
+        # An over-long name makes is_file() raise OSError.
         assert get_transformers_tier("x" * 5000) == "default"
 
     def test_empty_name_returns_default(self):
@@ -2770,8 +2633,6 @@ class TestMalformedInputRobustness:
 
 
 class TestOfflineCacheNotPoisoned:
-    """An offline first load must not leave a stale negative for a later online read."""
-
     def setup_method(self):
         _tokenizer_class_cache.clear()
         _config_json_cache.clear()
@@ -2865,7 +2726,6 @@ class TestHfEndpointUnreachable:
         assert hf_endpoint_unreachable(timeout = 2) is False
 
     def test_connection_reset_is_reachable(self, monkeypatch):
-        """A connection reset proves the path answered, so it is reachable; urllib wraps it as URLError."""
         import urllib.error
 
         def _reset(*a, **k):
@@ -2875,9 +2735,7 @@ class TestHfEndpointUnreachable:
         assert hf_endpoint_unreachable(timeout = 2) is False
 
     def test_remote_disconnect_is_reachable(self, monkeypatch):
-        """getresponse() is not inside urllib's OSError->URLError wrapper, so a server
-        that accepts the HEAD then closes raises http.client.RemoteDisconnected raw --
-        and it subclasses ConnectionResetError -> OSError."""
+        """getresponse() raises RemoteDisconnected raw, not wrapped in URLError; it is an OSError."""
         import http.client
 
         def _disconnect(*a, **k):
@@ -2887,7 +2745,6 @@ class TestHfEndpointUnreachable:
         assert hf_endpoint_unreachable(timeout = 2) is False
 
     def test_real_server_that_accepts_then_closes_is_reachable(self, monkeypatch):
-        """End-to-end over a real socket: no mocking of the exception type at all."""
         import socket
         import threading
 
@@ -2939,8 +2796,6 @@ class TestHfEndpointUnreachable:
 
 
 class TestLatestTierActiveFor:
-    """latest_tier_active_for: the 16-bit guard for the consented latest sidecar."""
-
     @staticmethod
     def _pin(
         monkeypatch,
@@ -2965,7 +2820,6 @@ class TestLatestTierActiveFor:
             assert tv.latest_tier_active_for("some/model") is False
 
     def test_false_without_pin_and_no_resolution(self, monkeypatch):
-        """No sidecar pin returns False before any tier or network resolution."""
         import utils.transformers_version as tv
 
         def _boom(*a, **k):
@@ -2987,7 +2841,6 @@ class TestLatestTierActiveFor:
         assert tv.latest_tier_active_for("some/model") is False
 
     def test_remote_lora_base_is_resolved(self, monkeypatch):
-        """A remote adapter is judged by its base model, like worker activation."""
         import utils.transformers_version as tv
 
         monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: "5.13.1")
@@ -2999,7 +2852,6 @@ class TestLatestTierActiveFor:
         assert tv.latest_tier_active_for("someuser/zaya-lora") is True
 
     def test_local_checkpoint_config_upgrades(self, monkeypatch, tmp_path):
-        """An adapter dir with its own config.json merges tiers like activation does."""
         import utils.transformers_version as tv
 
         adapter = tmp_path / "ckpt"
@@ -3017,8 +2869,6 @@ class TestLatestTierActiveFor:
 
 
 class TestLatestTierForces16Bit:
-    """The inference worker and load route refuse bnb 4-bit on the latest sidecar."""
-
     def _read(self, rel):
         backend_dir = Path(__file__).resolve().parent.parent
         return (backend_dir / rel).read_text(encoding = "utf-8")
@@ -3077,7 +2927,7 @@ class TestLatestTierForces16Bit:
             "the offered-upgrade 16-bit flip must be gated on the absence of a custom-code "
             "fallback so /validate does not 409 a 4-bit load /load would allow"
         )
-        # Anchored on the resolving call: the any() now runs inside _offline_guarded.
+        # Anchored on the resolving call because any() runs inside _offline_guarded.
         assert body.index("_requires_trust_remote_code_for_model(_t") < body.index(
             "not custom_code_fallback"
         )
@@ -3097,10 +2947,9 @@ class TestLatestTierForces16Bit:
             "runs, and hold the lifecycle gate while unloading the chat model and "
             "swapping the sidecar."
         )
-        # Unload, export teardown and install must all sit inside the gate.
         assert "unload_model(active)" in body
         assert "cleanup_memory()" in body
-        # Export teardown precedes the chat unload so its failure aborts with the model still loaded.
+        # Export teardown precedes chat unload so its failure aborts with the model loaded.
         assert body.index("cleanup_memory()") < body.index("unload_model(active)")
         assert "install_latest_transformers(" in body and "_unload_before_swap" in body
         # The shielded task must own the gate, or a cancelled POST releases it mid-install.
@@ -3111,20 +2960,18 @@ class TestLatestTierForces16Bit:
         assert body.index("try_begin_sidecar_swap()") < body.index(
             "inference_lifecycle_gate():"
         ), "the swap reservation must be raised before waiting on the lifecycle gate"
-        # A failed teardown must abort the swap (raise), not fall through to it.
         assert body.count("raise RuntimeError") >= 3, (
             "export, chat-unload, and idle-worker teardown failures must raise so "
             "the staged install never swaps under a live worker"
         )
         # Installer thread owns the reservation; a cancelled POST cannot unlock a live swap.
         assert "asyncio.shield" in body and "end_sidecar_swap()" in body
-        # Refuse with in-flight streams; recheck under the gate since the wait can be long.
+        # Recheck in-flight streams under the gate, since the wait can be long.
         assert "other_inference_request_count" in body
         gated_task = body.split("async def _gated_install", 1)[1]
         assert "other_inference_request_count" in gated_task
 
     def test_start_routes_refuse_during_install(self):
-        # A worker spawned mid-swap could activate a half-replaced sidecar.
         training = self._read("routes/training.py")
         start = training.split("async def start_training", 1)[1].split("\nasync def ", 1)[0]
         assert (
@@ -3137,7 +2984,6 @@ class TestLatestTierForces16Bit:
         ), "mutating export routes must refuse while a transformers install is in progress"
 
     def test_spawn_sites_recheck_reservation(self):
-        # Route guards are one-shot; the spawn itself rechecks.
         training = self._read("core/training/training.py")
         assert (
             training.count("sidecar_swap_in_progress()") >= 2
@@ -3156,7 +3002,7 @@ class TestLatestTierForces16Bit:
         # Refuse before tearing down the old worker so a lost race keeps the checkpoint.
         loadck = export.split("def load_checkpoint", 1)[1].split("\n    def ", 1)[0]
         assert loadck.index("sidecar_swap_in_progress()") < loadck.index("_shutdown_subprocess()")
-        # Training handshake precedes before_spawn; a lost race cannot tear down chat/export.
+        # The handshake precedes before_spawn so a lost race cannot tear down chat/export.
         assert training.index("self._spawn_in_progress = True") < training.index("before_spawn()")
         # Op-aware for installs (they abort on is_export_active); always refuse for repairs.
         assert (
@@ -3166,8 +3012,6 @@ class TestLatestTierForces16Bit:
 
 
 class TestSidecarSwapReservation:
-    """The lazy repair takes the same reservation the install route and worker starts use."""
-
     def _repair_setup(self, monkeypatch, tmp_path):
         import utils.transformers_version as tv
 
@@ -3202,12 +3046,10 @@ class TestSidecarSwapReservation:
         assert tv.sidecar_swap_in_progress() is False
 
     def test_foreign_process_lock_file_visible(self, monkeypatch, tmp_path):
-        """Repairs in live workers show via the lock file; a live owner's lock is never broken."""
         import os
         import time
 
         lock, tv = _shared_setup_2(monkeypatch, tmp_path)
-        # A live owner's lock is never reclaimed, even past the cutoff.
         lock.write_text('{"pid": %d}' % os.getpid())
         assert tv.sidecar_swap_in_progress() is True
         assert tv.try_begin_sidecar_swap() is False
@@ -3217,10 +3059,8 @@ class TestSidecarSwapReservation:
         assert tv.try_begin_sidecar_swap() is False
 
     def test_dead_owner_lock_reclaimed_promptly(self, monkeypatch, tmp_path):
-        """A fresh lock whose recorded owner is dead is reclaimed at once, not after the
-        long cutoff: a crash mid-install must not wedge loads/training/export for hours."""
         lock, tv = _shared_setup_2(monkeypatch, tmp_path)
-        # 999999 is not a live PID: a fresh dead-owner lock is immediately stale.
+        # 999999 is not a live PID.
         lock.write_text('{"pid": 999999, "kind": "install"}')
         assert tv._pid_alive(999999) is False
         assert tv.sidecar_swap_in_progress() is False
@@ -3232,8 +3072,6 @@ class TestSidecarSwapReservation:
         assert not lock.exists()
 
     def test_unreadable_pid_lock_uses_age_cutoff(self, monkeypatch, tmp_path):
-        """A lock with no readable owner PID (mid create-before-write, or corrupt) is reclaimed only
-        after the long age cutoff, so a live owner's new lock is not stolen."""
         import os
         import time
 
@@ -3259,9 +3097,6 @@ class TestSidecarSwapReservation:
 
 
 class TestRecoverStrandedSidecar:
-    """A swap whose activation rename and rollback both fail strands the old sidecar at .old with no
-    live dir; reading the pin self-heals it, but not during a live swap."""
-
     def _setup(self, monkeypatch, tmp_path):
         import utils.transformers_version as tv
 
@@ -3296,9 +3131,6 @@ class TestRecoverStrandedSidecar:
 
 
 class TestCachedLatestMappingRevalidated:
-    """A cached 'latest' mapping is dropped and re-resolved once its sidecar breaks in-process, so
-    latest-only models are not routed to a broken tier."""
-
     def test_broken_sidecar_drops_cached_latest_mapping(self, monkeypatch):
         import utils.transformers_version as tv
 
@@ -3339,7 +3171,6 @@ class TestCachedLatestMappingRevalidated:
         assert tv._config_model_types("530") == frozenset({"gemma3"})
 
     def test_deleted_pin_drops_cached_latest_mapping(self, monkeypatch, tmp_path):
-        # A deleted pin marker drops the cached mapping, so routing does not pick a dead tier.
         import utils.transformers_version as tv
 
         monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(tmp_path / "venv_t5_latest"))
@@ -3351,17 +3182,13 @@ class TestCachedLatestMappingRevalidated:
 
 
 class TestOverlayRepairsIncompleteSidecar:
-    """Routing repairs a pinned latest sidecar that is present but incomplete; workers refuse
-    parent-only repairs, so a missing pinned package fails every load."""
-
     def _setup(self, monkeypatch, tmp_path, valid):
         import utils.transformers_version as tv
 
         live = tmp_path / "venv_t5_latest"
         (live / "transformers").mkdir(parents = True)
         monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(live))
-        # Redirect every tier dir: _probe_tier provisions each missing one, and an unredirected
-        # fake sidecar in ~/.unsloth/studio poisons later runs.
+        # Redirect every tier dir, or _probe_tier leaves fake sidecars in ~/.unsloth/studio.
         for name in ("_VENV_T5_530_DIR", "_VENV_T5_550_DIR", "_VENV_T5_510_DIR"):
             monkeypatch.setattr(tv, name, str(live.parent / name.lower()))
         monkeypatch.setattr(tv, "_latest_tier_disabled", lambda: False)
@@ -3408,15 +3235,12 @@ class TestOverlayRepairsIncompleteSidecar:
             return False
 
         monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", _fake_repair)
-        # A failed repair never routes through the broken sidecar, including during backoff.
         assert tv._overlay_transformers_dir("latest") is None
         assert tv._overlay_transformers_dir("latest") is None
         assert called["n"] == 1
 
 
 class TestStageAndSwapBeforeSwap:
-    """before_swap fires only when the staged install succeeded and the swap is next."""
-
     def _setup(self, monkeypatch, tmp_path, build_ok):
         import utils.transformers_version as tv
 
@@ -3467,7 +3291,7 @@ class TestKillSwitchBeatsMappingCache:
 
         key = tv._probe_cache_key("some/model")
         monkeypatch.setitem(tv._probe_tier_cache, key, "latest")
-        # A cached 'latest' only arises while pinned; hold the pin to test the switch.
+        # A cached 'latest' only arises while pinned, so hold the pin.
         monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: "5.99.0")
         monkeypatch.setenv("UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS", "1")
         monkeypatch.setattr(tv, "_probe_tier_venvs", lambda: {})
@@ -3480,7 +3304,7 @@ class TestKillSwitchBeatsMappingCache:
         import utils.transformers_version as tv
 
         monkeypatch.setitem(tv._config_mapping_cache, "latest", frozenset({"brandnew"}))
-        # Hold the sidecar intact so this test isolates the kill switch, not revalidation.
+        # Hold the sidecar intact so this isolates the kill switch from revalidation.
         monkeypatch.setattr(tv, "_latest_sidecar_intact", lambda: True)
         monkeypatch.setenv("UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS", "1")
         assert tv._config_model_types("latest") == frozenset()
@@ -3489,8 +3313,6 @@ class TestKillSwitchBeatsMappingCache:
 
 
 class TestRaiseTierForNested:
-    """_raise_tier_for_nested: a wrapper's nested model_type can raise a fast-path tier."""
-
     def _patch_types(self, monkeypatch, per_tier):
         import utils.transformers_version as tv
         monkeypatch.setattr(
@@ -3507,7 +3329,7 @@ class TestRaiseTierForNested:
     def test_never_lowers_a_fast_path_tier(self, monkeypatch):
         import utils.transformers_version as tv
 
-        # Mapping alone would say 530, but the fast path (e.g. a name override) said 550.
+        # The mapping alone would say 530, but the fast path said 550.
         self._patch_types(monkeypatch, {"530": {"qwen3_5"}, "550": {"qwen3_5"}})
         assert tv._raise_tier_for_nested({"model_type": "qwen3_5"}, "550") == "550"
 
@@ -3523,8 +3345,6 @@ class TestRaiseTierForNested:
         assert tv._raise_tier_for_nested(cfg, "550") == "550"
 
     def test_name_fast_path_folds_when_latest_pinned(self, monkeypatch):
-        """A fixed-tier name match with a latest-only model_type routes to latest
-        once the sidecar is pinned; without a pin the name tier stands (no I/O)."""
         import utils.transformers_version as tv
 
         self._patch_types(monkeypatch, {"550": {"gemma4"}, "latest": {"brandnew_arch"}})
@@ -3543,7 +3363,6 @@ class TestRaiseTierForNested:
         assert tv.get_transformers_tier("org/gemma-4-new", probe = False) == "550"
 
     def test_fast_path_folds_nested_tier(self, monkeypatch, tmp_path):
-        """Fast-path wrapper routes to latest when its nested type exists only in the sidecar."""
         import utils.transformers_version as tv
 
         ckpt = tmp_path / "wrapper"
@@ -3558,14 +3377,11 @@ class TestRaiseTierForNested:
 
 
 class TestDamagedLatestSidecarRepairHandoff:
-    """A worker child cannot repair the sidecar, so damage it finds must reach the parent's self-heal."""
-
     def _sidecar(
         self,
         root: Path,
         model_types = ("brandnew",),
     ) -> Path:
-        """A pinned latest sidecar whose RECORD matches what it wrote."""
         import utils.transformers_version as tv
 
         di = root / "transformers-5.99.0.dist-info"
@@ -3596,18 +3412,16 @@ class TestDamagedLatestSidecarRepairHandoff:
         live: Path,
         is_child: bool = False,
     ):
-        """Point the module at *live* and make a repair succeed without pip."""
         import multiprocessing
         import utils.transformers_version as tv
 
         monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(live))
-        # Redirect all tier dirs, derived from the module: a hand list missed _VENV_T5_DIR, and
-        # a fake sidecar written to the real ~/.unsloth/studio poisons later runs.
+        # Redirect every tier dir found in dir(tv), or fake sidecars reach the real ~/.unsloth/studio.
         for _tier_dir in [
             name for name in dir(tv) if name.startswith("_VENV_T5_") and name.endswith("_DIR")
         ]:
             if _tier_dir == "_VENV_T5_LATEST_DIR":
-                continue  # already pointed at `live`, which is the sidecar under test
+                continue
             monkeypatch.setattr(tv, _tier_dir, str(live.parent / _tier_dir.lower().strip("_")))
         monkeypatch.setattr(tv, "_latest_tier_disabled", lambda: False)
         monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
@@ -3630,7 +3444,6 @@ class TestDamagedLatestSidecarRepairHandoff:
     def test_every_sidecar_dir_is_redirected_away_from_the_real_studio_home(
         self, monkeypatch, tmp_path
     ):
-        """Every _VENV_T5 tier dir must be redirected away from the real Studio home."""
         import utils.transformers_version as tv
 
         tiers = [name for name in dir(tv) if name.startswith("_VENV_T5_") and name.endswith("_DIR")]
@@ -3658,8 +3471,6 @@ class TestDamagedLatestSidecarRepairHandoff:
     def test_damage_predating_the_process_heals_before_any_worker_starts(
         self, monkeypatch, tmp_path
     ):
-        """The parent resolves the mapping through _overlay_transformers_dir on a cache
-        miss, which is the one place that can afford the RECORD scan."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, installs = self._patch(monkeypatch, live)
         self._damage(live)
@@ -3682,7 +3493,6 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert tv._latest_repair_requested(), "the child left no signal for the parent"
 
     def test_flagged_damage_breaks_the_worker_retry_deadlock(self, monkeypatch, tmp_path):
-        """Flagged damage breaks the worker retry loop, since the next routing call repairs the sidecar."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, installs = self._patch(monkeypatch, live)
 
@@ -3701,7 +3511,6 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert tv._ensure_venv_t5_latest_exists() is False
         assert installs == []
 
-        # The next parent routing call must repair.
         monkeypatch.setattr("multiprocessing.parent_process", lambda: None)
         assert tv._tier_from_config_mapping({"model_type": "brandnew"}) == "latest"
         assert installs == ["transformers==5.99.0"], "the parent never repaired"
@@ -3712,8 +3521,7 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert not tv._latest_repair_requested(), "a satisfied request must not persist"
 
     def test_stale_flag_on_a_healthy_sidecar_is_cleared_not_acted_on(self, monkeypatch, tmp_path):
-        """A false positive here costs a several-hundred-MB re-download, so a flag a
-        clean scan contradicts must be dropped, and must not re-arm the branch."""
+        """A false positive costs a several-hundred-MB re-download."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, installs = self._patch(monkeypatch, live)
         sentinel = live / "transformers" / "__init__.py"
@@ -3726,8 +3534,7 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert not tv._latest_repair_requested(), "the stale flag must not survive"
 
     def test_cached_mapping_hit_never_scans_the_sidecar(self, monkeypatch, tmp_path):
-        """The revalidation on a _config_mapping_cache HIT runs several times per
-        /validate request, so it must stay package level."""
+        """Cache hits run several times per /validate request, so they must stay package level."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, _ = self._patch(monkeypatch, live)
         assert tv._config_model_types("latest") == frozenset({"brandnew"})
@@ -3741,7 +3548,6 @@ class TestDamagedLatestSidecarRepairHandoff:
             assert tv._config_model_types("latest") == frozenset({"brandnew"})
 
     def test_repair_backoff_window_never_repeats_the_scan(self, monkeypatch, tmp_path):
-        """An unrepairable sidecar must not put a scan on every routing call during backoff."""
         _, live, tv = _shared_setup_3(monkeypatch, self, tmp_path)
 
         assert tv._overlay_transformers_dir("latest") is None
@@ -3755,7 +3561,6 @@ class TestDamagedLatestSidecarRepairHandoff:
             tv._overlay_transformers_dir("latest")
 
     def test_backoff_window_keeps_the_damaged_sidecar_withheld(self, monkeypatch, tmp_path):
-        """Backoff keeps the damaged sidecar withheld; the cheap predicate cannot see a truncated file."""
         _, live, tv = _shared_setup_3(monkeypatch, self, tmp_path)
 
         assert tv._overlay_transformers_dir("latest") is None
@@ -3773,10 +3578,7 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert tv._tier_from_config_mapping({"model_type": "brandnew"}) != "latest"
 
     def test_every_unrepaired_exit_flags_the_damage(self, monkeypatch, tmp_path):
-        """Offline, child-process, and swap-in-progress exits return before repair, so each must
-        still record the damage, or the cheap predicate keeps calling the sidecar healthy."""
         import multiprocessing
-
         bailouts = {
             "offline": lambda tv: monkeypatch.setattr(tv, "hf_env_offline", lambda: True),
             "child": lambda tv: monkeypatch.setattr(
@@ -3797,8 +3599,6 @@ class TestDamagedLatestSidecarRepairHandoff:
             assert not tv._latest_sidecar_intact(), name
 
     def test_cached_probe_result_does_not_survive_a_flagged_sidecar(self, monkeypatch, tmp_path):
-        """_probe_tier caches per process; a result cached while healthy must not route workers into
-        a flagged sidecar, as the config-mapping cache already refuses."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, _ = self._patch(monkeypatch, live)
         monkeypatch.setattr(tv, "_install_to_dir", lambda pkg, target: False)
@@ -3814,8 +3614,6 @@ class TestDamagedLatestSidecarRepairHandoff:
         )
 
     def test_file_check_kill_switch_suppresses_the_whole_handoff(self, monkeypatch, tmp_path):
-        """UNSLOTH_SKIP_SIDECAR_FILE_CHECK is the escape hatch for a false positive; it
-        must leave no path that still wipes the sidecar."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, installs = self._patch(monkeypatch, live)
         monkeypatch.setenv("UNSLOTH_SKIP_SIDECAR_FILE_CHECK", "1")
@@ -3828,8 +3626,6 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert not tv._latest_repair_requested()
 
     def test_kill_switch_frees_the_sidecar_mid_backoff(self, monkeypatch, tmp_path):
-        """The kill switch must work mid-backoff, when a false positive is hit: with a marker armed
-        and a repair failed, it restores routing now, not one window later."""
         _, live, tv = _shared_setup_3(monkeypatch, self, tmp_path)
 
         assert tv._overlay_transformers_dir("latest") is None
@@ -3841,8 +3637,7 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert tv._tier_from_config_mapping({"model_type": "brandnew"}) == "latest"
 
     def test_an_unreadable_file_is_not_reported_as_damage(self, monkeypatch, tmp_path):
-        """A wipe costs a several-hundred-MB re-download, so the scan condemns only what it can
-        prove: EIO or ESTALE means unreadable, never missing."""
+        """EIO or ESTALE means a file is unreadable, not missing."""
         import errno
 
         live = self._sidecar(tmp_path / "venv_t5_latest")
@@ -3861,7 +3656,6 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert tv._overlay_transformers_dir("latest") is not None
 
     def test_a_deleted_file_is_still_reported_as_damage(self, monkeypatch, tmp_path):
-        """Narrowing the caught errors must not hide a genuinely missing file from the scan."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, _ = self._patch(monkeypatch, live)
         (live / "transformers" / "__init__.py").unlink()
@@ -3871,14 +3665,12 @@ class TestDamagedLatestSidecarRepairHandoff:
         ]
 
     def test_an_inconclusive_scan_does_not_retire_proven_damage(self, monkeypatch, tmp_path):
-        """Skipping unreadable rows means an empty result can mean 'nothing proven', not
-        'proven healthy'. A worker already proved this sidecar damaged, and a scan that
-        could not read the file must not erase that and hand it back to routing."""
+        """An empty result from a scan with unreadable files does not prove the sidecar healthy."""
         import errno
 
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, _ = self._patch(monkeypatch, live)
-        # Repair cannot finish, so observe the decision itself, not a rebuild hiding it.
+        # Repair is made to fail so a rebuild cannot hide the decision.
         monkeypatch.setattr(tv, "_install_to_dir", lambda pkg, target: False)
         self._damage(live)
         tv._request_latest_repair()
@@ -3890,14 +3682,14 @@ class TestDamagedLatestSidecarRepairHandoff:
             return real_stat(self, *a, **k)
 
         monkeypatch.setattr(Path, "stat", _flaky)
-        assert tv._sidecar_damaged_files(str(live)) == []  # the scan sees nothing
-        assert tv._sidecar_scan(str(live)) == ([], True)  # but knows it is blind
+        assert tv._sidecar_damaged_files(str(live)) == []
+        assert tv._sidecar_scan(str(live)) == ([], True)
 
         assert tv._ensure_venv_t5_latest_exists() is False
         assert tv._latest_repair_requested(), "an unreadable scan cannot disprove damage"
 
     def test_a_clean_scan_still_retires_a_stale_marker(self, monkeypatch, tmp_path):
-        """A full read must clear the marker, or a request from a lost race loops forever."""
+        """An uncleared marker from a lost race would loop forever."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, _ = self._patch(monkeypatch, live)
         tv._request_latest_repair()
@@ -3906,8 +3698,7 @@ class TestDamagedLatestSidecarRepairHandoff:
         assert not tv._latest_repair_requested()
 
     def test_a_cached_probe_does_not_survive_the_pin_being_deleted(self, monkeypatch, tmp_path):
-        """Deleting the pin also removes the repair marker, and activation returns early on a
-        missing pin, so a cached latest would fail every retry until restart."""
+        """Deleting the pin removes the repair marker too, so a cached "latest" would fail until restart."""
         live = self._sidecar(tmp_path / "venv_t5_latest")
         tv, _ = self._patch(monkeypatch, live)
         import shutil
@@ -3973,6 +3764,6 @@ class TestTransformersMainSource:
         monkeypatch.setattr(tv, "_top_up_optional_packages", lambda d, p: "reused")
         monkeypatch.setattr(tv, "_stage_and_swap_latest_venv", lambda *a, **k: "rebuilt")
         assert tv.ensure_latest_transformers_venv("5.19.0.dev0") == "reused"
-        # Same .devN, newer main commit: the sidecar may lack the newly requested architecture.
+        # Same .devN with a newer main commit may lack the requested architecture.
         with tv.transformers_main_at("d" * 40):
             assert tv.ensure_latest_transformers_venv("5.19.0.dev0") == "rebuilt"

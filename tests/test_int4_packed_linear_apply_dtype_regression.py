@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Device moves must keep Int4PackedLinear's compute dtype; only float casts may change it (CPU, no forward)."""
+"""Only float casts may change Int4PackedLinear's compute dtype, not device moves."""
 
 from types import SimpleNamespace
 

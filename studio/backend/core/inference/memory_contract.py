@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Canonical memory estimate projected byte for byte onto POST /api/inference/estimate-memory and
-GET /api/models/kv-cache-estimate; no client change; weights_bytes differs by route; pure."""
-
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -19,17 +16,7 @@ __all__ = [
 
 
 class _EmptyBreakdown:
-    """Stands in for a planner run that did not happen.
-
-    Every attribute is absent, so :func:`build_memory_estimate`'s ``getattr``
-    defaults apply and the planner-derived fields come back at their "not
-    computed" values. ``gpu_bytes`` in particular resolves to ``None`` rather
-    than ``0``, which is the distinction that matters: never ran, as opposed to
-    ran and found nothing on the card.
-
-    A class rather than ``None`` so callers have one object to pass and the
-    projection stays total, instead of every call site growing its own branch.
-    """
+    """Stands in for a planner run that did not happen, so gpu_bytes resolves to None, not 0."""
 
     __slots__ = ()
 
@@ -41,13 +28,6 @@ EMPTY_BREAKDOWN = _EmptyBreakdown()
 
 
 class _Unset:
-    """Distinguishes "not overridden" from an override whose value is None.
-
-    ``gpu_bytes`` needs all three states -- a number, a real ``None`` meaning the
-    planner never ran, and "take whatever the breakdown had" -- and ``None``
-    cannot carry the third.
-    """
-
     __slots__ = ()
 
     def __bool__(self) -> bool:  # pragma: no cover - defensive
@@ -198,7 +178,7 @@ def project_kv_cache_estimate(
         "projector_bytes": projector_bytes,
         "kv_checkpoint_bytes": kv_checkpoint_bytes,
         "spec_fixed_bytes": spec_fixed_bytes,
-        # Deliberately NOT `or None`. Zero means an all-CPU launch.
+        # Not `or None`: zero means an all-CPU launch.
         "gpu_bytes": estimate.gpu_bytes,
         "compute_bytes": estimate.compute_bytes or None,
         "total_bytes": estimate.total_bytes or None,

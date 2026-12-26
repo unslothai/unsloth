@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .loader_utils import DEFAULT_DEVICE_MAP
 from ._cache_kwarg import pop_cache_kwarg
@@ -79,7 +71,7 @@ from unsloth_zoo.utils import Version
 
 
 @applies_prefix_seg_info
-@context_parallel_attention
+@context_parallel_attention(rl = True)
 def MistralAttention_fast_forward(
     self,
     hidden_states: torch.Tensor,
@@ -179,8 +171,7 @@ def MistralAttention_fast_forward(
         training = self.training,
         attention_mask = attention_mask,
         causal_mask = causal_mask,
-        # SDPA needs the window too: training builds no 4D mask, so without it every sequence past
-        # sliding_window attended its whole causal history.
+        # Training builds no 4D mask, so SDPA needs the window to limit attention to sliding_window.
         sliding_window = None if window_size == (-1, -1) else sw,
         prefix_seg_info = _pg_seg,
     )
@@ -267,9 +258,7 @@ def MistralForCausalLM_fast_forward(
             # If attention_mask exists, it is handled in the attention forward.
 
         elif self.training or kwargs.get("packed_seq_lengths", None) is not None:
-            # LlamaModel_fast_forward's DPO embed-masking block needs the 2D attention_mask; it nulls the mask
-            # before attention anyway, so leaving it 2D avoids a 4D conversion that crashes DPO.
-            # Packed rows need no mask: a row-wide causal mask would let documents attend across.
+            # DPO embed-masking needs the 2D mask; packed rows need none, a row-wide causal mask would join documents.
             pass
 
         else:
@@ -367,7 +356,6 @@ def MistralForCausalLM_fast_forward(
     keep = logits_to_keep_tensor(num_logits_to_keep, logits_to_keep)
     if keep is not None and (labels is not None or shift_labels is not None):
         keep = None
-    # Merge spellings first so the decode last-token slice hits the normal path; no int max() on tensors.
     # Labels span the whole sequence, so a suffix slice would misalign the loss.
     if (
         isinstance(num_logits_to_keep, torch.Tensor)
@@ -415,8 +403,6 @@ def MistralForCausalLM_fast_forward(
             # unsloth_fused_ce_loss calculates the best chunk size to reduce VRAM usage.
             RETURN_LOGITS = False
 
-        # A head bias or a live adapter on the head (the fused CE reads lm_head.weight alone) takes the
-        # logits branch. Checked only with labels, so inference never pays for it.
         if (
             not RETURN_LOGITS
             and (labels is not None or shift_labels is not None)
@@ -515,8 +501,9 @@ def MistralForCausalLM_fast_forward(
     )
 
 
-# Honours UNSLOTH_RETURN_HIDDEN_STATES itself, so GRPO's hidden-state fallback wrapper must not wrap it. The marker
-# is the function itself, so a replacement that copied it with functools.wraps does not inherit the capability.
+MistralForCausalLM_fast_forward._unsloth_decode_step = LlamaModel_fast_forward_inference
+
+
 MistralForCausalLM_fast_forward.__UNSLOTH_SUPPORTS_RETURN_HIDDEN_STATES__ = (
     MistralForCausalLM_fast_forward
 )

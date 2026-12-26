@@ -51,11 +51,10 @@ export interface RemoteCodeScan {
   codeSources: RemoteCodeSource[];
   modelName: string;
   createdByScan: boolean;
-  // Every repo the scan first cached (a LoRA scan pulls adapter and base); a decline purges each.
   scanCreatedRepos: string[];
-  unsafeFiles: UnsafeFile[]; // non-empty => hard block
+  unsafeFiles: UnsafeFile[];
   securityBlocked: boolean;
-  // Same commit + fingerprint already approved by this user: skip the dialog.
+  // This user already approved this commit and fingerprint.
   alreadyApproved: boolean;
   provider: string | null;
 }

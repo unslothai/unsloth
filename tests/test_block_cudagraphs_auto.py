@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graphs auto mode (UNSLOTH_BLOCK_CUDAGRAPHS unset): graphs turn on only after the first
-forward passes all had one batch shape and a timed block launched slower than the GPU ran it.
-"1" still forces them on, "0" (or any other value) keeps them off. Timing and the device checks are
-stubbed, so this runs on CPU."""
-
 import importlib.util
 import os
 import sys
@@ -57,7 +52,6 @@ def _block_env(monkeypatch):
     [(None, "auto"), ("", "auto"), ("auto", "auto"), ("1", "on"), ("0", "off"), ("true", "off")],
 )
 def test_mode_from_environment(monkeypatch, value, mode):
-    """Unset is auto now; "1" forces graphs, every other value keeps the old meaning (off)."""
     try:
         if value is None:
             monkeypatch.delenv("UNSLOTH_BLOCK_CUDAGRAPHS", raising = False)
@@ -65,7 +59,6 @@ def test_mode_from_environment(monkeypatch, value, mode):
             monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", value)
         mod = _load()
         assert mod._CUDAGRAPH_MODE == mode
-        # Only a forced "1" records graphs from the first call; auto starts graphs-off.
         assert mod._COMPILE_OPTIONS["triton.cudagraphs"] is (mode == "on")
     finally:
         monkeypatch.delenv("UNSLOTH_BLOCK_CUDAGRAPHS", raising = False)
@@ -145,9 +138,9 @@ def test_auto_turns_graphs_on_for_fixed_shape_launch_bound(monkeypatch):
     assert compiles == ["plain"]  # the graphed region is compiled only once graphs turn on
     for _ in range(bc._AUTO_WARMUP_PASSES):
         assert _step(layers, calls) == ["plain", "plain"]
-    assert _step(layers, calls) == ["plain", "plain"]  # pass 3: timed, still graphs-off
+    assert _step(layers, calls) == ["plain", "plain"]
     assert len(timed) == 2
-    _step(layers, calls)  # pass 4 times the remaining calls, then decides
+    _step(layers, calls)
     assert bc._CUDAGRAPH_STATE["auto"]["decision"] == "on"
     assert _step(layers, calls) == ["graphs", "graphs"]
     assert compiles == ["plain", "graphs"]
@@ -166,8 +159,6 @@ def test_auto_keeps_graphs_off_when_gpu_bound(monkeypatch):
 
 
 def test_auto_ratio_threshold(monkeypatch):
-    """Launching must be at least as slow as running on sm80+: A100 ratios 0.55-0.92 gained nothing
-    with graphs forced on (-1.2% to +1.0%)."""
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
     layers, calls, _, _ = _harness(monkeypatch, host = 0.95e-3, gpu = 1e-3)
     for _ in range(6):
@@ -176,8 +167,6 @@ def test_auto_ratio_threshold(monkeypatch):
 
 
 def test_auto_ratio_just_above_one_turns_graphs_on_sm80(monkeypatch):
-    """A100 Qwen3-4B QLoRA 2x1024 measured forward ratios 1.14-1.51 per process and ran 21% faster
-    with graphs; a 1.2 threshold left 1 in 4 processes on the slow path."""
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
     layers, calls, _, _ = _harness(monkeypatch, host = 1.16e-3, gpu = 1e-3)
     for _ in range(6):
@@ -188,9 +177,6 @@ def test_auto_ratio_just_above_one_turns_graphs_on_sm80(monkeypatch):
 
 @pytest.mark.parametrize("capability", [(7, 5), None])
 def test_auto_ratio_below_sm80_keeps_old_threshold(monkeypatch, capability):
-    """T4 Qwen3-0.6B LoRA 2x1024: graphs were 4-7% slower at ratios 0.66-1.11, so pre-Ampere (and a
-    device whose capability cannot be read) keeps 1.2."""
-
     def cap(device = None):
         if capability is None:
             raise RuntimeError("no capability")
@@ -216,7 +202,7 @@ def test_auto_ratio_environment_overrides_every_device(monkeypatch):
 def test_auto_shape_change_while_probing_keeps_graphs_off(monkeypatch):
     layers, calls, _, timed = _harness(monkeypatch)
     _step(layers, calls, L = 16)
-    _step(layers, calls, L = 24)  # padded to the longest row: variable lengths
+    _step(layers, calls, L = 24)
     auto = bc._CUDAGRAPH_STATE["auto"]
     assert auto["phase"] == "off" and auto["why"] == "batch shape changed"
     for _ in range(6):
@@ -232,16 +218,15 @@ def test_auto_after_on_new_shapes_past_the_cap_turn_graphs_off(monkeypatch):
     for _ in range(5):
         _step(layers, calls)
     assert _step(layers, calls) == ["graphs", "graphs"]
-    assert _step(layers, calls, L = 8) == ["graphs", "graphs"]  # short last batch: second shape
-    assert _step(layers, calls, L = 24) == ["plain", "plain"]  # third: over the cap
+    assert _step(layers, calls, L = 8) == ["graphs", "graphs"]
+    assert _step(layers, calls, L = 24) == ["plain", "plain"]
     assert bc._CUDAGRAPH_STATE["off"] == "shapes"
     assert released
     assert _step(layers, calls) == ["plain", "plain"]
 
 
 def test_auto_graphed_compile_owns_only_its_compile_ids(monkeypatch):
-    # The graphed region auto mode compiles once graphs turn on must use the owning backend too:
-    # a foreign reduce-overhead function first called inside the block is not ours.
+    # The graphed region needs the owning backend too: a foreign function may be first called inside.
     from torch._guards import CompileContext, CompileId, compile_context
 
     layers, calls, compiles, _ = _harness(monkeypatch)
@@ -311,15 +296,13 @@ def test_auto_static_reason_keeps_graphs_off(monkeypatch):
 
 
 def test_auto_counts_passes_not_recomputes(monkeypatch):
-    """Reentrant checkpointing calls each block again inside backward: those calls are not forward
-    passes, so graphs still start after the same number of steps, at a pass boundary."""
     layers, calls, _, timed = _harness(monkeypatch)
     for _ in range(bc._AUTO_WARMUP_PASSES):
-        # the first step also runs each block's grad-mode trial before its first no-grad call
+        # Each block's grad-mode trial also runs before its first no-grad call.
         assert set(_step(layers, calls, checkpoint = True)) == {"plain"}
     _step(layers, calls, checkpoint = True)
     _step(layers, calls, checkpoint = True)
-    assert len(timed) == bc._AUTO_MEASURE_CALLS  # forward calls only, never a recompute
+    assert len(timed) == bc._AUTO_MEASURE_CALLS
     assert _step(layers, calls, checkpoint = True) == ["graphs"] * 4
 
 
@@ -329,7 +312,7 @@ def test_explicit_off_never_probes(monkeypatch):
     for _ in range(6):
         assert _step(layers, calls) == ["plain", "plain"]
     assert not timed and compiles == ["plain"]
-    assert bc._CUDAGRAPH_STATE["auto"]["phase"] == "probe"  # untouched
+    assert bc._CUDAGRAPH_STATE["auto"]["phase"] == "probe"
 
 
 def test_static_reason_rules():
@@ -341,7 +324,7 @@ def test_static_reason_full_finetuning(monkeypatch):
     class FakeCuda:
         is_cuda = True
 
-    layer = torch.nn.Linear(4, 4)  # every weight trainable
+    layer = torch.nn.Linear(4, 4)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.14.1")
@@ -354,7 +337,6 @@ def test_static_reason_full_finetuning(monkeypatch):
 
 
 def test_a_new_model_decides_again(monkeypatch):
-    """Graphs on for one (launch-bound) model must not carry over to the next model loaded."""
     layers, calls, _, _ = _harness(monkeypatch)
     for _ in range(5):
         _step(layers, calls)
@@ -383,7 +365,6 @@ def test_a_new_model_decides_again(monkeypatch):
     [("2.14.1", None, True), ("2.12.1+cu128", None, False), ("2.14.1", "7.0", False)],
 )
 def test_auto_hooks_the_model_only_where_graphs_can_turn_on(monkeypatch, version, hip, hooked):
-    """The hidden-states watcher only serves graphs: no forward hook where auto can never use them."""
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
     monkeypatch.setattr(torch, "__version__", version)
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
@@ -405,7 +386,6 @@ def test_auto_hooks_the_model_only_where_graphs_can_turn_on(monkeypatch, version
 
 
 def test_probe_times_on_the_blocks_device(monkeypatch):
-    """A block on cuda:1 while cuda:0 is current: sleep and both events must run on cuda:1."""
     current = ["cuda:0"]
     log = []
 
@@ -450,7 +430,6 @@ def test_probe_times_on_the_blocks_device(monkeypatch):
 
 
 def test_auto_blocks_on_several_devices_keep_graphs_off(monkeypatch):
-    # device_map split: the first pass already visits both shards, before any timing or memory read.
     layers, calls, compiles, timed = _harness(monkeypatch)
     shard = {id(layers[0]): "cuda:0", id(layers[1]): "cuda:1"}
     current = []
@@ -517,3 +496,37 @@ def test_auto_nonreentrant_wait_for_the_plan_is_capped(monkeypatch):
     auto = bc._CUDAGRAPH_STATE["auto"]
     assert auto["phase"] == "off" and auto["why"] == "non-reentrant checkpointing"
     assert not timed
+
+
+def test_the_graphs_on_line_waits_for_a_recorded_graph(monkeypatch, capsys):
+    from torch._inductor import cudagraph_trees
+
+    class Manager:
+        def record_function(self, fail = False):
+            if fail:
+                raise RuntimeError("no graph")
+            return "out"
+
+        def run_eager(self):
+            return "warm"
+
+    monkeypatch.setattr(cudagraph_trees, "CUDAGraphTreeManager", Manager)
+    monkeypatch.setattr(bc._watch_graph_captures, "on", False, raising = False)
+    monkeypatch.setattr(bc, "_install_fast_path_lookups", lambda: None)
+    bc._watch_graph_captures()
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    auto["pending"] = "Unsloth: block CUDA graphs on."
+    assert Manager().run_eager() == "warm"
+    with pytest.raises(RuntimeError):
+        Manager().record_function(fail = True)
+    assert capsys.readouterr().out == ""
+    assert Manager().record_function() == Manager().record_function() == "out"
+    assert capsys.readouterr().out.count("CUDA graphs on") == 1
+    auto["pending"] = "Unsloth: block CUDA graphs on."
+    bc._auto_off(auto, "batch shape changed")
+    assert "pending" not in auto
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    bc._CUDAGRAPH_STATE["auto"]["pending"] = "Unsloth: block CUDA graphs on."
+    bc._graphs_off("ddp", "Unsloth: block CUDA graphs off: why.")
+    Manager().record_function()
+    assert capsys.readouterr().out.strip() == "Unsloth: block CUDA graphs off: why."

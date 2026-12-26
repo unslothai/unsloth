@@ -545,6 +545,17 @@ def _status(repo: Repo) -> _Status:
     return found
 
 
+def untracked_folders(root: str, folders: list[str]) -> list[str]:
+    options = ("--no-literal-pathspecs", "--icase-pathspecs")
+    listed = _run(open_repo(root), *options, "ls-files", "-z", "--", *folders)
+    tracked = listed.text.casefold().split("\0")
+    return [
+        folder
+        for folder in folders
+        if not any(f"{path}/".startswith(f"{folder}/".casefold()) for path in tracked)
+    ]
+
+
 def _hidden(path: str) -> bool:
     return any(_hidden_name(part) for part in path.split("/"))
 
@@ -1452,7 +1463,12 @@ def _reader(root: str) -> Callable[..., bytes]:
     if not git or not os.path.lexists(os.path.join(root, ".git")):
         raise GitRefused("unsupported")
     deadline = time.monotonic() + project_files.GIT_TIMEOUT_SECONDS
-    config = ["log.showSignature=false", *project_files._disabled_filters(git, root, deadline)]
+    try:
+        filters = project_files._disabled_filters(git, root, deadline)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        detail = str(exc) if isinstance(exc, project_files.GitUnconfinable) else ""
+        raise GitRefused("failed", detail) from exc
+    config = ["log.showSignature=false", *filters]
 
     def read(*args: str, max_bytes: Optional[int] = None) -> bytes:
         deadline = time.monotonic() + project_files.GIT_TIMEOUT_SECONDS
