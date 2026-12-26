@@ -672,6 +672,22 @@ for (const researched of [true, false]) {
   });
 }
 
+function mountCapture(captures: Map<string, unknown>, composerIdentity: string, createPromptQueueTarget: unknown): () => void {
+  let effect: ts.Node | undefined;
+  (function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect" && node.getText(source).includes("promptQueueCaptures.set(")) {
+      effect = node.arguments[0];
+    }
+    ts.forEachChild(node, visit);
+  })(source);
+  assert.ok(effect);
+  const js = ts.transpileModule(`return (${effect.getText(source)});`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+  const deps = { promptQueueCaptures: captures, composerIdentity, createPromptQueueTarget };
+  return new Function(...Object.keys(deps), js)(...Object.values(deps))();
+}
+
 for (const upload of ["fails", "works", "waits for Tools"] as const) {
   test(`a queued archive only python can read is never sent without its file: its upload ${upload}`, async () => {
     type Sender = {
@@ -680,6 +696,7 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
     };
     let tools = upload !== "waits for Tools";
     const notes: string[] = [];
+    const captures = new Map<string, () => Promise<Sender>>();
     const settings = { params: { checkpoint: "local" }, draftMemoryOff: [] };
     const item = { id: "chat", remoteId: "chat" };
     const sent: { attachments: object[] }[] = [];
@@ -722,7 +739,7 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
       // Swallows a failed upload, as in attachment-originals.ts.
       withAttachmentOriginal: async (_pending: unknown, complete: object) => (upload === "fails" || !tools ? complete : { ...complete, original }),
       lacksPythonCopy: sandbox.lacksPythonCopy,
-      recaptureRef: { current: (): Promise<Sender> => create() },
+      promptQueueCaptures: captures,
     };
     const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<Sender>;
     const prompt = {
@@ -733,9 +750,18 @@ for (const upload of ["fails", "works", "waits for Tools"] as const) {
     let accepted = false;
     let sender = await create();
     if (!tools) {
+      // The chat is left while the queue still tries, so another composer is mounted for it later.
+      deps.promptQueueTargetMountedRef.current = false;
+      const reopened = { ...deps, promptQueueTargetMountedRef: { current: true } };
+      const captureAgain = new Function(...Object.keys(reopened), targetFactoryJs)(...Object.values(reopened)) as () => Promise<Sender>;
+      const leave = mountCapture(captures, "chat", create);
+      leave();
       await assert.rejects(sender.append(prompt, false, () => (accepted = true)), /Turn on Tools/);
       assert.deepEqual(notes, ["Turn on Tools with a model that runs the python tool to attach data.zip."]);
       assert.deepEqual([accepted, sent.length, prompt.attachmentFiles.length], [false, 0, 1]);
+      assert.equal(await sender.recapture!(), null);
+      mountCapture(captures, "chat", captureAgain);
+      leave();
       tools = true;
       sender = await sender.recapture!();
     }

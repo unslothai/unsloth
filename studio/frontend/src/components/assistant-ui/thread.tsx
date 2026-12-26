@@ -772,6 +772,8 @@ const PROMPT_QUEUE_TARGET_STATE_POLL_MS = 50;
 const PROMPT_QUEUE_MAX_DISPATCH_RETRIES = 5;
 
 const promptQueueRuns = new Map<string, PromptQueueRun>();
+/** Reads a chat's current settings, by thread id, from the composer mounted for it now. */
+const promptQueueCaptures = new Map<string, () => Promise<PromptQueueTarget | null>>();
 const promptQueueActiveRunIds = new Set<string>();
 const promptQueueDispatchingRunIds = new Set<string>();
 const promptQueueRunOrder: string[] = [];
@@ -4567,7 +4569,6 @@ const Composer: FC<{
     setIndexingActive(active);
   }, []);
 
-  const recaptureRef = useRef<() => Promise<PromptQueueTarget | null>>(async () => null);
   const createPromptQueueTarget = useCallback(async (): Promise<PromptQueueTarget | null> => {
     const assistantRuntime = aui.threads().__internal_getAssistantRuntime?.();
     const initialState = aui.threadListItem().getState();
@@ -4834,7 +4835,10 @@ const Composer: FC<{
               if (keepQueuedFilesForPython) throw new Error(`Could not upload ${file.name}`);
               const refusal = `Turn on Tools with a model that runs the python tool to attach ${file.name}.`;
               toast.error(refusal, { id: refusal });
-              target.recapture = () => recaptureRef.current();
+              target.recapture = async () => {
+                const mounted = getQueueThreadIds().find((id) => promptQueueCaptures.has(id));
+                return mounted ? promptQueueCaptures.get(mounted)!() : null;
+              };
               throw new Error(refusal);
             },
           );
@@ -4915,8 +4919,11 @@ const Composer: FC<{
     return target;
   }, [aui, detached, referenceThreadId]);
   useEffect(() => {
-    recaptureRef.current = createPromptQueueTarget;
-  }, [createPromptQueueTarget]);
+    promptQueueCaptures.set(composerIdentity, createPromptQueueTarget);
+    return () => {
+      if (promptQueueCaptures.get(composerIdentity) === createPromptQueueTarget) promptQueueCaptures.delete(composerIdentity);
+    };
+  }, [composerIdentity, createPromptQueueTarget]);
 
   // Is a pending start doomed? Never be stricter than the reservation, or a retry queues twice.
   const pendingQueueStartIsStale = useCallback(
