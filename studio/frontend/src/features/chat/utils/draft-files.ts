@@ -8,7 +8,7 @@ import { createPastedTextFile, pastedTextOf } from "./pasted-text.ts";
 import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
 import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 
-type SavedFiles = { key: string; savedAt: number; files: SavedFile[] };
+type SavedFiles = { key: string; savedAt: number; revision?: string; files: SavedFile[] };
 type SavedFile = { pasted?: string; file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations; projectPlace?: ProjectPlace };
 
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -30,18 +30,18 @@ function drafts(): Database["drafts"] {
 
 const kept = new Map<string, readonly File[]>();
 let writes: Promise<unknown> = Promise.resolve();
-const savedAts = new Map<string, number | undefined>();
+const revisions = new Map<string, string | number | undefined>();
+const revisionOf = (row?: SavedFiles) => row?.revision ?? row?.savedAt;
 const moves = new Map<string, Promise<unknown>>();
 
 export function draftFilesRead(key: string): boolean {
   return kept.has(key);
 }
 
-export async function savedDraftFiles(key: string): Promise<File[]> {
+async function readDraftRecord(key: string) {
   try {
     const saved = await drafts().get(key);
-    savedAts.set(key, saved?.savedAt);
-    return await Promise.all(
+    const files = await Promise.all(
       (saved?.files ?? []).map(async ({ pasted, file, bytes, name, type, lastModified, annotations, projectPlace }) => {
         if (pasted !== undefined) return createPastedTextFile(pasted, lastModified);
         if (annotations) return createAnnotationsFile(annotations);
@@ -50,9 +50,14 @@ export async function savedDraftFiles(key: string): Promise<File[]> {
         return withProjectPlace(new File([body], name, { type, lastModified }), projectPlace);
       }),
     );
+    return { files, revision: revisionOf(saved) };
   } catch {
-    return [];
+    return { files: [], revision: undefined };
   }
+}
+
+export async function savedDraftFiles(key: string): Promise<File[]> {
+  return (await readDraftRecord(key)).files;
 }
 
 export async function draftFiles(key: string): Promise<readonly File[]> {
@@ -60,8 +65,11 @@ export async function draftFiles(key: string): Promise<readonly File[]> {
   if (move) await move;
   const mine = kept.get(key);
   if (mine) return mine;
-  const files = await savedDraftFiles(key);
-  if (!kept.has(key)) kept.set(key, files);
+  const { files, revision } = await readDraftRecord(key);
+  if (!kept.has(key)) {
+    kept.set(key, files);
+    revisions.set(key, revision);
+  }
   return kept.get(key)!;
 }
 
@@ -82,14 +90,16 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
     const table = drafts();
     if (fitting.length === 0) {
       await table.delete(key);
-      savedAts.delete(key);
+      revisions.delete(key);
       return;
     }
     const savedAt = Date.now();
+    const revision = `${savedAt}-${Math.random()}`;
     const put = async (body: (file: File) => Promise<Pick<SavedFile, "file" | "bytes">>) =>
       table.put({
         key,
         savedAt,
+        revision,
         files: await Promise.all(
           fitting.map(async (file) => {
             const { name, type, lastModified } = file;
@@ -100,7 +110,7 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
         ),
       });
     await put(async (file) => ({ file })).catch(() => put(async (file) => ({ bytes: await file.arrayBuffer() })));
-    savedAts.set(key, savedAt);
+    revisions.set(key, revision);
     const keys = await table.orderBy("savedAt").reverse().primaryKeys();
     const old = keys.filter((saved) => !saved.startsWith(QUEUED_FILES_PREFIX)).slice(MAX_DRAFTS);
     if (old.length > 0) await table.bulkDelete(old);
@@ -130,10 +140,13 @@ export function takeDraftFiles(from: string, to: string): Promise<readonly File[
     taken.then(() => {
       writes = writes
         .then(async () => {
-          const there = await drafts().get(from);
-          if (kept.get(from) !== none) return;
-          if (there?.savedAt === savedAts.get(from)) await drafts().delete(from);
-          else kept.delete(from);
+          const table = drafts();
+          await table.db.transaction("rw", table, async () => {
+            const there = await table.get(from);
+            if (kept.get(from) !== none) return;
+            if (revisionOf(there) === revisions.get(from)) await table.delete(from);
+            else kept.delete(from);
+          });
         })
         .catch(() => undefined);
       return writes;
@@ -146,11 +159,13 @@ export function returnDraftFiles(key: string, files: Promise<readonly File[]>): 
   moves.set(
     key,
     files.then(async (mine) => {
-      const savedAt = savedAts.get(key);
-      const there = await savedDraftFiles(key);
-      const theirs = savedAts.get(key) === savedAt ? [] : there;
+      const { files, revision } = await readDraftRecord(key);
+      const theirs = revision === revisions.get(key) ? [] : files;
       if (mine.length > 0) void keepDraftFiles(key, [...theirs, ...mine]);
-      else kept.set(key, theirs);
+      else {
+        kept.set(key, theirs);
+        revisions.set(key, revision);
+      }
     }),
   );
 }

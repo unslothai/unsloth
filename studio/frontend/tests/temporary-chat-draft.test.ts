@@ -23,6 +23,7 @@ let databaseBusy: Promise<void> | undefined;
 Object.assign(globalThis, {
   FakeDexie: class {
     drafts = {
+      db: { transaction: (_mode: string, _table: unknown, run: () => Promise<void>) => run() },
       get: async (key: string) => {
         await databaseBusy;
         const row = rows.get(key);
@@ -452,6 +453,37 @@ for (const [place, search, saved] of [
     }
     assert.deepEqual(written, [], "a visit never stores it, not even for a moment");
   });
+
+test("going temporary during a read leaves a newer attachment in the other tab", async () => {
+  const tab = await import(`../src/features/chat/utils/draft-files.ts?tab=${++tabs}`);
+  const key = "chat-draft:__new__";
+  const row = (savedAt: number, name: string) => ({ key, savedAt, files: [{ name, bytes: new ArrayBuffer(1) }] });
+  rows.set(key, row(101, "mine.pdf"));
+  const reading = tab.draftFiles(key);
+  queueMicrotask(() => rows.set(key, row(102, "other.pdf")));
+  const taken = tab.takeDraftFiles(key, "chat-draft:temporary-one");
+  assert.equal((await reading)[0].name, "mine.pdf");
+  assert.equal((await taken)[0].name, "mine.pdf");
+  await tab.draftFiles(key);
+  assert.equal(rows.get(key)?.files[0].name, "other.pdf");
+});
+
+test("two tabs saving attachments in the same millisecond get separate revisions", async () => {
+  const open = () => import(`../src/features/chat/utils/draft-files.ts?tab=${++tabs}`);
+  const [a, b] = await Promise.all([open(), open()]);
+  const key = "chat-draft:__new__";
+  const now = Date.now;
+  try {
+    Date.now = () => 101;
+    await a.keepDraftFiles(key, [file("mine.pdf")]);
+    await b.keepDraftFiles(key, [file("other.pdf")]);
+    await a.takeDraftFiles(key, "chat-draft:temporary-one");
+    await a.draftFiles(key);
+    assert.equal(rows.get(key)?.files[0].name, "other.pdf");
+  } finally {
+    Date.now = now;
+  }
+});
 
 test("what another tab saved for New chat stays saved", async () => {
   const [mine, other] = [await withPrivateDraft(), await openTab()];
