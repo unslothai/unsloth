@@ -9408,12 +9408,22 @@ def unsloth_generic_save(
                 if in_place or _gguf_resolver is not None
                 else lora_relative_to_original_base(model)
             )
+            # Merge into the temporary 16-bit copy itself, then move it: a second full copy needs twice the disk.
+            reuse_gguf = (
+                _gguf_resolver is not None
+                and save_method == "merged_16bit"
+                and dtype is None
+                and not push_to_hub
+                and not os.path.lexists(save_directory)
+                and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
+            )
+            merge_directory = _gguf_resolver() if reuse_gguf else save_directory
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _merge_base_resolver(in_place),
                     model = model,
                     tokenizer = tokenizer,
-                    save_directory = save_directory,
+                    save_directory = merge_directory,
                     push_to_hub = push_to_hub,
                     private = private,
                     token = token,
@@ -9422,6 +9432,14 @@ def unsloth_generic_save(
                     low_disk_space_usage = True,
                     use_temp_file = False,
                 )
+            if reuse_gguf:
+                # A new folder, as the temporary one is readable by its owner only.
+                os.makedirs(save_directory, exist_ok = True)
+                for name in os.listdir(merge_directory):
+                    os.replace(
+                        os.path.join(merge_directory, name), os.path.join(save_directory, name)
+                    )
+                print(f"Unsloth: Saved the merged model to `{save_directory}`")
         finally:
             _merge_stack.close()
         # Pushes with an attached head were rerouted to a local save above.

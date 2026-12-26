@@ -286,11 +286,29 @@ def cpu_merge(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA A100-SPOOFED")
 
 
-def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge):
+@pytest.mark.parametrize("reuse", ["1", "0"])
+def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, monkeypatch, reuse):
     from unsloth.save import unsloth_generic_save
 
+    shards = {}
+    write = gp.write_gguf_dense_base
+
+    def record_shards(model, directory, **kwargs):
+        result = write(model, directory, **kwargs)
+        for name in os.listdir(directory):
+            if name.endswith(".safetensors"):
+                shards[name] = os.stat(os.path.join(directory, name))
+        return result
+
+    monkeypatch.setenv("UNSLOTH_GGUF_REUSE_MERGE_BASE", reuse)
+    monkeypatch.setattr(gp, "write_gguf_dense_base", record_shards)
     out = tmp_path / "merged"
     unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    assert shards
+    for name, stat in shards.items():
+        # The dequantized shard is the saved shard: no second 16-bit copy was written.
+        assert os.path.samestat(stat, (out / name).stat()) == (reuse == "1"), name
+    assert oct(out.stat().st_mode)[-3:] != "700"
     changed = _assert_is_the_oracle_merge(
         _read_checkpoint(out), moe_case["base"], moe_case["merged"]
     )
