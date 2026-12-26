@@ -14000,6 +14000,9 @@ def test_generate_dev_keeps_pipeline_guidance_defaults(fake_runtime, tmp_path, m
     backend.generate(prompt = "a sloth")
     call = backend._state.pipe.last_kwargs
     assert call["stg_scale"] == 1.0 and call["audio_guidance_scale"] == 7.0
+    backend.generate(prompt = "a sloth", guidance = 1.0)
+    call = backend._state.pipe.last_kwargs
+    assert call["stg_scale"] == 1.0 and call["audio_guidance_scale"] == 1.0
 
 
 def test_ltx2_distilled_guidance_kwargs_follow_the_signature():
