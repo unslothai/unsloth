@@ -803,6 +803,8 @@ def _qwen36(
         (_qwen36(ft = "256"), 15900, None),
         (_qwen36(more = []), 15900, None),
         (_qwen36(more = [*CACHE, *MTP]), 15900, None),
+        (_qwen36(more = [*CACHE, "--spec-type", "mtp"]), 15900, None),
+        (_qwen36(more = [*CACHE, "--model-draft", "/m/draft.gguf"]), 15900, None),
         (_qwen36(QWEN36.replace("Q4_K_XL", "Q5_K_XL")), 15900, None),
         (_qwen36(QWEN36.replace("Qwen3.6", "Qwen3.5")), 15900, None),
     ],

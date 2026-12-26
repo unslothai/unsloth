@@ -15966,11 +15966,11 @@ def _prompt_free_floor_launch(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if not model.startswith(row.name):
         return False
-    drafts = {t for t in _accumulated_spec_types(cmd, env) if t == "mtp" or t.startswith("draft-")}
-    if row.no_drafter and drafts:
+    if row.no_drafter and _args_run_a_draft_context(cmd, env):
         return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
+        drafts = {t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")}
         if (
             _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
             or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(ubatch)
