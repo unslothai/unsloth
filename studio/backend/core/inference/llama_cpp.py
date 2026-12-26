@@ -19665,8 +19665,11 @@ def _info_once_per_load(msg: str, *args) -> None:
     logger.info(msg, *args)
 
 
+# AMD's Windows drivers hide what other processes hold; 0 restores the raw readings.
 _WINDOWS_AMD_COUNTS_OTHERS_ENV = "UNSLOTH_WINDOWS_AMD_COUNTS_OTHERS"
+# Less, with no other model of ours loaded, is the desktop.
 _WINDOWS_AMD_OTHERS_MIN_MIB = 3072
+# A second server commits about 2 GiB outside the GPU.
 _WINDOWS_AMD_COMMIT_LEFT_MIB = 3072
 _WINDOWS_AMD_IDLE_MIN_BYTES = 1024**3
 
@@ -19682,14 +19685,15 @@ def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]
         return None
 
 
-def _windows_amd_idle_ram_mib() -> int:
+def _windows_amd_idle_bytes(*, in_ram: bool = False) -> int:
+    """GPU memory of idle models that Windows moved out of the usage counters, or its part still in RAM."""
     if sys.platform != "win32" or _env_switch_off(_WINDOWS_AMD_COUNTS_OTHERS_ENV):
         return 0
     try:
-        from utils.hardware.hardware import windows_amd_idle_ram_bytes
-        return windows_amd_idle_ram_bytes() // (1024 * 1024)
+        from utils.hardware.hardware import windows_amd_idle_bytes
+        return windows_amd_idle_bytes(in_ram = in_ram)
     except Exception as e:  # noqa: BLE001
-        logger.debug("RAM of idle GPU models unreadable: %s", e)
+        logger.debug("Idle GPU models unreadable: %s", e)
         return 0
 
 
@@ -19703,10 +19707,8 @@ def _unified_row_for_mib(target_mib: float, frac: float) -> int:
 def _with_idle_models(used_bytes):
     if used_bytes is None:
         return None
-    committed = _windows_amd_others_bytes()
-    if committed is None or committed - used_bytes < _WINDOWS_AMD_IDLE_MIN_BYTES:
-        return used_bytes
-    return type(used_bytes)(committed)
+    idle = _windows_amd_idle_bytes()
+    return used_bytes + idle if idle >= _WINDOWS_AMD_IDLE_MIN_BYTES else used_bytes
 
 
 # "Probed, no usable answer", kept apart from None = "not probed yet".
@@ -30172,7 +30174,7 @@ class LlamaCppBackend:
             held = _windows_amd_others_bytes() or 0
             if held >= _WINDOWS_AMD_OTHERS_MIN_MIB * 1024 * 1024:
                 if avail is not None:
-                    avail += _windows_amd_idle_ram_mib()
+                    avail += _windows_amd_idle_bytes(in_ram = True) // (1024 * 1024)
                 if commit is not None and _windows_pagefile_state():
                     commit = max(commit, self._windows_commit_room_mib() or 0)
         host = _unified_host_available_mib(avail, commit)

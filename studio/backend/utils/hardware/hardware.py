@@ -4185,14 +4185,17 @@ def _windows_modified_ram_bytes() -> Optional[int]:
                 pass
 
 
-def windows_amd_idle_ram_bytes() -> int:
+def windows_amd_idle_bytes(*, in_ram: bool = False) -> int:
+    """What the only AMD GPU has committed but not in use: idle models that Windows moved out. ``in_ram``: at most what still waits in RAM for the page file, which is free again once the model is used. 0 when unreadable."""
     committed = windows_amd_others_bytes()
     if not committed:
         return 0
     luid = next(iter(_windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}), None)
     used = None if luid is None else _rocm_windows_adapter_memory_bytes(luid)
-    waiting = None if used is None else _windows_modified_ram_bytes()
-    return 0 if waiting is None else max(0, min(waiting, committed - used))
+    if used is None:
+        return 0
+    idle = max(0, committed - used)
+    return min(idle, _windows_modified_ram_bytes() or 0) if in_ram else idle
 
 
 # HIP before rocm-systems dc313808fe57 (#13193; Studio's Windows wheels are 7.14) charges what a shared-memory GPU

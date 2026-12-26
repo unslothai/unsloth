@@ -180,11 +180,15 @@ def test_a_small_reading_counts_only_beside_a_model_of_ours(
     assert _net([(0, 16200, 16304)], vulkan = False)[1] == taken
 
 
-@pytest.mark.parametrize("read, want", [(DESKTOP, 11753), (TWO_IDLE, 4096)])
+# Windowed programs on the shared part: nothing left the GPU, so its own memory reads as before.
+SHARED = {"Dedicated Usage": 1035, "Shared Usage": 1800, "Total Committed": 2900}
+
+
+@pytest.mark.parametrize("read, want", [(DESKTOP, 11753), (SHARED, 11753), (TWO_IDLE, 3920)])
 def test_paged_headroom_uses_the_memory_that_is_left(amd_windows, monkeypatch, read, want):
     amd_windows["read"] = read
     monkeypatch.setattr(lc, "_paged_load_needs_fit_headroom", lambda: True)
-    row = VK_ROW if read is DESKTOP else 51128
+    row = 51128 if read is TWO_IDLE else VK_ROW
     got = B._paged_fit_headroom_mib([(0, row)], {0}, is_vulkan_backend = True)
     assert got == want
 
