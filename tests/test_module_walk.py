@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""walk_modules() lists what model.modules() lists, and a switch between generation and training visits every module
-a fixed number of times: a GRPO step makes two of them, on a small model such walks were 5% of the step."""
 
 import types
 
@@ -12,7 +10,6 @@ import unsloth  # noqa: F401
 from unsloth._module_walk import walk_modules
 
 
-# Walks through all modules of a LoRA model per call.
 FOR_INFERENCE = 1
 FOR_TRAINING = 4
 
@@ -77,7 +74,7 @@ def test_own_traversals_are_kept():
 
 
 class Counted(dict):
-    """The children of one module: each walk through the model, of any kind, reads them once."""
+    """Counts reads of one module's children: a walk through the model reads them once."""
 
     reads = 0
 
@@ -124,7 +121,7 @@ TOO_MANY = "more walks through all modules than before. Every GRPO step pays for
 
 @pytest.mark.parametrize("loader", ["FastLlamaModel", "FastBaseModel"])
 def test_a_switch_walks_the_model_a_fixed_number_of_times(loader, lora_model):
-    # The loaders for a graphics card, also on a host without one: FastLanguageModel is the CPU backend's there.
+    # The GPU loaders by name: FastLanguageModel is the CPU backend's on a host without a GPU.
     from unsloth.models import llama, vision
 
     fast = getattr(llama if loader == "FastLlamaModel" else vision, loader)

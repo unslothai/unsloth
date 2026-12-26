@@ -1392,9 +1392,7 @@ def release(model, modules = None):
 def release_for_training(model, force = False):
     """Frees KV memory for training; graphs stay if keep_for_training() allows (unless force), but
     the eager decode buffers always go; returns whether graphs were released"""
-    modules = walk_modules(
-        model
-    )  # one list for all questions below: for_training() asks them in every GRPO step
+    modules = walk_modules(model)
     keep = not force and keep_for_training(model, modules)
     if not keep:
         steps = _optimizer_steps()
@@ -1530,7 +1528,6 @@ def _ident(t):
     return (t.data_ptr(), t.dtype, tuple(t.shape))
 
 
-# Values of a quant state that hold no tensor (torch.Size: numbers).
 _NO_TENSORS = frozenset((type(None), bool, int, float, str, torch.dtype, torch.device, torch.Size))
 
 
