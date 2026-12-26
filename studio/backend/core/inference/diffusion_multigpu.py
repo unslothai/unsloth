@@ -2371,6 +2371,24 @@ def _replica_over_planned_split(
     return fallback, []
 
 
+def _whole_denoiser_plan(
+    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
+) -> Optional[Any]:
+    """The one-card plan as a group plan when it keeps every denoiser block on its card, else None.
+    Both tiers size a whole denoiser alike, but only the group tier takes parked encoders or a CFG replica."""
+    policy = getattr(plan, "offload_policy", None)
+    if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
+        return None
+    if not bool(getattr(plan, "stream_transformer", True)):
+        return None  # never cut: refine_plan_for_layer_split declines it
+    dit = _denoiser_mib(dict(sizes))
+    if dit <= 0 or int(getattr(plan, "resident_transformer_mib", None) or 0) < dit:
+        return None
+    if policy == "group":
+        return plan
+    return dataclasses.replace(plan, offload_policy = "group", stream_text_encoders = True)
+
+
 def refine_plan_for_multigpu(
     pipe: Any,
     plan: Any,
@@ -2469,6 +2487,12 @@ def refine_plan_for_multigpu(
     sizes = _loaded_component_mib(pipe)
     if not sizes:
         return one_card_plan("component sizes are unreadable")
+    single = plan
+    # memory another process holds on the primary was not in the one-card plan's price
+    held = int((card_reserve_mib or {}).get(primary, 0) or 0)
+    whole = _whole_denoiser_plan(pipe, plan, sizes) if held <= 0 else None
+    if whole is not None:
+        plan = whole
     mode = getattr(plan, "requested_mode", None)
     if plan.estimates.get("fast_fell_back_to_auto"):
         mode = "fast"
@@ -2556,6 +2580,12 @@ def refine_plan_for_multigpu(
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", hidden)
             return offload_or_park(plan, hidden)
+        if whole is not None and not layer_force:
+            stays = f"the whole denoiser stays on cuda:{primary}, so a cut would only add the hop between the cards"
+            rejected.append(PlacementCandidate("layer_split", stays))
+            if logger is not None:
+                logger.info("diffusion.multigpu: layer split not used (%s)", stays)
+            return offload_or_park(plan, stays)
 
         def split_with(primary_mib: int, card_mib: Callable[[int], Optional[int]], log: Any) -> Any:
             return refine_plan_for_layer_split(
@@ -2643,7 +2673,7 @@ def refine_plan_for_multigpu(
             if park_why:
                 rejected.append(PlacementCandidate("encoder_park", park_why))
             _record_decision(pipe, selection, "offload", summary, rejected)
-            return out
+            return single if out is plan else out
         summary = (
             f"{summary}; {', '.join(names)} resident on cuda:{secondary} beside it ({park_why})"
         )
@@ -2758,7 +2788,7 @@ def refine_plan_for_multigpu(
         reasons = tuple(plan.reasons) + (reason,),
         secondary_ordinal = secondary,
         secondary_components = tuple(moved),
-        fallback_plan = plan,
+        fallback_plan = single,
     )
 
 

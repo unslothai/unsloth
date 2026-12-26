@@ -82,20 +82,28 @@ def _place(
     return measured, plan
 
 
+def _whole_on_one_card(plan) -> bool:
+    return plan.offload_policy == dm.OFFLOAD_GROUP and plan.parked_ordinal == 1
+
+
 def _primary_weights(plan) -> int:
     if plan.layer_split is not None:
         return dict(plan.layer_split.card_weights_mib).get(0, 0)
+    if _whole_on_one_card(plan):
+        return int(plan.resident_transformer_mib or 0)
     assert plan.secondary_ordinal is not None
     return sum(m for name, (m, _) in KLEIN_LOADED.items() if name not in plan.secondary_components)
 
 
 def _two_reference_verdict(cards, plan) -> str:
     primary = cards[0]
+    # group hooks let an edit stream the blocks out again; a split has nothing to give back
+    fixed = 0 if _whole_on_one_card(plan) else _primary_weights(plan)
     memory = dm.DeviceMemory(
         "cuda",
         "cuda",
         "discrete_vram",
-        primary.free_mib - _primary_weights(plan),
+        primary.free_mib - fixed,
         primary.total_mib,
     )
     return dm.image_activation_verdict(
@@ -118,12 +126,14 @@ def _shape(plan):
 
 
 @pytest.mark.parametrize("cards", [T4, TURING_BUSY], ids = ["2xT4", "turing24_busy+T4"])
-def test_a_reference_family_split_is_priced_as_before_the_seed(monkeypatch, cards):
+def test_a_reference_family_that_fits_whole_is_not_cut_and_still_edits(monkeypatch, cards):
     measured, plan = _place(monkeypatch, cards, unpriced = True)
     _, flat = _place(monkeypatch, cards, unpriced = True, tier_seeds = False)
     assert _two_reference_verdict(cards, flat) != dm.ACTIVATION_REFUSE
     assert _two_reference_verdict(cards, plan) != dm.ACTIVATION_REFUSE
-    assert _shape(plan) == _shape(flat)
+    assert flat.layer_split is not None
+    assert _whole_on_one_card(plan) and plan.stream_transformer
+    assert plan.resident_transformer_mib == KLEIN_LOADED["transformer"][0]
     assert measured.estimates["measured_runtime_headroom_mib"] == 3072
     assert measured.estimates["measured_omits_references"] is True
     assert measured.resident_transformer_mib
@@ -177,7 +187,9 @@ def test_a_learned_peak_above_the_flat_estimate_still_prices_the_split(monkeypat
     monkeypatch.setattr(lsp, "refine_plan_for_layer_split", spy)
     for learned in (flat + 4096, 3072):
         boosted = dataclasses.replace(
-            measured, estimates = {**measured.estimates, "measured_runtime_headroom_mib": learned}
+            measured,
+            resident_transformer_mib = 4000,  # partly streamed: the split is tried
+            estimates = {**measured.estimates, "measured_runtime_headroom_mib": learned},
         )
         seen.clear()
         with mg.selection_scope(mg.MultiGpuSelection(0, (1,), automatic = True)):
