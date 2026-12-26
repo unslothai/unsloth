@@ -103,6 +103,19 @@ def test_other_templates_keep_the_messages():
     assert text == "=SYSTEM|=RULES|=Question|analysis=THOUGHT|final=ANSWER|"
 
 
+@pytest.mark.parametrize(
+    "read", ["message.channel", "message['channel']", 'message.get("channel")']
+)
+def test_a_gpt_oss_template_that_reads_channels_keeps_the_messages(read):
+    template = (
+        "{%- for message in messages %}{{- message.role + '=' + (" + read + " or '') + '|' }}"
+        "{%- if message.thinking %}{{- '<|channel|>analysis<|message|>' + message.thinking }}"
+        "{%- endif %}{%- endfor %}"
+    )
+    text = _tokenizer(template).apply_chat_template(ROW, tokenize = False)
+    assert text == "system=|developer=|user=|assistant=analysis|assistant=final|"
+
+
 def test_rows_prepared_before_are_prepared_again():
     assert "_unsloth_harmony_channels" in vars(_tokenizer(CHAT_TEMPLATES["gpt-oss"][0]))
     assert "_unsloth_harmony_channels" not in vars(_tokenizer("{{- messages[0].content }}"))

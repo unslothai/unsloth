@@ -2176,9 +2176,16 @@ def _text_blocks_as_the_template_reads(conversations, chat_template, render, wit
     return result
 
 
+_READS_CHANNEL = re.compile(r"""(?:\.|[\[(]\s*["'])channel\b""")
+
+
 def _reads_harmony_thinking(chat_template):
     """gpt-oss: reasoning is the `thinking` field of the answer, and only the first message can hold instructions."""
-    return "<|channel|>analysis<|message|>" in chat_template and "message.thinking" in chat_template
+    return (
+        "<|channel|>analysis<|message|>" in chat_template
+        and "message.thinking" in chat_template
+        and not _READS_CHANNEL.search(chat_template)
+    )
 
 
 def _harmony_messages_as_fields(turns):
