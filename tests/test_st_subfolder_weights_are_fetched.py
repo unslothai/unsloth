@@ -253,7 +253,7 @@ def _kept(files, patterns):
 
 
 def test_a_bin_only_dense_module_keeps_its_only_weight(modules_json, monkeypatch):
-    """A bare "*.bin" spans "/" in the Hub's fnmatch and would strip Dense's only weight."""
+    """A bare "*.bin" spans "/" in the Hub's fnmatch."""
     modules_json(EMBEDDINGGEMMA)
     patterns = _ignores("org/st-bin-dense", monkeypatch, siblings = BIN_DENSE_FILES)
     kept = _kept(BIN_DENSE_FILES, patterns)
@@ -273,7 +273,7 @@ def test_the_bin_prune_is_untouched_without_st_modules(modules_json, monkeypatch
 
 
 def test_an_explicit_format_request_keeps_both_for_such_a_repo(modules_json, monkeypatch):
-    """use_safetensors can't scope the "*.bin" glob, so pruning would drop weights; keep both formats."""
+    """use_safetensors can't scope the "*.bin" glob, so keep both formats."""
     modules_json(EMBEDDINGGEMMA)
     patterns = _ignores("org/st-bin-dense", monkeypatch, use_safetensors = True)
     assert "*.bin" not in patterns
@@ -282,7 +282,7 @@ def test_an_explicit_format_request_keeps_both_for_such_a_repo(modules_json, mon
 
 
 def test_a_module_path_is_not_read_as_a_glob(modules_json, monkeypatch):
-    """Filenames go into ignore_patterns verbatim, so "[" would act as a character class."""
+    """ignore_patterns are globs, so "[" in a filename is a character class."""
     modules_json(EMBEDDINGGEMMA)
     files = ["modules.json", "model.safetensors", "weird[1].bin", "2_Dense/pytorch_model.bin"]
     patterns = _ignores("org/st-bin-dense", monkeypatch, siblings = files)

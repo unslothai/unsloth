@@ -200,7 +200,6 @@ def prefer_loopback(current: "str | None", candidate: str) -> str:
 
 
 def self_request_host(app_state, server = None) -> str:
-    """server_request_host is authoritative: run_server publishes it from the live listener sockets."""
     published = getattr(app_state, "server_request_host", None)
     if isinstance(published, str) and published:
         return published

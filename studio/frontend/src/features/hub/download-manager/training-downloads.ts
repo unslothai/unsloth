@@ -20,7 +20,7 @@ export function trainingDownloads(downloads: readonly ActiveModelDownload[]) {
   );
 }
 
-/** Drops late responses after a session switch or teardown. */
+/** Drops stale responses after switch/teardown. */
 export class TrainingDownloadDiscovery {
   private epoch = 0;
   private disposed = false;

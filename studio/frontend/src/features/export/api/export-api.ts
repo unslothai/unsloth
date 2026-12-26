@@ -29,7 +29,6 @@ export function isRecoverableTransportError(err: unknown): boolean {
   if (err instanceof ExportRequestError) {
     return typeof err.status === "number" ? err.status >= 502 : true;
   }
-  // No status means a network drop: recover by polling status.
   return err instanceof Error;
 }
 
@@ -206,7 +205,6 @@ export interface LoadCheckpointParams {
 export interface ExportMergedParams {
   save_directory: string;
   format_type?: string;
-  /** Overrides format_type. */
   compressed_method?: string | null;
   push_to_hub?: boolean;
   repo_id?: string | null;
@@ -279,7 +277,6 @@ export interface ExportRun {
   summary?: Record<string, unknown> | null;
 }
 
-/** The run continues if this page reloads or closes. */
 export async function startExportRun(params: {
   op_id: string;
   load: LoadCheckpointParams;
@@ -301,7 +298,6 @@ export async function startExportRun(params: {
   return parseJson<ExportRun>(response);
 }
 
-/** Terminates the export worker only. */
 export async function cancelExport(
   expectedOpId?: string | null,
 ): Promise<ExportOperationResponse> {
@@ -358,7 +354,7 @@ export interface ExportLogsResponse {
   active: boolean;
 }
 
-/** Fallback if a proxy drops or stalls SSE; dedupe by seq. */
+/** SSE fallback; dedupe by seq. */
 export async function fetchExportLogs(
   since: number | null,
 ): Promise<ExportLogsResponse> {

@@ -130,7 +130,7 @@ class MetricComparison:
 
     @property
     def unresolved(self) -> bool:
-        """A missing CI counts as unresolved."""
+        """A missing CI is unresolved."""
         return self.beyond_noise and not self.ci_rules_out_no_effect
 
     @property
@@ -336,7 +336,7 @@ def compare(
 def noise_floor_from_null_control(
     null_control: AbResult, *, minimum_pct: float = 1.0
 ) -> tuple[float, str]:
-    """Measure spread only: bounded ratios are excluded, since they state a bound, not a deviation."""
+    """Bounded ratios state a bound, not a spread, so they are excluded."""
 
     bounded = sum(1 for m in null_control.metrics if m.ratio_geomean is not None and m.bounded)
     deviations = [

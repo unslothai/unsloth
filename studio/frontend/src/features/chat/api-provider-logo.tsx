@@ -57,7 +57,7 @@ interface TileJob {
   color: string;
 }
 
-// Batch all reads before writes: a layout effect per tile forced N layouts.
+// Batch reads before writes to avoid a layout per tile.
 const liveTiles = new Map<HTMLCanvasElement, TileJob>();
 const queuedTiles = new Set<HTMLCanvasElement>();
 const paintedTiles = new WeakMap<HTMLCanvasElement, string>();
@@ -91,7 +91,7 @@ function flushTiles() {
     if (!job || canvas.offsetWidth <= 0) {
       return null;
     }
-    // A CSS scale on an ancestor only raises the backing resolution.
+    // Ancestor CSS scale only raises backing resolution.
     const size = canvas.offsetWidth;
     const dpr = (window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / size || 1);
     const family = getComputedStyle(canvas).fontFamily;
@@ -149,7 +149,7 @@ function observeTileSize(canvas: HTMLCanvasElement) {
   tileResizeObserver.observe(canvas);
 }
 
-/** Canvas, since HTML and SVG text left the letter a pixel off centre. */
+/** Canvas: HTML and SVG text sat a pixel off centre. */
 function LetterTile({
   letter,
   name,

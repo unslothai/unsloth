@@ -248,7 +248,7 @@ def test_uneven_kv_heads_on_low_precision_match_one_process(kind, layout, monkey
             distance = float((grads[name] - ref_grads[name]).norm() / ref_grads[name].norm())
             assert distance < 1e-3, (name, distance)
         assert losses == pytest.approx(ref_losses, rel = 1e-4, abs = 1e-6)
-        # First step only: on random GGUF blocks a 1e-7 adapter change moves the second norm by 2%.
+        # First step only: the second norm is too sensitive on random GGUF blocks.
         assert norms[0] == pytest.approx(ref_norms[0], rel = 1e-4)
 
 

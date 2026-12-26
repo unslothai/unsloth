@@ -57,7 +57,7 @@ logger = get_logger(__name__)
 
 
 def _account_id_of(username: str) -> "str | None":
-    """Returns the immutable account id or None; keying data by reusable names would let it be inherited."""
+    """Immutable account id, or None: data keyed by reusable names would be inherited."""
     if username == storage.DEFAULT_ADMIN_USERNAME:
         return OWNER_ACCOUNT_ID
     account = storage.get_account(username)
@@ -71,7 +71,7 @@ def _issue_tokens(
     desktop: bool = False,
     must_change_password: bool = False,
 ) -> Token:
-    """Touches auth.db, so async routes must run this in a worker thread."""
+    """Touches auth.db: async routes must use a worker thread."""
     return Token(
         access_token = create_access_token(subject = subject, desktop = desktop, secret = secret),
         refresh_token = create_refresh_token(subject = subject, desktop = desktop, secret = secret),
@@ -87,7 +87,7 @@ async def _issue_tokens_off_loop(subject: str, **kwargs) -> Token:
 
 
 def _require_a_credential_of_its_own(what: str):
-    """Refuse keyless callers: keys and sign-outs they cause would outlive the keyless setting."""
+    """Refuse keyless callers: their keys and sign-outs would outlive the keyless setting."""
 
     def dependency(no_credential: bool = Depends(authenticated_without_credential)) -> None:
         if no_credential:
@@ -567,7 +567,7 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
     from auth.policy import installation_is_multi_user
 
     if installation_is_multi_user():
-        # The secret proves the shell owns the backend, not which account is using it.
+        # The secret proves shell ownership, not which account is using it.
         return Response(
             content = '{"login_required":true,"login_mode":"multi"}',
             media_type = "application/json",
@@ -656,7 +656,6 @@ async def set_desktop_initial_password(
             detail = "New password cannot contain spaces",
         )
 
-    # Conditional on the hash just read, so a concurrent change is not overwritten.
     new_secret = storage.update_password(
         current_subject,
         payload.new_password,

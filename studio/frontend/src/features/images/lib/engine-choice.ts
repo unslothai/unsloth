@@ -175,7 +175,7 @@ interface LoadedEngineStatus extends EngineStatus {
   gguf_filename?: string | null;
 }
 
-/** Record from any accepted status; a load finished off-page is never polled to ready. */
+/** Any accepted status counts: off-page loads are never polled to ready. */
 export function rememberLoadedEngine(
   choices: Record<string, Exclude<EngineChoice, "auto">>,
   status: LoadedEngineStatus | null | undefined,

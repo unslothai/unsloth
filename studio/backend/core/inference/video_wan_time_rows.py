@@ -61,7 +61,7 @@ for _name in ("to", "float", "squeeze", "unsqueeze", "unflatten"):
 
 
 def _note_frames(dit: Any, _args: tuple, kwargs: dict) -> None:
-    """Note the latent frame count if each frame's tokens share a timestep, else 0; a CUDA graph can't wait here."""
+    """Note the latent frame count, 0 unless each frame's tokens share a timestep; a CUDA graph can't wait here."""
     latents, timestep = kwargs.get("hidden_states"), kwargs.get("timestep")
     frames = 0
     if enabled() and getattr(latents, "ndim", 0) == 5 and getattr(timestep, "ndim", 0) == 2:

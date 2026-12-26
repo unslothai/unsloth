@@ -172,7 +172,7 @@ def test_only_masked_refused_when_pipeline_lacks_padding_mask_crop(backend, monk
 
 
 def test_mask_blur_feathers_the_render_into_the_source(backend, monkeypatch):
-    # The pipeline binarizes mask_image, so blur reaches the picture only through the overlay.
+    # The pipeline binarizes mask_image, so blur reaches the picture only via the overlay.
     cls = diffusers.StableDiffusionXLInpaintPipeline
     original = cls.__call__
     raw = []

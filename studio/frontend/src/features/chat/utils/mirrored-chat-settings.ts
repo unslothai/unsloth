@@ -194,7 +194,7 @@ export function assignSanitizedMirroredSettings(
   if (ragSource) settings.ragSource = ragSource;
 }
 
-/** Backend rejects legacy "true"/"false"; migrate before backfill. */
+/** Backend rejects "true"/"false"; migrate before backfill. */
 export function normalizeStoredRagAutoInject(
   raw: string,
 ): "auto" | "on" | "off" {
