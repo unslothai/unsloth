@@ -2194,9 +2194,8 @@ def _split_inline_reasoning(content):
     reasoning = reasoning.strip().removeprefix("<think>")
     if "<think>" in reasoning:
         return None
-    # Only blank lines go: the indentation of the first line can be code.
-    blank = re.match(r"\s*\n", answer)
-    return reasoning.strip(), answer[blank.end() :] if blank else answer.lstrip()
+    # Only blank lines or one space go: other leading whitespace can be the indentation of code.
+    return reasoning.strip(), re.sub(r"\A(?:\s*(?:\n|\Z)| (?=\S))", "", answer)
 
 
 def _inline_reasoning_as_field(conversations, turns):
