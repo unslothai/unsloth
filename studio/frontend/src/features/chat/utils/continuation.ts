@@ -136,9 +136,7 @@ export function isInterruptedGeneration(
   return (
     status?.type === "incomplete" &&
     status.reason === "error" &&
-    status.error == null &&
-    custom?.generationStatus === "failed" &&
-    custom.generationInterrupted === true &&
+    custom?.generationInterrupted === true &&
     readIncompleteInfo(metadata)?.reason === "interrupted"
   );
 }
@@ -293,6 +291,31 @@ export function isContinuableContent(
   return hasText || (thought && hasReasoning) || replay;
 }
 
+/** The finished rounds of an interrupted tool-calling turn, replayed as history by the run that resumes it. */
+export type CarriedTurn = { content: unknown[]; metadata?: unknown };
+
+/** Splits an interrupted turn after its last finished call; calls the cut left without a result are dropped,
+ *  so the model makes them again. Null when the turn called no tools. */
+export function splitInterruptedToolTurn(
+  content: readonly unknown[] | undefined,
+): { finished: unknown[]; tail: unknown[] } | null {
+  const typeOf = (part: unknown) => (part as { type?: string })?.type;
+  if (!content?.some((part) => typeOf(part) === "tool-call")) {
+    return null;
+  }
+  const kept = content.filter(
+    (part) =>
+      typeOf(part) !== "source" &&
+      (typeOf(part) !== "tool-call" ||
+        (part as { result?: unknown }).result != null),
+  );
+  let end = kept.length;
+  while (end > 0 && ["text", "reasoning"].includes(typeOf(kept[end - 1]) ?? "")) {
+    end -= 1;
+  }
+  return { finished: kept.slice(0, end), tail: kept.slice(end) };
+}
+
 export type ContinueBlocker = "tools" | "sources";
 
 export function continueBlocker(
@@ -427,6 +450,7 @@ export type ContinuationRequest = {
   providerCompactionModelId?: string;
   providerCompactionConnectionKey?: string;
   priorTiming?: PriorPassTiming;
+  carried?: CarriedTurn;
 };
 
 type ProviderCompactionContinuationFields = Pick<
@@ -505,8 +529,14 @@ export function readContinuationRequest(
         providerCompactionModelId?: unknown;
         providerCompactionConnectionKey?: unknown;
         priorTiming?: unknown;
+        carried?: { content?: unknown; metadata?: unknown };
       }
     | undefined;
+  const carriedContent = request?.carried?.content;
+  const carried =
+    Array.isArray(carriedContent) && carriedContent.length > 0
+      ? { content: carriedContent, metadata: request?.carried?.metadata }
+      : null;
   const partial = typeof request?.partial === "string" ? request.partial : "";
   const reasoning =
     typeof request?.reasoning === "string" && request.reasoning.trim()
@@ -524,7 +554,7 @@ export function readContinuationRequest(
       answerParts.length > 0 ||
       geminiReplayTurns.length > 0,
   );
-  if (!partial && !reasoning && !hasGeminiReplay) {
+  if (!partial && !reasoning && !hasGeminiReplay && !carried) {
     return null;
   }
   const duration = request?.reasoningDuration;
@@ -547,6 +577,7 @@ export function readContinuationRequest(
     ...(geminiReplayTurns.length > 0 ? { geminiReplayTurns } : {}),
     ...providerCompactionFields(request),
     ...(priorTiming ? { priorTiming } : {}),
+    ...(carried ? { carried } : {}),
   };
 }
 

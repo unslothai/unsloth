@@ -544,50 +544,31 @@ class TestThePreserveThinkingLaunchDefault:
             model_identifier = "unsloth/gemma-4-E2B-it-GGUF",
         )
 
-    def test_a_template_that_always_thinks_is_launched_with_it_too(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "always, override, told",
+        [
+            (KEEPS_TEMPLATE, False, True),
+            # llama.cpp keeps them unless it is told not to, so a request without the field still has them.
+            (THINKING_TEMPLATE, False, None),
+            (DROPS_TEMPLATE, True, False),
+        ],
+    )
+    def test_what_a_template_that_always_thinks_is_launched_with(
+        self, tmp_path, monkeypatch, always, override, told
+    ):
+        always = "<think></think>" + always.replace("enable_thinking", "false")
         backend, cmd = _launched(
             tmp_path,
             monkeypatch,
             os_label = "linux",
             vendor = "nvidia",
             modern = True,
-            template = None,
-            gguf_template = "<think></think>" + KEEPS_TEMPLATE.replace("enable_thinking", "false"),
+            **({"template": always} if override else {"template": None, "gguf_template": always}),
         )
-        assert backend.reasoning_always_on and backend.preserve_thinking_default
-        assert json.loads(cmd[cmd.index("--chat-template-kwargs") + 1]) == {
-            "preserve_thinking": True
-        }
-        assert "--reasoning" not in cmd
-
-    def test_a_template_that_always_thinks_is_not_told_to_drop_thoughts(
-        self, tmp_path, monkeypatch
-    ):
-        """llama.cpp keeps them unless it is told not to, so a request without the field still has them."""
-        backend, cmd = _launched(
-            tmp_path,
-            monkeypatch,
-            os_label = "linux",
-            vendor = "nvidia",
-            modern = True,
-            template = None,
-            gguf_template = "<think></think>" + THINKING_TEMPLATE.replace("enable_thinking", "false"),
-        )
-        assert backend.reasoning_always_on and not backend.preserve_thinking_default
-        assert _reasoning_slice(cmd) == []
-
-    def test_a_users_own_template_decides_for_a_model_that_always_thinks(
-        self, tmp_path, monkeypatch
-    ):
-        _, cmd = _launched(
-            tmp_path,
-            monkeypatch,
-            os_label = "linux",
-            vendor = "nvidia",
-            modern = True,
-            template = "<think></think>" + DROPS_TEMPLATE.replace("enable_thinking", "false"),
-        )
-        assert json.loads(_reasoning_slice(cmd)[1]) == {"preserve_thinking": False}
+        assert backend.reasoning_always_on and backend.preserve_thinking_default is bool(told)
+        sent = _reasoning_slice(cmd)
+        assert "--reasoning" not in cmd and bool(sent) is (told is not None)
+        assert not sent or json.loads(sent[1]) == {"preserve_thinking": told}
 
     def test_an_override_defaulting_off_turns_the_qwen38_default_off(self, tmp_path, monkeypatch):
         assert not self._preserve(tmp_path, monkeypatch, template = DROPS_TEMPLATE)

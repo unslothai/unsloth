@@ -581,6 +581,17 @@ class _PinsInReplay(_FakeLayer):
     EXPERTS = 3 << 30
     fail = False
 
+    def __init__(
+        self,
+        cost,
+        memory,
+        experts = True,
+    ):
+        super().__init__(cost, memory)
+        self.mlp = torch.nn.Module()
+        if experts:
+            self.mlp.experts = torch.nn.Module()
+
     def forward(self, hidden):
         from unsloth_zoo.gradient_checkpointing import in_gradient_checkpoint_recompute
 
@@ -621,6 +632,31 @@ def test_auto_does_not_count_experts_only_a_recompute_holds(monkeypatch, old_zoo
     # Measured as kept layers, and each checkpoint is told so only while its layer is measured.
     assert memory["replay"] == [False] * 6 and seen == [(True, False)] * 6
     assert not state.active and planner.layer_bytes == gib
+    monkeypatch.undo()
+
+
+def test_a_layer_without_experts_is_still_measured_as_a_recompute(monkeypatch):
+    # A checkpoint inside the layer reads this state to keep off the buffer that holds the layer's input.
+    from unsloth_zoo import gradient_checkpointing as zoo_gc
+
+    ns, found = _load()
+    memory = _fake_cuda(monkeypatch, ns, usable = 100 << 30)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(
+        _PinsInReplay(1 << 30, memory, experts = i == 1) for i in range(3)
+    )
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    model(hidden)
+    with torch.no_grad():
+        for layer in model.model.layers:
+            layer(hidden)
+    memory["replay"].clear()
+    monkeypatch.setattr(torch._C, "_current_graph_task_id", lambda: 1)
+    for layer in model.model.layers:
+        with zoo_gc._gradient_checkpoint_recompute_marker():
+            layer(hidden)
+    assert memory["replay"] == [True, False, True] and planner.measured == {0, 1, 2}
     monkeypatch.undo()
 
 

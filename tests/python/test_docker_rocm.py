@@ -401,7 +401,7 @@ class TestBuildShRocm:
         assert "ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/rocm7.2" in body
         assert "FROM rocm/dev-ubuntu-24.04:${ROCM_VERSION}" in body
         assert "bitsandbytes>=0.49" not in body
-        assert "bitsandbytes>=0.50.0" in body
+        assert "bitsandbytes>=0.50.2" in body
 
     def test_the_workflow_defaults_match_and_its_main_group_is_per_commit(self):
         body = open(_WORKFLOW, encoding = "utf-8").read()
