@@ -2137,8 +2137,9 @@ class _WireDtypes:
         return dtypes
 
 
-# Last-stage loss: "fused" = chunked lm_head + CE, "logits" = full logits; UNSLOTH_PP_FUSED_CE=0 forces it.
-PP_FUSED_CE_STATS = {"fused": 0, "logits": 0}
+# Last-stage loss: "fused" = chunked lm_head + CE, "logits" = full logits, "own" = the model's own forward;
+# UNSLOTH_PP_FUSED_CE=0 turns "fused" off.
+PP_FUSED_CE_STATS = {"fused": 0, "logits": 0, "own": 0}
 
 
 def _is_causal_lm_loss(fn):

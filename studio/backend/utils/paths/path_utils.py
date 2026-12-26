@@ -371,8 +371,7 @@ def is_path_within(
 
 def is_network_or_device_path(value) -> bool:
     """UNC or device path: refuse before any disk access, or Windows uses SMB with the service account's credentials."""
-    text = str(value).strip()
-    return text.startswith(("\\\\", "//", "\\/", "/\\", "\\??\\"))
+    return str(value).strip().replace("\\", "/").startswith(("//", "/??/"))
 
 
 def is_share_outside(

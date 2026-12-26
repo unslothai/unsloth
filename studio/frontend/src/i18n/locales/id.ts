@@ -4090,6 +4090,7 @@ export const id = {
             vllm: "Cache vLLM",
             unslothCompiled: "Modul terkompilasi Unsloth",
             mlxDiffusion: "Model gambar yang dikonversi untuk Mac",
+            unslothFp8: "Model yang dikonversi ke FP8",
             hfXet: "Cache transfer Hugging Face",
             hfAssets: "Cache aset Hugging Face",
             hfDatasets: "Cache dataset Hugging Face",
@@ -10167,6 +10168,13 @@ export const id = {
     failed: "Instalasi tidak selesai. Detailnya ada di log server.",
     retry: "Coba lagi",
     notInstalled: "Paket Data Recipes belum terinstal.",
+  },
+  recipeCommand: {
+    title: "Jalankan perintah resep ini?",
+    body: "Resep ini diimpor dan memulai server MCP lokal: perintah di bawah berjalan di komputer yang menjalankan Unsloth, di luar sandbox. Jalankan hanya jika Anda memercayai asal resep ini.",
+    env: "Variabel lingkungan: {names}",
+    run: "Jalankan",
+    refused: "Perintah dari resep yang diimpor tidak disetujui.",
   },
   projectDialog: {
     removeItem: "Hapus {name}",

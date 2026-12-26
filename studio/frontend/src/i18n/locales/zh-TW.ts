@@ -3923,6 +3923,7 @@ export const zhTW = {
             vllm: "vLLM 快取",
             unslothCompiled: "Unsloth 已編譯模組",
             mlxDiffusion: "為 Mac 轉換的圖片模型",
+            unslothFp8: "轉換為 FP8 的模型",
             hfXet: "Hugging Face 傳輸快取",
             hfAssets: "Hugging Face 資源快取",
             hfDatasets: "Hugging Face 資料集快取",
@@ -9763,6 +9764,13 @@ export const zhTW = {
     failed: "安裝未完成。詳細資訊請查看伺服器記錄。",
     retry: "重試",
     notInstalled: "Data Recipes 的套件尚未安裝。",
+  },
+  recipeCommand: {
+    title: "要執行此配方中的命令嗎？",
+    body: "此配方是匯入的，會啟動本機 MCP 伺服器：下方的命令會在執行 Unsloth 的電腦上、沙盒之外執行。只有在你信任配方來源時才執行。",
+    env: "環境變數：{names}",
+    run: "執行",
+    refused: "匯入配方中的命令未獲核准。",
   },
   projectDialog: {
     removeItem: "移除 {name}",

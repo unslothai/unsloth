@@ -48,7 +48,6 @@ def _sha256(path: Path) -> str:
 
 
 def plan(manifest: dict, platform: str, components: list[str]) -> list[tuple[str, str]]:
-    """(relative_path, sha256) per component, refusing any the manifest lacks for PLATFORM."""
     missing = [name for name in components if platform not in manifest.get(name, {})]
     if missing:
         raise SystemExit(f"not in the manifest for {platform}: {', '.join(missing)}")
@@ -59,7 +58,6 @@ def plan(manifest: dict, platform: str, components: list[str]) -> list[tuple[str
 
 
 def merge(archive: Path, dest: Path) -> None:
-    """Extract ARCHIVE's single top-level directory into DEST, refusing paths that escape it."""
     with zipfile.ZipFile(archive) as zf:
         names = [name for name in zf.namelist() if not name.endswith("/")]
         tops = {name.split("/", 1)[0] for name in names}
