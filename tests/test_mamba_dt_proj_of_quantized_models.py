@@ -2,6 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """Mamba, Falcon-Mamba and Jamba compute `self.dt_proj.weight @ x`, which quantized weights cannot do."""
 
+import importlib
+
 import pytest
 import torch
 
@@ -11,6 +13,20 @@ transformers = pytest.importorskip("transformers")
 from unsloth.models._mamba_lora import patch_mamba_fused_lora
 
 IDS = torch.arange(12)[None]
+
+
+def _undo_the_class_patches(monkeypatch, name):
+    """patch_mamba_fused_lora changes the mixer class and the kernel for the whole process, other tests included."""
+    model_type = getattr(transformers, f"{name}Config").model_type
+    modeling = importlib.import_module(f"transformers.models.{model_type}.modeling_{model_type}")
+    kernel = getattr(modeling, "mamba_inner_fn", None)
+    if isinstance(kernel, torch.nn.Module):
+        monkeypatch.setitem(kernel.__dict__, "forward", kernel.forward)
+    elif kernel is not None:
+        monkeypatch.setattr(modeling, "mamba_inner_fn", kernel)
+    for cls in [c for n, c in vars(modeling).items() if n.endswith("Mixer")]:
+        monkeypatch.setattr(cls, "forward", cls.forward)
+        monkeypatch.setattr(cls, "__setattr__", cls.__setattr__)
 
 
 def _one_step(model, targets):
@@ -33,6 +49,7 @@ def test_fp8_mamba_models_train_and_answer(monkeypatch, name, targets):
     from unsloth.models.loader_utils import _enable_float8_tensor_backward, _get_torchao_fp8_config
 
     monkeypatch.setattr(quant_api, "_check_hardware_support", lambda *a, **k: None, raising = False)
+    _undo_the_class_patches(monkeypatch, name)
     config = dict(vocab_size = 64, hidden_size = 64, num_hidden_layers = 2)
     if name == "Jamba":
         config |= dict(intermediate_size = 64, num_attention_heads = 2, num_key_value_heads = 2)
