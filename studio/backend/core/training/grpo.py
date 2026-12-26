@@ -167,7 +167,7 @@ _UNIT_POWER = rf"(?:\${_EXPONENT}\$|{_EXPONENT})"
 _UNIT = (
     r"(?:[cdkmnµμ]m|in|inch(?:es)?|ft|foot|feet|yd|yards?|mi|miles?|units?"
     r"|(?:centi|milli|micro|nano|kilo|deci)?met(?:er|re)s?|seconds?"
-    rf"|sec(?!\}}?{_UNIT_POWER}\s*(?:\\left\s*)?\())"
+    rf"|sec(?!(?:\s*\}})?{_UNIT_POWER}(?:\s*\}})?\s*(?:[\w({{\[]|\\[a-zA-Z,:;!])))"
 )
 _UNIT_EXPONENT = _re.compile(
     rf"\\(?:text(?:rm|bf|it)?|[mh]box|mathrm)\s*\{{\s*(?:sq\.\s*|[a-z]+/)?(?:{_UNIT}|[ms])\.?"

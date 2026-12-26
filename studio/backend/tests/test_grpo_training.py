@@ -434,8 +434,6 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
     assert _score(spec, ["9", "28.27433388"], [area, area]) == [0, 1]
     assert _score(spec, ["9", "28.27433388"], [r"$9\pi$ cm$^2$"] * 2) == [0, 1]
     assert _score(spec, [r"1\pi \text{ cm}^2", "3.14159265"], [r"\pi \text{ cm}^2"] * 2) == [1, 1]
-    assert _score(spec, ["3", r"3\sec^2(x)"], ["3 sec^2(x)"] * 2) == [0, 1]
-    assert _score(spec, ["3 sec^2"], ["3"]) == [1]
     assert _score(spec, [r"\sqrt{9} cm^2"], ["3"]) == [1]
     for root in (r"\sqrt{9\mathrm{cm}^2}", "sqrt(9 cm^2)"):
         assert _score(spec, [root, root], ["3", "9"]) == [1, 0]
@@ -447,6 +445,14 @@ def test_numeric_match_ignores_unit_exponents_next_to_pi_and_tiny_numbers():
     assert _score(spec, ["1.6e-19", "0"], ["1.6e-19 m^2"] * 2) == [1, 0]
     exact = {"type": "exact_match", "extract": "last_number"}
     assert _score(exact, ["The area is 36 cm^2"], ["36"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_distinguishes_secant_from_seconds(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    for expr in ("3 sec^2(x)", "3 sec^2 x", r"3 \mathrm{sec}^{2} x", r"3 sec^2 \theta"):
+        assert _score(spec, ["3", expr], [expr, expr]) == [0, 1]
+    assert _score(spec, ["3 sec^2", r"3 \mathrm{sec}^2", "3 seconds^2"], ["3"] * 3) == [1] * 3
 
 
 @pytest.mark.parametrize(
