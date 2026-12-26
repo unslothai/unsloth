@@ -225,9 +225,24 @@ def search(conn, db_file: str, scope: str, vector, fetch: int):
         return None
 
 
-def _top(np, scores, f: int):
-    m = len(scores)
-    return np.argpartition(scores, m - f)[m - f :] if f < m else np.arange(m)
+def _top(np, scores, rowids, f: int):
+    """Unordered top ``f`` indices, favoring smaller row IDs among ties."""
+    split = len(scores) - f
+    if split <= 0:
+        return np.arange(len(scores))
+    partition = np.argpartition(scores, split - 1)
+    top = partition[split:]
+    cutoff = scores[partition[split - 1]]
+    top_scores = scores[top]
+    if np.min(top_scores) > cutoff:
+        return top
+
+    # The final sort cannot recover tied rows dropped by the score partition.
+    above = top[top_scores > cutoff]
+    tied = np.flatnonzero(scores == cutoff)
+    remaining = f - len(above)
+    keep = np.argpartition(rowids[tied], remaining - 1)[:remaining]
+    return np.concatenate((above, tied[keep]))
 
 
 def _search_entry(np, entry: _Entry, vector, fetch: int):
@@ -238,11 +253,12 @@ def _search_entry(np, entry: _Entry, vector, fetch: int):
         return [], n, True
     q /= qn
     store = entry.store
+    rowids = store.rowids
     f = min(int(fetch), n)
     if n <= _BLOCK:
         with forks_wait():
             scores = store.mat[:n] @ q
-        idx = _top(np, scores, f)
+        idx = _top(np, scores, rowids[:n], f)
         best = scores[idx]
     else:
         buf = np.empty(_BLOCK, dtype = np.float32)
@@ -250,16 +266,17 @@ def _search_entry(np, entry: _Entry, vector, fetch: int):
         best = np.empty(0, dtype = np.float32)
         for s0 in range(0, n, _BLOCK):
             out = buf[: min(n, s0 + _BLOCK) - s0]
+            end = s0 + len(out)
             with forks_wait():
-                np.matmul(store.mat[s0 : s0 + len(out)], q, out = out)
-            part = _top(np, out, min(f, len(out)))
+                np.matmul(store.mat[s0:end], q, out = out)
+            part = _top(np, out, rowids[s0:end], min(f, len(out)))
             idx = np.concatenate([idx, part + s0])
             best = np.concatenate([best, out[part]])
             if len(best) > f:
-                keep = _top(np, best, f)
+                keep = _top(np, best, rowids[idx], f)
                 idx, best = idx[keep], best[keep]
     # Same order as vec0: distance ascending, ties by rowid.
-    order = np.lexsort((store.rowids[idx], -best))
+    order = np.lexsort((rowids[idx], -best))
     ids = store.ids
     return [(ids[i], 1.0 - float(s)) for i, s in zip(idx[order], best[order])], n, f >= n
 
