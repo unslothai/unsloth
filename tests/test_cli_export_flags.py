@@ -72,10 +72,8 @@ def test_each_export_flag_exports_on_its_own(flags, expected):
         ("q4_k_m", ["q4_k_m"]),
         (["q4_k_m"], ["q4_k_m"]),
         (["q4_k_m", "Q5_K_M"], [["q4_k_m", "Q5_K_M"]]),
-        # The converter writes q8_0 / bf16 / f16 / f32 itself when asked for one alone.
         (["q8_0", "q4_k_m"], ["q8_0", "q4_k_m"]),
         (["bf16", "q4_k_m", "q5_k_m"], ["bf16", ["q4_k_m", "q5_k_m"]]),
-        # The Modelfile names the last type, so it stays last.
         (["q4_k_m", "q8_0", "q5_k_m"], ["q8_0", ["q4_k_m", "q5_k_m"]]),
         (["q4_k_m", "q5_k_m", "q8_0"], [["q4_k_m", "q5_k_m"], "q8_0"]),
         (["quantized", "q4_k_m"], [["quantized", "q4_k_m"]]),
@@ -90,7 +88,6 @@ def test_types_made_by_llama_quantize_share_one_export(quantization, exports, ca
 
 
 def test_a_packed_gguf_base_keeps_one_export_per_type():
-    # One type at a time can merge into a copy of the source GGUF; a list goes through a 16-bit merge.
     model = _RecordingModel()
     model.config = argparse.Namespace(unsloth_gguf_packed = True)
     types = ["q4_k_m", "q5_k_m"]

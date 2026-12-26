@@ -115,15 +115,13 @@ def _iter_quantization_methods(quantization):
     return [quantization]
 
 
-# convert_hf_to_gguf.py writes these itself when asked for one of them alone; beside another type
-# llama-quantize makes them, with other bytes.
+# Written by convert_hf_to_gguf.py alone; with another type, llama-quantize gives other bytes.
 _DIRECT_GGUF_TYPES = {"f32", "f16", "bf16", "q8_0", "not_quantized", "fast_quantized"}
 
 
 def _group_quantization_methods(quantization, model):
-    """One export per entry: types that llama-quantize makes anyway share one merge and one conversion."""
     methods = _iter_quantization_methods(quantization)
-    # A packed GGUF base can merge into a copy of its source file, for one type at a time.
+    # A packed GGUF base merges one type at a time; a list would go through a 16-bit merge.
     if getattr(getattr(model, "config", None), "unsloth_gguf_packed", False):
         return methods
     shared = [m for m in methods if m.lower() not in _DIRECT_GGUF_TYPES]
