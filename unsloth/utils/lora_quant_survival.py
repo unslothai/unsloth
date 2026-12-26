@@ -140,17 +140,61 @@ def _lora_layers(model, packed = False):
         yield name, module, base, adapter
 
 
+def _expert_projections(model, stack):
+    """The per-expert weights a fused stack is made of, in row order (`gate_proj`, `up_proj`), or None if unknown."""
+    try:
+        from transformers.conversion_mapping import get_model_conversion_mapping
+        from ..models.packed_expert_loader import _converter_order
+
+        found = _converter_order(get_model_conversion_mapping(model, None, None), stack)
+        return found[1] if found else None
+    except Exception:  # transformers 4 has one module per expert, and its LoRA is a plain one
+        return None
+
+
+def _expert_factors(projections, name, module, A, B, scaling):
+    """Yields (name, A, B) of every expert's own weight for a LoRA on a fused expert stack of transformers 5."""
+    E = module.num_experts
+    # As PEFT's ParamWrapper.get_delta_weight: A is (experts, rank) x in, B is out x (rank, experts).
+    A = A.detach().float().reshape(E, -1, A.shape[-1])
+    B = (B.detach().float() * scaling).reshape(B.shape[0], -1, E).permute(2, 0, 1)
+    if not getattr(module, "_did_swap_in_out_features", False):
+        A, B = (
+            B.transpose(1, 2),
+            A.transpose(1, 2),
+        )  # it transposes the product: the stack's rows are its inputs
+    rows = B.shape[1] // len(projections)
+    if rows * len(projections) != B.shape[1]:
+        return
+    # Wrappers nest when several stacks of one module carry LoRA.
+    path = ".".join(part for part in name.split(".") if part != "base_layer")
+    for e in range(E):
+        for i, projection in enumerate(projections):
+            yield f"{path}.{e}.{projection}", A[e], B[e, i * rows : (i + 1) * rows]
+
+
 @torch.no_grad()
 def write_lora_factors(model, path):
     """Save each plain LoRA layer's factors (`<merged model's name>.lora_A` / `.lora_B`, scaling included) as safetensors
     for a quantizer that rounds after the merge. Returns how many layers were written."""
-    tensors = {}
+    tensors, projections = {}, {}
     for name, module, _, adapter in _lora_layers(model, packed = True):
         A, B = module.lora_A[adapter].weight, module.lora_B[adapter].weight
         if A.dim() != 2 or B.dim() != 2 or A.is_meta or B.is_meta:
             continue
         name = name.removeprefix("base_model.model.")
         scaling = float(module.scaling[adapter])
+        if getattr(module, "num_experts", 1) > 1 and hasattr(module, "parameter_name"):
+            stack = module.parameter_name
+            if stack not in projections:
+                base = getattr(model, "base_model", model)
+                projections[stack] = _expert_projections(getattr(base, "model", base), stack)
+            if not projections[stack]:
+                continue
+            for key, a, b in _expert_factors(projections[stack], name, module, A, B, scaling):
+                tensors[f"{key}.lora_A"] = a.cpu().contiguous().clone()
+                tensors[f"{key}.lora_B"] = b.cpu().contiguous().clone()
+            continue
         tensors[f"{name}.lora_A"] = A.detach().float().cpu().contiguous().clone()
         tensors[f"{name}.lora_B"] = (B.detach().float() * scaling).cpu().contiguous()
     if tensors:
