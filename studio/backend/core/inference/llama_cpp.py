@@ -7088,6 +7088,8 @@ _MOE_EDGE_GEMMA_MAX_CTX = 16384
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
 _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# With memory of other programs counted: a T4 held to 13.8 and 13.5 GiB free at 65K wrote 16 to 48% faster with MTP.
+_QWEN4_COUNTED_OTHERS_MTP_MIN_RESIDENT_SHARE = 0.2
 # On an 8 GB card Auto drafts under that floor, with the same context (32,768) and slot (1) as without; "0" turns it off.
 # RTX 3060 held to 8 GB, UD-IQ3_XXS, q8_0 KV: writing 1.29x and prompts 1.13 to 1.20x on PCIe 4 x16, 1.08x and 1.21 to
 # 1.28x on PCIe 3 x16.
@@ -18509,17 +18511,26 @@ def _moe_cache_cpu_share_tokens(
     return ["--moe-cache-cpu-share", f"{share:g}"]
 
 
-def _spill_mtp_floor(*, cached: bool = False) -> float:
+def _spill_mtp_floor(*, cached: bool = False, counted_others: bool = False) -> float:
     """Resident expert share below which Auto stands a spilled Qwen4 MTP head down."""
     if _moe_switch(_QWEN4_CTX_POLICY_ENV) == "off":
         return _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE
+    if cached and counted_others:
+        return _QWEN4_COUNTED_OTHERS_MTP_MIN_RESIDENT_SHARE
     if cached:
         return _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE
     return _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
 
 
-def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
-    return resident_share is not None and resident_share < _spill_mtp_floor(cached = cached)
+def _spill_mtp_below_floor(
+    resident_share: Optional[float],
+    *,
+    cached: bool = False,
+    counted_others: bool = False,
+) -> bool:
+    return resident_share is not None and resident_share < _spill_mtp_floor(
+        cached = cached, counted_others = counted_others
+    )
 
 
 def _qwen4_small_cache_drafts(
@@ -56726,7 +56737,9 @@ class LlamaCppBackend:
                     _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
                 )
                 _spill_mtp_under_floor = _spill_mtp_below_floor(
-                    _spill_mtp_share, cached = _spill_mtp_cached
+                    _spill_mtp_share,
+                    cached = _spill_mtp_cached,
+                    counted_others = _amd_others_mib > 0,
                 )
                 # The floor steers only Auto with no named depth; an explicit MTP or depth still drafts.
                 _spill_mtp_stands_down = (
@@ -56748,7 +56761,9 @@ class LlamaCppBackend:
                         "spilled MTP floor (%s the expert cache); standing the MTP head down. "
                         "Choose MTP explicitly, or set a draft depth, to force it.",
                         _spill_mtp_share or 0.0,
-                        _spill_mtp_floor(cached = _spill_mtp_cached),
+                        _spill_mtp_floor(
+                            cached = _spill_mtp_cached, counted_others = _amd_others_mib > 0
+                        ),
                         "with" if _spill_mtp_cached else "without",
                     )
                 if _spill_mtp_paging_now and _spill_mtp_stands_down:

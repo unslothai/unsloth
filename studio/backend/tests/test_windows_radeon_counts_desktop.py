@@ -60,6 +60,11 @@ def test_qwen4_trades_context_for_the_expert_cache(plans):
     assert ctx == sorted(ctx, reverse = True) and len(set(ctx)) == 3
 
 
+@pytest.mark.parametrize("held", HELD)
+def test_qwen4_keeps_its_drafter(plans, held):
+    assert "draft-mtp" in plans[_cid(QWEN, held)][0]
+
+
 def test_32_gb_of_ram_gives_up_context_before_the_drafter(plans):
     small, large = plans[_cid(QWEN, 1638, ram = 32)][0], plans[_cid(QWEN, 1638)][0]
     assert "draft-mtp" in small
