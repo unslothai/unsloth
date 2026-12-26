@@ -511,7 +511,7 @@ export function CreateHeader({
       >
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
           {/* Wide enough for the longest name (Transcribe), so changing tools moves nothing beside it. */}
-          <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:w-[4.7em] @max-[38rem]/header:mr-0">
+          <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:w-[5.2em] @max-[38rem]/header:mr-0">
             {back && onHome && (
               <span className="-ml-2 flex">
                 <HeaderButton

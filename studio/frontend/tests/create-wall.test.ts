@@ -266,7 +266,7 @@ test("a click leaves no buttons on a tile, the keyboard still shows them", () =>
   assert.match(wall, /onFocus=\{\(\) => setKeyboard\(!clicked\.current\)\}/);
 });
 
-test("pictures run past the prompt bar, which has an edge and no shadow", () => {
+test("pictures run past the prompt bar, which has Chat's shadow in light and an edge in dark", () => {
   const layout = readSrc("features/create/create-layout.tsx");
   const dock = layout.slice(layout.indexOf("export function CreateDock("), layout.indexOf("export function RatioGlyph("));
   assert.doesNotMatch(dock, /gradient|shadow/);
@@ -274,7 +274,8 @@ test("pictures run past the prompt bar, which has an edge and no shadow", () => 
   assert.match(dock, /s\.viewing !== null && !s\.viewing\.startsWith\("audio:"\)/);
   assert.match(dock, /covered && "invisible opacity-0"/);
   const css = readSrc("features/create/create.css");
-  assert.match(css, /\.create-dock \{[\s\S]*?--from: calc\(var\(--wall-rail, var\(--tool-rail, 0px\)\) \+ var\(--create-edge\)\);[\s\S]*?--composer-shadow: 0 0 0 1px/);
+  assert.match(css, /\.create-dock \{[\s\S]*?--from: calc\(var\(--wall-rail, var\(--tool-rail, 0px\)\) \+ var\(--create-edge\)\);/);
+  assert.match(css, /\n\.dark \.create-dock \{\s*--composer-shadow: 0 0 0 1px/);
 });
 
 test("the top bar is a clean edge: pictures stop under it, at a line shown once scrolled", () => {

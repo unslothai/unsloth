@@ -48,7 +48,7 @@ test("one header for every mode: what to make, then its controls, the model bein
   assert.match(layout, /tools\.tools\.find\(\(tool\) => tool\.id === tools\.value\)\?\.label/);
   assert.match(layout, /<h1[^>]*>\s*\{title\}\s*<\/h1>/);
   // In a slot of one width, so no tool moves the tabs or the search.
-  assert.match(layout, /shrink-0 items-center text-ui-25 @min-\[38rem\]\/header:w-\[4\.7em\]/);
+  assert.match(layout, /shrink-0 items-center text-ui-25 @min-\[38rem\]\/header:w-\[5\.2em\]/);
   // The header, the pictures and the prompt bar end on one line.
   assert.match(layout, /const HEADER_RIGHT =\s*"var\(--create-edge\) \+ /);
   assert.match(readSrc("features/create/create.css"), /--create-edge: calc\(1\.5rem/);

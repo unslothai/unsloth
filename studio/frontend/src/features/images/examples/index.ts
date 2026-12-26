@@ -4,6 +4,7 @@
 import type { WallExample } from "@/features/create";
 
 import afterglow from "./afterglow.webp";
+import balloon from "./balloon.webp";
 import cake from "./cake.webp";
 import cakeChocolate from "./cake-chocolate.webp";
 import cakeLemon from "./cake-lemon.webp";
@@ -14,7 +15,6 @@ import fox from "./fox.webp";
 import foxHat from "./fox-hat.webp";
 import foxWatercolor from "./fox-watercolor.webp";
 import hello from "./hello.webp";
-import leap from "./leap.webp";
 import poppy from "./poppy.webp";
 import profile from "./profile.webp";
 import station from "./station.webp";
@@ -81,26 +81,6 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
       "realistic photograph, soft gray window light, muted colors, quiet rainy mood, shallow depth of field",
   },
   {
-    id: "turtle",
-    name: "Sea turtle",
-    src: turtle,
-    size: [1360, 768],
-    prompt:
-      "Realistic underwater photograph of a sea turtle gliding over a coral reef, beams of sunlight from the surface, clear blue water, small fish in the distance",
-    style:
-      "realistic underwater photograph, beams of sunlight from the surface, clear blue water",
-  },
-  {
-    id: "afterglow",
-    name: "Chrome lettering",
-    src: afterglow,
-    size: [1024, 1024],
-    prompt:
-      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
-    style:
-      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
-  },
-  {
     id: "cake",
     name: "Strawberry chiffon cake",
     src: cake,
@@ -125,14 +105,34 @@ export const IMAGE_EXAMPLES: readonly WallExample[] = [
     ],
   },
   {
-    id: "leap",
-    name: "Leap in the city",
-    src: leap,
+    id: "balloon",
+    name: "Balloon over lavender",
+    src: balloon,
     size: [864, 1152],
     prompt:
-      "Street fashion photo from a very low angle, a dancer mid-jump in oversized orange trousers and a cobalt jacket, purple sneakers close to the lens, clear blue sky",
+      "Realistic photograph of a single hot air balloon with warm red and cream stripes floating low over a field of lavender at sunrise, thin mist, soft pink and gold sky, lots of open sky",
     style:
-      "street fashion photo from a very low angle, wide lens, bold colors, crisp midday sun, clear blue sky",
+      "realistic photograph at sunrise, thin mist, soft pink and gold sky, lots of open space, calm and minimal",
+  },
+  {
+    id: "afterglow",
+    name: "Chrome lettering",
+    src: afterglow,
+    size: [1024, 1024],
+    prompt:
+      'Flowing chrome script lettering that says "Afterglow", sharp liquid metal swashes, violet reflections, on pure black, Y2K logo style',
+    style:
+      "liquid chrome script lettering, sharp swashes, violet reflections, pure black background, Y2K logo style",
+  },
+  {
+    id: "turtle",
+    name: "Sea turtle",
+    src: turtle,
+    size: [1360, 768],
+    prompt:
+      "Realistic underwater photograph of a sea turtle gliding over a coral reef, beams of sunlight from the surface, clear blue water, small fish in the distance",
+    style:
+      "realistic underwater photograph, beams of sunlight from the surface, clear blue water",
   },
   {
     id: "yacht",

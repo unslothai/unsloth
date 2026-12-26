@@ -73,11 +73,13 @@
   --from: calc(var(--wall-rail, var(--tool-rail, 0px)) + var(--create-edge));
   --to: calc(var(--tool-strip, 0px) + var(--create-edge));
   --wide: min(820px * var(--ui-space-scale, 1), 100% - var(--from) - var(--to));
-  /* Flat over the pictures: an edge, no shadow. */
-  --composer-shadow: 0 0 0 1px
-    color-mix(in srgb, var(--foreground) 9%, transparent);
   width: var(--wide);
   left: calc((var(--from) + 100% - var(--to) - var(--wide)) / 2);
+}
+/* Chat's soft shadow in light. In dark that is page-colored, and would smudge the pictures: an edge instead. */
+.dark .create-dock {
+  --composer-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 9%, transparent);
 }
 
 /* The tool menu is in the middle, and moves up only as far as a short window needs to clear the prompt bar at rest: a bar that grows does not move it. */
