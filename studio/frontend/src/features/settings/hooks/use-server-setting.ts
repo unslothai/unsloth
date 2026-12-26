@@ -39,7 +39,7 @@ export function useServerSetting<T>({
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    // Saves can overtake it.
+    // A save outdates reads.
     const startedAt = savedCount.current;
     const stale = () => cancelled || startedAt !== savedCount.current;
     void read()
