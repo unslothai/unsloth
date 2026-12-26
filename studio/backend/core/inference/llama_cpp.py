@@ -6921,6 +6921,10 @@ _CPU_AUTO_RAM_SHARE = 0.5
 _CPU_FILE_CACHE_MARGIN_MIB = 512
 # Serving slots are cut only below this context: chats sharing a slot read their prompts again.
 _CPU_AUTO_SLOT_CUT_CTX = 16384
+# Below this, more than two slots are also cut if that at least doubles the context. A smaller gain does not
+# pay for shared slots: Qwen3.8-27B answered four chats in 72 s with 4 slots, in 296 s with 2.
+_CPU_AUTO_MANY_SLOTS_CTX = 32768
+_CPU_MANY_SLOTS_NEED_CTX_ENV = "UNSLOTH_CPU_MANY_SLOTS_NEED_CTX"
 # A checkpoint count the user chose costs no context below this.
 _CPU_CHOSEN_CKPT_MIN_CTX = 32768
 
@@ -51678,12 +51682,21 @@ class LlamaCppBackend:
                             and _extra_args_n_parallel(extra_args, env = {}) is None
                         ):
                             _cpu_slots_before = _cpu_slots = n_parallel
+                            _many_slots_ctx = (
+                                _CPU_AUTO_SLOT_CUT_CTX
+                                if _moe_switch(_CPU_MANY_SLOTS_NEED_CTX_ENV) == "off"
+                                else _CPU_AUTO_MANY_SLOTS_CTX
+                            )
                             for _s in _reasoning_floor_slot_steps(n_parallel):
-                                if _cpu_ctx >= min(effective_ctx, _CPU_AUTO_SLOT_CUT_CTX):
+                                _cut_ctx = _many_slots_ctx if _s >= 2 else _CPU_AUTO_SLOT_CUT_CTX
+                                if _cpu_ctx >= min(effective_ctx, _cut_ctx):
                                     break
+                                _short = _cpu_ctx < min(effective_ctx, _CPU_AUTO_SLOT_CUT_CTX)
                                 _set_floor_slots(_s)
                                 _cpu_ctx_cut = _cpu_ctx_with_checkpoints()
-                                if _cpu_ctx_cut > _cpu_ctx:
+                                if _cpu_ctx_cut > _cpu_ctx and (
+                                    _short or _cpu_ctx_cut >= 2 * _cpu_ctx
+                                ):
                                     _cpu_slots, _cpu_ctx = _s, _cpu_ctx_cut
                             _set_floor_slots(_cpu_slots)
                             if _cpu_slots < _cpu_slots_before:
