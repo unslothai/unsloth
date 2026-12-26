@@ -233,6 +233,11 @@ _INSIDE_EXPRESSION = _re.compile(
 )
 
 
+def _inside_expression(text: str, start: int) -> bool:
+    digits = start + (text[start] in "+-")
+    return _INSIDE_EXPRESSION.search(text, 0, digits) is not None
+
+
 def _fraction_value(match) -> tuple[int, Fraction]:
     whole, top, bottom, sign, latex_top, latex_bottom = match.groups()
     start = match.start(2 if top is not None else 4)
@@ -244,7 +249,7 @@ def _fraction_value(match) -> tuple[int, Fraction]:
         and top[0] not in "+-"
         and bottom[0] not in "+-"
         and 0 < value < 1
-        and not _INSIDE_EXPRESSION.search(match.string[: match.start()])
+        and not _inside_expression(match.string, match.start("whole"))
     ):
         value += abs(int(whole.replace(",", "")))
         start, sign = match.start("whole"), whole[0]
@@ -280,8 +285,7 @@ def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
             start, value = _power_of_ten_value(match)
             if start != match.start() and not _POWER_OF_TEN.match(text, start):
                 return None
-            digits = start + (text[start] in "+-")
-            return None if _INSIDE_EXPRESSION.search(text[:digits]) else (start, value)
+            return None if _inside_expression(text, start) else (start, value)
     return None
 
 
