@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The decode LoRA cast cache must follow every optimizer, including fused ones that skip _version."""
 
 import pytest
 import torch
@@ -66,7 +65,7 @@ _OPTIMIZERS = [
     "first, later", [("inference", "inference"), ("inference", "no_grad"), ("no_grad", "no_grad")]
 )
 def test_decode_casts_are_refreshed_in_place(make_optimizer, first, later):
-    # A captured decode graph reads the casts by address: an optimizer step must update the same tensors.
+    # A captured decode graph reads casts by address, so optimizer steps must update the same tensors.
     modes = {"inference": torch.inference_mode, "no_grad": torch.no_grad}
     A, B = _adapters()
     optimizer = make_optimizer([A, B])
@@ -86,7 +85,7 @@ def test_decode_casts_are_remade_when_they_no_longer_fit():
     A, B = _adapters()
     with torch.no_grad():
         A16, B16 = U._fast_lora_weights(A, B, torch.bfloat16)
-        A.data = torch.randn(4, 16)  # new shape (and address)
+        A.data = torch.randn(4, 16)
         A2, B2 = U._fast_lora_weights(A, B, torch.bfloat16)
     assert A2 is not A16 and A2.shape == (4, 16)
     assert torch.equal(A2, A.detach().to(torch.bfloat16))

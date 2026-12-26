@@ -14,33 +14,28 @@ export interface FitVerdict {
 export const AMBER = "!text-yellow-600 dark:!text-yellow-400";
 export const ORANGE = "!text-orange-600 dark:!text-orange-300";
 
-/** Over the VRAM Budget but under the card: `_select_gpus` hands it to --fit every time. */
 export const MIGHT_FIT: FitVerdict = {
   labelKey: "composerModelPicker.fit.overBudget",
   tone: AMBER,
   hintKey: "composerModelPicker.fit.overBudgetHint",
 };
-/** Past the card; llama-server never refuses a GGUF on size, --fit offloads. */
 export const OFFLOADS: FitVerdict = {
   labelKey: "composerModelPicker.fit.doesNotFit",
   tone: ORANGE,
   hintKey: "composerModelPicker.fit.offloadsHint",
 };
-/** checkVramFit's 75-100% band, the only source of `tight`: fits on the card with no --fit. */
 export const DEVICE_TIGHT: FitVerdict = {
   labelKey: "composerModelPicker.fit.tightFit",
   tone: AMBER,
   hintKey: "composerModelPicker.fit.tightFitHint",
 };
-/** A torch load has no --fit: the pipeline goes wholly on the device. */
 export const WONT_FIT: FitVerdict = {
   labelKey: "composerModelPicker.fit.doesNotFit",
   tone: ORANGE,
-  // "memory", not "VRAM": this also covers diffusion refusals on a shared pool.
+  // "memory", not "VRAM": covers shared-pool refusals.
   hintKey: "composerModelPicker.fit.wontFitHint",
 };
 
-/** tight/exceeds come only from torch or QLoRA estimates, which never offload. */
 export const VRAM_VERDICT: Record<PickerFitStatus, FitVerdict | null> = {
   fits: null,
   offload: {
@@ -76,7 +71,7 @@ export function fitVerdict(
     : VRAM_VERDICT[status];
 }
 
-/** `marginal` is not over budget: it is a full GPU load with little room to spare. */
+/** `marginal` is a tight GPU load, not over budget. */
 export function isOverBudget(status?: PickerFitStatus | null): boolean {
   return (
     status === "partial" ||

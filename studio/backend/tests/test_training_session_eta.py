@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The training ETA times the steps after a session's first one: that step carries the one-time compile."""
-
 from __future__ import annotations
 
 import ast
@@ -16,12 +14,10 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 
 def test_first_step_compile_is_left_out_once_a_second_step_is_logged():
-    # Qwen4-35B-A3B GGUF on an RTX 5090: about 400 s to step 1, then about 30 s a step, 60 steps.
     eta = SessionEta()
-    assert eta(400.0, 1, 0, 60) == pytest.approx(400.0 * 59)  # nothing better yet
+    assert eta(400.0, 1, 0, 60) == pytest.approx(400.0 * 59)
     assert eta(430.0, 2, 0, 60) == pytest.approx(30.0 * 58)
     assert eta(520.0, 5, 0, 60) == pytest.approx(30.0 * 55)
-    # The plain session average read 1h 44m here, about 4x too long.
     assert session_eta_seconds(520.0, 5, 0, 60) == pytest.approx(104.0 * 55)
 
 
@@ -31,7 +27,6 @@ def test_logging_every_n_steps_and_a_resumed_session():
     eta(300.0, 10, 0, 100)
     assert eta(400.0, 20, 0, 100) == pytest.approx(10.0 * 80)
     assert eta(500.0, 100, 0, 100) is None
-    # Resumed at step 900: the first step of the new session anchors again.
     resumed = SessionEta()
     assert resumed(60.0, 900, 900, 1000) is None
     assert resumed(200.0, 901, 900, 1000) == pytest.approx(200.0 * 99)

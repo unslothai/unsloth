@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 float16 attention on fp16-only GPUs (float32 compute): scaling, gating, kill switch, registry."""
-
 from __future__ import annotations
 
 import math
@@ -83,7 +81,7 @@ def _qkv(
     q = torch.nn.functional.rms_norm(torch.randn(b, s, h, d, generator = g), (d,)) * 3
     k = torch.nn.functional.rms_norm(torch.randn(b, s, h, d, generator = g), (d,)) * 3
     v = torch.randn(b, s, h, d, generator = g) * v_scale
-    # one head far louder than the rest: the per-head scale keeps the quiet heads' precision
+    # One much louder head: the per-head scale must keep the quiet heads' precision.
     v[:, :, 0] *= 1000.0
     return q, k, v
 
@@ -138,10 +136,10 @@ def test_install_gates_and_uninstall_restores(monkeypatch, fake_module):
     pipe = types.SimpleNamespace(transformer = Transformer())
     assert ha.install_for_pipe(pipe, "cuda", "default") is True
     assert fake_module.dispatch_attention_fn is ha._half_dispatch and ha.is_installed()
-    assert ha.install_for_pipe(pipe, "cuda", "default") is True  # idempotent
+    assert ha.install_for_pipe(pipe, "cuda", "default") is True
     ha.uninstall()
     assert fake_module.dispatch_attention_fn is _sdpa and not ha.is_installed()
-    # an explicit speed off is exact: stock; an unset request that resolved to off (dense loads) still engages
+    # An explicit speed off stays stock; an unset request that resolved to off still engages.
     assert ha.install_for_pipe(pipe, "cuda", "off") is False
     assert ha.install_for_pipe(pipe, "cuda", "off", explicit_off = True) is False
     assert ha.install_for_pipe(pipe, "cuda", "default", explicit_off = True) is False
@@ -219,8 +217,6 @@ def test_registered_as_a_load_patch_that_reads_explicit_off(monkeypatch):
 
 
 def test_real_flux3_transformer_engages_and_matches_float32(monkeypatch):
-    """diffusers' own FLUX.3 transformer: the bound is read from its Flux3Attention RMSNorms, every attention call of a
-    forward takes the float16 path, and the output stays at float16 rounding of the float32 forward."""
     import inspect
 
     fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux3")

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""trusted-signing-cli runs with signing secrets, so it must be the pinned binary and fail closed."""
-
 from pathlib import Path
 
 import yaml
@@ -35,7 +33,6 @@ def test_the_signing_cli_is_pinned_by_url_and_digest():
 
 
 def test_both_steps_name_the_shell_they_need():
-    # -MaximumRetryCount / -RetryIntervalSec are PowerShell 6+ only.
     for name in ("Install trusted-signing-cli", "Verify trusted-signing-cli"):
         assert _step(name)["shell"] == "pwsh", name
 
@@ -45,12 +42,11 @@ def test_a_digest_mismatch_stops_the_release_before_anything_is_signed():
     assert "Get-FileHash" in run
     assert "if ($actual -ne $expected)" in run
     assert "exit 1" in run
-    # A rejected download left on disk is still reachable by name from PATH.
     assert "Remove-Item -Force $dest" in run
 
 
 def test_no_step_restores_the_signing_cli_from_a_cache():
-    # A cache is not an integrity mechanism: restore plus skip-on-hit lets a poisoned entry sign.
+    # A cache is no integrity check: a poisoned entry could sign.
     for step in _build_steps():
         uses = step.get("uses", "")
         if not uses.startswith("actions/cache"):
@@ -59,7 +55,7 @@ def test_no_step_restores_the_signing_cli_from_a_cache():
 
 
 def test_the_verified_binary_is_the_one_that_signs():
-    # rust-cache restores ~/.cargo/bin, which may hold an unverified copy of the same name.
+    # rust-cache restores ~/.cargo/bin, which may hold an unverified copy.
     run = _verify_step()["run"]
     assert "$verified" in run
     assert "[IO.Path]::GetFullPath($cli.Source) -ne $verified" in run
@@ -67,12 +63,10 @@ def test_the_verified_binary_is_the_one_that_signs():
 
 def test_the_check_exits_non_zero_on_every_failure_path():
     run = _verify_step()["run"]
-    # Not on PATH, resolved to an unverified copy, cannot be started, and started but exited non-zero.
     assert run.count("exit 1") == 4
 
 
 def test_a_binary_that_cannot_start_is_caught():
-    # A truncated download raises a terminating error, not a native exit code.
     run = _verify_step()["run"]
     assert "try {" in run
     assert "catch {" in run
@@ -89,7 +83,6 @@ def test_failures_are_not_swallowed_by_a_fallback_message():
 
 
 def test_the_native_exit_code_is_inspected():
-    # Native non-zero exits bypass $ErrorActionPreference, so read $LASTEXITCODE explicitly.
     run = _verify_step()["run"]
     assert "$LASTEXITCODE" in run
 

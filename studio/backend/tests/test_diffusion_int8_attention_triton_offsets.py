@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The INT8 attention Triton kernels form their batch / head offsets in int64. Strides arrive as i32, so
-``b * x_stride_b`` in i32 wraps once the product passes 2**31 (a batch stride of 2**30 at batch 2 lands at -2**31).
-CPU only: every kernel is lowered to TTIR for an sm80 target (no GPU, no PTX) and no scalar i32 multiply may take a
-stride argument or the (batch, head) program index as an operand."""
+"""In i32, b * x_stride_b wraps once the product passes 2**31."""
 
 from __future__ import annotations
 

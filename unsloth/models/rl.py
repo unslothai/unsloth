@@ -3976,11 +3976,17 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 )
             extra_args += max_length_check
         elif trainer_file in ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer"):
+            if "images" not in old_RLTrainer_source:
+                # ORPO and CPO (SimPO) everywhere, KTO before TRL 1.6: their rows go through the text tokenizer alone.
+                extra_args += (
+                    "from unsloth._unread_pictures import refuse_unread_pictures\n"
+                    f"refuse_unread_pictures('{RLTrainer_name}', model, train_dataset, eval_dataset)\n"
+                )
             if trainer_file == "dpo_trainer":
                 extra_args += (
                     "if getattr(args, 'padding_free', False) is True:\n"
                     "    from unsloth._packed_rows import _dpo_padding_free_allowed\n"
-                    "    args.padding_free = _dpo_padding_free_allowed(model)\n"
+                    "    args.padding_free = _dpo_padding_free_allowed(model, locals())\n"
                 )
             # The fast forward cuts input_ids to model.max_seq_length but these trainers build labels at args.max_length, so a longer row crashes the logps gather.
             extra_args += (
@@ -6517,12 +6523,31 @@ class _LayerCheck(_CompiledBlockCheck):
         )
 
 
+def _same_on_every_rank(backbone):
+    """Each forward of a split model is a collective, so a step of the check holds only if it holds on every rank: rounding differs per rank under expert parallel."""
+    dist = torch.distributed
+    if not (dist.is_available() and dist.is_initialized()):
+        return bool
+    from . import ep_native, tp_native
+
+    if not (
+        tp_native.is_tensor_parallel(backbone)
+        or ep_native.is_expert_parallel(backbone)
+        or ep_native._ep_params(backbone)
+    ):
+        return bool
+    from ..context_parallel import _all_processes_agree
+
+    return lambda flag: _all_processes_agree(bool(flag), compute_device(backbone))
+
+
 @torch.no_grad()
 def _packing_honored(
     backbone,
     position_transform = None,
     packed_lengths = False,
     compiled_blocks = True,
+    autocast = True,
 ):
     # Runs the backbone the way the fused head does: a second packed sequence must match itself run alone far more
     # closely than when it can see the first one. Numeric, so it covers every attention and mixer implementation.
@@ -6536,6 +6561,7 @@ def _packing_honored(
     vocab = int(getattr(text_config, "vocab_size", 0) or 0)
     if vocab < 20:
         return False
+    agreed = _same_on_every_rank(backbone)
     generator = torch.Generator().manual_seed(3407)
     first, second = 24, 20
     ids = torch.randint(10, min(vocab, 32000), (1, first + second), generator = generator).to(device)
@@ -6567,7 +6593,8 @@ def _packing_honored(
         extra = {}
         if packed_lengths:
             extra["packed_seq_lengths"] = torch.tensor(lengths, dtype = torch.int32, device = device)
-        with torch.autocast(device.type, dtype = dtype, enabled = device.type in ("cuda", "xpu")):
+        on = autocast and device.type in ("cuda", "xpu")
+        with torch.autocast(device.type, dtype = dtype, enabled = on):
             out = backbone(
                 input_ids = input_ids,
                 position_ids = transform(position_ids),
@@ -6616,16 +6643,16 @@ def _packing_honored(
             other = ids.clone()
             other[:, :first] = 10 + (ids[:, :first] - 10 + 7) % (min(vocab, 32000) - 10)
             moved = run(None, other, positions, [first, second])[first:] - packed
-            if not bool(moved.any()):
+            if agreed(not moved.any()):
                 return True
             free = run(None, other, arange(first + second), [first + second])[first:] - crossed
-            return bool(moved.abs().mean() <= 0.2 * free.abs().mean())
+            return agreed(moved.abs().mean() <= 0.2 * free.abs().mean())
 
         packed, alone, crossed = three_rows()
         leak = (packed - alone).abs().mean()
         control = (crossed - alone).abs().mean()
-        measured = bool(torch.isfinite(leak)) and bool(control > 0)
-        honored = measured and bool(leak <= 0.2 * control) and first_text_stays_out()
+        measured = agreed(bool(torch.isfinite(leak)) and bool(control > 0))
+        honored = measured and agreed(leak <= 0.2 * control) and first_text_stays_out()
         if measured and not honored:
             # Rounding depends on the row's shape and can send tokens to other experts, more with every layer
             # (Gemma 4 26B copies in bf16: 0.2 to 0.6 of the control). Layer by layer it cannot add up.
@@ -6646,9 +6673,10 @@ def _packing_honored(
                 for hook in check.hooks if check is not compiled_check else ():
                     hook.remove()
                 check = compiled_check
+            honored = agreed(honored)
         if honored and check is not None:
             run("compiled", ids, positions, [first, second])
-            honored = check.honored
+            honored = agreed(check.honored)
     finally:
         for hook in check.hooks if check is not None else ():
             hook.remove()
@@ -8494,10 +8522,15 @@ def _async_distill_vlm_packing(trainer, model):
             False,
         )
     except Exception as error:
-        logger.warning(
-            f"Unsloth: could not check that `{type(backbone).__name__}` keeps AsyncDistillation's packed sequences "
-            f"apart ({type(error).__name__}: {error})."
+        unchecked = (
+            f"Unsloth: AsyncDistillationTrainer packs several sequences into one row, and checking that "
+            f"`{type(backbone).__name__}` keeps them apart failed ({type(error).__name__}: {error})."
         )
+        if os.environ.get("UNSLOTH_PACK_UNCHECKED_ROWS", "0") != "1":
+            raise ValueError(
+                f"{unchecked} UNSLOTH_PACK_UNCHECKED_ROWS=1 trains on them unchecked."
+            ) from error
+        logger.warning(unchecked)
         return
     if transform is False:
         raise ValueError(

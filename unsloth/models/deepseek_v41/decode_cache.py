@@ -30,7 +30,14 @@ import torch
 from .indexer_score import lowest_index_topk, select_candidate_blocks
 from .recorded_token import TokenRecorder
 
-__all__ = ["DeepseekV41Cache", "cache_enabled", "one_token_step"]
+__all__ = [
+    "DeepseekV41Cache",
+    "cache_enabled",
+    "compile_prompt",
+    "compile_prompts_from_now_on",
+    "one_token_step",
+    "uncompiled",
+]
 
 # Rows are reserved for this many more tokens at a time: a call that may write 100,000 tokens does not take their memory
 # up front, and a recorded step scores no more than that many empty columns.
@@ -45,17 +52,20 @@ _EAGER_LOCK = threading.Lock()
 _EAGER = {"users": 0, "stance": None}
 
 
-@contextlib.contextmanager
 def one_token_step():
-    """Run the modules' torch.compile regions eagerly for one new token. One row and one token are sizes torch.compile
-    never treats as dynamic, so each would build its own set of graphs (about 25 each) for a step that is a few small
-    kernels per layer. UNSLOTH_DSV41_COMPILE_NEW_TOKENS=1 keeps them compiled."""
+    """`uncompiled` for one new token. One row and one token are sizes torch.compile never treats as dynamic, so each
+    would build its own set of graphs (about 25 each) for a step that is a few small kernels per layer.
+    UNSLOTH_DSV41_COMPILE_NEW_TOKENS=1 keeps them compiled."""
+    if os.environ.get("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", "0") == "1":
+        return contextlib.nullcontext()
+    return uncompiled()
+
+
+@contextlib.contextmanager
+def uncompiled():
+    """Run the modules' torch.compile regions eagerly."""
     set_stance = getattr(torch.compiler, "set_stance", None)  # torch >= 2.6
-    if (
-        set_stance is None
-        or os.environ.get("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", "0") == "1"
-        or torch.compiler.is_compiling()
-    ):
+    if set_stance is None or torch.compiler.is_compiling():
         yield
         return
     # The stance is one per process: with two models generating at once, the last step restores it.
@@ -72,6 +82,39 @@ def one_token_step():
             if not _EAGER["users"]:
                 _EAGER.pop("stance").__exit__(None, None, None)
                 _EAGER["stance"] = None
+
+
+# Prompt tokens x layers after which compiling batches of prompts has paid back: it cost about 150 s and saved
+# 11 to 14 us per token and layer (RTX 3090, batches of 4 to 16 prompts with 512 to 2,048 tokens).
+_COMPILE_PROMPTS_AFTER = 12_000_000
+
+
+def compile_prompt(model, rows, columns, in_generate):
+    """Whether this prompt runs through torch.compile. In generate it does not at first: compiling takes a minute or
+    more before the first answer, and again when the batch size changes. It is worth it for GRPO or large batches,
+    whose prompts are 30 to 50% faster compiled, so batches switch once they have run enough prompts. One prompt at a
+    time never switches: a chat would stop for minutes to save less than a second per answer. Evaluation always
+    compiles. UNSLOTH_DSV41_COMPILE_PROMPT=1 / 0 compiles every prompt / none."""
+    flag = os.environ.get("UNSLOTH_DSV41_COMPILE_PROMPT", "auto")
+    if not in_generate or flag == "1":
+        return True
+    if flag == "0":
+        return False
+    if rows * columns >= model.__dict__.get("_unsloth_prompt_too_large", float("inf")):
+        return True
+    if rows < 2:
+        return False
+    done = model.__dict__.get("_unsloth_prompt_work", 0)
+    model.__dict__["_unsloth_prompt_work"] = done + rows * columns * len(model.layers)
+    return done >= _COMPILE_PROMPTS_AFTER
+
+
+def compile_prompts_from_now_on(model, rows, columns):
+    """After a prompt that did not fit uncompiled: batches, and single prompts of at least its size. False when
+    UNSLOTH_DSV41_COMPILE_PROMPT=0 forbids it."""
+    model.__dict__["_unsloth_prompt_too_large"] = rows * columns
+    model.__dict__["_unsloth_prompt_work"] = _COMPILE_PROMPTS_AFTER
+    return os.environ.get("UNSLOTH_DSV41_COMPILE_PROMPT", "auto") != "0"
 
 
 def _take_rows(x, columns):

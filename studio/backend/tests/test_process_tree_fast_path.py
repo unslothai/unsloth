@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The /proc walk finds what psutil finds, and psutil answers whenever the walk cannot."""
-
 from __future__ import annotations
 
 import os
@@ -31,10 +29,9 @@ def tree():
     )
     psutil = pytest.importorskip("psutil")
     me = psutil.Process()
-    # Earlier tests in this session can leave children of their own; count only ours.
     before = {child.pid for child in me.children(recursive = True)}
     procs = [_sleeper(), subprocess.Popen([sys.executable, "-c", nested])]
-    # A live thread lists its own children (they move to the main task once it exits): keep it alive.
+    # A thread's children move to the main task when it exits, so keep it alive.
     forked = threading.Event()
     release = threading.Event()
 
@@ -69,7 +66,7 @@ def tree():
 
 @linux_only
 def test_the_walk_finds_what_psutil_finds(tree):
-    # Another test's leftover child can exit between the two reads; a real difference persists.
+    # A leftover child can exit between the two reads; retry.
     for _ in range(3):
         expected = sorted(child.pid for child in tree.children(recursive = True))
         walked = sorted(process_tree.linux_descendant_pids(os.getpid()))
@@ -102,7 +99,6 @@ def test_a_descendant_exiting_mid_walk_is_skipped(tmp_path, monkeypatch):
     root = tmp_path / "1" / "task" / "1"
     root.mkdir(parents = True)
     (root / "children").write_text("2 3 ", encoding = "utf-8")
-    # 2 has exited (no /proc entry); 3 is alive with a child of its own.
     alive = tmp_path / "3" / "task" / "3"
     alive.mkdir(parents = True)
     (alive / "children").write_text("4", encoding = "utf-8")
@@ -112,7 +108,7 @@ def test_a_descendant_exiting_mid_walk_is_skipped(tmp_path, monkeypatch):
 
 @linux_only
 def test_a_thread_vanishing_mid_walk_defers_to_psutil(tmp_path, monkeypatch):
-    # Thread 7 exited mid-walk; its children may have moved to thread 1, already read.
+    # Exited thread 7's children may have moved to thread 1, already read.
     root = tmp_path / "1" / "task"
     (root / "1").mkdir(parents = True)
     (root / "1" / "children").write_text("2", encoding = "utf-8")

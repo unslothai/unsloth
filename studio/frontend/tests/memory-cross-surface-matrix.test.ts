@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Load panel and Hub memory bar must agree on every platform x inventory cell.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -67,7 +65,6 @@ const HOSTS: Host[] = [
     devices: [{ memoryTotalGb: 48, sharedMemory: true }],
     systemRamTotalGb: 96,
     unifiedMemory: true,
-    // Strix Halo class parts; not Apple.
     platforms: ["linux", "wsl", "win32"],
   },
   {
@@ -107,7 +104,7 @@ const HOSTS: Host[] = [
   },
 ];
 
-// 22/24 lands in the 0.90-0.97 band the budget change moves.
+// 22/24 lands between the 0.90 and 0.97 budgets.
 const FOOTPRINTS = [
   { label: "tiny", weightsBytes: 2 * GB, kvBytes: 1 * GB },
   { label: "half", weightsBytes: 8 * GB, kvBytes: 4 * GB },
@@ -141,7 +138,6 @@ function cells() {
 }
 
 test("the matrix is actually a matrix", () => {
-  // Guards against the suite silently shrinking.
   const n = cells().length;
   assert.ok(n >= 100, `expected a full product, got ${n} cells`);
 });
@@ -170,7 +166,6 @@ test("P1: no cell ever reports a fit for a footprint over its budget", () => {
 });
 
 test("P2: the bar and the panel never contradict each other", () => {
-  // If one surface says the load does not fit, the other must not say it does.
   for (const { host, platform, fp } of cells()) {
     const cap = capacityFor(host);
     const bar = computeModelMemory({

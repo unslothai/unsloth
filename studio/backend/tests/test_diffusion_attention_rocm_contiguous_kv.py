@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm contiguous k/v wrapper (gfx1151 L2 rule, discrete RDNA byte floor). CPU tensors stand in for the card (table
-key is None on CPU)."""
+"""CPU tensors stand in for the card; the table key is None on CPU."""
 
 from types import SimpleNamespace
 

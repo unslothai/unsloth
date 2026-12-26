@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""React ships pre-minified, so dev build names are joined to prod by exact call-count vectors."""
+"""React ships pre-minified, so dev names are joined to prod by exact call-count vectors."""
 
 from __future__ import annotations
 
@@ -17,20 +17,17 @@ FAILED = "failed"
 OK = "ok"
 NOT_BUILT = "not_built"
 
-# Low-count functions collide with everything; excluded and reported.
 MIN_INFORMATIVE_COUNT = 2
 
-# React leaves scheduler entry points unminified: ~0.1 for a real pair vs 1.0 for same-build.
+# React leaves scheduler entry points unminified, so some names map to themselves.
 MAX_IDENTITY_MAPPING_FRACTION = 0.5
 
-# Function-name length cannot detect a development build (medians were equal); checks are structural.
+# Function-name length cannot detect a development build; checks are structural.
 
 
 @dataclass(frozen = True)
 class FunctionVector:
-    """A function identified by its exact call counts across the rung ladder."""
-
-    build: str  # "dev" or "prod"
+    build: str
     url: str
     function_name: str
     script_id: str
@@ -52,8 +49,6 @@ class FunctionVector:
 
 @dataclass
 class Bridge:
-    """A persisted prod-symbol to dev-name mapping, or an honest failure."""
-
     status: str = NOT_BUILT
     react_version: str = ""
     bundle_sha: str = ""
@@ -157,7 +152,7 @@ class Bridge:
 
 
 def assert_no_measurements(payload: Any, path: str = "bridge") -> None:
-    """Dev timings must not persist: the artefact holds only names and integers, so no float can enter."""
+    """No float may enter: dev timings must not persist."""
     if isinstance(payload, bool):
         return
     if isinstance(payload, float):
@@ -185,7 +180,7 @@ def vectors_from_snapshots(
     *,
     url_filter: str | None = None,
 ) -> list[FunctionVector]:
-    """Snapshots must share rung order across both builds; a function missing at a rung contributes 0."""
+    """Snapshots must share rung order across both builds."""
     if not snapshots:
         return []
     per_rung: list[dict[tuple[str, int, int], Any]] = []
@@ -222,7 +217,6 @@ def vectors_from_snapshots(
 def _index_unique(
     vectors: Iterable[FunctionVector],
 ) -> tuple[dict[tuple[int, ...], FunctionVector], list[str]]:
-    """Index by count vector, keeping only vectors unique within this build."""
     buckets: dict[tuple[int, ...], list[FunctionVector]] = {}
     for v in vectors:
         if not v.informative:
@@ -251,7 +245,7 @@ def build_bridge(
     react_url_filter: str | None = None,
     anchor_url_filter: str | None = None,
 ) -> Bridge:
-    """Anchors are named on both sides, so each must map to itself or the whole bridge is discarded."""
+    """Anchors must each map to themselves or the whole bridge is discarded."""
     if len(dev_snapshots) != len(prod_snapshots):
         return Bridge(
             status = FAILED,
@@ -324,7 +318,7 @@ def build_bridge(
         )
         return bridge
 
-    # The arms must be different builds: same-build arms pass every anchor trivially.
+    # Same-build arms pass every anchor trivially.
     dev_all_keys = {v.key for v in dev_all if v.informative}
     prod_all_keys = {v.key for v in prod_all if v.informative}
     if dev_all_keys and dev_all_keys == prod_all_keys:
@@ -367,7 +361,7 @@ def build_bridge(
         )
         return bridge
 
-    # Second guard: same code at different offsets maps nearly every name to itself.
+    # Same code at different offsets maps nearly every name to itself.
     fraction = identical_names / matched
     if fraction > MAX_IDENTITY_MAPPING_FRACTION:
         bridge.status = FAILED
@@ -386,7 +380,6 @@ def build_bridge(
 def apply_bridge(
     bridge: Bridge, frames: Sequence[tuple[str, str, int, int]]
 ) -> dict[tuple[str, str, int, int], str]:
-    """Resolve `(label, url, start, end)` tuples to bridged names where possible."""
     out: dict[tuple[str, str, int, int], str] = {}
     for label, url, start, end in frames:
         name = bridge.resolve(url, start, end)
