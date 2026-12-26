@@ -35,7 +35,6 @@ export function reasoningFollowsPreference(
   return open === defaultOpenFor(visibility, isStreaming);
 }
 
-/** Regenerate reuses it: clear the override now. */
 export function startsNewReasoningRound(
   isStreaming: boolean,
   wasStreaming: boolean,

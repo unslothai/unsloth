@@ -31,7 +31,7 @@ export function normaliseMultiModelMode(json: unknown): MultiModelMode {
   if (isMultiModelMode(body.mode)) {
     return body.mode;
   }
-  // Older backends and unknown modes use the enabled bool.
+  // Older backends and unknown modes use `enabled`.
   return body.enabled === true ? "fit" : "off";
 }
 

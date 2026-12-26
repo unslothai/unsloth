@@ -77,7 +77,6 @@ def _load_ptxas(arch):
 def _load_compiler():
     """What the first kernel needs beside libtriton: a ptxas on NVIDIA, a code generator library on AMD."""
     if torch.version.cuda is not None:
-        # Triton has a ptxas of its own for newer cards.
         cards = map(torch.cuda.get_device_capability, range(torch.cuda.device_count()))
         for arch in sorted({major * 10 + minor for major, minor in cards}):
             _load_ptxas(arch)
@@ -163,7 +162,7 @@ def _does_not_work():
 
 
 def _tell_gptqmodel():
-    """If imported before unsloth, gptqmodel has already noted that Triton works and would crash at the first forward."""
+    """If imported before unsloth, gptqmodel has noted that Triton works and would crash at the first forward."""
     for name, module in list(sys.modules.items()):
         if module is not None and name.startswith("gptqmodel."):
             for flag, value in list(vars(module).items()):

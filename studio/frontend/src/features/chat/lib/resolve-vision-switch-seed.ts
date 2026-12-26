@@ -7,7 +7,6 @@ export interface VisionSwitchSeedState {
   loadedVisionDisabledByUser: boolean | null;
 }
 
-/** Pending edits use the OLD baseline. */
 export function shouldSeedVisionSwitch(args: {
   incoming: boolean;
   previous: VisionSwitchSeedState;

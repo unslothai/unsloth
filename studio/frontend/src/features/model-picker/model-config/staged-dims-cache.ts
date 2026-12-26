@@ -18,7 +18,7 @@ function conclusive(dims: StagedDims): boolean {
   return !dims.diffusionUnknown && (dims.contextLength != null || dims.layerCount != null);
 }
 
-/** Undownloaded GGUFs give no dims; re-probe after download. */
+/** No dims until a GGUF downloads; re-probe then. */
 export function cachedStagedDims(key: string | null): StagedDims | null {
   const dims = key == null ? undefined : stagedDimsCache.get(key);
   return dims && conclusive(dims) ? dims : null;

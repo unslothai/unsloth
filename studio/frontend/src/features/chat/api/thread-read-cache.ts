@@ -8,7 +8,7 @@ export type InFlightThreadRead = {
   controller: AbortController;
   readers: number;
   startedAt: number;
-  // No reuse across sessions.
+  // No cross-session reuse.
   authEpoch: number;
 };
 

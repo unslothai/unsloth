@@ -421,7 +421,7 @@ export function planSlide(input: SlideInput): RowWindow {
 
 export const FILL_BUDGET_PX = 20_000;
 
-/** At least one row is added even over budgetPx. */
+/** Adds at least one row, even over budgetPx. */
 export function planFill(
   win: RowWindow,
   count: number,
@@ -510,10 +510,10 @@ export const sameWindow = (a: RowWindow | null, b: RowWindow | null): boolean =>
   a === b ||
   (a != null && b != null && a.start === b.start && a.end === b.end && samePins(a.pins, b.pins));
 
-/** Slow local models write a token a second; closer changes are one stream. */
+/** Slow local models write 1 token/s; closer changes are one stream. */
 export const STREAM_QUIET_MS = 1000;
 
-/** React restarts a transition render on every streamed chunk. */
+/** React restarts transition renders on each streamed chunk. */
 export class TailPulse {
   private revision: unknown;
   private changedAt = Number.NEGATIVE_INFINITY;

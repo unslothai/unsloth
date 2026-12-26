@@ -1,28 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Four turns through both SDKs, twice, against a running Unsloth server.
-
-Two properties at once. The conversation is built so that turns 2 and 4 are only
-answerable from the earlier turns, which exercises the history wiring; and the whole
-conversation is run twice at temperature 0.0 against a slot with speculative decoding
-off, which is the only check anywhere that greedy decoding is reproducible.
-
-The seed is sent but does no sampling work: at temperature 0 llama.cpp collapses to
-argmax and never reaches an RNG. What it does do is make the Studio send
-cache_prompt=False, which is one of the two things the comparison below needs. The
-other is the load pin that assert_reproducible_backend() checks.
-
-This lived inline in three workflows, and being three copies is what let one of them
-stop checking. On 2026-05-22 an unrelated event-loop fix (#5669) relaxed the Linux copy
-to print a warning instead of failing; the macOS and Windows copies, which are otherwise
-byte-identical in logic, kept the assertion. Linux is the leg that runs on every pull
-request, so the check was effectively off where it mattered most, for three months, with
-nothing to notice it. One file cannot drift from itself.
-
-Reads BASE_URL and TOKEN from the environment, which is the only thing that differs
-between the three callers: each boots its server on its own port.
-"""
+"""The seed does no sampling at temperature 0; it makes Studio send cache_prompt=False."""
 
 from __future__ import annotations
 
@@ -34,21 +13,13 @@ import urllib.request
 
 SEED = 3407
 MAX_TOKENS = 80
-# Retries live in main(), not check(), so a divergence handed to check() always fails.
 ATTEMPTS = 3
 
 
 class Nondeterministic(AssertionError):
-    """Greedy decoding disagreed between two replays of the same conversation.
-
-    A subclass of AssertionError so `pytest.raises(AssertionError)` in
-    tests/studio/test_smoke_workflows_share_one_script.py keeps holding, and so
-    main() can tell this one failure apart from the others and retry only it.
-    """
+    """Subclasses AssertionError for pytest.raises; main() retries only this one."""
 
 
-# Later turns depend on earlier ones, so dropped history fails here.
-# Turn 2 asks for the answer, since the model answers "What did I ask?" the same either way.
 PROMPTS = [
     "What is 58+27?",
     "What was the answer to my previous question?",
@@ -58,12 +29,10 @@ PROMPTS = [
 
 
 def _server() -> tuple[str, str]:
-    """Read BASE_URL and TOKEN at call time, not import, so checks need no server or SDKs."""
     return os.environ["BASE_URL"], os.environ["TOKEN"]
 
 
 def _read_backend_status() -> dict:
-    """Returns what the server says it loaded; split out so tests can skip a live server."""
     base, token = _server()
     request = urllib.request.Request(
         f"{base}/api/inference/status", headers = {"Authorization": f"Bearer {token}"}
@@ -73,36 +42,6 @@ def _read_backend_status() -> dict:
 
 
 def assert_reproducible_backend() -> None:
-    """Refuse to assert determinism against a server that cannot provide it.
-
-    llama-server's own README says it, about cache_prompt: "the logits are not
-    guaranteed to be bit-for-bit identical for different batch" sizes. Two things in
-    the launch the Studio derives change the batch between one replay and the next,
-    and both are per-LOAD settings, so the three workflows pin them and this checks
-    the pin took.
-
-    Speculative decoding is the one that actually bites. A non-MTP GGUF like
-    gemma-3-270m-it takes the `--spec-default` branch, which llama.cpp's arg parser
-    turns into n-gram-mod drafting, and the server logs prove it is live:
-
-        slot print_timing: id 3 | task 100 | draft acceptance = 0.46875
-            (30 accepted / 64 generated), mean len = 31.00
-
-    The draft pool is built from text the server has already seen, so the FIRST turn-1
-    request after a load drafts nothing and decodes one token at a time, while every
-    later one verifies a ~32-token draft in a single batch. Same tokens, different
-    arithmetic. That is not a near-tie a retry rides out: `check(runner(), runner())`
-    means attempt 1 always compares the one cold replay against a warm one, and the
-    divergences it produces are nested prefixes of each other, which is what a 270M
-    model near-tied on whether to stop looks like, not a broken sampler.
-
-    --parallel > 1 is the second: it also brings --kv-unified, one shared KV pool
-    whose occupancy is another input to the batch.
-
-    Checked, not assumed. A load that quietly dropped the pin would leave this
-    printing OK for a server it never pinned, which is the same shape of hole #5669
-    left on the Linux leg for three months.
-    """
     status = _read_backend_status()
     speculative, slots = status.get("speculative_type"), status.get("parallel_slots")
     assert speculative in ("off", "none"), (
@@ -145,7 +84,7 @@ def run_anthropic() -> list[str]:
     from anthropic import Anthropic
 
     BASE, KEY = _server()
-    # base_url omits /v1 (SDK appends it); Unsloth accepts only Bearer via default_headers.
+    # base_url omits /v1 (SDK appends it); Unsloth accepts only Bearer auth.
     client = Anthropic(
         base_url = BASE,
         api_key = "unused",
@@ -159,7 +98,7 @@ def run_anthropic() -> list[str]:
             model = "default",
             max_tokens = MAX_TOKENS,
             messages = history,
-            # anthropic 1.x rejects a top-level temperature; extra_body sends the same JSON.
+            # anthropic 1.x rejects a top-level temperature.
             extra_body = {"temperature": 0.0, "seed": SEED, "enable_thinking": False},
         )
         text = "".join(b.text for b in msg.content if getattr(b, "type", None) == "text")
@@ -173,7 +112,7 @@ def check(label: str, first: list[str], second: list[str]) -> None:
         print(f"[{label} turn {i}] {a!r}")
         assert a, f"{label}: empty turn {i} response in the first run"
         assert b, f"{label}: empty turn {i} response in the second run"
-        # Stripped: llama-server varies trailing whitespace between identical greedy runs.
+        # llama-server varies trailing whitespace between identical greedy runs.
         if a.strip() != b.strip():
             raise Nondeterministic(
                 f"{label} non-deterministic at turn {i} with temperature=0.0:\n"
@@ -182,7 +121,6 @@ def check(label: str, first: list[str], second: list[str]) -> None:
     numbers = re.findall(r"\d+", first[0])
     assert numbers, f"{label}: turn-1 answer should contain a number, got {first[0]!r}"
 
-    # History is asserted on the last turn: whether a 270M model restates a number is not a server property.
     assert len(first) == len(PROMPTS), f"{label}: expected {len(PROMPTS)} replies, got {len(first)}"
     assert "paris" in first[-1].lower(), (
         f"{label}: the last turn must name the city from turn 3, so history reached the "
@@ -194,7 +132,6 @@ def check(label: str, first: list[str], second: list[str]) -> None:
 def main() -> int:
     assert_reproducible_backend()
     for label, runner in (("openai", run_openai), ("anthropic", run_anthropic)):
-        # Retry only replay disagreement (cache and slot state differ); never soften check().
         for attempt in range(1, ATTEMPTS + 1):
             try:
                 check(label, runner(), runner())

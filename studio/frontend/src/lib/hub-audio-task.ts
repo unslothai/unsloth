@@ -22,7 +22,6 @@ export function hubAudioTaskSearch(
   return tasks.length > 0 ? tasks : undefined;
 }
 
-/** Typed searches drop the task server-side. */
 export function matchesHubAudioTask(
   pipelineTag: string | null | undefined,
   tasks: readonly PipelineType[] | null | undefined,

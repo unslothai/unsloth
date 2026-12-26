@@ -10,7 +10,6 @@ const webKitGTK = (): boolean =>
   typeof navigator !== "undefined"
   && isWebKitGTK(navigator.platform, navigator.userAgent);
 
-/** A runtime switch on applies only to threads opened after it. */
 export const {
   apply: applyMessageRowContainment,
   watch: watchMessageRowContainmentOverride,

@@ -61,7 +61,7 @@ def test_no_shot_is_taken_when_none_was_asked_for():
 
 
 def test_the_digest_call_never_takes_a_picture():
-    # The digest is taken inside the measured window, so never screenshot there.
+    # The digest is taken inside the measured window, so never screenshot.
     page = StubPage()
     got = runner(page, parity_shots = "/nonexistent", arm_label = "base")._parity()
     assert page.shots == []

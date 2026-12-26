@@ -133,7 +133,7 @@ class Studio:
 
 
 def health_is_ready(payload: Any) -> bool:
-    """Deferred hardware detection counts as up: it awaits an authenticated client."""
+    """Deferred hardware detection is up: it awaits a logged-in client."""
     if not isinstance(payload, dict):
         return False
     if payload.get("status") != "healthy":

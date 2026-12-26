@@ -18,7 +18,7 @@ export function refreshNpuCatalogIfListed(): void {
   if (useNpuCatalogStore.getState().models !== null) void refreshNpuModels();
 }
 
-/** lemond tracks downloads: never delete from disk. */
+/** lemond tracks downloads: no disk deletes. */
 export function NpuModelClear({
   name,
   checkpoint,

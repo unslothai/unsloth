@@ -3,7 +3,6 @@
 
 type Scope = { key: string; threadId: string | null };
 
-/** Keeps the preview key stable when the open chat gains a saved thread ID after its first message. */
 export function editorPreviewScope(
   previous: Scope | null,
   draft: string | undefined,

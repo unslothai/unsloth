@@ -322,6 +322,11 @@ async def video_download_plan(
             loras = request.loras,
         )
         if fam is not None:
+            from core.inference.video_minimax_h3 import is_h3_native
+            from utils.torch_warmup import warm_media_imports_on_page_open
+
+            if not training and not is_h3_native(fam, kind):  # the native engine needs no diffusers
+                warm_media_imports_on_page_open(to_download = plan["total_bytes"])
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
             plan_target = None

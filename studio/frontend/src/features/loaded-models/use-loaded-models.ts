@@ -60,7 +60,6 @@ export function useLoadedModels(
     () => new Map(),
   );
   const npuName = useNpuDisplayNames(false);
-  // Labels only: routing uses the Lemonade id in `name`.
   const named = useMemo(() => {
     let changed = false;
     const out = polled.map((entry) => {
@@ -78,9 +77,8 @@ export function useLoadedModels(
   );
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
-  // Bumped on eject so an older read cannot restore the row.
+  // Stops older reads restoring ejected rows.
   const generationRef = useRef(0);
-  // Keeps an eject's refresh from being swallowed mid-read.
   const pendingRef = useRef(false);
 
   useEffect(() => {
@@ -109,7 +107,7 @@ export function useLoadedModels(
 
   const refreshRef = useRef<() => void>(() => {});
   const refresh = useCallback(() => {
-    // Gated on recording, not on showing: API loads raise no event, so a closed card keeps polling.
+    // Gated on recording, not showing: API loads raise no event, so a closed card keeps polling.
     if (!track) return;
     if (inFlightRef.current) {
       pendingRef.current = true;
@@ -150,7 +148,6 @@ export function useLoadedModels(
     refreshRef.current = refresh;
   }, [refresh]);
 
-  // Untracked optimistic rows never retire; drop during render.
   const [wasTracking, setWasTracking] = useState(track);
   if (wasTracking !== track) {
     setWasTracking(track);

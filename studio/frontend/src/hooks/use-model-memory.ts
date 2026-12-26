@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Deep paths: the @/features/chat barrel imports this file back; the cycle blanks dev pages.
+// Deep paths: the chat barrel imports this file back; the cycle blanks dev pages.
 import { estimateKvCache } from "@/features/chat/api/chat-api";
 import {
   CHAT_GPU_MEMORY_MODE_KEY,
@@ -384,7 +384,7 @@ export function useModelMemory(
       gpuTotalBytes: estimate?.gpuTotalBytes,
       gpuFloorBytes: estimate?.gpuFloorBytes,
       nCtx: estimate?.nCtx,
-      // Dedicated VRAM only: the combined total adds the iGPU's free-RAM allowance, and mixed hosts reach here.
+      // Dedicated VRAM only: the combined total adds the iGPU's free-RAM allowance.
       gpuGb: budgetGb,
       budgetFraction,
       contextIsAutoFitted:

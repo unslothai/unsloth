@@ -33,7 +33,6 @@ export function fastCfgFromRecipe(r: { cfg_interval_end?: unknown }): boolean {
   return intervalOf(r.cfg_interval_end) !== undefined;
 }
 
-/** Recorded Fast CFG stop; null means off, or the preset if the switch is turned on by hand. */
 export function fastCfgEndFromRecipe(r: { cfg_interval_end?: unknown }): number | null {
   return intervalOf(r.cfg_interval_end) ?? null;
 }

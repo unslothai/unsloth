@@ -3,6 +3,7 @@
 
 from ._utils import (
     _prepare_model_for_qat,
+    patch_peft_fast_inference,
     is_bfloat16_supported,
     is_vLLM_available,
     HAS_FLASH_ATTENTION,
@@ -4562,6 +4563,7 @@ class FastModel(FastBaseModel):
                         device_map = device_map,
                         variant = kwargs.get("variant"),
                         cache_dir = kwargs.get("cache_dir"),
+                        use_safetensors = kwargs.get("use_safetensors"),
                         code_revision = kwargs.get("code_revision"),
                     )
                 if (
@@ -5013,6 +5015,8 @@ class FastModel(FastBaseModel):
             model = FastBaseModel.post_patch_model(
                 model, use_gradient_checkpointing, trust_remote_code = trust_remote_code
             )
+            # Loaded adapters skip get_peft_model: without load_lora, vLLM rollouts would use the base model.
+            patch_peft_fast_inference(model)
             if fast_pissa:
                 record_fast_pissa(model)
             _reattach_saved_mtp_head(

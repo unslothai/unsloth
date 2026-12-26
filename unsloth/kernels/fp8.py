@@ -948,8 +948,7 @@ def _fp8_fixed_tile_ok(device):
 
 
 def _fp8_block_tile(device, M, N, K, block_n, block_k):
-    """(rows per tile, columns per tile, launch options) of the pointer kernel. A tile may hold several scale blocks
-    along N or a part of one, never several along K."""
+    """(tile rows, tile columns, launch options); a tile may span or split scale blocks on N, never span them on K"""
     tile_m = 128 if M >= 128 else max(triton.next_power_of_2(M), 16)
     if not _fp8_fixed_tile_ok(device):
         # The default 4 warps starve 128x128 tiles; smaller decode tiles gain nothing from 8.
@@ -3229,6 +3228,63 @@ def fp8_linear(
     else:
         out = fbgemm_fp8_linear(X, weight, weight_scale, bias)
     return out
+
+
+def _fp8_row_add_kernel_ok(X, weight):
+    N, K = weight.shape
+    if not X.is_cuda or N % 16 or K % 16 or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn):
+        return False
+    backend = _fp8_rowwise_backend(X.device)
+    if backend == "dequant" or X.shape[0] <= _fp8_dequant_max_rows(X.device, N * K):
+        return False
+    return backend != "tensorwise" or _fp8_tensorwise_wins(X.shape[0], N * K)
+
+
+# RTX 5060 Ti, 1 to 8192 rows: one fused sum is never slower than two at or above these sizes.
+_FP8_ADD_MIN_WIDTH = 2048
+_FP8_ADD_MIN_WORK = 8_000_000_000
+
+
+def _fp8_add_pays(X, N, K):
+    if K < _FP8_ADD_MIN_WIDTH:
+        return False
+    if not torch.compiler.is_compiling():
+        return X.shape[0] * N * K >= _FP8_ADD_MIN_WORK
+    return not X.is_cuda or X.shape[0] > _fp8_dequant_max_rows(X.device, N * K)
+
+
+def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
+    """Sums in float32, rounds once: fp8_linear's rounded base drops any LoRA under half a step."""
+    traced = torch.compiler.is_compiling()
+    if traced:
+        delta = torch.matmul(XA, Bt)
+    else:
+        delta = XA.new_empty((XA.shape[0], Bt.shape[1])).addmm_(XA, Bt, alpha = s, beta = 0)
+        if X.shape[0] == 0:
+            return delta
+    if not weight.is_contiguous():
+        weight, weight_scale = weight.contiguous(), weight_scale.contiguous()
+    if not _fp8_row_add_kernel_ok(X, weight):
+        W = weight_dequant(weight, weight_scale, X.dtype).t()
+        out = torch.addmm(delta, X, W, beta = s if traced else 1)
+        return out if out.dtype == X.dtype else out.to(X.dtype)
+    one = _fp8_unit_scale(X.device)
+    scale = weight_scale.float().view(1, -1)
+    if not traced:
+        from .fp8_lora import fp8_lora_accum
+        return fp8_lora_accum(X, weight, scale, delta, one, False, False)
+    # As plain operations: Inductor fuses the scales, the LoRA and the rounding into one kernel.
+    codes, x_scale = _quantize_fp8_per_row(X)
+    base = torch._scaled_mm(
+        codes,
+        weight.t(),
+        scale_a = one,
+        scale_b = one,
+        out_dtype = torch.float32,
+        use_fast_accum = True,
+    )
+    # Not delta's dtype: the traced matmul follows an autocast.
+    return (base * x_scale * scale + delta.float() * s).to(X.dtype)
 
 
 _FP8_WEIGHT_DTYPES = tuple(
