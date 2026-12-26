@@ -19,6 +19,7 @@ import {
   type StarterDownloads,
   type StarterHost,
   hasImageModel,
+  licenseNoteFor,
   promptAfterStarter,
   starterCards,
 } from "../src/features/media-catalog/starter-choice.ts";
@@ -28,6 +29,8 @@ import {
   groupForRepoId,
   loadSpecFor,
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
+
+import { readSrc } from "./helpers/kit.ts";
 
 const shipped = parseMediaCatalog(
   JSON.parse(readFileSync(new URL("../../backend/assets/media-models.json", import.meta.url), "utf8")),
@@ -180,4 +183,27 @@ test("the image cards go once any whole image model is on this computer", () => 
   assert.equal(hasImageModel([{ task: "text-to-image", partial: true }]), false);
   assert.equal(hasImageModel([{ task: "text-to-image", companion_prefetch: true }]), false);
   assert.equal(hasImageModel([{ task: "text-generation" }, { task: "text-to-image", partial: false }]), true);
+});
+
+test("every repository of a limited model carries its license limit into the download question", () => {
+  const limits: [string, string | null][] = [
+    ["MiniMaxAI/MiniMax-H3-Image", "Not licensed in the US, EU, UK or South Korea."],
+    ["unsloth/MiniMax-H3-Image-GGUF", "Not licensed in the US, EU, UK or South Korea."],
+    ["unsloth/qwen-image-2.1-gguf", "Not for commercial use."],
+    ["unsloth/Qwen-Image-2.1-FP8", "Not for commercial use."],
+    ["black-forest-labs/flux-3-image-klein", "Commercial use only under $5M yearly revenue."],
+    ["unsloth/LTX-2.5-GGUF", "Commercial use only under $10M yearly revenue."],
+    ["MiniMaxAI/MiniMax-H3", "Not licensed in the US, EU, UK or South Korea."],
+    ["unsloth/Qwen-Image-2.1-Turbo-GGUF", "Not for commercial use."],
+    ["unsloth/Z-Image-Turbo-GGUF", null],
+    ["unsloth/Wan2.2-TI2V-5B-GGUF", null],
+    ["/models/my-own.gguf", null],
+    ["", null],
+  ];
+  for (const [repoId, note] of limits) assert.equal(licenseNoteFor(repoId, merged), note, repoId);
+  const dialog = readSrc("components/image-download-consent-dialog.tsx");
+  assert.match(dialog, /const license = blocked \? null : licenseNoteFor\(repoId, currentMediaCatalog\(\)\);/);
+  assert.match(dialog, /\{license && \(/);
+  assert.match(readSrc("features/chat/create-image-download-dialog.tsx"), /repoId=\{pending\.repoId\}/);
+  assert.match(readSrc("features/images/edit-bar/edit-offer.tsx"), /\{card\?\.entry\.note && <p>\{card\.entry\.note\}<\/p>\}/);
 });

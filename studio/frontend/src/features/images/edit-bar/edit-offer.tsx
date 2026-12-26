@@ -48,7 +48,8 @@ const canEdit = ({ entry }: StarterCard) => entry.id === "image-edit" || entry.w
 
 export function EditModelOfferCard({ onGet }: { onGet: (offer: EditModelOffer) => void }) {
   const t = useT();
-  const option = useStarterCards("image", useHostClass()).find(canEdit)?.option;
+  const card = useStarterCards("image", useHostClass()).find(canEdit);
+  const option = card?.option;
   const body = useMemo(() => option && loadBody(option), [option]);
   const wanted = body && `${body.model_path}:${body.gguf_filename ?? ""}`;
   const [checked, setChecked] = useState<{ wanted: string; plan: DiffusionDownloadPlan | null } | null>(null);
@@ -82,6 +83,7 @@ export function EditModelOfferCard({ onGet }: { onGet: (offer: EditModelOffer) =
         <div className="min-w-0 flex-1 text-ui-12 leading-snug text-muted-foreground">
           <p className="truncate text-sm font-medium text-foreground" title={option.id}>{option.modelName}</p>
           <p aria-live="polite">{size}</p>
+          {card?.entry.note && <p>{card.entry.note}</p>}
           {offer && <p>{t(option.usesSystemMemory ? "imageEdit.fitsWithMemory" : "imageEdit.fits")}</p>}
         </div>
       </div>
