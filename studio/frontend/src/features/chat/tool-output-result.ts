@@ -44,8 +44,10 @@ export function preferFullToolOutput(rawFull: string, rawResult: string): string
     const status = result.match(TIMEOUT_STATUS_TAIL)?.[0];
     return status ? `${full.replace(/\s+$/, "")}\n\n${status.trimStart()}` : full;
   }
-  // Failed runs prefix only the result with "Exit code N:", so reattach that prefix to the stream.
-  const exitMatch = core.match(/^(Exit code -?\d+:\n)([\s\S]*)$/);
+  // Failed runs prefix only the result with "Exit code N:" and Studio's reason, so reattach both to the stream.
+  const exitMatch = core.match(
+    /^(Exit code -?\d+:\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
+  );
   if (exitMatch && full.startsWith(exitMatch[2])) {
     const hint = result.match(/\nHint:[\s\S]*$/)?.[0] ?? "";
     return `${exitMatch[1]}${full}${hint}`;

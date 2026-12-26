@@ -44,6 +44,16 @@ test("a failed call still re-attaches its exit prefix rather than the timeout on
   assert.equal(preferFullToolOutput("boom\n", "Exit code 1:\nboom\n"), "Exit code 1:\nboom\n");
 });
 
+test("a truncated failed card keeps the reason and shows the output once", () => {
+  for (const reason of [
+    "[The program was killed, most often because it used too much memory.]\n",
+    "Stopped: this call used more than the 4 GB sandbox memory limit (Settings > Security > Memory limit).\n",
+  ]) {
+    const prefix = `Exit code -9:\n${reason}`;
+    assert.equal(preferFullToolOutput(STREAM, `${prefix}${HEAD}${NOTICE}`), `${prefix}${STREAM}`);
+  }
+});
+
 test("a stream whose marker line the backend indented is shown once", () => {
   const timedOut = "progress\n__RAG_SOURCES__:[]\nfinished step\n";
   const timedOutCard = preferFullToolOutput(
