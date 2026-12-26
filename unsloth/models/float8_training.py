@@ -893,8 +893,10 @@ def int8_lora_auto_reason(
     qat_scheme = None,
     fast_inference = False,
     stage = False,
+    asked = False,
 ):
-    """Why LoRA on `model` keeps the base as loaded, None: int8. `stage`: `model` is one pipeline stage, adapter included."""
+    """Why LoRA on `model` keeps the base as loaded, None: int8. `stage`: `model` is one pipeline stage, adapter included.
+    `asked`: the user named int8, so an unmeasured card is no reason."""
     import os
 
     if model is None:
@@ -939,21 +941,25 @@ def int8_lora_auto_reason(
     index = device.index if device.index is not None else torch.cuda.current_device()
     capability = tuple(torch.cuda.get_device_capability(index))
     gpu = _precision.gpu_class(capability)
-    if gpu not in INT8_LORA_AUTO_CLASSES:
-        return f"{gpu} is not measured for the automatic int8 base"
-    geforce = _is_geforce(index)
-    # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
-    if geforce and capability not in INT8_LORA_AUTO_CAPABILITIES:
-        return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
-    datacenter = None if geforce else _datacenter_entry(index, capability)
-    if not geforce and datacenter is None:
-        if capability not in INT8_LORA_AUTO_CAPABILITIES:
+    datacenter = None
+    if not asked:
+        if gpu not in INT8_LORA_AUTO_CLASSES:
+            return f"{gpu} is not measured for the automatic int8 base"
+        geforce = _is_geforce(index)
+        # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
+        if geforce and capability not in INT8_LORA_AUTO_CAPABILITIES:
             return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
-        return "not a GeForce card and not a measured data-center card"
-    if from_nf4 and not geforce and datacenter[0] not in _INT8_LORA_NF4_DATACENTER:
-        return f"a 4-bit base moves to the int8 kernels only on GeForce cards and {', '.join(_INT8_LORA_NF4_DATACENTER)}"
-    if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
-        return f"the int8 LoRA base is not measured on {gpu}"
+        datacenter = None if geforce else _datacenter_entry(index, capability)
+        if not geforce and datacenter is None:
+            if capability not in INT8_LORA_AUTO_CAPABILITIES:
+                return (
+                    f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
+                )
+            return "not a GeForce card and not a measured data-center card"
+        if from_nf4 and not geforce and datacenter[0] not in _INT8_LORA_NF4_DATACENTER:
+            return f"a 4-bit base moves to the int8 kernels only on GeForce cards and {', '.join(_INT8_LORA_NF4_DATACENTER)}"
+        if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
+            return f"the int8 LoRA base is not measured on {gpu}"
     why = int8_lora_unavailable(gpu, device = torch.device("cuda", index))
     if why is not None:
         return why

@@ -77,7 +77,7 @@ if cfg.get("loaded"):  # the GPU loaders' wrapper, which refuses and shards at t
 model, tok = FastLanguageModel.from_pretrained(
     path, max_seq_length = cfg.get("max_seq_length", 128), load_in_4bit = four,
     dtype = torch.float32 if cfg.get("dtype", "float32") == "float32" else None,
-    full_finetuning = bool(cfg.get("full")), **gc,
+    full_finetuning = bool(cfg.get("full")), **gc, **cfg.get("load", {}),
 )
 assert not towers or type(model).__name__.endswith("ForConditionalGeneration"), type(model).__name__
 if not cfg.get("full"):

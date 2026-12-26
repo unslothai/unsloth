@@ -264,8 +264,13 @@ def test_low_precision_loads_say_what_runs_instead(monkeypatch):
     ):
         raise AssertionError("refused before the load")
 
-    def said(tp, pp, **asked):
-        layout = ParallelLayout(tp = tp, dp = 1, world = tp * pp, fsdp2 = False, pp = pp)
+    def said(
+        tp,
+        pp,
+        dp = 1,
+        **asked,
+    ):
+        layout = ParallelLayout(tp = tp, dp = dp, world = tp * pp * dp, fsdp2 = False, pp = pp)
         monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
         with pytest.raises(NotImplementedError) as info:
             tp_env.tensor_parallel_env_load(from_pretrained)("x", **asked)
@@ -274,8 +279,9 @@ def test_low_precision_loads_say_what_runs_instead(monkeypatch):
     assert 'use load_in_8bit = "int8"' in said(2, 1, load_in_8bit = True)
     assert "use a model stored in FP8" in said(2, 1, load_in_fp8 = True)
     assert "use a model stored in FP8" in said(2, 2, load_in_fp8 = True)
-    for asked in (dict(load_in_8bit = True), dict(float8_training = "int8_lora")):
-        text = said(1, 2, **asked)  # the int8 base has no pipeline stages: it is not offered there
+    # The int8 base trains on plain stages only (UNSLOTH_PARALLEL = "pp=2"), so it is not offered here.
+    for asked in (dict(load_in_8bit = True), dict(float8_training = "int8_lora", dp = 2)):
+        text = said(1, 2, **asked)
         assert "load in 4-bit or 16-bit" in text and "use load_in_8bit" not in text, text
         assert "fp8" not in text.split("Unset")[0], text
     values = dict(float8_training = "int8_lora")

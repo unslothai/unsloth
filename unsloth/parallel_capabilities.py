@@ -1209,6 +1209,17 @@ _MOE_CP_AUX_FAMILY = (
 )
 _EP_CP = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_qwen3_moe_lora_matches_one_process"
 _EP_CP_FAMILY = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_moe_family_lora_matches_one_process"
+# Expert LoRA and 4-bit with the router loss and Unsloth's checkpoint; first match before the rows without either.
+_EP_CP_TRAINER = (
+    "tests/test_ep_x_cp_gloo.py::test_cp_trainer_with_checkpointing_matches_no_context_parallel"
+)
+_EP_CP_PACKED = "tests/test_ep_x_cp_gloo.py::test_ep_x_cp_with_packed_experts_matches_one_process"
+_EP_CP_TRAINER_CASES = {"lora+experts": "16bit", "qlora": "4bit"}
+_EP_CP_TRAINER_FAMILIES = {
+    "qwen3_moe": "qwen3_moe_wide",
+    "qwen4_exp": "qwen4_exp",
+    "qwen4_moe": "qwen4_moe",
+}
 _MOE_CP_AUX_GC = (
     "lora+experts",
     "cp",
@@ -1707,6 +1718,29 @@ def _ep_pp_cells(name, match, family, precision, aux):
     return out
 
 
+def _ep_cp_cells(name, match, family, precision, aux, mode):
+    if precision not in _EP_CP_TRAINER_CASES or family not in _EP_CP_TRAINER_FAMILIES:
+        return []
+    if mode == "cp" and (precision != "qlora" or family == "qwen3_moe"):
+        return []  # _MOE_CP2 and _MOE_CP_AUX_FAMILY
+    case = f"{_EP_CP_TRAINER_FAMILIES[family]}-{_EP_CP_TRAINER_CASES[precision]}"
+    layouts = ("cp2",) if mode == "cp" else ("ep2_cp2", "dp2_cp2-ep2_replicas")
+    proof = f"{_EP_CP_TRAINER}[{'|'.join(f'{case}-{layout}' for layout in layouts)}]"
+    two = {
+        **match,
+        "ep": _ONE if mode == "cp" else (2,),
+        "cp": (2,),
+        "dp": _ONE if mode == "cp" else (1, 2),
+        "cp_backend": ("ulysses",),
+        "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+        "block_swap": (False,),
+    }
+    note = ""
+    if precision == "qlora" and mode == "ep_cp" and family == "qwen3_moe":
+        note = f"experts stored in FP8 or NVFP4: {_EP_CP_PACKED}"
+    return [Cell(name + ", two ranks", two, proof, proof, "eager: no compiled region", note = note)]
+
+
 def _moe_cells():
     cells = []
     for family in MOE_FAMILIES:
@@ -1810,6 +1844,8 @@ def _moe_cells():
                                 )
                     if mode == "pp":
                         cells += _ep_pp_cells(name, match, family, precision, aux)
+                    if mode in ("cp", "ep_cp"):
+                        cells += _ep_cp_cells(name, match, family, precision, aux, mode)
                     if mode == "pp" and precision == "full" and family == "qwen3_moe" and not aux:
                         cells.append(
                             Cell(

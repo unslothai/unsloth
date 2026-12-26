@@ -143,8 +143,16 @@ def _far(out, a, b):
         ("loaded-gguf", "ep=2,tp=2", 4, "moe_gguf", 2),
         ("fp8", "ep=2,pp=2", 4, "moe", 2),
         ("loaded-gguf", "ep=2,pp=2", 4, "moe_gguf", 2),
+        ("fp8", "ep=2,cp=2", 4, "moe", 2),
     ],
-    ids = ["load_in_fp8-pp2", "int8-ep2", "gguf-ep2_tp2", "load_in_fp8-ep2_pp2", "gguf-ep2_pp2"],
+    ids = [
+        "load_in_fp8-pp2",
+        "int8-ep2",
+        "gguf-ep2_tp2",
+        "load_in_fp8-ep2_pp2",
+        "gguf-ep2_pp2",
+        "load_in_fp8-ep2_cp2",
+    ],
 )
 def test_matches_one_process_and_resumes(work, mode, layout, world, family, accumulate):
     if mode == "fp8":
@@ -173,5 +181,9 @@ def test_matches_one_process_and_resumes(work, mode, layout, world, family, accu
         assert r["norm"][:1] == pytest.approx(one["norm"][:1], rel = 2e-2)
     for r, before in zip(resumed, ranks):
         assert r["loss"][-2:] == before["loss"][-2:] and r["norm"][-2:] == before["norm"][-2:]
-    assert _far(work, f"{family}-{mode}-one", f"{family}-{mode}-{layout}") < 0.1
-    assert _far(work, f"{family}-{mode}-{layout}", f"{family}-{mode}-{layout}-again") == 0.0
+    name, cut = (
+        f"{family}-{mode}-{layout}",
+        "cp" in layout,
+    )  # shards of a sequence add up in another order
+    assert _far(work, f"{family}-{mode}-one", name) < (0.15 if cut else 0.1)
+    assert _far(work, name, f"{name}-again") <= (1e-7 if cut else 0.0)
