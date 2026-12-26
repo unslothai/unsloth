@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from auth import authentication
 from utils import docker_data, hf_cache_settings, project_workspace_settings, update_status
 from utils.account_context import AccountContext, run_as
 
@@ -331,6 +332,36 @@ def test_a_model_folder_that_never_answers_does_not_hold_up_about(
         assert model_volumes(HF_HOME = cache) == []
     finally:
         answer.set()
+
+
+@linux_paths
+@pytest.mark.parametrize("via_api_key", [False, True])
+def test_an_api_key_does_not_get_the_model_folders(
+    model_volumes, monkeypatch, tmp_path, via_api_key
+):
+    import main
+    from fastapi.security import HTTPAuthorizationCredentials
+    from fastapi.testclient import TestClient
+
+    token = "sk-unsloth-key" if via_api_key else "session"
+    bearer = HTTPAuthorizationCredentials(scheme = "Bearer", credentials = token)
+    monkeypatch.setitem(main.app.dependency_overrides, main.get_current_subject, lambda: "unsloth")
+    monkeypatch.setitem(main.app.dependency_overrides, authentication.security, lambda: bearer)
+    volumes = model_volumes(HF_HOME = tmp_path / "workspace/.cache/huggingface")
+    lost = {
+        "docker_ephemeral_home": "/root/.unsloth/studio",
+        "docker_ephemeral_projects": ["/srv/shop"],
+        "docker_ephemeral_skills": "/root/.agents/skills",
+        "docker_model_volumes": volumes,
+    }
+    monkeypatch.setattr(update_status, "_docker_ephemeral_data", lambda: lost)
+    answer = TestClient(main.app).get("/api/studio/install-source")
+    assert answer.status_code == 200
+    assert answer.json()["install_source"] == "docker"
+    assert volumes
+    for name, paths in lost.items():
+        assert bool(answer.json()[name]) is not via_api_key, name
+        assert via_api_key or answer.json()[name] == paths
 
 
 @linux_paths
