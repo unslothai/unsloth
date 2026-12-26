@@ -26,7 +26,8 @@ from core.inference.diffusion_families import detect_family_for_pick
 QWEN = "Qwen/Qwen-Image-2.1-Turbo"
 KLEIN = "unsloth/flux-3-image-klein-FP8"
 KREA = "krea/Krea-2-Turbo"
-EDIT = "Qwen/Qwen-Image-Edit-2511"
+EDIT = "Qwen/Qwen-Image-Edit-2511"  # no INT8 file on the Hub
+HUNYUAN = "hunyuanvideo-community/HunyuanImage-2.1-Diffusers"
 SWITCH = "UNSLOTH_DIFFUSION_UNCOMPILED_INT8"
 
 
@@ -77,7 +78,9 @@ def pc(monkeypatch):
         "select_transformer_quant_scheme": lambda target, mode, **k: mode,
         "_is_local_cache_entry": lambda _s: False,
         "_prequant_bakes_auto_accumulate": lambda _s: False,
-        "denoiser_prequant_source": lambda *a, **k: types.SimpleNamespace(kind = "repo"),
+        "denoiser_prequant_source": lambda fam, scheme, **k: (
+            types.SimpleNamespace(kind = "repo") if scheme in dict(fam.prequant_repos) else None
+        ),
         "denoiser_prequant_cached": lambda *a, **k: state["disk"][0],
         "snapshot_device_memory": lambda _t: dm.DeviceMemory(
             "cuda", "cuda", "discrete_vram", state["card"] - 500, state["card"]
@@ -134,8 +137,9 @@ def _seed(
         ),  # the encoder stays on the card: 16 bits fits, though it cannot be page-locked
         (KREA, 64, 8_188, None),
         (KREA, 16, 8_188, None),  # the int8 build does not fit either
-        (EDIT, 32, 24_564, "int8"),
-        (EDIT, 64, 12_282, None),
+        (HUNYUAN, 32, 24_564, "int8"),
+        (HUNYUAN, 64, 12_282, None),
+        (EDIT, 32, 24_564, None),
     ],
 )
 def test_auto_takes_int8_where_16_bits_is_larger_than_the_free_ram(pc, repo, ram, card, want):
@@ -143,11 +147,26 @@ def test_auto_takes_int8_where_16_bits_is_larger_than_the_free_ram(pc, repo, ram
     assert _seed(repo) == want
 
 
-def test_only_one_build_on_disk_decides(pc):
-    pc.update(ram = 64, disk = (True, False))
+@pytest.mark.parametrize(
+    "ram, disk, offline, want",
+    [
+        (64, (True, False), False, "int8"),  # the only build on disk loads
+        (64, (True, True), False, None),
+        (16, (True, True), False, "int8"),
+        (16, (False, True), False, "int8"),  # the INT8 file is fetched, as on a PC that compiles
+        (16, (False, True), True, None),  # offline there is only 16 bits
+        (16, (True, True), True, "int8"),
+    ],
+)
+def test_the_builds_on_disk(pc, ram, disk, offline, want):
+    pc.update(ram = ram, disk = disk)
+    assert _seed(local_files_only = offline) == want
+
+
+def test_a_pc_that_compiles_fetches_the_int8_file_beside_the_16_bit_one_too(pc, monkeypatch):
+    monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: True)
+    pc.update(disk = (False, True))
     assert _seed() == "int8"
-    pc.update(ram = 16, disk = (False, True))
-    assert _seed() is None  # the loader may still convert these files, nothing is downloaded
 
 
 @pytest.mark.parametrize("change", [{"scheme": "fp8"}, {"target": _target(dtype = torch.float16)}])

@@ -10528,9 +10528,19 @@ class DiffusionBackend:
                         ),
                         self._released_transformer_on_disk(fetch_base, base, repo_id),
                     )
-                    # One build on disk loads (the loader may still convert the full-size one): free RAM must not
-                    # start a second download.
-                    if full_cached and not int8_cached:
+                    # A 16-bit file converted in the RAM cannot be page-locked beside itself (7x the time per picture):
+                    # only an INT8 file counts.
+                    if (local_files_only and not int8_cached) or (
+                        denoiser_prequant_source(
+                            fam,
+                            TQ_INT8,
+                            base_repo = base,
+                            path_override = transformer_prequant_path,
+                            local_files_only = local_files_only,
+                            cache_dir = hub_cache_dir(),
+                        )
+                        is None
+                    ):
                         return None
                     if not self._auto_uncompiled_int8(
                         target,
@@ -15777,23 +15787,6 @@ class DiffusionBackend:
                                 scheme = transformer_quant_pinned,
                             )
                         )
-                        if (
-                            pipeline_quant_uncompilable is not None
-                            and transformer_quant == TQ_AUTO
-                            and not _has_active_lora(loras)
-                            and self._auto_uncompiled_int8(
-                                target,
-                                fam,
-                                base,
-                                kind = kind,
-                                memory_mode = memory_mode,
-                                cpu_offload = cpu_offload,
-                                repo_id = repo_id,
-                                fetch_base = fetch_base,
-                                text_encoder_quant = text_encoder_quant,
-                            )
-                        ):
-                            pipeline_quant_uncompilable = None
                         # from_pretrained widens a raw fp8/int8 checkpoint to bf16, erasing the one thing the blocker
                         # below reads, so recover it from the shard header (Ideogram's loader stamps its own).
                         # `fetch_base` too: a LOCAL diffusers directory stages nothing, so `_base_local_dir` is None
