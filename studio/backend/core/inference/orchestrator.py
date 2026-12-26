@@ -3503,6 +3503,9 @@ class InferenceOrchestrator:
                     }
             if not truncation:
                 return {**unchanged, "boundary_applied": True}
+            thoughts_off = truncation.pop("thoughts_off", False)
+            if thoughts_off:
+                count_kwargs["preserve_thinking"] = False
 
             released = bool(
                 truncation.get("checkpoint_started")
@@ -3553,6 +3556,7 @@ class InferenceOrchestrator:
                 "recalled": bool(recall["recalled"]),
                 "anchored": list(recall["anchored"]),
                 "released": released,
+                "thoughts_off": thoughts_off,
                 "boundary_applied": True,
                 "dropped_images": sorted(set(range(len(markers))) - set(_marked(fitted))),
                 "dropped_audio": sorted(
@@ -4126,7 +4130,7 @@ class InferenceOrchestrator:
 
         def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
-            nonlocal _live, _current, _recall_released
+            nonlocal _live, _current, _recall_released, preserve_thinking
             percent = compaction_percent
             if cut_replies.text or cut_replies.stopped:
                 percent = cut_replies.room.percent(percent)
@@ -4180,6 +4184,8 @@ class InferenceOrchestrator:
                 on_compacting = _compaction_reporter(perf_callback),
                 audios = loop_audios,
             )
+            if result.get("thoughts_off"):
+                preserve_thinking = False
             for gone in reversed(result.get("dropped_audio") or ()):
                 del loop_audios[gone]
             _loop_cut = _loop_cut or any(
