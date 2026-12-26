@@ -987,14 +987,20 @@ export function MediaWall({
     nothing &&
     status !== "error" &&
     (status !== "ready" || Boolean(examples && !marked));
+  const filled = active && !nothing && !waiting;
+  useLayoutEffect(() => {
+    if (!filled) return;
+    // The tools turn to glass only over pictures. On the page they share, so no style has to look around.
+    const page = scroller.current?.closest("[data-media-rail-root]");
+    page?.setAttribute("data-filled", "");
+    return () => page?.removeAttribute("data-filled");
+  }, [filled]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
       <div
         ref={scroller}
         data-testid="media-wall"
-        // The tools turn to glass only over pictures.
-        data-filled={(active && !nothing && !waiting) || undefined}
         onScroll={(event) => {
           const top = event.currentTarget.scrollTop;
           scrollTop.current = top;

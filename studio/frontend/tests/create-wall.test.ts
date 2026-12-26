@@ -359,9 +359,9 @@ test("the tools are glass over pictures only", () => {
   const over = css.match(/^[^\n]*\.create-rail-over[^\n]*\{$/gm) ?? [];
   assert.ok(over.length >= 3);
   for (const rule of over.filter((rule) => !rule.includes("button")))
-    assert.match(rule, /:has\(~ \[data-filled\]|^\s+\.create-rail-over/);
+    assert.match(rule, /\[data-filled\]|^\s+\.create-rail-over/);
   assert.match(
     readSrc("features/create/media-wall.tsx"),
-    /data-filled=\{\(active && !nothing && !waiting\) \|\| undefined\}/,
+    /const filled = active && !nothing && !waiting;[\s\S]*setAttribute\("data-filled"/,
   );
 });
