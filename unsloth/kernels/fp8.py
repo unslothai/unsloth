@@ -3237,7 +3237,7 @@ def _fp8_row_add_kernel_ok(X, weight):
     if not X.is_cuda or N % 16 or K % 16 or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn):
         return False
     backend = _fp8_rowwise_backend(X.device)
-    if backend is None or X.shape[0] <= _fp8_dequant_max_rows(X.device, N * K):
+    if backend == "dequant" or X.shape[0] <= _fp8_dequant_max_rows(X.device, N * K):
         return False
     return backend != "tensorwise" or _fp8_tensorwise_wins(X.shape[0], N * K)
 

@@ -6,6 +6,7 @@
 import pytest
 import torch
 import unsloth  # noqa: F401
+from real_accelerator import has_real_cuda
 from unsloth.kernels import fast_lora as FL
 from unsloth.kernels import utils as U
 
@@ -238,6 +239,17 @@ def test_the_compiled_fp8_product_adds_the_lora_before_the_rounding(monkeypatch)
     assert torch.equal(fp8.fp8_linear_add(x, codes, scale, XA, Bt, 0.5), want)
 
 
+@pytest.mark.parametrize("backend", ["fbgemm", "scaled_mm", "tensorwise", "dequant"])
+def test_only_a_card_without_an_fp8_gemm_dequantizes(backend, monkeypatch):
+    from unsloth.kernels import fp8
+
+    monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *_: False)
+    monkeypatch.setattr(fp8, "_fp8_rowwise_backend", lambda _: backend)
+    monkeypatch.setattr(fp8, "_fp8_tensorwise_wins", lambda *_: True)
+    x = torch.empty(4096, K).as_subclass(type("OnGpu", (torch.Tensor,), {"is_cuda": True}))
+    assert fp8._fp8_row_add_kernel_ok(x, torch.empty(N, K)) == (backend != "dequant")
+
+
 @pytest.mark.parametrize("gemm", [False, True])
 def test_a_compiled_step_keeps_bf16_under_an_fp16_autocast(gemm, monkeypatch):
     from unsloth.kernels import fp8
@@ -273,7 +285,7 @@ def test_every_product_of_a_chain_of_layers_sums_once(monkeypatch):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation = False),
+    not (has_real_cuda() and torch.cuda.is_bf16_supported(including_emulation = False)),
     reason = "needs a GPU with bf16",
 )
 @pytest.mark.parametrize("compiled", [False, True])
