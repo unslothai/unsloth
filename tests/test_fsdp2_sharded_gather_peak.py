@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sharded loading gathers a replicated table (the frozen lm_head kept whole, Qwen3.8-27B on a
-T4) from this rank's chunk. The chunk must leave the GPU before the full table is allocated: holding both
-put the sharding peak at 13.9 GiB of a T4's 14.56."""
+"""The chunk must leave the GPU before the full table is allocated."""
 
 import os
 import sys
@@ -42,7 +40,6 @@ def _pending(
     cols,
     shared = False,
 ):
-    """Head weight as a begin_shard chunk behind a meta placeholder (world 1 holds the whole table)."""
     import importlib
 
     _load_native()
@@ -85,7 +82,7 @@ def test_chunk_leaves_the_gpu_before_the_full_table(mesh, monkeypatch):
     assert done == 1 and not pending
     weight = model.head.weight
     assert weight.device.type == "cuda" and weight in replicated
-    assert torch.equal(weight.cpu(), expect)  # bytes unchanged
+    assert torch.equal(weight.cpu(), expect)
     # Base held chunk + full (256 MiB over the start); now only the gather slices.
     assert over <= 64 * MIB, f"{over / MIB:.0f} MiB over the start"
     assert torch.cuda.memory_allocated() - start <= 1 * MIB
@@ -111,4 +108,4 @@ def test_gather_to_host_frees_the_gpu_chunk_first(mesh, monkeypatch):
     assert done == 1
     assert model.head.weight.device.type == "cpu"
     assert torch.equal(model.head.weight, expect)
-    assert start - torch.cuda.memory_allocated() >= 255 * MIB  # the GPU chunk is gone
+    assert start - torch.cuda.memory_allocated() >= 255 * MIB

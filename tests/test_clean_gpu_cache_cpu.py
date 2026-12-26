@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""clean_gpu_cache on a CPU-only host, where the device module is torch.cpu (no empty_cache). No `import unsloth`."""
+"""No `import unsloth` here."""
 
 import ast
 import pathlib

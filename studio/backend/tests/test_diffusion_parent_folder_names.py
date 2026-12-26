@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A folder above a local model says nothing about the model: not its memory price, variant, recipe or refusal. Hub ids
-and a folder that is named after the model keep their answers."""
+"""Folders above a local model say nothing about it."""
 
 from __future__ import annotations
 

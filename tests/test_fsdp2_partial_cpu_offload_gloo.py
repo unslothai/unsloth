@@ -301,9 +301,7 @@ def test_auto_cpu_offload_plan_ignores_optim_under_cls_override():
 
 
 def test_auto_cpu_offload_torchao_low_bit_state_bytes():
-    """torchao AdamW8bit / AdamW4bit keep about 2.03 / 1.06 bytes of state per element (blocks of 256 / 128 with a
-    float32 scale and code map); the planner charged them torch AdamW's 8. Small or odd-sized weights keep
-    zeros_like(weight) moments."""
+    """torchao AdamW8bit / AdamW4bit use blocks of 256 / 128 with a float32 scale and code map."""
     perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
     model = torch.nn.Sequential(torch.nn.Linear(128, 64, bias = True))
     weight, bias = model[0].weight, model[0].bias
@@ -314,7 +312,7 @@ def test_auto_cpu_offload_torchao_low_bit_state_bytes():
     assert eight(weight) * weight.numel() == eight_weight
     assert four(weight) * weight.numel() == four_weight
     assert eight(bias) == four(bias) == 2 * 4
-    # _static_bytes multiplies the per-element figure by numel: weight + bias, each with 2 x fp32 grads + state.
+    # _static_bytes multiplies by numel: weight and bias each carry 2 x fp32 grads plus state.
     grads = 2 * 4 * (8192 + 64)
     assert perf._static_bytes([weight, bias], 1, eight) == grads + eight_weight + 2 * 64 * 4
     assert perf._static_bytes([weight, bias], 1, four) == grads + four_weight + 2 * 64 * 4
@@ -323,7 +321,6 @@ def test_auto_cpu_offload_torchao_low_bit_state_bytes():
 
 @pytest.mark.parametrize("code_dtype", [torch.uint8, getattr(torch, "float8_e4m3fn", torch.uint8)])
 def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch, code_dtype):
-    """Packed GGUF (uint8) and frozen FP8 codes gather at one byte, not param_dtype."""
     perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
     real_plan = perf.plan_cpu_offload_units
 
@@ -352,7 +349,6 @@ def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch
     # (1 + prefetch depth) resharded units gathered at once, each at its real gathered size.
     assert seen[0] % one_unit == 0 and 2 <= seen[0] // one_unit <= 4
 
-    # A budget that holds the real gathered bytes and the shards offloads nothing; priced at bf16 it offloaded.
     del seen[:]
     shards = {}
 
@@ -375,9 +371,6 @@ def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch
 
 
 def test_auto_cpu_offload_plan_prices_the_marked_optimizer_the_trainer_builds(monkeypatch):
-    """optim = "adamw_torch" plus the adamw_4bit_unsloth optim_args marker builds AdamW4bit: the plan prices its
-    packed moments (fewer offloaded blocks), not float32 AdamW's. A shard below min_4bit_numel of a weight above it
-    is 4-bit, as AdamW4bit picks the bits on the full weight."""
     native = __import__("importlib").import_module("unsloth.models.fsdp2_native")
     perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
     marked = types.SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit")
@@ -389,8 +382,7 @@ def test_auto_cpu_offload_plan_prices_the_marked_optimizer_the_trainer_builds(mo
     model = torch.nn.Sequential(*units)
     state = perf.optimizer_state_bytes(model, "adamw_4bit_unsloth", 2)
     weight, bias = units[0].weight, units[0].bias
-    # 4096 elements over 2 ranks: per rank 2048 code bytes and two float32 scales per 128 (64 columns: no column
-    # scale), not float32 AdamW's 2 * 8 * 2048.
+    # 4096 elements over 2 ranks: per rank 2048 code bytes, two float32 scales per 128, no column scale.
     assert state(weight) * weight.numel() == 2 * (2048 + 2 * 16 * 4)
     assert state(bias) * bias.numel() == 8 * 64  # below min_4bit_numel: float32 moments
     seen = {}
@@ -407,14 +399,12 @@ def test_auto_cpu_offload_plan_prices_the_marked_optimizer_the_trainer_builds(mo
         perf.auto_cpu_offload_units(model, units, layout, set(), None, 2, optim = optim)[0],
     )[1]
     run("adamw_4bit_unsloth", 1 << 40)
-    budget = seen["fixed"] + sum(seen["units"])  # all three blocks fit with packed moments
+    budget = seen["fixed"] + sum(seen["units"])
     assert run("adamw_4bit_unsloth", budget) == 0
-    assert run("adamw_torch", budget) >= 1  # float32 moments: the same budget offloads blocks
+    assert run("adamw_torch", budget) >= 1
 
 
 def test_auto_cpu_offload_plan_prices_the_marked_optimizer_with_its_optim_args():
-    """embedding_bits / min_4bit_numel in optim_args change what AdamW4bit allocates: the plan reads them too, so
-    it never charges less than the optimizer builds."""
     perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
     emb, head = torch.nn.Embedding(1000, 64), torch.nn.Linear(64, 1000, bias = False)
     model = torch.nn.Sequential(emb, torch.nn.Linear(64, 128, bias = False), head)

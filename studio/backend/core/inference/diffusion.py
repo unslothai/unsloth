@@ -171,6 +171,7 @@ from .diffusion_conditioning import (
     check_conditioned_fields,
     check_output_size,
     conditioning_capabilities,
+    cpu_start_size,
     EDIT_EXTRA_IMAGE_AREA,
     decode_condition_images,
     edit_takes_extra_images,
@@ -293,6 +294,7 @@ from .diffusion_memory import (
     denoiser_offload,
     agreed_placement,
     install_encode_release,
+    dense_denoiser_exceeds_host_ram,
     plan_keeps_transformer_resident,
     prequant_seed_device,
     raise_on_image_activation_shortfall,
@@ -759,7 +761,11 @@ from .diffusion_transformer_quant import (
     stored_denoiser_precision,
     transformer_is_quantised,
 )
-from .diffusion_native_quant import native_quant_reason, quantise_host_linears_on
+from .diffusion_native_quant import (
+    keep_built_layers_on_card,
+    native_quant_reason,
+    quantise_host_linears_on,
+)
 from utils.paths.path_utils import (
     any_not_appledouble_metadata,
     is_appledouble_metadata,
@@ -1600,6 +1606,15 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     with torch.no_grad():
         for module, adapter, base in pinned:
             module.scaling[adapter].fill_(float(weights.get(adapter, 0.0)) * base)
+    from .diffusion_int8_lora_columns import refit as refit_lora_columns
+
+    try:
+        for _attr, root in denoiser_modules(pipe):
+            refit_lora_columns(root)
+    except Exception as exc:  # noqa: BLE001 - half written: float scales take the separate pass
+        logger.warning("diffusion.int8_lora_columns: not made again: %s", exc)
+        setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
+        return False
     # set_adapters skips text-encoder copies; set their scale here or the bake weight stays.
     for module, adapter in getattr(pipe, _PINNED_LORA_SIDE_ATTR, None) or ():
         module.set_scale(adapter, float(weights.get(adapter, 0.0)))
@@ -5578,6 +5593,24 @@ def _rdna_auto_w8a8_after_failed_seed(
         return None
 
 
+# "0": no INT8 picture model without a compile, as before.
+UNCOMPILED_INT8_ENV = "UNSLOTH_DIFFUSION_UNCOMPILED_INT8"
+
+
+def _uncompiled_int8_runs(target: Any) -> bool:
+    """Whether torchao INT8 runs near 16-bit speed here without a compile (FLUX.2 klein 4B layers on an RTX 5070 Ti:
+    1.03x the bf16 step with our ``safe_int_mm``, 1.69x with torchao's own). NVIDIA in bf16 only."""
+    if (os.environ.get(UNCOMPILED_INT8_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    try:
+        if getattr(target, "backend", None) != "cuda" or not dense_transformer_supported(target):
+            return False
+        from .diffusion_torchao_patches import eager_int_mm_ready
+        return eager_int_mm_ready()
+    except Exception:  # noqa: BLE001 - unanswerable keeps the refusal
+        return False
+
+
 def _pipeline_quant_uncompilable_reason(
     target: Any,
     fam: Any,
@@ -5585,18 +5618,21 @@ def _pipeline_quant_uncompilable_reason(
     *,
     model_kind: str,
     probe: bool = False,
+    scheme: Optional[str] = None,
 ) -> Optional[str]:
-    """Reason a PIPELINE load keeps dense weights (or None): uncompiled torchao is ~30x slower than
-    bf16; preflight (before eviction) and the loader (auto declines to bf16) both ask. speed=off
-    is absent on purpose (an engaged quant upgrades it to default); probe (loader only) runs the
-    ROCm compile probe."""
+    """Reason a PIPELINE load keeps dense weights (or None) because its transformer would not be compiled; preflight
+    (before eviction) and the loader (auto declines to bf16) both ask. ``scheme``: int8 needs no compile where
+    ``_uncompiled_int8_runs``; fp8 and the rest were never measured without one. speed=off is absent on purpose (an
+    engaged quant upgrades it to default); probe (loader only) runs the ROCm compile probe."""
     if model_kind != "pipeline":
+        return None
+    if scheme == TQ_INT8 and _uncompiled_int8_runs(target):
         return None
     # A string compare, not resolve_speed_mode: this runs on the route, where an unvalidated value must not raise.
     if str(speed_mode or "").strip().lower() == SPEED_EAGER:
         return (
-            "Speed is set to 'eager', and a quantised transformer that is not compiled runs far "
-            "slower than the bf16 weights it replaces. Pick a compiling speed mode to combine the two"
+            "Speed is set to 'eager', and this precision needs a compiled transformer. Pick a compiling speed mode "
+            "to combine the two"
         )
     if not compile_eligible(target, is_gguf = False, family = fam, probe = probe):
         from .._triton_guard import precision_blocked_reason  # noqa: PLC0415
@@ -5606,8 +5642,7 @@ def _pipeline_quant_uncompilable_reason(
             return blocked
         return (
             "this process cannot run a torch.compile (no Triton, TORCHDYNAMO_DISABLE, or a "
-            "family/device that does not compile), and a quantised transformer that is not "
-            "compiled runs far slower than the bf16 weights it replaces"
+            "family/device that does not compile), and this precision needs a compiled transformer"
         )
     return None
 
@@ -6671,11 +6706,6 @@ def _idle_race_signature(
     return None if key is None or negative is None else (key, negative, guidance)
 
 
-def _coalesce_prompt_key(family: Any, name: Any, pipe: Any, prompt: str) -> Optional[tuple]:
-    from .diffusion_batch_adapters import DEFAULT_ADAPTER
-    return DEFAULT_ADAPTER.prepare(family, pipe, prompt)
-
-
 def _per_call_activation_scale(state: Any) -> Optional[str]:
     """First denoiser layer with a per-call amax activation scale (dynamic NVFP4), else None. Cached on the module."""
     pipe = getattr(state, "pipe", None)
@@ -7478,7 +7508,7 @@ class DiffusionBackend:
                 reason = dense_transformer_unsupported_reason(target)
             elif (
                 uncompilable := _pipeline_quant_uncompilable_reason(
-                    target, fam, speed_mode, model_kind = model_kind
+                    target, fam, speed_mode, model_kind = model_kind, scheme = pinned
                 )
             ) is not None:
                 # Deterministic from the request: else the loader refuses only after the eviction and download.
@@ -7746,7 +7776,14 @@ class DiffusionBackend:
             auto
             and _has_active_lora(kwargs.get("loras"))
             and (
-                gguf_int8.takes(fam, target, kwargs.get("gguf_filename"), kwargs.get("base_repo"))
+                gguf_int8.takes(
+                    fam,
+                    target,
+                    kwargs.get("gguf_filename"),
+                    kwargs.get("base_repo"),
+                    kwargs.get("repo_id"),
+                    kwargs.get("_checkpoint_base"),
+                )
                 or not _dense_transformer_cached(
                     kwargs.get("base_repo"),
                     companion_files = companion_files,
@@ -10472,11 +10509,54 @@ class DiffusionBackend:
                         local_files_only = local_files_only,
                         text_encoder_quant = text_encoder_quant,
                     )
+                uncompiled_auto = False
                 if (
-                    _pipeline_quant_uncompilable_reason(target, fam, speed_mode, model_kind = kind)
+                    _pipeline_quant_uncompilable_reason(
+                        target, fam, speed_mode, model_kind = kind, scheme = mode
+                    )
                     is not None
                 ):
-                    return None
+                    if not auto or lora or balanced or forced_offload:
+                        return None
+                    int8_cached, full_cached = (
+                        denoiser_prequant_cached(
+                            fam,
+                            TQ_INT8,
+                            base_repo = base,
+                            path_override = transformer_prequant_path,
+                            cache_dir = hub_cache_dir(),
+                        ),
+                        self._released_transformer_on_disk(fetch_base, base, repo_id),
+                    )
+                    # A 16-bit file converted in the RAM cannot be page-locked beside itself (7x the time per picture):
+                    # only an INT8 file counts.
+                    if (
+                        (local_files_only and not int8_cached)
+                        or not self._auto_uncompiled_int8(
+                            target,
+                            fam,
+                            base,
+                            kind = kind,
+                            memory_mode = memory_mode,
+                            cpu_offload = cpu_offload,
+                            repo_id = repo_id,
+                            fetch_base = fetch_base,
+                            prequant_path = transformer_prequant_path,
+                            text_encoder_quant = None if local_files_only else text_encoder_quant,
+                            int8_only_on_disk = int8_cached and not full_cached,
+                        )
+                        or denoiser_prequant_source(
+                            fam,
+                            TQ_INT8,
+                            base_repo = base,
+                            path_override = transformer_prequant_path,
+                            local_files_only = local_files_only,
+                            cache_dir = hub_cache_dir(),
+                        )
+                        is None
+                    ):
+                        return None
+                    uncompiled_auto = True
                 # The scheme probe in _planned_quant_scheme waits ~4-5 s on a child (cold card): start that child now so it
                 # overlaps the diffusers import _auto_keeps_bf16_reason pays, and join it before free VRAM is read.
                 probe = start_probe_table_prewarm(str(getattr(target, "device", "cuda")))
@@ -10541,7 +10621,7 @@ class DiffusionBackend:
                     return None
                 # Under auto, a rung whose plan still offloads yields to the next resident rung; an explicit scheme is never swapped, only honored or refused.
                 rungs: list[str] = [scheme]
-                if auto and not forced_offload and not lora:
+                if auto and not forced_offload and not lora and not uncompiled_auto:
                     try:
                         from .diffusion_transformer_quant import auto_scheme_candidates
                         below = list(
@@ -10679,6 +10759,63 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
             logger.warning("diffusion.denoiser_prequant_plan_failed: %s", exc)
             return None
+
+    def _auto_uncompiled_int8(
+        self,
+        target: Any,
+        fam: Any,
+        base: Optional[str],
+        *,
+        kind: str,
+        memory_mode: Optional[str],
+        cpu_offload: bool,
+        repo_id: Optional[str],
+        fetch_base: Optional[str],
+        prequant_path: Optional[str] = None,
+        text_encoder_quant: Optional[str] = None,
+        int8_only_on_disk: bool = False,
+    ) -> bool:
+        """Whether AUTO takes int8 in a process that cannot compile: where the 16-bit denoiser is larger than the free RAM
+        and its int8 build is not, or its int8 file is the only build on disk. Elsewhere int8 is no faster."""
+        try:
+            if not int8_only_on_disk:
+                memory = snapshot_device_memory(target)
+                plan = self._bf16_table_plan(
+                    target,
+                    fam,
+                    base or repo_id or "",
+                    memory_mode,
+                    cpu_offload,
+                    kind = kind,
+                    repo_id = repo_id,
+                    fetch_base = fetch_base,
+                    text_encoder_quant = text_encoder_quant,
+                    device_memory_override = replace(memory, free_mib = memory.total_mib),
+                )
+                int8 = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
+                if int8 is None or not dense_denoiser_exceeds_host_ram(
+                    plan, int8.steady_transformer_mib, self._outgoing_host_mib()
+                ):
+                    return False
+            # Last: these import torchao and may start the scheme probe's child.
+            if (
+                not _uncompiled_int8_runs(target)
+                or _planned_quant_scheme(
+                    fam, target, TQ_AUTO, base_repo = base, prequant_path = prequant_path
+                )
+                != TQ_INT8
+            ):
+                return False
+            if int8_only_on_disk:
+                return True
+        except Exception:  # noqa: BLE001 - unanswerable keeps bf16
+            return False
+        logger.info(
+            "diffusion.transformer_quant: auto takes int8 without a compile: the 16-bit transformer is larger than the "
+            "free RAM and would be read from the disk in every step (%s=0 keeps 16 bits)",
+            UNCOMPILED_INT8_ENV,
+        )
+        return True
 
     def _rocm_native_read_scope(self, fam: Any, kwargs: dict, scheme: Optional[str]) -> Any:
         """``rocm_native_read_scope`` for the load's card (``gpu_ordinal``); inactive when unanswerable."""
@@ -13234,7 +13371,7 @@ class DiffusionBackend:
                     and _has_active_lora(loras)
                     and normalize_transformer_quant(transformer_quant) is not None
                     and (
-                        gguf_int8.takes(fam, target, gguf_filename, base)
+                        gguf_int8.takes(fam, target, gguf_filename, base, repo_id, checkpoint_base)
                         # Nothing to bake into: this device builds no INT8 model, or its 16-bit weights are not on disk.
                         or not dense_transformer_supported(target)
                         or not _transformer_prefetched
@@ -14794,6 +14931,8 @@ class DiffusionBackend:
                                         pipe_kwargs["transformer"] = resident_cached
                                         hosted_native_scheme = native_scheme
                                         native_resident_hit = True
+                                if pipeline_seed_scheme is None and not native_resident_hit:
+                                    card_room_ahead.drop()  # taken for a stored build this load does not read
                                 if (
                                     pipeline_seed_scheme is None
                                     and not _has_active_lora(loras)
@@ -15640,7 +15779,12 @@ class DiffusionBackend:
                             None
                             if native_scheme is not None
                             else _pipeline_quant_uncompilable_reason(
-                                target, fam, speed_mode, model_kind = kind, probe = True
+                                target,
+                                fam,
+                                speed_mode,
+                                model_kind = kind,
+                                probe = True,
+                                scheme = transformer_quant_pinned,
                             )
                         )
                         # from_pretrained widens a raw fp8/int8 checkpoint to bf16, erasing the one thing the blocker
@@ -15888,6 +16032,7 @@ class DiffusionBackend:
                                 for attr, _module in denoisers if cached_scheme is None else ():
                                     with (
                                         int8_text_stream_scope(not keeps_resident),
+                                        keep_built_layers_on_card(keeps_resident),
                                         quantise_host_linears_on(quant_device),
                                     ):
                                         scheme = quantize_transformer(
@@ -16006,7 +16151,7 @@ class DiffusionBackend:
                     )
                     split_refine = _SplitPreviewRefine()
                     split_expected = _layer_split_expected(pipe, plan, split_refine)
-                    # A torchao (or torchao-free resident) int8 DiT must be compiled: eager is ~30x slower, losing to GGUF.
+                    # A torchao (or torchao-free resident) int8 DiT compiles where it can.
                     if (comfy_compile or pipeline_seed_scheme is not None) and _has_active_lora(
                         loras
                     ):
@@ -16062,7 +16207,7 @@ class DiffusionBackend:
                     if quant_forces_compile and effective_speed == SPEED_OFF:
                         logger.info(
                             "diffusion.transformer_quant: forcing speed_mode=default "
-                            "(quantized transformer must be compiled; eager is ~30x slower)"
+                            "(a quantized transformer is compiled where this process can)"
                         )
                         effective_speed = SPEED_DEFAULT
                     if (
@@ -16547,7 +16692,9 @@ class DiffusionBackend:
                     if (
                         kind == "gguf"
                         and transformer_quant_auto
-                        and gguf_int8.takes(fam, target, gguf_filename, base)
+                        and gguf_int8.takes(
+                            fam, target, gguf_filename, base, repo_id, checkpoint_base
+                        )
                     ):
                         gguf_int8.allow(pipe)
                     if gguf_int8.multiply_in_int8(pipe, fam, target, speed_applied, logger):
@@ -16574,10 +16721,15 @@ class DiffusionBackend:
                         and native_scheme is None
                         and not speed_applied.get("compiled")
                     ):
-                        # Compile did not engage: quantized transformer runs eager, far slower than the GGUF it replaced.
-                        logger.warning(
-                            "diffusion.transformer_quant: %s engaged but the transformer is NOT "
-                            "compiled; eager torchao quant is ~30x slower than GGUF here",
+                        # int8 costs about the 16-bit step then; the other schemes were never measured uncompiled.
+                        note = (
+                            logger.info
+                            if transformer_quant_engaged == TQ_INT8
+                            and _uncompiled_int8_runs(target)
+                            else logger.warning
+                        )
+                        note(
+                            "diffusion.transformer_quant: %s runs without a compile here",
                             transformer_quant_engaged,
                         )
                     # Before the cast and placement, so the unused tower is never cast or moved.
@@ -22319,15 +22471,14 @@ class DiffusionBackend:
                                 if guard_capture_gen is not None:
                                     guard_release_mib = solo_release_mib
                     verdict = None
+                    asked_again = False
                     if (
                         fam.name == q21_host_prefix.FAMILY
                         and guard_reference_pixels > 0
                         and not (guard_batch > 1 and oom_split_blocked())
                     ):
                         # no room for the pictures' stored keys and values: keep those in system memory
-                        verdict, restore_host_prefix = q21_host_prefix.admit(
-                            state.pipe,
-                            guard_kwargs,
+                        q21_edit = dict(
                             reference_pixels = guard_reference_pixels,
                             cfg = guard_cfg,
                             itemsize = 4 if "32" in str(state.dtype) else 2,
@@ -22337,8 +22488,48 @@ class DiffusionBackend:
                             resolution = ref_resolution,
                             logger = logger,
                         )
+                        q21_answer = None
+
+                        def _admit_q21(cur: Optional[dict] = None) -> tuple[dict, Any, Any]:
+                            """``(guard kwargs, verdict or the refusal's text, undo)``; the same answer while the card's
+                            free memory is the same"""
+                            nonlocal q21_answer
+                            cur = cur or _guard_kwargs()
+                            if (
+                                q21_answer is None
+                                or q21_answer[0]["device_memory"] != cur["device_memory"]
+                            ):
+                                try:
+                                    q21_answer = (
+                                        cur,
+                                        *q21_host_prefix.admit(state.pipe, cur, **q21_edit),
+                                    )
+                                except ImageActivationShortfallError as exc:
+                                    # not the exception: its traceback would keep this request in memory
+                                    q21_answer = (cur, str(exc), None)
+                            return q21_answer
+
+                        # the room above and the released groups emptied PyTorch's cache just now
+                        asked_again = True
+                        guard_kwargs, verdict, restore_host_prefix = rocm_card_room.ask_again(
+                            guard_target.torch_device,
+                            _admit_q21(guard_kwargs),
+                            _admit_q21,
+                            lambda ans: isinstance(ans[1], str)
+                            or (ans[1] is None and _guard_refuses(ans[0])),
+                        )
+                        if isinstance(verdict, str):
+                            raise ImageActivationShortfallError(verdict)
                     if verdict is None:
                         try:
+                            if not asked_again:
+                                # emptied just now, as above
+                                guard_kwargs = rocm_card_room.ask_again(
+                                    guard_target.torch_device,
+                                    guard_kwargs,
+                                    _guard_kwargs,
+                                    _guard_refuses,
+                                )
                             verdict = raise_on_image_activation_shortfall(**guard_kwargs)
                         except ImageActivationShortfallError:
                             if pictures_refusal is None:
@@ -24505,6 +24696,7 @@ class DiffusionBackend:
             "family": state.family.name,
             "base_repo": state.base_repo,
             "device": state.device,
+            "default_size": cpu_start_size(state.family.name, state.device),
             "dtype": state.dtype,
             "model_kind": state.kind,
             "gguf_filename": state.gguf_filename,

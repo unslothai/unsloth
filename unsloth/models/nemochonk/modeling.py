@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import contextvars
 import os
 
 import torch
@@ -31,6 +22,7 @@ from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
 from .frozen_experts import frozen_experts
+from .fused_steps import fused, fused_relu2, gated_norm, mix_qkv, read_streams, write_streams
 from .static_cache import StaticStep, fresh, full_width, is_static, static_supported
 
 __all__ = [
@@ -51,8 +43,12 @@ NEMOCHONK_STATS = {
     "experts_loop": 0,
     "sparse_topk": 0,
     "dense_attention": 0,
+    "fused_steps": 0,
 }
 
+
+# Set by a layer without a cache. Not an argument: the experts' parallel wrappers refuse an extra one.
+_NO_CACHE = contextvars.ContextVar("nemochonk_no_cache", default = False)
 
 _ATTENTION_LORA = ("q_proj", "k_proj", "v_proj", "o_proj")
 
@@ -121,6 +117,10 @@ class NemoChonkStreamConnection(NemoChonkStreamRead):
         self.max_forget = max_forget
 
     def write(self, streams, update):
+        if _NO_CACHE.get() and fused(streams, self.write_logit, self.retention_logit):
+            return write_streams(
+                streams, update, self.write_logit, self.retention_logit, self.max_forget
+            )
         acc = _acc(streams)
         keep = 1.0 - self.max_forget * torch.sigmoid(-self.retention_logit.to(acc))
         gain = 2.0 * torch.sigmoid(self.write_logit.to(acc))
@@ -129,6 +129,8 @@ class NemoChonkStreamConnection(NemoChonkStreamRead):
 
 
 def clamped_relu2(x, scale):
+    if _NO_CACHE.get() and fused(x):
+        return fused_relu2(x, scale)
     clamped = (scale * torch.tanh(x.to(_acc(x)) / scale)).to(x.dtype)
     rows = F.relu(clamped)
     # Not square(): pow runs in float32 under autocast, and float32 rows keep the experts off the fused kernels.
@@ -212,13 +214,25 @@ def delta_product(
     b, t, h, r, dk = k.shape
     k = _l2_normalize(k).transpose(2, 3).reshape(b, t * r, h, dk)
     v = v.transpose(2, 3).reshape(b, t * r, h, v.shape[-1])
-    beta = beta.transpose(2, 3).reshape(b, t * r, h)
     q = F.pad(_l2_normalize(q).unsqueeze(2), (0, 0, 0, 0, r - 1, 0)).reshape(b, t * r, h, dk)
-    g = F.pad(log_decay.unsqueeze(2), (0, 0, 0, r - 1)).reshape(b, t * r, h)
-    out, state = _delta_backend(q)(
-        q, k, v, g, beta, initial_state = state, output_final_state = output_state
-    )
+    out, state = delta_updates(q, k, v, log_decay, beta, state, output_state)
     return out[:, r - 1 :: r], state
+
+
+def delta_updates(
+    q,
+    k,
+    v,
+    log_decay,
+    beta,
+    state = None,
+    output_state = False,
+):
+    """The rule over one row per update. `q` is zero but on a token's last row, the one to read."""
+    b, t, h, r = beta.shape
+    beta = beta.transpose(2, 3).reshape(b, t * r, h)
+    g = F.pad(log_decay.unsqueeze(2), (0, 0, 0, r - 1)).reshape(b, t * r, h)
+    return _delta_backend(q)(q, k, v, g, beta, initial_state = state, output_final_state = output_state)
 
 
 class NemoChonkLinearAttention(nn.Module):
@@ -247,6 +261,16 @@ class NemoChonkLinearAttention(nn.Module):
         self.decay_bias = nn.Parameter(torch.zeros(h))
         self.o_norm = NemoChonkRMSNorm(h * self.dv, config.rms_norm_eps, groups = h)
 
+    def _decay(self, x):
+        acc = _acc(x)
+        log_decay = -self.decay_log.to(acc).exp() * F.softplus(
+            self.decay_proj(x).to(acc) + self.decay_bias.to(acc)
+        )
+        if self.lower_bound is not None:
+            log_decay = log_decay.clamp_min(self.lower_bound)
+        beta = self.beta_proj(x).to(acc).sigmoid()
+        return log_decay, beta.view(*x.shape[:2], self.heads, self.updates)
+
     def forward(
         self,
         x,
@@ -258,20 +282,20 @@ class NemoChonkLinearAttention(nn.Module):
             # zeroed padding rows add no input to the conv window or the state
             x = x * attention_mask[:, -t:, None].to(x.dtype)
         h, r = self.heads, self.updates
-        qkv = torch.cat([self.q_proj(x), self.k_proj(x), self.v_proj(x)], dim = -1).transpose(1, 2)
+        q, k, v = self.q_proj(x), self.k_proj(x), self.v_proj(x)
+        if cache is None and fused(q, self.qkv_conv, self.o_norm.weight):
+            steps = mix_qkv(q, k, v, self.qkv_conv, (h, r, self.dk, self.dv))
+            out, _ = delta_updates(*steps, *self._decay(x))
+            gate = self.output_gate(x)
+            return self.o_proj(gated_norm(out, gate, self.o_norm.weight, self.o_norm.eps))
+        qkv = torch.cat([q, k, v], dim = -1).transpose(1, 2)
         saved = cache.layers_state[self.layer_idx] if cache is not None else None
         window = saved[0] if saved is not None else qkv.new_zeros(b, qkv.shape[1], self.kernel - 1)
         qkv = torch.cat([window.to(qkv.dtype), qkv], dim = -1)
         weight = self.qkv_conv.to(qkv.dtype).unsqueeze(1)
         mixed = F.silu(F.conv1d(qkv, weight, groups = qkv.shape[1])).transpose(1, 2)
         q, k, v = mixed.split([h * self.dk, h * r * self.dk, h * r * self.dv], dim = -1)
-        acc = _acc(x)
-        log_decay = -self.decay_log.to(acc).exp() * F.softplus(
-            self.decay_proj(x).to(acc) + self.decay_bias.to(acc)
-        )
-        if self.lower_bound is not None:
-            log_decay = log_decay.clamp_min(self.lower_bound)
-        beta = self.beta_proj(x).to(acc).sigmoid().view(b, t, h, r)
+        log_decay, beta = self._decay(x)
         out, state = delta_product(
             q.reshape(b, t, h, self.dk),
             k.reshape(b, t, h, r, self.dk),
@@ -498,6 +522,8 @@ class NemoChonkExperts(nn.Module):
             )
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
+            if getattr(blocks, "_unsloth_pp_placeholder", False):
+                param._unsloth_pp_placeholder = True
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             self.register_parameter(f"{name}_proj", param)
@@ -593,6 +619,11 @@ class NemoChonkMoE(nn.Module):
         return self.shared_experts(x) + routed
 
 
+def _pipeline_stage(module):
+    ctx = getattr(module.__dict__.get("_unsloth_pp_stage"), "ctx", None)
+    return ctx if ctx is not None and ctx.active else None
+
+
 class NemoChonkDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -617,6 +648,28 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
             )
             self.mlp_streams = NemoChonkStreamConnection(*args)
 
+    def _stream_weights(self):
+        parts = [self.attn_streams, self.input_layernorm]
+        if self.has_mlp:
+            parts += [self.mlp_streams, self.post_attention_layernorm]
+        if self.is_moe:
+            parts += [self.mlp.shortcut_read, self.mlp.shortcut_norm]
+        return [p for part in parts for p in part.parameters()]
+
+    def _fused_forward(self, streams, attention_mask):
+        """The steps of forward, each read with its norm and each write as one kernel."""
+        _count("fused_steps")
+        reads = [(self.attn_streams.read_logit, self.input_layernorm.weight)]
+        if self.is_moe:
+            reads.append((self.mlp.shortcut_read.read_logit, self.mlp.shortcut_norm.weight))
+        x, *shortcut, streams = read_streams(streams, reads, self.input_layernorm.eps)
+        streams = self.attn_streams.write(streams, self.self_attn(x, attention_mask))
+        if self.has_mlp:
+            reads = [(self.mlp_streams.read_logit, self.post_attention_layernorm.weight)]
+            x, streams = read_streams(streams, reads, self.post_attention_layernorm.eps)
+            streams = self.mlp_streams.write(streams, self.mlp(x, *shortcut))
+        return streams
+
     def forward(
         self,
         hidden_states,
@@ -624,7 +677,17 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
         cache = None,
         **kwargs,
     ):
-        streams = hidden_states
+        if torch.compiler.is_compiling():
+            return self._forward(hidden_states, attention_mask, cache)
+        token = _NO_CACHE.set(cache is None)
+        try:
+            return self._forward(hidden_states, attention_mask, cache)
+        finally:
+            _NO_CACHE.reset(token)
+
+    def _forward(self, streams, attention_mask, cache):
+        if cache is None and fused(streams, *self._stream_weights()):
+            return self._fused_forward(streams, attention_mask)
         shortcut = self.mlp.shortcut(streams) if self.is_moe else None
         update = self.self_attn(
             self.input_layernorm(self.attn_streams(streams)), attention_mask, cache
@@ -772,6 +835,10 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         self.norm = NemoChonkRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
+
+    @staticmethod
+    def _unsloth_pp_carry(config):
+        return [((config.num_residual_streams, config.hidden_size), None)]
 
     def get_input_embeddings(self):
         return self.embed_tokens
@@ -933,6 +1000,16 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
             output_hidden_states = output_hidden_states,
         )
         hidden = out.last_hidden_state
+        stage = _pipeline_stage(self) if labels is not None else None
+        if stage is not None:
+            from ..pp_native import PP_FUSED_CE_STATS, _fused_stage_loss
+
+            loss = _fused_stage_loss(
+                self, hidden, labels, kwargs.get("num_items_in_batch"), stage.loss_scaler
+            )
+            if loss is not None:
+                return CausalLMOutputWithPast(loss = loss)
+            PP_FUSED_CE_STATS["logits"] += 1
         if labels is None:
             if isinstance(logits_to_keep, int):
                 hidden = hidden[:, -logits_to_keep:] if logits_to_keep > 0 else hidden

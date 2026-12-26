@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""4-bit base + LoRA in one launch on NVIDIA (unsloth/kernels/nf4_lora_rows_cuda.py): the kernel builds for every card
-generation (needs only NVRTC), what it computes against float32 (needs a card), which PEFT layers take it."""
 
 import contextlib
 import copy
 import ctypes
+import os
 import pickle
+import subprocess
 import sys
 import threading
 from types import SimpleNamespace
@@ -121,8 +121,7 @@ def _share_of_a_small_lora(
     dtype,
     values = 2**19,
 ):
-    """What is left of a LoRA of 0.02% of the base output, over that many output values: one rounding keeps 1 +- 0.012
-    of it in bf16, rounding the base first keeps about 0.1 (0.7 in fp16)."""
+    """One rounding keeps about all of a tiny LoRA; rounding the base first loses most of it."""
     N, K = w.shape
     g = torch.Generator(w.device).manual_seed(rows)
     kept = whole = 0.0
@@ -233,7 +232,7 @@ def test_the_kept_launch_is_not_copied():
 
 @needs_gpu
 def test_a_part_of_a_fused_weight_with_plain_scales(everywhere):
-    """vLLM: q, k and v are parts of one buffer, their scales are unpacked, the weight comes transposed."""
+    """vLLM passes q, k, v as parts of one buffer, with unpacked scales and a transposed weight."""
     dtype = _dtypes()[-1]
     a, b = _weight(64, 128, False, dtype), _weight(192, 128, False, dtype)
     fused = torch.cat([a.data.reshape(-1), b.data.reshape(-1)])
@@ -270,6 +269,47 @@ def test_rows_that_lie_apart_and_an_output_buffer(everywhere):
     assert everywhere()["refused"] == 1
 
 
+_RECORD = """
+import sys
+import torch
+from bitsandbytes.nn import Params4bit
+from unsloth.kernels import nf4_lora_rows_cuda as L
+
+L._ENV = "all"
+L._layout = lambda *shape: ((1, 2, 0, 1, 1), 1)  # X @ A in a launch of its own
+dtype = torch.float16 if sys.argv[1] == "16" else torch.bfloat16
+torch.manual_seed(0)
+w = Params4bit(torch.randn(512, 2048), requires_grad = False, quant_type = "nf4").cuda()
+w.quant_state.dtype = dtype
+X, A, B = (torch.randn(*n, device = "cuda", dtype = dtype) for n in ((4, 2048), (16, 2048), (512, 16)))
+run = lambda: L.nf4_lora_linear(X, w, w.quant_state, A, B, 0.75)
+run()
+side, graph = torch.cuda.Stream(), torch.cuda.CUDAGraph()
+with torch.cuda.graph(graph, stream = side):
+    recorded = run()
+X.copy_(X.flip(0))
+torch.cuda.synchronize()
+with torch.cuda.stream(side):
+    graph.replay()
+torch.cuda.synchronize()
+assert torch.equal(recorded, run()) and not L._FAILED
+assert L.STATS["calls"] == 3, L.STATS
+print("recorded")
+"""
+
+
+@needs_gpu
+@pytest.mark.parametrize("dtype", _dtypes())
+def test_the_first_recording_of_a_process_after_a_plain_launch(dtype):
+    bits = "16" if dtype == torch.float16 else "b16"
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, PYTHONPATH = os.pathsep.join([root, os.environ.get("PYTHONPATH", "")]))
+    done = subprocess.run(
+        [sys.executable, "-c", _RECORD, bits], capture_output = True, text = True, env = env
+    )
+    assert "recorded" in done.stdout, done.stderr[-2000:]
+
+
 @needs_gpu
 def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
     import bitsandbytes as bnb, peft
@@ -289,7 +329,7 @@ def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
         got = layer(x)
         assert everywhere() == {"calls": 1, "refused": 0}
         assert torch.allclose(got.float(), want.float(), rtol = 0.02, atol = 0.02)
-        layer(x.expand(4, 3, 128))  # a prompt
+        layer(x.expand(4, 3, 128))
         with model.disable_adapter():
             layer(x)
     layer(x)  # needs gradients for LoRA
@@ -297,7 +337,7 @@ def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
 
 
 def test_which_rows_take_it_on_which_card(monkeypatch):
-    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89)[index])
+    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120, 89, 86)[index])
     monkeypatch.setattr(L.torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
 
@@ -313,9 +353,11 @@ def test_which_rows_take_it_on_which_card(monkeypatch):
 
     try:
         assert rows(3) == list(range(1, 33)) and rows(3, lora = False) == rows(3, env = "0") == []
-        assert rows(0) == rows(1) == rows(2) == []
+        assert rows(0) == list(range(2, 33)) and rows(0, lora = False) == []
+        assert rows(1) == rows(2, lora = False) == rows(4, lora = False) == []
+        assert rows(2) == list(range(2, 33)) and rows(4) == list(range(1, 33))
         assert rows(1, env = "16") == rows(1, False, "16") == list(range(1, 17))
-        # One row on an RTX 50: base and LoRA one by one are 1% faster.
+        # One row on an RTX 50: base and LoRA one by one are 1% faster. On a T4 it is no faster.
         assert rows(2, env = "16") == list(range(2, 17))
         assert rows(2, env = "all") == list(range(1, L.MAX_ROWS + 1))
     finally:
@@ -328,26 +370,23 @@ def test_an_x_on_the_cpu_is_left_alone():
 
 
 def test_one_and_two_rows_on_a_t4():
-    """Timed on a T4 (GPU time in a CUDA graph over today's path): the one launch kernel where it wins, two steps else."""
     for M, N, K, one in (
-        (1, 2048, 1536, True),  # 0.69
-        (1, 10240, 2560, True),  # 0.56
-        (1, 1536, 6144, False),  # 1.23
-        (1, 4096, 4096, False),  # 1.34
-        (2, 1536, 6144, True),  # 0.95
-        (2, 2560, 10240, True),  # 0.81
-        (2, 4096, 4096, False),  # 1.00
-        (2, 3072, 8192, False),  # 1.04
-        (2, 4096, 14336, False),  # 1.10
-        (4, 4096, 14336, True),  # 0.76
-        (8, 14336, 4096, True),  # 0.48
+        (1, 2048, 1536, True),
+        (1, 10240, 2560, True),
+        (1, 1536, 6144, False),
+        (1, 4096, 4096, False),
+        (2, 1536, 6144, True),
+        (2, 2560, 10240, True),
+        (2, 4096, 4096, False),
+        (2, 3072, 8192, False),
+        (2, 4096, 14336, False),
+        (4, 4096, 14336, True),
+        (8, 14336, 4096, True),
     ):
         assert L._pays(M, N, K, 75) is one, (M, N, K)
 
 
 class _OnCard(torch.Tensor):
-    """Host memory that says it is on card 0."""
-
     device = property(lambda self: torch.device("cuda", 0))
     is_cuda = property(lambda self: True)
 
@@ -361,7 +400,6 @@ def _on_card(*shape, dtype = torch.float16):
 
 @pytest.fixture
 def card(monkeypatch):
-    """An RTX 4060 Ti whose driver only notes what it is told to launch: (kernel, values)."""
     launched = []
 
     class Launch:
@@ -382,6 +420,7 @@ def card(monkeypatch):
     monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream = 7))
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
     monkeypatch.setattr(L.C, "library", lambda kind: driver)
@@ -418,7 +457,6 @@ def _adapters(
 
 @pytest.fixture(params = [0, 1])
 def before(request, monkeypatch):
-    """X @ A inside the one launch, or in one before."""
     monkeypatch.setattr(L, "_balanced", lambda *shape: (2, 8, 0, request.param, 1))
     L._layout.cache_clear()
     yield request.param
@@ -476,6 +514,14 @@ def test_another_stream_waits_for_the_scratch(card, before, monkeypatch):
         monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
         L.nf4_lora_linear(_on_card(8, 1, 128), w, state, *adapters, 0.5)
     assert waits == ([(8, 7, 4), (7, 8, 8)] if before else [])
+
+    # Nothing waits inside a recording; the launch after it waits for the stream that recorded.
+    waits.clear()
+    for number, recording in ((8, True), (7, False)):
+        stream = Stream(number)
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: recording)
+        L.nf4_lora_linear(_on_card(8, 1, 128), w, state, A, B, 0.5)
+    assert [w[:2] for w in waits] == ([(7, 8)] if before else [])
 
 
 def test_two_threads_do_not_mix_their_launches(card, before):
@@ -546,14 +592,14 @@ def test_a_trainable_bias_keeps_fast_linear_forward_off_the_kernel(monkeypatch, 
     monkeypatch.setattr(U, "_nf4_lora_takes", lambda *args: True)
     monkeypatch.setattr(U._dequant_cache, "_is_bnb_nf4", lambda state: True)
     monkeypatch.setattr(U, "get_lora_parameters_bias", lambda proj: (w, state, A, B, 0.5, bias))
-    monkeypatch.setattr(U, "_lora_first_decode", lambda device: False)
+    monkeypatch.setattr(U, "_lora_first_decode", lambda device, rows: False)
 
     def call():
         try:
             U.fast_linear_forward(torch.nn.Linear(1, 1), _on_card(8, 1, 128))
         except Taken:
             return True
-        except Exception:  # the other routes need a card
+        except Exception:
             return False
 
     assert bool(call()) == (not trainable)

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RAG embedder served by a saved connection's OpenAI-compatible ``/embeddings`` endpoint.
-
-Selected by an embedding model of the form ``connection:<connection name or id>/<model id>``,
-so nothing is loaded locally and the connection's own server decides where the model runs."""
+"""RAG embedder on a saved connection; model is connection:<name or id>/<model id>."""
 
 from __future__ import annotations
 
@@ -27,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 _RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _ATTEMPTS = 3
-# Text Embeddings Inference refuses more inputs per request by default (--max-client-batch-size 32).
+# Text Embeddings Inference's default --max-client-batch-size.
 _MAX_BATCH = 32
 _TIMEOUT = httpx.Timeout(120.0, connect = 10.0)
 
@@ -74,7 +71,7 @@ def _client_for(model_name: str):
     for _ in range(3):
         provider, model = resolve_connection_model(model_name)
         api_key = credential_secrets.get_provider_api_key(provider["id"]) or ""
-        # Re-read: an edit landing between the two reads must not send the new key to the old URL.
+        # Re-read: an edit between the two reads must not send the new key to the old URL.
         again, _ = resolve_connection_model(model_name)
         if all(provider.get(k) == again.get(k) for k in destination):
             break
@@ -96,7 +93,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def _server_of(base_url: str) -> str:
-    # Spellings of one server are one server; userinfo and query carry credentials, not a server.
+    # Normalise spellings of one server; userinfo and query are credentials, so drop them.
     try:
         parts = urlsplit(base_url.strip())
         host = (parts.hostname or "").rstrip(".")
@@ -119,7 +116,7 @@ def connection_destination(provider: dict) -> str:
 
 
 def connection_identity(name: str, destination: str | None = None) -> str:
-    # The server is part of the vector space, not only the connection name and model id.
+    # The server is part of the vector space, not only the name and model id.
     if destination is None:
         try:
             destination = connection_destination(_find_connection(name)[0])
@@ -143,7 +140,7 @@ def stamp_legacy_identities(conn) -> None:
         )
 
 
-# Every digit, symbol, newline and letter run is >= 1 WordPiece token: an upper bound for 512-token embedders.
+# Each digit, symbol, newline and letter run is >= 1 WordPiece token.
 _TOKEN_UNITS = re.compile(r"\d|[^\W\d_]+|[^\w\s]|_|\n")
 
 
@@ -154,7 +151,7 @@ def _estimate_tokens(text: str) -> int:
 
 
 def _remote_http_client() -> httpx.Client:
-    # Same proxy policy as chat on a connection (external_provider._create_shared_http_client, #6090).
+    # Same proxy policy as chat (external_provider._create_shared_http_client, #6090).
     try:
         return httpx.Client(timeout = _TIMEOUT)
     except (ImportError, ValueError) as exc:
@@ -265,6 +262,6 @@ class ConnectionEmbeddingBackend:
     def warm(self, *, model_name = None):
         self.dim(model_name = model_name)
 
-    # Not _shutdown: an unload must not close the pool under an encode still running on it.
+    # Not _shutdown: unload must not close the pool under a running encode.
     def close(self) -> None:
         self._http.close()

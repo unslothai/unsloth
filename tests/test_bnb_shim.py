@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Unsloth's bitsandbytes stand-in (unsloth/bnb_shim), CPU only. Each case runs in a fresh
-interpreter that loads the installer by path (no `import unsloth`), so the real bitsandbytes, if
-installed, never leaks between cases."""
-
 import json
 import os
 import subprocess
@@ -592,8 +588,7 @@ def test_native_library_reads_as_missing():
 
 
 def test_unusable_probe_pins_windows_rocm_version_first():
-    # A Windows ROCm wheel only loads once BNB_ROCM_VERSION is pinned: the probe must pin it before
-    # importing bitsandbytes, or a working install reads as broken and gets replaced.
+    # A Windows ROCm wheel only loads once BNB_ROCM_VERSION is pinned, so pin before importing.
     out = run(
         f"""
         import types, torch
@@ -680,8 +675,7 @@ def test_paged_optimizers_still_offload_their_state():
 
 @pytest.mark.parametrize("route", ["checkpoint", "one step", "one step with room"])
 def test_torch_compile_does_not_keep_the_decoded_weights(route):
-    """A traced step saved every layer's 16-bit weight from the forward to the backward: 2.4 GB more for a 2B model.
-    One step: the route on a GPU, here without a kernel. It keeps them only while the GPU has room."""
+    """ "one step" is the GPU route, run here without a kernel."""
     out = run(
         """
         assert shim.install()

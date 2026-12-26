@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Section header drag: DOM-only updates during the move (re-rendering the sidebar lagged);
-// pointer events because the desktop webview never forwards the HTML5 drag API.
+// Pointer events: the desktop webview never forwards the HTML5 drag API.
 
 import { useCallback, useEffect, useRef } from "react";
 
@@ -39,7 +38,6 @@ export function sectionLandingAt(
   return last ? { target: last.key, edge: "bottom" } : null;
 }
 
-/** Whether landing `key` changes the drawn order; a no-op landing draws no line. */
 export function landingMoves(
   drawn: readonly string[],
   key: string,
@@ -108,7 +106,6 @@ export function useSectionDrag(
     const block = event.currentTarget;
     const parent = block.parentElement;
     if (!parent) return;
-    // Typed here, not narrowed: the hoisted handlers below would lose the narrowing.
     const list: HTMLElement = parent;
     gesture.current?.end();
 
@@ -144,7 +141,6 @@ export function useSectionDrag(
       copy.tabIndex = -1;
       ghost.append(copy);
       const inset = 10;
-      // Lifted where the header is, so a frame before the first transform is not at the top.
       ghostTop = textRect.top - 6;
       Object.assign(ghost.style, {
         top: `${ghostTop}px`,
@@ -210,7 +206,7 @@ export function useSectionDrag(
       });
     };
 
-    /** Edge-scroll step from the frame loop: a resting pointer sends no moves. */
+    /** Run from the frame loop: a resting pointer sends no moves. */
     const edgeScroll = () => {
       const view = scroller.getBoundingClientRect();
       if (pointerY < view.top + EDGE_PX) scroller.scrollTop -= EDGE_STEP_PX;
@@ -259,7 +255,7 @@ export function useSectionDrag(
     };
     gesture.current = self;
 
-    /** The release clicks the header it lands on, which would fold the section just moved. */
+    /** The release clicks the header under it, which would fold the moved section. */
     const swallowClick = () => {
       const stop = (clicked: MouseEvent) => {
         clicked.preventDefault();
@@ -320,7 +316,7 @@ export function useSectionDrag(
         place();
         frame = requestAnimationFrame(onFrame);
       }
-      // Place once a frame: moves outpace frames, and each placement reads every box.
+      // Placed per frame, not per move: each placement reads every box.
       moved.preventDefault();
     }
 
@@ -353,7 +349,7 @@ export function useSectionDrag(
       }
       keyEvent.preventDefault();
       keyEvent.stopPropagation();
-      // The button is still down: keep listening so its release does not fold the section.
+      // Button still down: keep listening so its release does not fold the section.
       escaped = true;
       putDown();
     }

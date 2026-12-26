@@ -12,8 +12,7 @@ from utils import hf_cache_settings
 
 
 def test_an_interrupted_split_quant_is_still_offered_from_its_folder(cache_locations):
-    """list_local_gguf_variants sees the quant while complete_snapshot_variants excludes it, so
-    the merge must keep it as a partial source with its folder rather than drop the row."""
+    """An incomplete split quant must stay listed, as a partial source with its folder."""
     from hub.utils.gguf_sources import cached_gguf_source_partial, cached_gguf_sources
 
     repo_id, expected = cache_locations
@@ -24,7 +23,6 @@ def test_an_interrupted_split_quant_is_still_offered_from_its_folder(cache_locat
     (snap / f"Model-{quant}-00001-of-00002.gguf").write_bytes(b"0" * 256)
     inventory_scan.invalidate_hf_cache_scans()
 
-    # Excluded by the scan as incomplete, so the fallback carries it.
     source = cached_gguf_sources(repo_id)[quant.lower()]
     assert source.snapshot == snap
 
@@ -43,8 +41,7 @@ def test_an_interrupted_split_quant_is_still_offered_from_its_folder(cache_locat
 
 
 def test_merging_a_root_row_recomputes_the_default(cache_locations, monkeypatch):
-    """The default is chosen among ROOT rows, so a default picked from the active cache alone
-    must be recomputed once a remembered folder contributes a root checkpoint."""
+    """The default is picked among root rows, so a remembered root checkpoint must recompute it."""
     from hub.utils.gguf import GgufVariantInfo
 
     repo_id, expected = cache_locations
@@ -68,8 +65,7 @@ def test_merging_a_root_row_recomputes_the_default(cache_locations, monkeypatch)
 
 
 def test_duplicate_ranking_honors_current_companion_readiness(cache_locations):
-    """No local rule can see a companion the CURRENT revision newly requires, so a duplicate
-    the snapshot itself judges partial must not outrank a usable copy of the same quant."""
+    """A duplicate missing a newly required companion must not outrank a usable copy."""
     from hub.utils.gguf_sources import cached_gguf_sources
 
     repo_id, expected = cache_locations
@@ -86,7 +82,6 @@ def test_duplicate_ranking_honors_current_companion_readiness(cache_locations):
     )[quant.lower()].snapshot
     assert chosen == remembered_snap
 
-    # Ranking compares readiness; it is not biased toward the active copy.
     readiness = {active_snap: True, remembered_snap: False}
     kept = cached_gguf_sources(
         repo_id, scoped_ready = lambda snapshot, _quant: readiness.get(snapshot)
@@ -95,7 +90,6 @@ def test_duplicate_ranking_honors_current_companion_readiness(cache_locations):
 
 
 def test_the_merged_default_prefers_a_ready_row(cache_locations):
-    """An offline merge must not recommend a torn remembered quant merely for ranking higher."""
     repo_id, expected = cache_locations
     active = hf_cache_settings.get_hf_cache_paths().hub_cache
     active_repo = next(repo for repo, _ in expected.values() if repo.parent == active)
@@ -116,7 +110,6 @@ def test_the_merged_default_prefers_a_ready_row(cache_locations):
 
 
 def test_a_remembered_partial_keeps_its_resume_metadata(cache_locations, monkeypatch):
-    """Resume metadata must describe the ACTIVE cache where downloads land, not a partial's folder."""
     from hub.utils import download_manifest
 
     repo_id, expected = cache_locations
@@ -152,9 +145,8 @@ def test_a_remembered_partial_keeps_its_resume_metadata(cache_locations, monkeyp
     assert variant.partial and not variant.downloaded
     # Delete and load resolve via the copy the row was listed from.
     assert variant.cache_path == str(repo)
-    # No marker or manifest in the active root, so there is no transport to name.
     assert variant.partial_transport is None
-    # Judged against the active root: the partial's own folder is not where the resume goes.
+    # Resumability is judged against the active root, where the resume downloads.
     assert roots and all(root.parent == active for root in roots), roots
     assert variant.partial_resumable is False
     assert variant.download_remaining_bytes == 4096
@@ -181,7 +173,7 @@ def test_a_remembered_partial_keeps_its_resume_metadata(cache_locations, monkeyp
 
 
 def test_a_cached_only_quant_is_judged_by_its_own_partial_state(cache_locations, monkeypatch):
-    """Unlisted quant: no scoped answer, so its own snapshot verdict decides, or a cancel shows loadable."""
+    """An unlisted quant is judged by its own snapshot, or a cancel shows as loadable."""
     from hub.utils import gguf_sources
     from hub.utils.gguf import GgufVariantInfo
 
@@ -213,7 +205,6 @@ def test_a_cached_only_quant_is_judged_by_its_own_partial_state(cache_locations,
 
 
 def test_the_delete_preview_follows_the_copy_the_row_carries(cache_locations, cache_client):
-    """The delete preview must measure the copy the row resolved, not the active duplicate."""
     repo_id, expected = cache_locations
     active = hf_cache_settings.get_hf_cache_paths().hub_cache
     quant = "Q4_K_M"
@@ -242,7 +233,6 @@ def test_the_delete_preview_follows_the_copy_the_row_carries(cache_locations, ca
 def test_delete_preview_rejects_an_invalid_explicit_cache_copy(
     cache_locations, cache_client, tmp_path, invalid_kind
 ):
-    """A stale picker target cannot promise a harmless delete that confirmation rejects."""
     from fastapi import HTTPException
 
     repo_id, expected = cache_locations

@@ -378,8 +378,7 @@ fn append_log_sections(
     let server_log_dir = logs_dir().join("server");
     let server_logs = newest_server_logs_in(&server_log_dir, SERVER_LOG_TAIL_FILES, warnings);
     if server_logs.is_empty() {
-        // Name the directory: an adopted backend can take its studio root from sys.prefix, past any
-        // env scrub, so bare "unavailable" cannot be told from "logs elsewhere".
+        // An adopted backend may log elsewhere, so name the directory searched.
         out.push_str(&format!(
             "backend_session_logs=unavailable searched={}\n",
             server_log_dir.display()
@@ -428,14 +427,12 @@ const SERVER_LOG_TAIL_FILES: usize = 2;
 const SERVER_LOG_TAIL_MAX_LINES: usize = 400;
 const SERVER_LOG_TAIL_MAX_BYTES: usize = 64 * 1024;
 
-/// Newest `server-*.log` files, most recent first; faulthandler writes Python crash stacks there.
-/// Entries are screened here so a mere name match does not take one of the few slots.
+/// Screened here so a mere name match does not take a slot.
 fn newest_server_logs_in(dir: &Path, max: usize, warnings: &mut Vec<String>) -> Vec<PathBuf> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
-            // Missing is ordinary (--no-torch, UNSLOTH_STUDIO_NO_FILE_LOG=1, never started); other
-            // errors are worth reporting.
+            // A missing dir is ordinary; other errors are reported.
             if error.kind() != std::io::ErrorKind::NotFound {
                 warnings.push(format!(
                     "backend session log dir unavailable: {} ({})",
@@ -985,10 +982,7 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
-    /// The worst of the three. `read_tail` runs on the blocking pool behind the
-    /// support-report command, so reaching a FIFO does not skip a log, it wedges the
-    /// thread and the report never returns. On a deadline, because a regression here
-    /// hangs the suite rather than failing it.
+    /// On a deadline: a FIFO regression would hang the suite.
     #[cfg(unix)]
     #[test]
     fn a_fifo_named_like_a_log_cannot_wedge_the_report() {
