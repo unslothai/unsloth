@@ -19,7 +19,7 @@ from heapq import heapify, heappop, heappush, heapreplace
 from itertools import accumulate, chain, groupby, islice, zip_longest
 from typing import NamedTuple, Optional
 
-from core.inference import instruction_pin
+from core.inference import instruction_pin, task_list
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
     SentAgain,
@@ -1053,6 +1053,21 @@ def _standins(exchange: _Exchange) -> tuple[dict, dict]:
     return dict(host), reply
 
 
+def _open_plan(dropped: list[_Exchange], live: list[_Exchange], chars: float) -> list[dict]:
+    """The newest task list, when its call went and steps are open: its result does not name them."""
+    plans = [exchange for exchange in (*dropped, *live) if exchange.name == task_list.TOOL_NAME]
+    if not plans or plans[-1] is dropped[-1] or any(plans[-1] is exchange for exchange in live):
+        return []
+    plan, steps = plans[-1], plans[-1].arguments.get("todos")
+    is_open = isinstance(steps, list) and any(
+        isinstance(step, dict) and step.get("status") != "completed" for step in steps
+    )
+    if not is_open or is_tool_error(plan.body) or len(json.dumps(steps)) > chars:
+        return []
+    host, reply = _standins(plan)
+    return [host, {**reply, "content": plan.body}]
+
+
 def _size(texts: list[str]) -> int:
     return sum(map(len, texts))
 
@@ -1347,6 +1362,7 @@ class _Draft:
         if at is None or room < _MIN_TOKENS or projected[at].get("role") == "tool":
             return projected, tokens
         once = self.record.once
+        plan = _open_plan(dropped, live, room * _CHARS_PER_TOKEN / 4)
         notes = _Notes(dropped, live, searchable, once[_printed])
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
@@ -1436,7 +1452,7 @@ class _Draft:
             best, longest = None, 0
             for _ in range(6):
                 texts, *has = compose(chars, brief)
-                made = notes.messages(texts)
+                made = [*plan, *notes.messages(texts)]
                 candidate = [*projected[:at], *made, *projected[at:]]
                 try:
                     cost = count_tokens(candidate)

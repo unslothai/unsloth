@@ -234,6 +234,56 @@ def test_a_message_without_tools_goes_on_from_it_too(chat, saved):
     assert prompt == [*sent[-1], ("assistant", "Done.", []), ("user", "Thanks.", [])]
 
 
+def test_the_open_steps_of_the_plan_stay_when_its_call_goes(chat):
+    steps = [
+        {"step": f"Step {index}", "status": "completed" if index < 2 else "pending"}
+        for index in range(5)
+    ]
+    call = {
+        "id": "p",
+        "type": "function",
+        "function": {"name": "update_todos", "arguments": json.dumps({"todos": steps})},
+    }
+    made = lambda index: [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": f"c{index}",
+                    "function": {"name": "terminal", "arguments": f'{{"command": "cat {index}"}}'},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": f"c{index}",
+            "content": f"file {index}\n" + "a line of it\n" * 60,
+        },
+    ]
+    asked = {"role": "user", "content": "Read all files."}
+    plan = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "p", "content": "Task list updated: 2 of 5 done."},
+    ]
+    run = [asked, *plan, *(row for index in range(40) for row in made(index))]
+    record = turn_record.TurnRecord(lambda: run)
+    fitted, _ = llama_cpp._fit_context(
+        run,
+        context_length = WINDOW,
+        max_tokens = WINDOW,
+        count_tokens = _tokens,
+        can_reset = True,
+        turn_record = record,
+        checkpoint_source = [asked],
+    )
+    shown = [m["tool_calls"][0]["function"] for m in fitted if m.get("tool_calls")]
+    assert json.loads(shown[0]["arguments"])["todos"] == steps and shown[-1]["arguments"].endswith(
+        '39"}'
+    )
+    assert _tokens(fitted) <= WINDOW * 3 // 4
+
+
 def test_calls_from_before_the_run_change_nothing(chat):
     chat = chat()
     chat.say("Look at one file.", calls = 2)
