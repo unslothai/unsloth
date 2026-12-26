@@ -18,7 +18,6 @@ from utils.prebuilt import runtime_catalog as catalog
 from utils.prebuilt.runtime_archive import _rename_without_replacement, _staging
 
 
-_CHUNK = 1024 * 1024
 _MAX_REDIRECTS = 5
 _MAX_SECONDS = 60 * 60
 
@@ -110,7 +109,7 @@ def download_artifact(artifact: catalog.Artifact, job_directory: Path, *, check 
                     _response_size(response, artifact)
                     total, digest = 0, hashlib.sha256()
                     with partial.open("xb") as output:
-                        for chunk in response.iter_raw(chunk_size = _CHUNK):
+                        for chunk in response.iter_raw():
                             checkpoint()
                             total += len(chunk)
                             if total > artifact.size_bytes:

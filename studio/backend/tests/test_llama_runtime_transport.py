@@ -188,3 +188,23 @@ def test_wrong_session_staging_never_creates_destination(monkeypatch, registry_d
     with pytest.raises(PermissionError):
         jobs.stage_install_job("different-session", record["job_id"], release, catalog_version = 1,
                                credential_guard = nullcontext, admission_guard = nullcontext)
+
+
+def test_download_checks_cancellation_before_reading_next_network_chunk(tmp_path):
+    from utils.prebuilt.runtime_transport import download_artifact
+    reads = []
+    class SlowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            reads.append(1)
+            yield b"a"
+            reads.append(2)
+            yield b"b"
+
+    def check():
+        if reads:
+            raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError, match = "cancelled"):
+        download_artifact(_artifact(b"ab"), _stage(tmp_path), check = check,
+            transport = httpx.MockTransport(lambda _: httpx.Response(200, stream = SlowStream())))
+    assert reads == [1], "cancellation was buffered until after the next network read"

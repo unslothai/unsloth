@@ -456,3 +456,23 @@ def test_named_runtime_is_rejected_before_real_load_or_validate_work():
     with pytest.raises(HTTPException) as error:
         asyncio.run(validate_model(ValidateModelRequest(model_path = MODEL, llama_runtime_id = RUNTIME_ID), None, "tester"))
     assert error.value.status_code == 409
+
+
+def test_resaving_unavailable_runtime_retains_selection_but_rejects_new_selection(override_store, monkeypatch):
+    from routes import llama_runtime_profiles as runtime_routes
+    from fastapi import HTTPException
+    monkeypatch.setattr(runtime_routes, "RUNTIME_PROFILES_ENABLED", True)
+    monkeypatch.setattr(runtime_routes.profiles, "get_named_runtime_key", lambda value: value)
+    _put(MODEL, **PRE_TUNING_PAYLOAD, llama_runtime_id = RUNTIME_ID)
+
+    def unavailable(value):
+        raise ValueError("unregistered runtime")
+
+    monkeypatch.setattr(runtime_routes.profiles, "get_named_runtime_key", unavailable)
+    _put(MODEL, **dict(PRE_TUNING_PAYLOAD, n_batch = 2048), llama_runtime_id = RUNTIME_ID)
+    row = settings.get_model_override(MODEL)
+    assert row["llama_runtime_id"] == RUNTIME_ID and row["n_batch"] == 2048
+    with pytest.raises(HTTPException) as error:
+        _put(MODEL, **PRE_TUNING_PAYLOAD, llama_runtime_id = "d55c1160-929a-4c75-9935-854c2ae4e765")
+    assert error.value.status_code == 400
+    assert settings.get_model_override(MODEL) == row

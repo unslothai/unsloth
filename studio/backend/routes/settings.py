@@ -3230,12 +3230,20 @@ def update_openai_auto_switch_override(
             )
         if not is_removal and "llama_runtime_id" in payload.model_fields_set and payload.llama_runtime_id != "default":
             from routes import llama_runtime_profiles as runtime_routes
-            if not runtime_routes.RUNTIME_PROFILES_ENABLED:
-                raise ValueError("Named llama.cpp runtime profiles are unavailable")
-            try:
-                runtime_routes.profiles.get_named_runtime_key(payload.llama_runtime_id)
-            except (RuntimeError, ValueError):
-                raise ValueError("Selected llama.cpp runtime is unavailable") from None
+            # Retaining the acting account's existing concrete-model selection
+            # does not authorize a new runtime or loading it. Do not use a
+            # broader model/owner fallback as evidence of an unchanged choice.
+            unchanged = (
+                not payload.fill_absent_fields
+                and get_model_override(payload.model_id).get("llama_runtime_id") == payload.llama_runtime_id
+            )
+            if not unchanged:
+                if not runtime_routes.RUNTIME_PROFILES_ENABLED:
+                    raise ValueError("Named llama.cpp runtime profiles are unavailable")
+                try:
+                    runtime_routes.profiles.get_named_runtime_key(payload.llama_runtime_id)
+                except (RuntimeError, ValueError):
+                    raise ValueError("Selected llama.cpp runtime is unavailable") from None
         if requested_extra_args is None and not is_removal:
             stored = get_model_override(payload.model_id)
             # A fill skips re-validation: a newly denylisted flag would 400 the migration forever.
