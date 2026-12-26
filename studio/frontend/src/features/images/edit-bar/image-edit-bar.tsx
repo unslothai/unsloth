@@ -402,7 +402,7 @@ export default function ImageEditBar({
   });
   useEffect(() => {
     clear();
-    const leave = setEditHost({ key: itemKey, onEdited: (image, show) => latest.current.onEdited(image, show) });
+    const leave = setEditHost({ key: itemKey, onEdited: (...edited) => latest.current.onEdited(...edited) });
     return () => {
       leave();
       clear();

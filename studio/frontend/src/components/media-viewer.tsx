@@ -61,7 +61,7 @@ export interface ViewerEditor {
   read: () => Promise<Blob>;
   galleryId?: string;
   before?: () => Promise<Blob>;
-  onEdited: (image: GalleryImage, show: boolean) => void;
+  onEdited: (image: GalleryImage, show: boolean, from: string) => void;
 }
 
 const ImageEditBar = lazy(() => import("@/features/images/edit-bar/image-edit-bar"));

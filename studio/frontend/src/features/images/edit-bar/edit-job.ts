@@ -45,7 +45,8 @@ export const useEditJob = create<{ job: EditJob | null }>(() => ({ job: null }))
 
 export interface EditHost {
   key: string;
-  onEdited: (image: GalleryImage, show: boolean) => void;
+  /** ``from``: the picture the edit started on, which may no longer be the one shown. */
+  onEdited: (image: GalleryImage, show: boolean, from: string) => void;
 }
 
 let host: EditHost | null = null;
@@ -78,7 +79,7 @@ export function galleryViewerImage(image: GalleryImage): ViewerImage {
 
 function deliver(key: string, image: GalleryImage): void {
   const shown = host?.key === key;
-  host?.onEdited(image, shown);
+  host?.onEdited(image, shown, key);
   if (shown) return;
   toast.success(translate("imageEdit.ready"), {
     action: {
