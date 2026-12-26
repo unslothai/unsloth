@@ -1508,7 +1508,10 @@ def install_h3_image_forward(transformer: Any) -> bool:
 def _close_diffusers_import_window() -> None:
     """The download plan and load preflight import this module before any load closes the window."""
     try:
+        from utils.lean_media_imports import install_lean_media_imports
         from utils.torch_warmup import close_dynamo_import_window
+
+        install_lean_media_imports()
         close_dynamo_import_window(logger)
     except Exception:  # noqa: BLE001 - ordering only; the import still runs
         pass
