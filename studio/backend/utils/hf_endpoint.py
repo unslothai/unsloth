@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Build URLs via get_hf_endpoint; datasets-server ignores HF_ENDPOINT, so only an operator running
-a mirrored datasets-server needs HF_DATASETS_SERVER set"""
+"""Build URLs via get_hf_endpoint."""
 
 from __future__ import annotations
 
@@ -18,16 +17,13 @@ logger = logging.getLogger(__name__)
 _DEFAULT_HF_ENDPOINT = "https://huggingface.co"
 _DEFAULT_DATASETS_SERVER = "https://datasets-server.huggingface.co"
 
-# Reported when the configured value is not reachable by this client.
 DEFAULTS_BY_HEALTH_KEY = {
     "hf_endpoint": _DEFAULT_HF_ENDPOINT,
     "hf_datasets_server": _DEFAULT_DATASETS_SERVER,
 }
 
 _ds_mirror_warned = False
-# The CSP builder runs on every response, so each bad value is logged once.
 _rejected_warned: set[str] = set()
-# client_reachable_endpoint() runs per request, so each endpoint logs its fallback once, not per call.
 _unreachable_warned: set[str] = set()
 
 # Any of these would add CSP sources or directives rather than one origin.
@@ -54,7 +50,6 @@ def is_loopback_host(hostname: str | None) -> bool:
 
 
 def _port_is_valid(parts) -> bool:
-    """``SplitResult.port`` raises rather than returning None on a bad port."""
     try:
         parts.port
     except ValueError:
@@ -63,7 +58,7 @@ def _port_is_valid(parts) -> bool:
 
 
 def _sanitize(candidate: str, default: str, var_name: str) -> str:
-    """Plain http(s) origins only, since the value is copied into the CSP connect-src directive."""
+    """Only plain http(s) origins, since the value is copied into CSP connect-src."""
     if not candidate:
         return default
     canonical, reason = _check(candidate)
@@ -82,16 +77,14 @@ def _sanitize(candidate: str, default: str, var_name: str) -> str:
 
 
 def _check(candidate: str) -> tuple[str | None, str | None]:
-    """``(canonical, None)`` for a usable endpoint, else ``(None, reason)``."""
     if any(ch in _FORBIDDEN_CHARS for ch in candidate) or any(
         ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate
     ):
         reason = "contains whitespace, a separator or a control character"
     elif not candidate.isascii():
-        # Starlette headers are latin-1, so an IDN host in the CSP would 500 every response.
+        # An IDN host in the CSP would 500 every response: headers are latin-1.
         reason = "contains non-ASCII characters; use the punycode (xn--) form of the host"
     elif (parts := _split(candidate)) is None:
-        # urlsplit RAISES on "https://[", and _build_csp runs on every response.
         reason = "is not a parseable URL"
     else:
         if parts.scheme not in ("http", "https"):
@@ -103,25 +96,22 @@ def _check(candidate: str) -> tuple[str | None, str | None]:
         elif parts.query or parts.fragment:
             reason = "carries a query string or fragment"
         elif not _port_is_valid(parts):
-            # "javascript:alert(1)" becomes a fine URL with a nonsense port.
             reason = "has an invalid port"
         elif parts.netloc.endswith(":"):
             reason = "has an empty port"
         elif "*" in parts.netloc:
             reason = "contains a wildcard host"
         elif parts.scheme == "http" and not is_loopback_host(parts.hostname):
-            # Hub calls carry the user's token, so http off-box puts it on the wire.
             reason = (
                 "is plain HTTP to a non-loopback host, which would put the Hub token on the wire"
             )
         else:
-            # Folded: RFC 3986 3.1, and the frontend keys its cache on this string.
+            # Lowercase the scheme: the frontend keys its cache on this string.
             return _canonical(parts, parts.scheme + candidate[len(parts.scheme) :]), None
     return None, reason
 
 
 def validate_hub_endpoint(raw: str) -> str:
-    """Same rules as the env values, but a rejected value raises ValueError rather than falling back."""
     value = raw.strip().rstrip("/")
     if not value:
         return ""
@@ -134,7 +124,7 @@ def validate_hub_endpoint(raw: str) -> str:
 
 
 def is_private_host(hostname: str | None) -> bool:
-    """Local-network address literals only; a name is not private even if it resolves to one."""
+    """A name is not private even if it resolves to a private address."""
     if not hostname:
         return False
     try:
@@ -145,7 +135,7 @@ def is_private_host(hostname: str | None) -> bool:
 
 
 def endpoint_is_reachable_by(endpoint: str, client_host: str | None) -> bool:
-    """Loopback only to loopback clients; private ones only to local clients, since off-LAN a private address is an unrelated service that gets the Hub token."""
+    """Loopback endpoints go only to loopback clients, private ones only to local clients, to protect the Hub token."""
     parts = _split(endpoint)
     if parts is None:
         return True
@@ -158,7 +148,6 @@ def endpoint_is_reachable_by(endpoint: str, client_host: str | None) -> bool:
 
 
 def client_reachable_endpoint(client_host: str | None) -> str:
-    """Falls back to the official Hub, logged once, when the client cannot reach the configured endpoint."""
     endpoint = get_hf_endpoint()
     if endpoint_is_reachable_by(endpoint, client_host):
         return endpoint
@@ -176,7 +165,7 @@ def client_reachable_endpoint(client_host: str | None) -> str:
 
 
 def _canonical(parts, folded: str) -> str:
-    """Compress IPv6 hosts: CSP host-sources match as strings; browsers send compressed form."""
+    """CSP matches hosts as strings, and browsers send compressed IPv6."""
     host = parts.hostname
     if not host or ":" not in host:
         return folded
@@ -193,24 +182,22 @@ def _canonical(parts, folded: str) -> str:
 
 
 def normalize_hf_endpoint_env() -> None:
-    """Normalizes HF_ENDPOINT before huggingface_hub imports (it reads it raw); a rejected value such as a plain-HTTP mirror would still get the Hub token."""
+    """Must run before huggingface_hub imports, which reads HF_ENDPOINT raw."""
     raw = os.environ.get("HF_ENDPOINT")
     if raw is None:
         return
     if not raw.strip():
-        # Blank is not an endpoint but huggingface_hub would read it verbatim.
         os.environ.pop("HF_ENDPOINT", None)
         return
     endpoint = get_hf_endpoint()
     if endpoint == _DEFAULT_HF_ENDPOINT:
-        # Rejected, or the official host: either way, unset asks for the default.
         os.environ.pop("HF_ENDPOINT", None)
     else:
         os.environ["HF_ENDPOINT"] = endpoint
 
 
 def csp_connect_sources() -> tuple[str, ...]:
-    """Origins only (a CSP host-source path matches exactly); saved-only endpoints stay out, since every client gets this policy and a private address must not show."""
+    """Saved-only endpoints are hidden: every client gets this policy."""
     from utils.hub_settings import saved_only_endpoints
 
     hidden = saved_only_endpoints()
@@ -222,7 +209,6 @@ def csp_connect_sources() -> tuple[str, ...]:
 
 
 def csp_asset_sources() -> tuple[str, ...]:
-    """Only http origins, which img-src and media-src do not already allow; a loopback HTTP mirror would otherwise block its avatars and README images."""
     return tuple(
         dict.fromkeys(source for source in csp_connect_sources() if source.startswith("http://"))
     )
@@ -234,18 +220,16 @@ def _origin_of(endpoint: str) -> str:
 
 
 def get_hf_endpoint() -> str:
-    """The configured hub endpoint, sanitized and without a trailing slash, for path concatenation."""
     return _sanitize(hf_endpoint_url().rstrip("/"), _DEFAULT_HF_ENDPOINT, "HF_ENDPOINT")
 
 
 def browser_hf_endpoint() -> str:
-    """Browser reaches ModelScope via its authenticated mount, not this process's loopback."""
+    """The browser reaches ModelScope via its authenticated mount."""
     from utils.hub_settings import MODELSCOPE, active_source
     return _DEFAULT_HF_ENDPOINT if active_source() == MODELSCOPE else get_hf_endpoint()
 
 
 def get_hf_datasets_server() -> str:
-    """A mirrored HF_ENDPOINT does not apply here; the datasets server needs its own HF_DATASETS_SERVER."""
     raw = (os.environ.get("HF_DATASETS_SERVER") or "").strip()
     if raw:
         endpoint = raw if "://" in raw else "https://" + raw

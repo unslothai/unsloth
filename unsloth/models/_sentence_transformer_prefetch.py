@@ -22,8 +22,7 @@ class _Raised:
 
 
 class PrefetchedDataLoader:
-    """Mixed into the loader's own class (see prefetched), so isinstance checks such as accelerate's
-    skip_first_batches on resume still see a DataLoaderShard / DataLoaderDispatcher."""
+    """Mixed into the loader's own class so accelerate's isinstance checks on resume still pass."""
 
     _unsloth_depth = 2
     prefetched_batches = 0
@@ -116,9 +115,7 @@ def patch_train_dataloader(trainer_class) -> None:
     if getattr(trainer_class, "_unsloth_prefetch_patched", False):
         return
     original = method_to_wrap(trainer_class, "get_train_dataloader")
-    if (
-        original is None
-    ):  # not a transformers Trainer: nothing to prefetch, and the other patches still apply
+    if original is None:
         return
 
     def get_train_dataloader(self, *args, **kwargs):

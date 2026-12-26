@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FastFlowLM flm_args; bounds mirror flm_arg_resolver.cpp at v2026.44.1, which refuses others."""
+"""Bounds mirror flm_arg_resolver.cpp at v2026.44.1, which refuses values outside them."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _int(value: Any) -> Optional[int]:
 def build_flm_args(
     *, power_mode: Optional[str], prefill_chunk_len: Optional[int], img_pre_resize: Optional[int]
 ) -> Optional[str]:
-    """flm_args string, or None if all default; raises ValueError; prefill is clamped on load."""
+    """Raises ValueError; the prefill chunk is clamped on load."""
     args: list[str] = []
     if power_mode not in (None, "", "default"):
         if power_mode not in NPU_POWER_MODES:
@@ -47,7 +47,7 @@ def build_flm_args(
 
 
 def clamp_prefill_chunk(flm_args: Optional[str], ctx_size: Optional[int]) -> Optional[str]:
-    """``flm_args`` with its prefill chunk held to ``ctx_size``: Lemonade refuses a longer one."""
+    """Lemonade refuses a prefill chunk longer than ctx_size."""
     if not flm_args or not ctx_size:
         return flm_args or None
     tokens = flm_args.split()

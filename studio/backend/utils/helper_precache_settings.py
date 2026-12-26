@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted opt-in controls for Helper LLM startup pre-cache."""
-
 from __future__ import annotations
 
 import os
@@ -19,7 +17,7 @@ def helper_model_disabled_by_env() -> bool:
 
 
 def get_helper_precache_enabled() -> bool:
-    """Missing or unreadable settings default to False, so startup makes no optional network calls."""
+    """Defaults to False so startup makes no optional network calls."""
     return read_bool_setting(HELPER_PRECACHE_SETTING_KEY, DEFAULT_HELPER_PRECACHE_ENABLED)
 
 
@@ -30,5 +28,5 @@ def set_helper_precache_enabled(value: Any) -> bool:
 
 
 def should_preload_helper_on_startup() -> bool:
-    """Needs the opt-in setting and no env disable; explicit AI Assist calls bypass this gate."""
+    """Explicit AI Assist calls bypass this gate."""
     return get_helper_precache_enabled() and not helper_model_disabled_by_env()
