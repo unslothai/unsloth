@@ -140,6 +140,7 @@ class Host:
     ):
         # Every run is its own process.
         self.monkeypatch.setattr(M, "_NO_SLIM_RELEASE", set())
+        self.monkeypatch.setattr(M, "_REFUSED_SLIM", {})
         self.asked.clear()
         self.downloads.clear()
         return M.install(install_dir = self.root, accelerator = accelerator, **kw)
@@ -251,6 +252,124 @@ def test_a_llama_without_vulkan_keeps_the_full_package_on_amd(host, module):
     host.publish_slim()
     host.install()
     assert host.record()["asset"] == CPU_ZIP and "install_kind" not in host.record()
+
+
+@pytest.fixture
+def rocm(host, monkeypatch):
+    """A headless AMD server: llama.cpp on ROCm, no Vulkan driver."""
+    (host.llama / "libggml-vulkan.so").unlink()
+    (host.llama / "libggml-hip.so").write_bytes(b"hip")
+    catalog = host.llama / "rocblas" / "library"
+    catalog.mkdir(parents = True)
+    (catalog / "TensileLibrary.dat").write_bytes(b"kernels")
+    host.kfd, host.device, host.vulkan = True, True, False
+    host.version = "audio.cpp test\nbackends: cpu, hip"
+
+    def self_test(
+        server,
+        *,
+        backend,
+        extra_dirs = (),
+        require_vulkan_device = False,
+    ):
+        host.tested.append(backend)
+        if require_vulkan_device and not host.vulkan:
+            raise M.NoVulkanDevice("no Vulkan GPU")
+        return host.version
+
+    def resolve(
+        accel,
+        token,
+        tag = None,
+    ):
+        full = host.releases[tag or host.latest]
+        if accel == "vulkan":
+            tag = full["tag_name"]
+            full = _release(
+                host.tmp_path / "vk" / tag, f"audio-{tag}-bin-windows-x64-vulkan.zip", tag = tag
+            )
+        return FORK, full, full["assets"][0]["name"]
+
+    host.tested = []
+    monkeypatch.setattr(M, "resolve", resolve)
+    access = M.os.access
+    monkeypatch.setattr(
+        M.os, "access", lambda path, mode: host.kfd if path == "/dev/kfd" else access(path, mode)
+    )
+    monkeypatch.setattr(M, "smoke_test_staged_server", self_test)
+    monkeypatch.setattr(M, "detect_accelerator", lambda: "vulkan")
+    monkeypatch.setattr(M, "_rocm_lists_gpu", lambda server: host.device)
+    monkeypatch.setattr(M, "_vulkan_host_state", lambda: ["found" if host.vulkan else "missing"])
+    return host
+
+
+def _on(host):
+    record = host.record()
+    return record.get("install_kind"), record["accelerator"], record["backend"]
+
+
+def test_amd_without_vulkan_runs_on_the_rocm_of_llama(rocm, capsys):
+    rocm.publish_slim()
+    server = rocm.install("auto")
+    assert _on(rocm) == ("slim", "hip", "hip")
+    assert (server.parent / "libggml-hip.so").is_file()
+    assert (server.parent / "rocblas" / "library" / "TensileLibrary.dat").is_file()
+    assert "audio runs on the CPU" not in capsys.readouterr().out
+    rocm.install("auto")
+    assert _on(rocm) == ("slim", "hip", "hip") and rocm.downloads == []
+
+
+def test_an_install_that_fell_back_to_the_cpu_moves_to_rocm(rocm):
+    rocm.install("auto")
+    assert _on(rocm) == (None, "cpu", "cpu")
+    rocm.publish_slim()
+    rocm.install("auto")
+    assert _on(rocm) == ("slim", "hip", "hip")
+
+
+@pytest.mark.parametrize(
+    "why", ["no access to the card", "no card listed", "llama.cpp has no ROCm"]
+)
+def test_amd_without_vulkan_and_without_rocm_stays_on_the_cpu(rocm, capsys, why):
+    if why == "no access to the card":
+        rocm.kfd = False
+    elif why == "no card listed":
+        rocm.device = False
+    else:
+        (rocm.llama / "libggml-hip.so").unlink()
+    rocm.publish_slim()
+    rocm.install("auto")
+    assert rocm.record()["accelerator"] == "cpu" and "install_kind" not in rocm.record()
+    assert "audio runs on the CPU" in capsys.readouterr().out
+    rocm.install("auto")
+    assert rocm.downloads == []
+
+
+def test_working_vulkan_stays_as_it_is_beside_rocm(rocm):
+    rocm.vulkan = True
+    rocm.publish_slim()
+    rocm.install("auto")
+    assert _on(rocm) == (None, "vulkan", "vulkan") and "hip" not in rocm.tested
+
+
+def test_a_new_release_before_its_slim_package_stays_on_rocm(rocm):
+    rocm.publish_slim()
+    rocm.install("auto")
+    newer = "v9.9.9-unsloth.1"
+    rocm.publish_full(newer)
+    rocm.install("auto")
+    assert _on(rocm) == ("slim", "hip", "hip") and rocm.record()["release_tag"] == FORK_TAG
+    rocm.publish_slim(full_tag = newer)
+    rocm.install("auto")
+    assert _on(rocm) == ("slim", "hip", "hip") and rocm.record()["release_tag"] == newer
+
+
+def test_an_nvidia_card_added_later_leaves_rocm(rocm, monkeypatch):
+    rocm.publish_slim()
+    rocm.install("auto")
+    monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
+    assert M._slim_accel("cuda", rocm.record(), "cuda") == "cuda"
+    assert not M._record_fits_request(rocm.record(), "auto", "cuda")
 
 
 def test_a_machine_without_an_accelerator_keeps_the_full_package(host):

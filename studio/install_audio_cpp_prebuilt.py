@@ -65,6 +65,9 @@ EXIT_FAILED = 1
 EXIT_BUSY = 3
 
 KEPT_EXISTING_LINE = "audio.cpp: keeping the existing complete install"
+# setup.sh and setup.ps1 show the line that starts with this.
+CPU_FALLBACK_LINE = "audio.cpp: audio runs on the CPU"
+_NO_VULKAN_LOADER = "libvulkan.so.1 missing"
 
 # Inside a slim install: the full package, for models the slim one cannot run.
 FULL_DIR = "full"
@@ -329,6 +332,54 @@ def _amd_gpu_present() -> bool:
         return bool(windows_amd_gpu_in_registry())
     except Exception:  # noqa: BLE001 - no registry answer: keep the CPU build
         return False
+
+
+def _vulkan_driver_manifests() -> list[str]:
+    try:
+        if __package__:
+            from .install_llama_prebuilt import _amd_vulkan_icd_manifest_paths
+        else:
+            from install_llama_prebuilt import _amd_vulkan_icd_manifest_paths  # type: ignore[no-redef]
+        return list(_amd_vulkan_icd_manifest_paths())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _vulkan_host_state() -> list[str]:
+    state, nodes = [], []
+    files = _vulkan_driver_manifests()
+    if sys.platform == "win32":
+        system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+        files.append(os.path.join(system_root, "System32", "vulkan-1.dll"))
+    else:
+        import ctypes
+        try:
+            ctypes.CDLL("libvulkan.so.1")
+            state.append("libvulkan.so.1 found")
+        except OSError:
+            state.append(_NO_VULKAN_LOADER)
+        nodes = glob.glob("/dev/dri/renderD*")
+    for path in files:
+        try:
+            state.append(f"{path} {int(os.stat(path).st_mtime)}")
+        except OSError:
+            state.append(f"{path} missing")
+    state += [f"{n} {'open' if os.access(n, os.R_OK | os.W_OK) else 'closed'}" for n in nodes]
+    return sorted(state)
+
+
+def _vulkan_missing_hint(state: Sequence[str]) -> str:
+    if sys.platform == "win32":
+        fix = "update the AMD graphics driver"
+    elif _NO_VULKAN_LOADER in state or not any(".json " in s for s in state):
+        fix = "install the Vulkan loader and Mesa driver (Ubuntu/Debian: sudo apt install libvulkan1 mesa-vulkan-drivers)"
+    elif any(s.endswith(" closed") for s in state):
+        fix = "give this account access to /dev/dri/renderD* (usually the render group)"
+    elif not any(s.startswith("/dev/dri/") for s in state):
+        fix = "make the GPU's /dev/dri/renderD* available here (in a container: --device /dev/dri)"
+    else:
+        fix = "update the Vulkan driver (Mesa)"
+    return f"{CPU_FALLBACK_LINE}: Vulkan finds no GPU; {fix}, then run unsloth studio update"
 
 
 def detect_accelerator() -> str:
@@ -997,6 +1048,14 @@ def _intact_install(target: Path, record: dict) -> Optional[Path]:
     return server if _cuda_runtime_satisfied(record) else None
 
 
+def _vulkan_fell_back(record: dict) -> bool:
+    return (
+        record.get("accelerator_request") == "auto"
+        and record.get("detected_accelerator") == "vulkan"
+        and record.get("accelerator") == "cpu"
+    )
+
+
 def _record_fits_request(record: dict, requested: str, detected: Optional[str]) -> bool:
     if record.get("accelerator_request") != requested:
         return False
@@ -1013,6 +1072,10 @@ def _record_fits_request(record: dict, requested: str, detected: Optional[str]) 
     ):
         # Retry CUDA: its runtime is here now, or the CPU fallback predates the wheel step.
         return False
+    if _vulkan_fell_back(record):
+        # False: no Vulkan failure was recorded. Absent: the record predates this check.
+        tried = record.get("vulkan_unusable")
+        return tried is False or _vulkan_host_state() in (tried or [])
     return True
 
 
@@ -1218,6 +1281,8 @@ def _refresh_kept_record(
     target: Path, record: dict, requested: str, detected: Optional[str], cuda_bundle_missing: bool
 ) -> None:
     updated = {**record, "accelerator_request": requested, "detected_accelerator": detected}
+    if _vulkan_fell_back(updated):
+        updated["vulkan_unusable"] = record.get("vulkan_unusable") or False
     if (
         record.get("accelerator") == "cpu"
         and not record.get("cuda_runtime_wheels_tried")
@@ -1227,6 +1292,19 @@ def _refresh_kept_record(
         updated["cuda_bundle_missing"] = cuda_bundle_missing
     if updated != record:
         _write_record(target, updated)
+
+
+def _note_vulkan_tried(target: Path, state: list[str]) -> None:
+    """Keeps every state that failed, not the last: ssh and the desktop can differ on one host."""
+    record = read_install_record(target)
+    if record.get("accelerator") != "cpu":
+        return
+    record.update(
+        accelerator_request = "auto",
+        detected_accelerator = "vulkan",
+        vulkan_unusable = [*(record.get("vulkan_unusable") or []), state],
+    )
+    _write_record(target, record)
 
 
 def _linux_cuda_runtime_available(major: Optional[int], *, cufft: bool = True) -> bool:
@@ -1364,11 +1442,26 @@ def _whisper():
 
 def slim_fits(accel: Optional[str]) -> bool:
     """Windows and Linux with an NVIDIA or AMD card. Pairing also needs that backend in llama.cpp's package, so
-    AMD beside a ROCm llama.cpp, which has no Vulkan, keeps the full one."""
+    AMD beside a ROCm llama.cpp, which has no Vulkan, keeps the full one while Vulkan works."""
     # macOS waits for llama.cpp's Metal patches. On the CPU slim is 5 to 20 % slower (v0.9.9 on b13656).
     if platform.system().lower() not in ("linux", "windows"):
         return False
+    if accel == "hip":
+        return os.access("/dev/kfd", os.R_OK | os.W_OK)
     return accel == "cuda" or (accel == "vulkan" and _amd_gpu_present())
+
+
+def _slim_accel(
+    accel: str,
+    record: dict,
+    detected: Optional[str],
+    vulkan_state: Optional[list[str]] = None,
+) -> str:
+    """An AMD host where Vulkan finds no GPU runs on the ROCm of its llama.cpp instead of on the CPU."""
+    if detected != "vulkan":
+        return accel
+    rocm = vulkan_state or record.get("accelerator") == "hip" or _vulkan_fell_back(record)
+    return "hip" if rocm else accel
 
 
 def _full_package_requested() -> bool:
@@ -1377,6 +1470,8 @@ def _full_package_requested() -> bool:
 
 # Slim releases this process found missing.
 _NO_SLIM_RELEASE: set[tuple[str, str]] = set()
+# Install dir -> slim release that failed its self test in this process, for the record of a first install.
+_REFUSED_SLIM: dict[Path, str] = {}
 
 
 def _slim_release(repo: str, tag: str) -> Optional[dict]:
@@ -1405,6 +1500,20 @@ def _slim_cuda_dlls(llama_bin: Path, major: Optional[int]) -> Optional[list[Path
     if not _linux_cuda_runtime_available(major, cufft = False):
         _install_linux_cuda_runtime_wheels(major, cufft = False)
     return [] if _linux_cuda_runtime_available(major, cufft = False) else None
+
+
+def _llama_name(accel: str) -> str:
+    return "rocm" if accel == "hip" else accel
+
+
+def _rocm_lists_gpu(server: Path) -> bool:
+    try:
+        listed = _run_staged(
+            server, "--list-devices", _loader_env(server, ()), SMOKE_TIMEOUT_SECONDS
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return listed.returncode == 0 and "\nROCm:0 " in f"\n{listed.stdout or ''}"
 
 
 def _try_slim(
@@ -1458,7 +1567,7 @@ def _try_slim(
         min_os = asset.get("min_os")
         if _glibc_below(min_os) or (host.is_macos and not whisper.macos_min_os_ok(host, min_os)):
             return None
-        paired = whisper.slim_pairing_for_artifact(artifact, host, accel, note = log)
+        paired = whisper.slim_pairing_for_artifact(artifact, host, _llama_name(accel), note = log)
         if paired is None:
             return None
         major = _llama_cpp_install()[0] if accel == "cuda" else None
@@ -1481,6 +1590,7 @@ def _try_slim(
         )
     except SlimSelfTestFailed as exc:
         log(f"the slim package failed its self test ({exc}); using the full package")
+        _REFUSED_SLIM[target] = tag
         if existing and existing.get("install_kind") != "slim":
             _write_record(target, {**existing, "slim_refused": tag})
     except Exception as exc:  # noqa: BLE001 - offline, in use, disk full: the full package decides what to report
@@ -1528,7 +1638,10 @@ def _install_slim(
         server = _locate_server(tree)
         if server is None:
             raise RuntimeError(f"{name} contains no {SERVER_NAME}")
-        linked = whisper.link_ggml_runtime(paired[0], server.parent, backend = accel)
+        linked = whisper.link_ggml_runtime(paired[0], server.parent, backend = _llama_name(accel))
+        whisper.link_runtime_directories(
+            paired[0], server.parent, backend = _llama_name(accel), host = whisper.detect_host()
+        )
         linked += [p.name for p in _link_shared_dlls(dlls, server.parent)]
         if sys.platform != "win32":
             server.chmod(server.stat().st_mode | 0o111)
@@ -1547,6 +1660,8 @@ def _install_slim(
             raise SlimSelfTestFailed(
                 f"no {accel} backend, only {', '.join(sorted(found)) or 'none'}"
             )
+        if accel == "hip" and not _rocm_lists_gpu(server):
+            raise SlimSelfTestFailed("ROCm finds no GPU")
         source_commit = release.get("source_commit")
         _fetch_model_specs(repo, source_commit, server.parent)
         (tree / OWNERSHIP_MARKER).touch()
@@ -1644,7 +1759,7 @@ def install_full_beside(install_dir: Optional[Path] = None) -> Path:
         try:
             return _install_locked(*args, False, **options)
         except NoVulkanDevice:
-            return _install_locked(*args, True, vulkan_unusable = True, **options)
+            return _install_locked(*args, True, vulkan_state = _vulkan_host_state(), **options)
 
 
 def install(
@@ -1684,21 +1799,26 @@ def install(
             )
     with core.install_lock(core.install_lock_path(target)):
         try:
-            return _install_locked(
+            server = _install_locked(
                 target, accelerator, token, force, release_tag = release_tag, keep_newer = keep_newer
             )
         except NoVulkanDevice as exc:
-            # Forced so the record keeps detected "vulkan" and later runs keep the CPU build.
             print(f"audio.cpp: {exc}; installing the CPU build", flush = True)
-            return _install_locked(
+            state = _vulkan_host_state()
+            _note_vulkan_tried(target, state)
+            server = _install_locked(
                 target,
                 accelerator,
                 token,
-                True,
-                vulkan_unusable = True,
+                force,
+                vulkan_state = state,
                 release_tag = release_tag,
                 keep_newer = keep_newer,
             )
+        record = read_install_record(target)
+        if _vulkan_fell_back(record) and record.get("vulkan_unusable"):
+            print(_vulkan_missing_hint(_vulkan_host_state()), flush = True)
+        return server
 
 
 def _install_locked(
@@ -1706,7 +1826,7 @@ def _install_locked(
     requested: str,
     token: Optional[str],
     force: bool,
-    vulkan_unusable: bool = False,
+    vulkan_state: Optional[list[str]] = None,
     release_tag: Optional[str] = None,
     keep_newer: bool = False,
     package: str = "auto",
@@ -1745,7 +1865,7 @@ def _install_locked(
                 existing,
                 _repo(),
                 existing.get("release_tag"),
-                existing.get("accelerator"),
+                _slim_accel(existing.get("accelerator"), existing, detected),
                 requested,
                 detected,
                 False,
@@ -1759,7 +1879,7 @@ def _install_locked(
     try:
         accel, repo, release, chosen = resolve_for_request(
             requested,
-            "cpu" if vulkan_unusable else detected,
+            "cpu" if vulkan_state else detected,
             token,
             release_tag,
             # Skip wheels only if a CPU fallback already tried them on a release with a CUDA bundle.
@@ -1808,10 +1928,17 @@ def _install_locked(
         _refresh_kept_record(target, existing, requested, detected, cuda_bundle_missing)
         return _intact_install(target, existing)
     if package != "full":
-        slim = _try_slim(target, existing, repo, tag, accel, requested, detected, force)
+        slim_accel = _slim_accel(accel, existing, detected, vulkan_state)
+        slim = _try_slim(target, existing, repo, tag, slim_accel, requested, detected, force)
         if slim:
             return slim
         existing = read_install_record(target)
+        if vulkan_state and existing.get("accelerator") == "hip" and not force:
+            # The slim package of a new release comes a little later: stay on the card until then.
+            server = _intact_install(target, existing)
+            if server is not None:
+                print(f"audio.cpp: already matches {existing.get('asset')}", flush = True)
+                return server
     if (
         not force
         and expected
@@ -1943,6 +2070,8 @@ def _install_locked(
             "detected_accelerator": detected,
             "cuda_runtime_wheels_tried": _runtime_wheels_marker(requested, detected),
             "cuda_bundle_missing": cuda_bundle_missing,
+            "vulkan_unusable": [vulkan_state] if vulkan_state else False,
+            **({"slim_refused": _REFUSED_SLIM[target]} if target in _REFUSED_SLIM else {}),
             "espeak": (server.parent / "espeak-ng-data.bin").is_file(),
             "server_relpath": server.relative_to(tree).as_posix(),
             "server_sha256": core.sha256_file(server),
