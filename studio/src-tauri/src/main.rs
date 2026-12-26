@@ -1246,7 +1246,6 @@ fn install_is_active(app: &tauri::AppHandle) -> bool {
     install::is_install_running(&state)
 }
 
-/// True when the user picked `proceed`. Blocks its thread until the answer.
 fn confirm_warning(
     app: &tauri::AppHandle,
     title: &str,
