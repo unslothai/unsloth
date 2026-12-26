@@ -41,6 +41,7 @@ const runner = loadWithStubs<typeof Runner>(
     "./models": {},
     "./quant-on-disk": { quantOnDisk },
     "./translate-names": {},
+    "./translate-overlap": {},
     "./translate-subtitles": {},
     "./translate-text": {},
   },

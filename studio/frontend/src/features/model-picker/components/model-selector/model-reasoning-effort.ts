@@ -65,7 +65,7 @@ export function createModelReasoningEffortStore(storage: EffortStorage | null) {
         if (effort) Object.assign(next, { [modelId]: effort });
         else delete next[modelId];
         try {
-          // Per-model keys so writes cannot erase another pin; empty entries stop a legacy pin returning.
+          // Per-model keys keep writes from erasing pins; empty entries stop a legacy pin returning.
           storage?.setItem(`${MODEL_KEY_PREFIX}${modelId}`, effort ?? "");
         } catch {
           // Keep the choice for this session.

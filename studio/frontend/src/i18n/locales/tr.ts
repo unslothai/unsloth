@@ -108,6 +108,7 @@ export const tr = {
     revealFolder: "Klasörde göster",
     pathCopied: "Yol kopyalandı",
     contentsCopied: "İçerik kopyalandı",
+    versionNotKept: "{name} dosyasının bu yanıttaki sürümü saklanmadı. Bu, şu anda proje klasöründe olan sürüm.",
     openFailed: "Açılamadı: {name}.",
     revealFailed: "Klasöründe gösterilemedi: {name}.",
   },
@@ -4082,6 +4083,7 @@ export const tr = {
             matplotlib: "Matplotlib yazı tipi önbelleği",
             vllm: "vLLM önbelleği",
             unslothCompiled: "Unsloth derlenmiş modülleri",
+            mlxDiffusion: "Mac için dönüştürülmüş görüntü modelleri",
             hfXet: "Hugging Face aktarım önbelleği",
             hfAssets: "Hugging Face varlık önbelleği",
             hfDatasets: "Hugging Face veri kümesi önbelleği",
@@ -4485,6 +4487,8 @@ export const tr = {
         size: "{used} / {max} KB",
         save: "Kaydet",
         saved: "Bellek kaydedildi",
+        changedElsewhere: "Bu metin başka bir yerde değiştirildi, bu yüzden sizinki kaydedilmedi. Kayıtlı metin aşağıda. Sizinkiyle değiştirmek için yeniden kaydedin, korumak için iptal edin.",
+        savedText: "Kayıtlı metin",
         loadError: "Bellek yüklenemedi.",
         saveError: "Bellek kaydedilemedi.",
         keywords:
@@ -5223,6 +5227,8 @@ export const tr = {
         dockerCopyData: "Bunları korumak için en yeni imaja geçmeden önce yeni bir birime kopyalayın. Komut önce Unsloth'u durdurur. Kapsayıcının başka klasörlerine kaydedilen dosyalar kopyalanmaz. Windows'ta komutu Komut İstemi'nde (cmd) çalıştırın, çünkü PowerShell kopyayı bozabilir:",
         dockerCopyDataCommand: "Docker kopyalama komutu",
         dockerPullThenAddVolume: "Ardından en yeni imajı çekin, kapsayıcıyı silin ve aşağıdaki birim seçeneğini ekleyerek aynı docker run komutuyla yeniden başlatın:",
+        dockerModelsNotKept: "İndirilen modeller adlandırılmış bir birimde veya ana makinedeki bir klasörde değil; bu nedenle bu kapsayıcı silindiğinde kaybolurlar. Aşağıdaki birim seçeneği, bundan sonra indirdiğiniz modelleri korur. Birim boş başlar ve şu anki modellerinizi geri getirmez.",
+        dockerPullAndAddVolume: "En yeni imaja geçmek için onu çekin, ardından kapsayıcıyı silin ve aşağıdaki birim seçeneğini ekleyerek aynı docker run komutu ve aynı birimlerle yeniden başlatın:",
         dockerVolumeOption: "docker run birim seçeneği",
         desktopReady: "Masaüstü uygulaması güncellemeleri",
         desktopReadyDescription:
@@ -5280,6 +5286,7 @@ export const tr = {
       modelLabel: "Model",
       modelTooltip: "İnce ayar yapmak istediğiniz temel model.",
       methodLabel: "Yöntem",
+      methodNeedsTextDataset: "Görsel veya ses içermeyen bir metin veri kümesi gerekir",
       methodTooltip:
         "Modelin nasıl eğitileceği. LoRA ve QLoRA tüm ağırlıklar yerine küçük adaptörleri günceller.",
       trainAsLabel: "Eğitim türü",
@@ -6019,8 +6026,8 @@ export const tr = {
         grpoGroupSize: "Batch boyutu çarpı gradyan biriktirme, prompt başına GRPO üretim sayısının katı olmalıdır.",
         grpoPatternRequired: "Her regex ödülünün geçerli bir deseni olmalıdır.",
         grpoCompletionLength: "GRPO en fazla yanıt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
-        grpoTextOnly: "GRPO, metin modellerini bir GPU'da metin veri kümesiyle eğitir; bir metin modeli seçin (Mac'te değil).",
-        preferenceTextOnly: "DPO, ORPO ve KTO metin modellerini bir metin veri kümesiyle GPU üzerinde eğitir; bir metin modeli seçin (Mac'te değil).",
+        grpoTextOnly: "GRPO, metin ve görüntü modellerini bir GPU'da görsel, ses ve akış içermeyen bir metin veri kümesiyle eğitir (Mac'te değil).",
+        preferenceTextOnly: "DPO, ORPO ve KTO, metin ve görüntü modellerini bir GPU'da görsel, ses ve akış içermeyen bir metin veri kümesiyle eğitir (Mac'te değil).",
         preferenceBeta: "Beta 0'dan büyük ve en fazla 10 olmalıdır.",
         preferenceKtoBatchSize: "KTO en az 2 toplu iş boyutu gerektirir.",
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
@@ -6570,7 +6577,7 @@ export const tr = {
       presencePenalty: "Varlık cezası",
       modelDefaultHint: "Kapalıyken sohbetin kendi ayarı kullanılır.",
       webFetch: "Web sayfalarını oku",
-      webFetchHint: "Yeni sohbetlerin bağlantıları açıp okumasına izin verir.",
+      webFetchHint: "Yeni sohbetlerin bağlantıları açıp okumasına izin verir. Model gerektiriyorsa Ara'yı açar.",
       deepResearch: "Derin araştırma",
       deepResearchHint: "Yeni sohbetlerde Derin araştırma'yı açar.",
       settings: "Ayarlar",
@@ -8052,6 +8059,7 @@ export const tr = {
     skippedUpdates: "{components} güncellemeleri şimdilik atlandı",
     vulkanFaster: "%10'dan fazla daha hızlı",
     noRestart: "Yeniden başlatma gerekmez",
+    takenBack: "{component} {version} sürümünde bir hata var ve sürüm geri çekildi. Güncelleme {target} sürümüne döner.",
     downloadSize: "{size} indirme",
     backendChange: "Arka uç: {change}",
     updating: "{component} güncelleniyor...",
@@ -8557,6 +8565,10 @@ export const tr = {
         "Eşleşen bir DFlash yardımcı (sidecar) dosyası bulunamadı. İlgili dflash-*.gguf dosyasını modelin yanına yerleştirin, ardından modeli yeniden yükleyin.",
       dflashNotFoundRemote:
         "DFlash yardımcı (sidecar) dosyası indirilemedi; bu model spekülatif kod çözme olmadan çalışıyor. Ağı veya Hugging Face erişimini denetleyin, ardından modeli yeniden yükleyin.",
+      drafterNotPublished:
+        "Bu modelin deposunda {drafter} taslak modeli yok, bu yüzden spekülatif kod çözme olmadan çalışıyor. Otomatik'i veya başka bir spekülatif kod çözme yöntemini seçin.",
+      mtpNotInModel:
+        "Bu modelde ne MTP başlığı ne de MTP taslak modeli var, bu yüzden MTP kullanılmıyor. Otomatik'i veya başka bir spekülatif kod çözme yöntemini seçin.",
       mtpNotFoundLocal:
         "Bu yerel model MTP'yi destekliyor ancak eşleşen bir taslakçı dosyası bulunamadı. İlgili mtp-*.gguf dosyasını modelin yanına veya modelin MTP klasörüne yerleştirin, ardından modeli yeniden yükleyin.",
       mtpNotFoundRemote:
@@ -8751,8 +8763,6 @@ export const tr = {
     loadingSelectedGguf: "Seçilen yerel GGUF modeli yükleniyor.",
     loadingDroppedGguf: "Bırakılan yerel GGUF modeli yükleniyor.",
     replacingWithDroppedGguf: "Bırakılan yerel GGUF modeliyle değiştiriliyor.",
-    imageSnippet: "Görsel",
-    audioSnippet: "Ses",
     project: {
       newChatIn: "{name} içinde yeni sohbet",
       chats: "Sohbetler",
@@ -9112,6 +9122,7 @@ export const tr = {
       fastVerifyHint: "Taslakçının tokenlarını daha hızlı denetleyerek spekülatif kod çözmeyi hızlandırır. Yanıtlar düz kod çözmeye göre biraz değişebilir, her çalıştırmada aynı şekilde. Yalnızca bir taslakçı yüklendiğinde geçerlidir; değiştirmek yeniden yükler.",
       ggufHint: "Daha hızlı üretim. Otomatik, model ve platform için en iyi stratejiyi seçer; zorlamak için birini seçin. DSpark ve DFlash bir taslakçı eki indirir (yaklaşık 11 GB ve 1,5 GB) ve VRAM karşılığında hız kazandırır; MTP ve ngram çıktıyı değiştirmez.",
       ggufDraftTokensHint: "Adım başına maksimum taslak tokenı. Varsayılan için (stratejiye ve cihaza bağlı olarak 2 veya 3) boş bırakın.",
+      noDrafter: "Bu modelin {drafter} taslak modeli yok.",
     },
     npu: {
       powerSaver: "Güç tasarrufu",
@@ -10062,11 +10073,13 @@ export const tr = {
         contextWindow: "Yanıt, modelin bağlam penceresini doldurdu.",
         empty: "Model boş bir yanıt döndürdü.",
         quoteCut: "Bu yanıt erken bitmiş olabilir.",
+        repeating: "Model aynı metni tekrarlayıp durduğu için durduruldu.",
       },
       remedy: {
         contextWindow: "Devam etmek için yeni bir sohbet başlatın veya bu sohbeti kısaltın.",
         empty: "Yeniden deneyin veya farklı bir model seçin.",
         quoteCut: "Model, özel bir tokenı alıntılarken onu üretmiş olabilir. Özel tokenları < |im_end|> veya < end_of_turn> gibi içinde boşluk bırakarak yazın, modelden de aynısını yapmasını isteyin ve yeniden deneyin.",
+        repeating: "Şu ana kadarki yanıt korundu. Yeniden deneyin veya akıl yürütme düzeyini düşürün.",
       },
     },
     infoHint: {
@@ -10129,6 +10142,20 @@ export const tr = {
     newFolder: "Yeni klasör",
     folderName: "Klasör adı",
     confirm: "Bu klasörü kullan",
+  },
+  recipePackages: {
+    title: "Data Recipes hazırlanıyor",
+    body: "Data Recipes için birkaç paket daha gerekiyor. Bu yalnızca bir kez olur ve yaklaşık yarım dakika sürer; ardından tarifiniz devam eder.",
+    preparing: "Hazırlanıyor...",
+    waiting: "Başka bir kurulumun bitmesi bekleniyor...",
+    downloading: "{packages} indiriliyor...",
+    installing: "Kuruluyor...",
+    failedTitle: "Data Recipes hazırlanamadı",
+    offline: "Unsloth paket sunucusuna ulaşamadı. İnternet bağlantınızı kontrol edin.",
+    diskFull: "Diskte yeterli boş alan yok.",
+    failed: "Kurulum tamamlanmadı. Ayrıntılar sunucu günlüğünde.",
+    retry: "Tekrar dene",
+    notInstalled: "Data Recipes paketleri henüz kurulu değil.",
   },
   projectDialog: {
     removeItem: "{name} öğesini kaldır",

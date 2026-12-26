@@ -87,11 +87,8 @@ test("a capability check still pending or for another model does not drop a tick
 test("settings the request cannot carry leave the payload exactly as without the feature", () => {
   const off = buildTrainingStartPayload(config(), null);
   const cases: Partial<TrainingConfigState>[] = [
-    // Settings edited but the box unticked.
     { ...ON, drafterEnabled: false, drafterCapability: capability() },
-    // Ticked, but the backend said this model cannot train one.
     { ...ON, drafterCapability: capability({ supported: false, reason: "x" }) },
-    // Run types without a drafter phase.
     { ...ON, drafterCapability: capability(), trainingMethod: "cpt" },
     { ...ON, drafterCapability: capability(), isEmbeddingModel: true },
   ];
@@ -109,7 +106,6 @@ test("settings the request cannot carry leave the payload exactly as without the
     { device_backend: "mlx" } as never,
   );
   assert.equal(Object.hasOwn(mlx, "drafter"), false);
-  // Image / audio fine-tunes have no drafter phase; the same models on a text dataset do.
   for (const patch of [
     { isVisionModel: true, isDatasetImage: true },
     { isAudioModel: true, isDatasetAudio: true },
@@ -132,8 +128,7 @@ test("settings the request cannot carry leave the payload exactly as without the
   assert.equal(Object.hasOwn(text, "drafter"), true);
 });
 
-// The drafter section is hidden on the CPU backend, so a drafter ticked in a saved config or an
-// imported YAML must not reach a start the backend refuses with nothing left to untick it.
+// A saved or imported drafter on CPU must not reach a start the backend refuses.
 test("a saved or imported drafter is not sent on the CPU backend", () => {
   const cpu = { device_backend: "cpu" } as never;
   const saved = migrateTrainingConfig(
@@ -150,7 +145,6 @@ test("a saved or imported drafter is not sent on the CPU backend", () => {
     assert.equal(restored.drafterEnabled, true);
     const payload = buildTrainingStartPayload(restored, null, cpu);
     assert.equal(Object.hasOwn(payload, "drafter"), false);
-    // The same state still carries it where the backend trains drafters.
     const cuda = buildTrainingStartPayload(restored, null, {
       device_backend: "cuda",
     } as never);
@@ -158,8 +152,7 @@ test("a saved or imported drafter is not sent on the CPU backend", () => {
   }
 });
 
-// /api/system can still be pending or have failed at Start; the health verdict that hides the
-// drafter section has settled by then, so it alone must keep the drafter out of the request.
+// /api/system may be pending or failed at Start, so the health verdict alone must suffice.
 test("the CPU verdict drops a saved drafter without system info, and only there", () => {
   const saved = config({ ...ON, drafterCapability: capability() });
   const cpu = buildTrainingStartPayload(saved, null, null, true);

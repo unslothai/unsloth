@@ -229,3 +229,44 @@ def test_a_model_that_can_open_addresses_is_told_so():
     for window in (2048, 131_072):
         assert tips(EVERY_TOOL, window).endswith(inference._TOOL_ADDRESS_TIP)
         assert inference._TOOL_ADDRESS_TIP not in tips(without, window)
+
+
+def _file_tips(
+    *names,
+    window = 131_072,
+    model = "unsloth/gemma-4-E2B-it-GGUF",
+    **where,
+):
+    from routes import inference
+    tools = [tool for tool in EVERY_TOOL if tool["function"]["name"] in names]
+    return inference._build_tool_action_nudge(
+        tools = fit_tool_descriptions(tools, window), model_name = model, **where
+    )
+
+
+@pytest.mark.parametrize("window", [2048, 131_072])
+def test_a_small_model_that_can_run_python_is_told_that_it_can_make_files(window):
+    both = _file_tips("python", "terminal", window = window)
+    assert "You can create files" in both
+    assert all(kind in both for kind in ("Word:", "PDF:", "Excel:", "PowerPoint:"))
+    assert "render_html" not in both
+    canvas = _file_tips("python", "terminal", "render_html", window = window)
+    assert "HTML or SVG: render_html instead." in canvas
+    python = _file_tips("python", window = window)
+    assert "asks for a Word or PDF file" in python and "terminal" not in python
+    assert "create files" not in _file_tips("terminal", "web_search", "render_html", window = window)
+
+
+@pytest.mark.parametrize("window", [2048, 131_072])
+@pytest.mark.parametrize(
+    "model",
+    ["unsloth/Qwen3.5-9B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF", "Qwen4_35B_A3B_Q4", "my-own-model"],
+)
+def test_larger_models_make_files_their_own_way(model, window):
+    tips = _file_tips("python", "terminal", model = model, window = window)
+    assert "create files" not in tips and "openpyxl" not in tips
+
+
+def test_no_packages_are_asked_for_in_the_users_own_folder():
+    tips = _file_tips("python", "terminal", user_folder = True)
+    assert "asks for a Word or PDF file" in tips and "openpyxl" not in tips

@@ -58,6 +58,10 @@ export function projectFolder(projectId: string): { folder?: number; sessionId: 
   return { folder, sessionId: folderSession({ sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", folder }) };
 }
 
+export function unmarkedFolder(sessionId: string): number | undefined {
+  return cachedProjects.find(({ id }) => sandboxSessionIdFor(undefined, id) === sessionId)?.unmarkedFolder;
+}
+
 function publishProjects(projects: ProjectRecord[]): void {
   projectsLoadedAt = Date.now();
   if (projectsLoaded && JSON.stringify(projects) === JSON.stringify(cachedProjects)) return;
@@ -178,12 +182,11 @@ export function useChatProjects(): {
   return { projects, isLoading, hasLoaded, loadFailed: loadFailed && !projectsLoaded, retryProjects };
 }
 
-/** Newest chat or own last edit: `updatedAt` alone moves only on a rename or instructions change. */
+/** Latest of chat activity or the project's own edit; updatedAt moves only on rename or instructions change. */
 export function projectActivityAt(project: ProjectRecord): number {
   return Math.max(project.lastActivityAt ?? 0, project.updatedAt);
 }
 
-/** Most recently used first, the order the sidebar shows. */
 export function sortProjectsByActivity(projects: readonly ProjectRecord[]): ProjectRecord[] {
   return [...projects].sort((a, b) => projectActivityAt(b) - projectActivityAt(a));
 }

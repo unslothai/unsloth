@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hermes GGUF inventory; follows hermes_cli's staged_models rule, so unservable files stay hidden."""
+"""Hermes GGUF inventory following hermes_cli's staged_models rule; unservable files stay hidden."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from hub.services.models.common import (
 
 logger = get_logger(__name__)
 
-# llama.cpp's split naming, e.g. Model-00001-of-00005.gguf.
 _SPLIT_PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
 
@@ -29,7 +28,7 @@ def staged_model_id(path: Path) -> str:
 
 
 def staged_gguf_files(hermes_dir: Path) -> List[Path]:
-    """Flat glob, not a walk, so assets/ is skipped; continuation parts are never rows of their own."""
+    """Flat glob, not a walk, so assets/ is skipped."""
     from utils.models.model_config import split_set_is_loadable
 
     try:
@@ -69,7 +68,6 @@ def scan_hermes_dir(hermes_dir: Path, *, limit: Optional[int] = None) -> List[Lo
             display_name = staged_model_id(path),
             updated_at = updated_at,
         )
-        # Row points at part one; the download is the whole set.
         shards, _complete = colocated_split_shards(path)
         if len(shards) > 1:
             size_bytes = _sum_file_sizes(shards)

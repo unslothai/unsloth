@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""apply_qkv/apply_o fall back to module-level originals when the per-instance attribute is absent."""
-
 from __future__ import annotations
 
 import ast
@@ -40,7 +38,6 @@ def _tree(filename: str) -> ast.Module:
 
 
 def _bare_self_calls(tree: ast.Module, attr: str) -> list[int]:
-    """Line numbers of every `self.<attr>(...)` call."""
     hits = []
     for node in ast.walk(tree):
         if (
@@ -55,7 +52,6 @@ def _bare_self_calls(tree: ast.Module, attr: str) -> list[int]:
 
 
 def _fallback_calls(tree: ast.Module, attr: str, fallback: str) -> list[int]:
-    """Line numbers of every `getattr(self, "<attr>", <fallback>)(...)` call."""
     hits = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Call)):
@@ -78,7 +74,6 @@ def _fallback_calls(tree: ast.Module, attr: str, fallback: str) -> list[int]:
 @pytest.mark.parametrize("filename", ATTENTION_FILES)
 @pytest.mark.parametrize("attr,fallback", FALLBACKS)
 def test_no_bare_instance_attribute_call(filename, attr, fallback):
-    """A bare self.apply_qkv(...) is the defect; there must be none left."""
     bare = _bare_self_calls(_tree(filename), attr)
     assert bare == [], (
         f"unsloth/models/{filename} calls self.{attr}(...) with no fallback at "
@@ -90,7 +85,6 @@ def test_no_bare_instance_attribute_call(filename, attr, fallback):
 @pytest.mark.parametrize("filename", ATTENTION_FILES)
 @pytest.mark.parametrize("attr,fallback", FALLBACKS)
 def test_call_site_uses_the_module_level_fallback(filename, attr, fallback):
-    """And the call site really is the getattr form, not something else that happens to parse."""
     calls = _fallback_calls(_tree(filename), attr, fallback)
     assert (
         calls
@@ -100,9 +94,6 @@ def test_call_site_uses_the_module_level_fallback(filename, attr, fallback):
 @pytest.mark.parametrize("filename", SIBLING_FILES)
 @pytest.mark.parametrize("attr,fallback", FALLBACKS)
 def test_sibling_files_import_the_fallback_explicitly(filename, attr, fallback):
-    """`from .llama import *` would also deliver these names, but only for as long as
-    llama.py has no __all__ and neither name is renamed. The call sites are load bearing,
-    so the import is explicit."""
     tree = _tree(filename)
     imported = {
         alias.name
@@ -119,13 +110,11 @@ def test_sibling_files_import_the_fallback_explicitly(filename, attr, fallback):
 @pytest.mark.parametrize("filename", ATTENTION_FILES)
 @pytest.mark.parametrize("attr,fallback", FALLBACKS)
 def test_fallback_resolves_to_the_same_function_in_every_module(filename, attr, fallback):
-    """The import audit above is static; this one loads each module and checks the object."""
     module = importlib.import_module(f"unsloth.models.{filename[:-3]}")
     assert getattr(module, fallback) is getattr(llama_module, fallback)
 
 
 def _plain_llama_attention():
-    """A transformers LlamaAttention built outside unsloth's loader, as in unsloth#1713."""
     from transformers import LlamaConfig
     from transformers.models.llama.modeling_llama import LlamaAttention
 
@@ -141,14 +130,12 @@ def _plain_llama_attention():
 
 
 def test_plain_attention_has_neither_attribute():
-    """The premise: nothing attaches apply_qkv / apply_o to an instance unsloth did not load."""
     attention = _plain_llama_attention()
     assert not hasattr(attention, "apply_qkv")
     assert not hasattr(attention, "apply_o")
 
 
 def test_fallback_runs_on_an_instance_that_never_reached_the_loader():
-    """The fallback is not just resolvable, it produces the projections the forward wants."""
     attention = _plain_llama_attention()
     hidden_states = torch.randn(1, 3, attention.config.hidden_size)
 
@@ -169,7 +156,6 @@ def test_fallback_runs_on_an_instance_that_never_reached_the_loader():
 
 
 def test_instance_attribute_still_wins_over_the_fallback():
-    """Fused LoRA kernels stay selected; the getattr default only fires where old code raised."""
     from unsloth.kernels import apply_lora_o, apply_lora_qkv
 
     attention = _plain_llama_attention()
@@ -198,17 +184,13 @@ def _plain_model_dtype() -> "torch.dtype":
         return torch.float16
 
 
-# has_real_cuda(), not torch.cuda.is_available(): the zoo CUDA spoof patches the latter True
-# process-wide. Enforced by tests/python/test_accelerator_skip_guards.py.
+# has_real_cuda(): the zoo CUDA spoof makes torch.cuda.is_available() True process-wide.
 @pytest.mark.gpu
 @pytest.mark.skipif(
     not has_real_cuda(),
     reason = "loads a real checkpoint through FastLanguageModel; needs an accelerator",
 )
 def test_apply_qkv_fallback_end_to_end():
-    """unsloth#1713 as reported: load with unsloth, then build a plain transformers model of
-    the same architecture in the same process and run it. Needs a real accelerator because
-    the patched forward uses triton rope and the attention dispatch."""
     from transformers import AutoConfig, AutoModelForCausalLM
 
     from unsloth import FastLanguageModel
@@ -223,8 +205,7 @@ def test_apply_qkv_fallback_end_to_end():
     config = AutoConfig.from_pretrained(model_name)
     config.num_hidden_layers = 1
 
-    # Pre-Ampere cards cannot run bf16. Set config dtype too: on transformers 4.57.6 the keyword
-    # leaves config.dtype at the checkpoint value, mismatching activations and weights.
+    # On transformers 4.57.6 the dtype keyword leaves config.dtype at the checkpoint value, so set it too.
     dtype = _plain_model_dtype()
     for attribute in ("torch_dtype", "dtype"):
         try:
@@ -234,7 +215,7 @@ def test_apply_qkv_fallback_end_to_end():
     try:
         plain = AutoModelForCausalLM.from_config(config, dtype = dtype)
     except TypeError:
-        # transformers 4.x spelling, before `dtype` became the keyword name.
+        # transformers 4.x spelling
         plain = AutoModelForCausalLM.from_config(config, torch_dtype = dtype)
     plain = plain.to("cuda").eval()
     assert next(plain.parameters()).dtype is dtype

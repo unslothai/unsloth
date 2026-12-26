@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Platform, old-install and no-hardware-coupling checks for the raw-bind password prompt."""
-
 from __future__ import annotations
 
 import os
@@ -20,7 +18,6 @@ from auth import terminal_prompt  # noqa: E402
 
 
 def test_the_windows_getch_path_decodes_a_password(monkeypatch):
-    """CI is Linux, so the msvcrt branch of `_getch` never runs there; a stub module drives it."""
     import types
 
     keys = list("pw1\r")
@@ -60,8 +57,6 @@ class _NullCtx:
 
 
 def test_a_stream_with_no_fileno_is_not_interactive():
-    """pythonw or a service has no console; isatty raising must read as non-interactive, not crash."""
-
     class _Broken:
         def isatty(self):
             raise ValueError("I/O operation on closed file")
@@ -77,7 +72,6 @@ def test_a_stream_with_no_fileno_is_not_interactive():
 
 @pytest.mark.parametrize("stdin_tty,stderr_tty", [(True, False), (False, True), (False, False)])
 def test_a_split_terminal_never_prompts(stdin_tty, stderr_tty):
-    """Masked echo needs stderr; reading needs stdin. Half a terminal is none."""
     assert (
         terminal_prompt.should_prompt_password_change(
             tunnel_will_start = False,
@@ -91,7 +85,6 @@ def test_a_split_terminal_never_prompts(stdin_tty, stderr_tty):
 
 
 def test_an_old_caller_that_omits_bind_is_exposed_behaves_as_before():
-    """The new kwarg defaults off: a studio venv can hold an older backend than the CLI that launched it."""
     assert (
         terminal_prompt.should_prompt_password_change(
             tunnel_will_start = False,
@@ -113,7 +106,6 @@ def test_an_old_caller_that_omits_bind_is_exposed_behaves_as_before():
 
 
 def test_the_prompt_signature_stays_keyword_compatible():
-    """`exposure` must be optional; an older caller passes neither it nor more."""
     import inspect
 
     params = inspect.signature(terminal_prompt.prompt_for_password_change).parameters
@@ -124,7 +116,7 @@ def test_the_prompt_signature_stays_keyword_compatible():
 
 
 def test_the_password_gate_imports_no_gpu_or_torch_module():
-    """Checked in a subprocess: importing torch here would poison the session's other tests."""
+    """A subprocess, since importing torch here would poison other tests."""
     probe = (
         "import sys;"
         f"sys.path.insert(0, {str(_BACKEND)!r});"

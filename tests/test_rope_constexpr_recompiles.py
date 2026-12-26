@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The RoPE kernel's constexpr strides and head counts are fixed per model: a compiled forward and
-backward over changing batch sizes and sequence lengths stays one graph and matches eager."""
-
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 if not has_real_cuda():
     pytest.skip(reason = "needs a CUDA device", allow_module_level = True)
@@ -16,7 +13,7 @@ pytest.importorskip("triton")
 import unsloth  # noqa: F401
 from unsloth.kernels import rope_embedding as RE
 
-# Batch never 1 or a head count, seq never head_dim: avoids torch's 0/1 and duck-size recompiles.
+# Batch is never 1 or a head count, seq never head_dim, to avoid torch recompiles.
 N_HEADS, N_KV, HEAD_DIM = 8, 4, 64
 
 
@@ -63,7 +60,7 @@ def test_compiled_rope_keeps_one_graph_across_batch_and_seq(with_indices):
 
 @pytest.mark.gpu
 def test_compiled_rope_seq_major_grad_keeps_one_graph():
-    # dK as [b, h, d, s] (fp16 LoRA compiled block) must not specialize seq_len.
+    # dK as [b, h, d, s] must not specialize seq_len.
     if not RE._TRACEABLE:
         pytest.skip(reason = "RoPE ops are not traceable on this torch / Triton")
     from torch._dynamo.utils import counters

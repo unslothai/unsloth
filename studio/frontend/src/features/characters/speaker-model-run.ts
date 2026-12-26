@@ -152,7 +152,13 @@ function noticeFallback(turn: CharacterTurn, name: string, model: string): void 
   });
 }
 
-export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime, signal: AbortSignal): Promise<SpeakerModelRun> {
+// `chatThinking`: the chat's own choice, before its model's limits (Kimi K2 cannot search and think).
+export async function speakerModelRun(
+  turn: CharacterTurn,
+  runtime: ChatRuntime,
+  signal: AbortSignal,
+  chatThinking = runtime.reasoningEnabled,
+): Promise<SpeakerModelRun> {
   const restoreChat = () =>
     restoreDisplacedChatModel(
       runtime.params.checkpoint,
@@ -201,7 +207,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
   }
   if (route.kind === "external") {
     return {
-      runtime: { ...runtime, params: { ...runtime.params, checkpoint: route.checkpoint } },
+      runtime: { ...runtime, reasoningEnabled: chatThinking, params: { ...runtime.params, checkpoint: route.checkpoint } },
       meta: { model: speakerModelLabel(own, names) },
       chatModel,
     };
@@ -212,7 +218,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
     signal.throwIfAborted();
     if (status && servesModel(status, route.checkpoint, route.variant)) {
       return {
-        runtime: withSpeakerStatus(runtime, route.checkpoint, status),
+        runtime: withSpeakerStatus({ ...runtime, reasoningEnabled: chatThinking }, route.checkpoint, status),
         meta: { model: speakerModelLabel(own, names) },
         chatModel,
         served,

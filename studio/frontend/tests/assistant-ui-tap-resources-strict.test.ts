@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// Read NODE_ENV at import: in development, roots run strict-mode effects, unmount and run again.
+// NODE_ENV is read at import; development roots run strict-mode effects twice.
 process.env.NODE_ENV = "development";
 delete (globalThis as { MessageChannel?: unknown }).MessageChannel;
 const { createResourceRoot, flushResourcesSync, resource, tapEffect, tapResources: upstreamTapResources, tapState, withKey } = await import(

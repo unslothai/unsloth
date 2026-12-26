@@ -112,7 +112,7 @@ async def run_recipe(
     return RecipeResult(mode = mode, job_id = job_id)
 
 
-# A recipe can send host env credentials and host files to the provider endpoint it names.
+# A recipe can send host credentials and files to the endpoint it names.
 FACTS = {"run_recipe": {profile.SENDS_HOST_SECRETS}}
 
 TOOLS = ((run_recipe, WRITES), (get_job, READ_ONLY, JobStatus.model_json_schema()))
