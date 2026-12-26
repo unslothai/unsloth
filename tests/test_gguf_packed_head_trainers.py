@@ -3,6 +3,7 @@
 """Generated non-SFT trainers decode a packed GGUF lm_head once at init; SFT keeps it packed, GRPO for its loss only."""
 
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -90,15 +91,25 @@ def test_generated_check_decodes_the_head_the_preference_scorers_need(packed):
     assert gph.densify_packed_output_heads(model) == 0  # idempotent
 
 
-def _init(model, trainer_file = "grpo_trainer"):
+def _init(
+    model,
+    trainer_file = "grpo_trainer",
+    args = None,
+):
     check = rl._densify_packed_head_check(trainer_file, "XTrainer", _PARAMS[trainer_file])
     names = [n for n in ("model", "ref_model", "teacher_model") if n in _PARAMS[trainer_file]]
     scope = {}
-    exec(f"def init({', '.join(names)}):\n" + textwrap.indent(check, "    "), scope)
-    scope["init"](model, *[None] * (len(names) - 1))
+    exec(f"def init({', '.join(names)}, args):\n" + textwrap.indent(check, "    "), scope)
+    scope["init"](model, *[None] * (len(names) - 1), args)
 
 
-def test_grpo_decodes_the_head_only_while_a_scorer_holds_it(packed, monkeypatch):
+@pytest.fixture
+def kernels(monkeypatch):
+    """A card whose kernels multiply up to 8 rows with the blocks: a CPU has none."""
+    monkeypatch.setattr(gph, "_rows_read_packed", lambda *args: 8)
+
+
+def test_grpo_decodes_the_head_only_while_a_scorer_holds_it(packed, kernels, monkeypatch):
     head = packed.lm_head
     want = head.dequantize_weight()
     decodes, decode = [], gp.UnslothGGUFLinear.dequantize_weight
@@ -124,13 +135,13 @@ def test_grpo_decodes_the_head_only_while_a_scorer_holds_it(packed, monkeypatch)
     assert gph.shared_output_head_bytes(packed) == 0
 
 
-def test_the_packed_head_of_grpo_can_be_turned_off(packed, monkeypatch):
+def test_the_packed_head_of_grpo_can_be_turned_off(packed, kernels, monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_PACKED_LM_HEAD", "0")
     _init(packed)
     assert type(packed.lm_head) is nn.Linear
 
 
-def test_a_metadata_read_is_not_kept_as_the_decoded_head(packed):
+def test_a_metadata_read_is_not_kept_as_the_decoded_head(packed, kernels):
     from unsloth.models import packed_weight_metadata as meta
 
     _init(packed)
@@ -143,7 +154,7 @@ def test_a_metadata_read_is_not_kept_as_the_decoded_head(packed):
     assert torch.equal(packed.lm_head.weight, packed.lm_head.dequantize_weight())
 
 
-def test_the_offload_plan_keeps_room_for_the_decoded_head(packed):
+def test_the_offload_plan_keeps_room_for_the_decoded_head(packed, kernels):
     from unsloth.models import _utils
 
     for param in packed.parameters():
@@ -154,3 +165,40 @@ def test_the_offload_plan_keeps_room_for_the_decoded_head(packed):
     logits = 64 * packed.config.vocab_size * 4
     after = _utils._training_reserve_bytes(packed, 64, batch_size = 1)[0]
     assert after >= max(before, head + logits + (256 << 20))
+
+
+@pytest.mark.parametrize(
+    "rows, accumulation, stays_packed", [(8, 1, True), (4, 2, True), (16, 1, False), (4, 4, False)]
+)
+def test_grpo_decodes_the_head_once_when_every_token_would_decode_it(
+    packed, kernels, rows, accumulation, stays_packed
+):
+    # A rollout writes all rows of the accumulated batches at once.
+    args = SimpleNamespace(
+        per_device_train_batch_size = rows, gradient_accumulation_steps = accumulation
+    )
+    _init(packed, args = args)
+    assert isinstance(packed.lm_head, gph.UnslothGGUFOutputHead) == stays_packed
+
+
+def test_without_kernels_for_the_blocks_grpo_decodes_the_head_once(packed):
+    _init(packed)
+    assert type(packed.lm_head) is nn.Linear
+
+
+def test_a_rollout_step_reads_the_packed_head_in_one_product(packed, kernels, monkeypatch):
+    x = torch.randn(4, 1, packed.lm_head.in_features)
+    with torch.no_grad():
+        want = packed.lm_head(x)
+    _init(packed)
+    products, product = [], gp._packed_matmul
+    monkeypatch.setattr(gph, "_vocab_step", lambda in_features: 256)
+    monkeypatch.setattr(
+        gp, "_packed_matmul", lambda *args: products.append(args[3]) or product(*args)
+    )
+    with torch.no_grad():
+        got = packed.lm_head(x)
+        assert products == [(packed.lm_head.out_features, packed.lm_head.in_features)]
+        packed.lm_head(x.expand(4, 3, -1))
+    assert len(products) > 2  # more rows than the kernels take: by vocabulary chunk
+    torch.testing.assert_close(got, want)

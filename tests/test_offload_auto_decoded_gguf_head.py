@@ -44,7 +44,7 @@ def _decode_for(model, trainer_file):
 
     check = rl._densify_packed_head_check(trainer_file, trainer_file, ("model", "args"))
     scope = {}
-    exec("def init(model):\n" + textwrap.indent(check + "pass", "    "), scope)
+    exec("def init(model, args = None):\n" + textwrap.indent(check + "pass", "    "), scope)
     scope["init"](model)
 
 
@@ -111,7 +111,12 @@ def test_a_decoded_head_that_fits_moves_nothing(gguf_model):
 
 
 @pytest.mark.parametrize("fits", (True, False))
-def test_grpo_keeps_the_head_packed_and_makes_room_for_its_loss(gguf_model, fits):
+def test_grpo_keeps_the_head_packed_and_makes_room_for_its_loss(gguf_model, fits, monkeypatch):
+    from unsloth.models import gguf_packed_head
+
+    monkeypatch.setattr(
+        gguf_packed_head, "_rows_read_packed", lambda *args: 8
+    )  # a CPU has no kernels
     # The head stays packed, so nothing leaves the card for good: only the loss's peak must fit beside the layers.
     head = gguf_model.lm_head
     dense = head.in_features * head.out_features * 4

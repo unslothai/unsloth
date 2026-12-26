@@ -46,10 +46,34 @@ def _vocab_step(in_features):
     return max(256, step // 256 * 256)
 
 
+def _rows_read_packed(packed, ggml_type, shape, dtype):
+    """Most rows the zoo's kernels multiply with the blocks as they are; above it, and on other cards, each call decodes."""
+    if not packed.is_cuda or _gp.gguf_ops().name == "reference":
+        return 0
+    try:
+        from unsloth_zoo.gguf_kernels import ops
+        x = torch.empty((0,), dtype = dtype, device = packed.device)
+        return (
+            ops._linear_fused_rows(x, int(ggml_type), shape)
+            if ops._fused_ok(x, int(ggml_type))
+            else 0
+        )
+    except (ImportError, AttributeError, TypeError):
+        return 0
+
+
 def _chunked_logits(head, x):
     x2 = x.reshape(-1, x.shape[-1])
     V, H = head.out_features, head.in_features
     packed = head._parameters["weight_packed"]
+    if (
+        head.__dict__.get(_SHARED_DECODE) is not None
+        and 0 < x2.shape[0] <= _rows_read_packed(packed, head.ggml_type, (V, H), x2.dtype)
+        and not torch.compiler.is_compiling()
+    ):
+        # Nothing is decoded, so one launch needs no more memory than one per vocabulary chunk.
+        y = _gp._packed_matmul(x2, packed, head.ggml_type, (V, H), None, None, False)
+        return y.view(*x.shape[:-1], V)
     out = x2.new_empty((x2.shape[0], V))
     step = _vocab_step(H)
     for start in range(0, V, step):
@@ -159,9 +183,10 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
 _SHARED_DECODE = "_unsloth_shared_decode"
 
 
-def share_packed_output_head(model):
+def share_packed_output_head(model, args = None):
     """GRPO: the head stays packed and its scorers, which read `lm_head.weight`, share one decode that is freed with the
-    last of them, so the 16-bit matrix is on the card for the loss only. False: decode it for the whole run."""
+    last of them, so the 16-bit matrix is on the card for the loss only. False: decode it for the whole run, also where
+    a rollout has too many rows for the kernels that read the blocks and would decode the head for every token."""
     flag = os.environ.get("UNSLOTH_GRPO_PACKED_LM_HEAD", "1").strip().lower()
     if flag in ("0", "false", "no", "off") or not isinstance(model, nn.Module):
         return False
@@ -171,7 +196,17 @@ def share_packed_output_head(model):
     heads = [m for m in model.modules() if isinstance(m, UnslothGGUFOutputHead)]
     if len(heads) != 1:
         return False
-    heads[0].__dict__.setdefault(_SHARED_DECODE, [None])
+    head = heads[0]
+    rows = getattr(args, "per_device_train_batch_size", None) or 1
+    rows *= max(
+        getattr(args, "steps_per_generation", None) or 1,
+        getattr(args, "gradient_accumulation_steps", None) or 1,
+    )
+    shape = (head.out_features, head.in_features)
+    packed = head._parameters["weight_packed"]
+    if rows > _rows_read_packed(packed, head.ggml_type, shape, head.compute_dtype):
+        return False
+    head.__dict__.setdefault(_SHARED_DECODE, [None])
     return True
 
 

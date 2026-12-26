@@ -3049,7 +3049,7 @@ def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
         shared = (
             "if _unsloth_densify_packed_heads is not None:\n"
             "    from unsloth.models.gguf_packed_head import share_packed_output_head as _unsloth_share_packed_head\n"
-            "    if _unsloth_share_packed_head(model):\n"
+            "    if _unsloth_share_packed_head(model, args):\n"
             "        _unsloth_densify_packed_heads = None\n"
         )
     return (
