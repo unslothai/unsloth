@@ -459,7 +459,7 @@ class _FakeService:
         self.calls: list = []
         self.status_extra: dict = {}
 
-    job_id = None
+    job_id = "job-123"
 
     def wait_for_stop(self):
         pass

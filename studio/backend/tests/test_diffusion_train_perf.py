@@ -265,7 +265,7 @@ class _FakeService:
         self._running = True
         self.stopped_with_save = None
 
-    job_id = None
+    job_id = "job-123"
 
     def stop(
         self,
@@ -309,6 +309,7 @@ def test_a_stop_that_waits_for_the_child_does_not_hold_up_other_requests(monkeyp
     import routes.training as tr
 
     service = DiffusionTrainingService(ctx = object(), target = lambda **_: None)
+    service._state["job_id"] = "job-123"
     stopping, child_ended = threading.Event(), threading.Event()
 
     def stop(save = True, job_id = None):

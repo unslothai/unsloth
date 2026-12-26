@@ -4975,8 +4975,12 @@ async def stop_diffusion_training(
 
     save = body.save if body is not None else True
     service = get_diffusion_training_service()
-    # Offloaded: while the base model loads, stop waits seconds for the child to end. job_id: a run started meanwhile stays.
-    stopped = await asyncio.to_thread(service.stop, save = save, job_id = service.job_id)
+    # Bound to the run of this moment: the thread may only get to stop() after another start.
+    job_id = service.job_id
+    if job_id is None:
+        return {"status": "idle"}
+    # Offloaded: while the base model loads, stop waits seconds for the child to end.
+    stopped = await asyncio.to_thread(service.stop, save = save, job_id = job_id)
     return {"status": "stopping" if stopped else "idle"}
 
 

@@ -96,6 +96,12 @@ def test_stop_twice_then_start_keeps_only_the_new_run(service, monkeypatch):
     assert service.stop(job_id = second) is True and not new.is_alive()
 
 
+def test_a_stop_before_the_first_run_never_reaches_the_service(service, monkeypatch):
+    import routes.training as tr
+    monkeypatch.setattr(service, "stop", lambda **_: pytest.fail("could end a run started since"))
+    assert asyncio.run(tr.stop_diffusion_training(None, current_subject = "u")) == {"status": "idle"}
+
+
 def test_quit_during_a_stop_leaves_no_child(service):
     service.start(dict(_BODY))
     child = _wait_loading(service)
