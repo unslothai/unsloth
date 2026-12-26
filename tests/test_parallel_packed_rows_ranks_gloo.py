@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import socket
+import os
+import sys
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(__file__))
+from _rendezvous_port import free_port  # noqa: E402
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
@@ -42,9 +46,7 @@ def _worker(rank, port, outcomes, listed, queue):
     ],
 )
 def test_all_ranks_decide_the_same(outcomes, listed, want):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     methods = torch.multiprocessing.get_all_start_methods()
     context = torch.multiprocessing.get_context("fork" if "fork" in methods else "spawn")
     queue = context.Queue()

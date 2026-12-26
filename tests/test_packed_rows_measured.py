@@ -89,8 +89,7 @@ def test_the_writer_never_lists_a_class_that_failed_on_one_version(tmp_path):
         path = tmp_path / f"{data['transformers']}.json"
         path.write_text(json.dumps(data), encoding = "utf-8")
         script.write([path], target)
-    listed = {}
-    exec(target.read_text(encoding = "utf-8"), listed)
+    listed = script.read_list(target)
     assert listed["ROWS_KEPT_APART"] == {"A", "D", "E"}
     assert set(listed["NOT_LISTED"]) == {"B", "C", "F", "G"}
     assert listed["NOT_LISTED"]["F"] == patched["loaded"]

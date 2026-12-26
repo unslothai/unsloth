@@ -10,6 +10,7 @@
 `loaded` is needed: Unsloth replaces parts of some classes (its gpt-oss mixes documents, Transformers' does not)."""
 
 import argparse
+import ast
 import gc
 import inspect
 import json
@@ -288,7 +289,6 @@ def _tiny_tokenizer():
 
 def _pretend_a_gpu():
     """Unsloth changes models only on a GPU run (gpt-oss!), so a host without one has to look like one."""
-    import importlib.util
     import torch
     from torch.utils import _device
 
@@ -297,11 +297,10 @@ def _pretend_a_gpu():
     os.environ["UNSLOTH_DISABLE_CPU_FALLBACK"] = "1"
     # Remembers torch.zeros and the like before they are wrapped, else `with torch.device("meta")` misses them.
     _device._device_constructors()
-    path = Path(__file__).resolve().parents[1] / "tests" / "_zoo_aggressive_cuda_spoof.py"
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.apply()
+    sys.path.append(str(Path(__file__).resolve().parents[1] / "tests"))
+    import _zoo_aggressive_cuda_spoof
+
+    _zoo_aggressive_cuda_spoof.apply()
     from unsloth import device_type
 
     real = device_type.get_current_device
@@ -376,10 +375,17 @@ def is_clean(result):
     return stock and result.get("loaded") == "clean"
 
 
+def read_list(target):
+    out = {}
+    for node in ast.parse(target.read_text(encoding = "utf-8")).body:
+        if isinstance(node, ast.Assign):
+            value = node.value.args[0] if isinstance(node.value, ast.Call) else node.value
+            out[node.targets[0].id] = ast.literal_eval(value)
+    return out
+
+
 def write(paths, target = TARGET):
-    old = {}
-    if target.exists():
-        exec(target.read_text(encoding = "utf-8"), old)
+    old = read_list(target) if target.exists() else {}
     apart, versions = set(old.get("ROWS_KEPT_APART", ())), set(old.get("MEASURED_WITH", ()))
     other = dict(old.get("NOT_LISTED", {}))
     for path in paths:
