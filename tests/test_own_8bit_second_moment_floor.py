@@ -117,11 +117,10 @@ def test_a_weight_that_never_had_a_gradient_stays(name, monkeypatch):
 
 
 def test_lion_starts_at_the_code_of_zero(monkeypatch):
-    # A start at code 0 reads as -0.0: with a gradient of -0.0 the weight then moves by lr in every step.
     bnb = pytest.importorskip("bitsandbytes")
     base = bnb.optim.Lion8bit
     paged = []
-    original = inspect.unwrap(base.init_state)  # Unsloth may already be imported
+    original = inspect.unwrap(base.init_state)
     monkeypatch.setattr(
         base, "init_state", own._lion_init_state(original, lambda *a: paged.append(a))
     )
@@ -142,7 +141,7 @@ def test_lion_starts_at_the_code_of_zero(monkeypatch):
         assert (st["qmap1"][st["state1"].long()] == 0).all() == (switch == "1")
         for step in range(1, 21):
             grad = torch.where(busy, noise * (-1) ** (step // 3), -0.0)
-            grad = -0.0 * grad.abs() if step < 4 else grad  # blocks without any gradient, too
+            grad = -0.0 * grad.abs() if step < 4 else grad
             step_fn(
                 p.data, grad, st["state1"], st["qmap1"], st["absmax1"], step, LR, 0.9, 0.99, 0.0
             )

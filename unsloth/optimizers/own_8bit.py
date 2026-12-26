@@ -857,14 +857,11 @@ def _route_step(base2, base8):
     return step
 
 
-# create_dynamic_map(signed = True)[127] is 0.0
 _ZERO_CODE = 127
 
 
 def _lion_init_state(original, fill_paged):
-    """8-bit Lion's new state starts at the code of 0.0. bitsandbytes starts at code 0, which reads as -0.0 in the first
-    step; with a gradient of -0.0 it is stored as a small negative number, and Lion then moves the weight in every step.
-    """
+    """8-bit Lion's state starts at code 127 (0.0): code 0 reads as -0.0, and a -0.0 gradient then moves the weight."""
 
     @functools.wraps(original)
     def init_state(self, group, p, gindex, pindex):
