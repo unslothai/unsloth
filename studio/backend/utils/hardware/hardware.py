@@ -5513,6 +5513,7 @@ def get_gpu_utilization() -> Dict[str, Any]:
                         "power_utilization_pct": None,
                     }
                 )
+            _split_cuda_rows_without_smi(gpu_array, _numeric_ids)
             return _gpu_utilization_payload(device, gpu_array)
 
     if device == DeviceType.MLX:
@@ -5716,29 +5717,28 @@ def _integrated_dedicated_gb(
 def _apply_integrated_dedicated_memory(
     dev: Dict[str, Any], dedicated_gb: float, total_gb: float
 ) -> None:
-    used_gb = dev.get("vram_used_gb")
-    shared_used_gb = 0.0
+    card_gb = dev.get("vram_used_gb")
+    borrowed_gb = 0.0
     if platform.system() == "Windows":
         luid = _windows_nvidia_adapter()[0]
         if luid is not None:
-            names = (
-                ("Shared Usage",) if used_gb is not None else ("Dedicated Usage", "Shared Usage")
-            )
-            counted = _rocm_windows_adapter_memory_bytes(luid, names)
-            if counted is not None and used_gb is None:
-                used_gb = counted / (1024**3)
-            elif counted is not None:
-                shared_used_gb = counted / (1024**3)
+            borrowed = _rocm_windows_adapter_memory_bytes(luid, ("Shared Usage",))
+            if borrowed is not None:
+                borrowed_gb = borrowed / (1024**3)
+                if card_gb is None:
+                    card = _rocm_windows_adapter_memory_bytes(luid, ("Dedicated Usage",))
+                    card_gb = None if card is None else card / (1024**3)
     dev["vram_total_gb"] = total_gb
     dev["vram_dedicated_gb"] = dedicated_gb
-    if used_gb is None:
+    if card_gb is None:
         dev["vram_used_gb"] = dev["vram_utilization_pct"] = None
         return
-    used_gb = min(used_gb + shared_used_gb, total_gb)
+    used_gb = min(card_gb + borrowed_gb, total_gb)
     free_gb = total_gb - used_gb
     ram_gb = _host_memory_available_gb()
     if ram_gb is not None:
-        free_gb = min(free_gb, max(dedicated_gb - used_gb, 0.0) + ram_gb)
+        # Free RAM already excludes what the card borrows.
+        free_gb = min(free_gb, max(dedicated_gb - card_gb, 0.0) + ram_gb)
     try:
         from utils import host_memory
         commit = host_memory.windows_commit_mib()
@@ -5750,6 +5750,22 @@ def _apply_integrated_dedicated_memory(
     dev["vram_used_gb"] = round(used_gb, 2)
     dev["vram_free_gb"] = round(free_gb, 2)
     dev["vram_utilization_pct"] = round(used_gb / total_gb * 100, 1)
+
+
+def _split_cuda_rows_without_smi(devices: list[Dict[str, Any]], device_indices: list[int]) -> None:
+    if IS_ROCM or platform.system() != "Windows" or get_device() != DeviceType.CUDA:
+        return
+    try:
+        integrated, key_field = _integrated_cuda_rows(device_indices)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("torch inventory unavailable while splitting an integrated GPU: %s", e)
+        return
+    for dev in devices:
+        td = integrated.get(dev.get(key_field))
+        dedicated_gb = None if td is None else _integrated_dedicated_gb(None, td["total_gb"])
+        if dedicated_gb is not None:
+            dev["vram_used_gb"] = None
+            _apply_integrated_dedicated_memory(dev, dedicated_gb, td["total_gb"])
 
 
 def device_free_vram_gb(device: Dict[str, Any]) -> Optional[float]:
@@ -6261,6 +6277,7 @@ def get_visible_gpu_utilization(*, no_context: bool = False) -> Dict[str, Any]:
             if IS_ROCM and index_kind == "physical":
                 # Physical indices only: a relative index is not a host GPU id.
                 _overlay_system_wide_vram(devices)
+            _split_cuda_rows_without_smi(devices, torch_indices)
             return {
                 "available": True,
                 "backend": _backend_label(device),

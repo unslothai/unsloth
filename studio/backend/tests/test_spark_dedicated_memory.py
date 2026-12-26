@@ -164,6 +164,24 @@ def test_borrowed_ram_in_use_is_added(monkeypatch):
     assert _usage()["vram_used_gb"] == 67.0
 
 
+def test_borrowed_ram_is_not_subtracted_twice(monkeypatch):
+    small = type("_Small", (_Spark,), {"total_memory": 30 * GIB})
+    counters = {LUID: {"Dedicated Usage": 2.0, "Shared Usage": 5.0}}
+    _host(
+        monkeypatch,
+        small(),
+        smi_total = 8.0,
+        smi_used = 2.0,
+        records = SPARK_RECORD,
+        counters = counters,
+        commit_free_mib = None,
+    )
+    memory = types.SimpleNamespace(total = 32 * GIB, available = 10 * GIB)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: memory)
+    row = _usage()
+    assert (row["vram_used_gb"], row["vram_free_gb"]) == (7.0, 16.0)
+
+
 @pytest.mark.parametrize(
     "commit_free_mib, free_gb",
     [
@@ -220,8 +238,16 @@ def test_without_nvidia_smi_the_split_comes_from_windows(monkeypatch, smi):
     device = _inventory()
     assert device["vram_dedicated_gb"] == DEDICATED_GB
     assert device["shared_memory_host_backed_gb"] == round(POOL_GB - DEDICATED_GB, 2)
-    if smi:
-        assert _usage()["vram_used_gb"] == 1.5
+    pool = {
+        "index": 0,
+        "visible_ordinal": 0,
+        "name": _Spark.name,
+        "total_gb": POOL_GB,
+        "used_gb": 0.2,
+    }
+    monkeypatch.setattr(hw, "_torch_get_per_device_info", lambda _ids: [dict(pool)])
+    for row in (_usage(), hw.get_gpu_utilization()["devices"][0]):
+        assert (row["vram_used_gb"], row["vram_free_gb"]) == (1.5, 46.0)
 
 
 @pytest.mark.parametrize("records", [{}, SPARK_RECORD])
