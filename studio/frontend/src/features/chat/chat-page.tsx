@@ -4036,13 +4036,13 @@ export function ChatPage({
   // Studio can open on a temporary chat, and only an address of its own leads back to it.
   const openedRef = useRef(false);
   useEffect(() => {
-    if (openedRef.current) return;
+    if (!active || openedRef.current) return;
     openedRef.current = true;
     const { new: draft, thread, compare, project } = search;
     if (incognito && !draft && !thread && !compare && !project) {
       void navigate({ to: "/chat", search: { new: crypto.randomUUID() }, replace: true });
     }
-  }, [incognito, navigate, search]);
+  }, [active, incognito, navigate, search]);
 
   // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
   const browserOpen = useBrowserStore(

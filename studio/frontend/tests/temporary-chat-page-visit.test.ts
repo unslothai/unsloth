@@ -27,7 +27,8 @@ const leaveChat = `${stripTypeScriptTypes(
   `function leave() {${between("if (isChatRoute) return;\n    const chatRuntime", "}, [isChatRoute]);", root)}}`,
 )}\nleave();`;
 
-function openChat(first: Search, temporary: string[], startsTemporary = false) {
+function openChat(first: Search, temporary: string[], startsTemporary = false, onScreen = true) {
+  let active = onScreen;
   const state = { incognito: startsTemporary, activeThreadId: null as string | null, runningByThreadId: {} };
   let search = first;
   let view: { of: string; mode: string; threadId?: string; newThreadNonce?: string } | null = null;
@@ -57,6 +58,7 @@ function openChat(first: Search, temporary: string[], startsTemporary = false) {
         navigate: (to: { search: Search }) => {
           search = to.search;
         },
+        active,
         search,
         view,
         incognito: state.incognito,
@@ -112,6 +114,10 @@ function openChat(first: Search, temporary: string[], startsTemporary = false) {
       show(null, { new: nonce });
     },
     set: setIncognito,
+    goTo(to: boolean) {
+      active = to;
+      render();
+    },
     render,
     read: () => state.incognito,
     address: () => search,
@@ -269,4 +275,11 @@ test("Back finds a temporary chat again when its address came after its thread",
     }
     assert.notEqual(await chats.go({ new: "n9" }), chat, "a new chat is another one");
   }
+});
+
+test("a page that loads after Chat was left does not go back to it", () => {
+  const chat = openChat({}, [], true, false);
+  assert.deepEqual(chat.address(), {});
+  chat.goTo(true);
+  assert.ok(chat.address().new);
 });
