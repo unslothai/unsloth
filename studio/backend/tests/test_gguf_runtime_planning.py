@@ -419,6 +419,7 @@ def test_saved_named_runtime_is_resolved_before_gpu_pin_and_never_drops_pin(tmp_
     filled = asyncio.run(ri._with_saved_settings(request))
     assert filled.llama_runtime_id == pid and filled._resolved_llama_runtime is runtime
     assert filled.gpu_ids == [0] and filled.cache_type_kv == "q8_0"
+    assert filled.expected_gpu_index_kind == "vulkan"
     assert seen == [("runtime",pid),("pin",runtime,[0],"vulkan")]
     present = False
     with pytest.raises(HTTPException) as exc:
@@ -1059,3 +1060,15 @@ def test_named_preparation_signature_binds_requested_gpu_namespace():
     sig = ri._named_preparation_signature(req)
     assert sig != ri._named_preparation_signature(req.model_copy(update={"gpu_ids": [1]}))
     assert sig != ri._named_preparation_signature(req.model_copy(update={"expected_gpu_index_kind": "physical"}))
+
+
+def test_named_gpu_replay_preserves_namespace_only_with_same_pin():
+    from routes.inference import _REPLAY_LOAD_FIELDS, _replay_load_kwargs
+    assert "expected_gpu_index_kind" in _REPLAY_LOAD_FIELDS
+    launch = {"kwargs": {"gpu_ids":[3], "expected_gpu_index_kind":"vulkan", "tensor_split":[1.0]}}
+    assert _replay_load_kwargs(launch, {})["expected_gpu_index_kind"] == "vulkan"
+    overridden = _replay_load_kwargs(launch, {"gpu_ids":[1]})
+    assert "expected_gpu_index_kind" not in overridden
+    assert "tensor_split" not in overridden
+    cpu = _replay_load_kwargs({**launch, "cpu_fallback":True}, {})
+    assert "gpu_ids" not in cpu and "expected_gpu_index_kind" not in cpu

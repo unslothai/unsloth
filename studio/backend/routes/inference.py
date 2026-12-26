@@ -9943,6 +9943,7 @@ _REPLAY_LOAD_FIELDS = frozenset(
         "chat_template_override",
         "cache_type_kv",
         "gpu_ids",
+        "expected_gpu_index_kind",
         "speculative_type",
         "spec_draft_n_max",
         "n_parallel",
@@ -9990,6 +9991,8 @@ def _note_replay_launch(llama_backend, request: LoadRequest) -> None:
     )
     owned = model_override_load_kwargs(override, is_gguf = True)
     fields = (request.model_fields_set & _REPLAY_LOAD_FIELDS) - owned.keys()
+    if "gpu_ids" not in fields or not request.gpu_ids or not _requests_named_runtime(request):
+        fields.discard("expected_gpu_index_kind")
     llama_backend.replay_launch = request.model_dump(include = fields)
 
 
@@ -9999,8 +10002,10 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
     if launch.get("cpu_fallback"):
         for name in _PLACEMENT_FIELDS:
             kwargs.pop(name, None)
+        kwargs.pop("expected_gpu_index_kind", None)
     if "gpu_ids" in override_kwargs:
         kwargs.pop("tensor_split", None)
+        kwargs.pop("expected_gpu_index_kind", None)
     if "max_seq_length" in override_kwargs:
         kwargs.pop("max_seq_length_auto_derived", None)
     if "gpu_memory_mode" in override_kwargs:
@@ -10179,6 +10184,13 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         fill["llama_extra_args"] = _strip_inherited_extras(request, fill["llama_extra_args"])
     selected = None
     filled = None
+    if named_runtime and fill.get("gpu_ids"):
+        saved_kind = stored_gpu_index_kind(override)
+        if "expected_gpu_index_kind" in sent:
+            if request.expected_gpu_index_kind != saved_kind:
+                raise HTTPException(status_code = 409, detail = "Saved GPU index namespace changed; refresh the model settings")
+        else:
+            fill["expected_gpu_index_kind"] = saved_kind
     if named_runtime:
         # Resolve the effective saved/explicit selection before interpreting any GPU pin.
         # This request-local plan is not a second model slot or a changed saved preference.
@@ -15210,12 +15222,23 @@ async def _maybe_auto_switch_model(
                         if beside:
                             load_kwargs["alongside"] = True
                         saved_gpu_ids = load_kwargs.get("gpu_ids")
-                        if saved_gpu_ids and not await _override_gpu_ids_still_resolve(
-                            saved_gpu_ids,
-                            # A replayed pin was sent in this process's index space.
+                        # A saved or replayed pin must retain the exact selected index space
+                        # through validation, preparation, and the actual named-runtime load.
+                        saved_gpu_kind = (
                             stored_gpu_index_kind(override)
                             if "gpu_ids" in override_kwargs
-                            else None,
+                            else load_kwargs.get("expected_gpu_index_kind")
+                        )
+                        if selected_for_load is not None and saved_gpu_ids:
+                            if saved_gpu_kind is None:
+                                raise HTTPException(status_code = 409, detail = "Saved GPU pin has no verified index namespace for the selected llama.cpp runtime")
+                            load_kwargs["expected_gpu_index_kind"] = saved_gpu_kind
+                        else:
+                            load_kwargs.pop("expected_gpu_index_kind", None)
+                            if "gpu_ids" not in override_kwargs:
+                                saved_gpu_kind = None
+                        if saved_gpu_ids and not await _override_gpu_ids_still_resolve(
+                            saved_gpu_ids, saved_gpu_kind,
                             **({"runtime": selected_for_load} if selected_for_load is not None else {}),
                         ):
                             if selected_for_load is not None:
