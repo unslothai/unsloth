@@ -557,12 +557,10 @@ const MAX_FOLDER_JOB_READ_FAILURES = 20;
 
 interface WatchedFolderJob {
   projectId: string;
-  /** Its status has been read, so `holding` is an answer and not a guess. */
   read: boolean;
-  /** The user is waiting for this sync, or it is the folder's first: hold sends until it ends. */
+  /** A user's sync or the folder's first: hold sends until it ends. */
   awaited: boolean;
   holding: boolean;
-  /** Files the last read said were indexed, removed or renamed. */
   changes: number;
 }
 
@@ -577,9 +575,8 @@ function holdSends(projectId: string, watched: WatchedFolderJob, hold: boolean):
 }
 
 /**
- * Tied to the backend job, not its starter, since leaving the Sources tab does not stop the sync.
- * The backend also rescans every folder on a timer: such a `background` pass holds a send only
- * while it has files left to index, or a slow rescan would keep the chat waiting for nothing.
+ * Tied to the backend job, not its starter: leaving the Sources tab does not stop the sync.
+ * A `background` (timed) pass holds sends only while it has files left to index;
  * `holdUntilRead` also holds until the first read says whether it has any.
  */
 export function watchProjectFolderJob(
@@ -592,7 +589,6 @@ export function watchProjectFolderJob(
 ): void {
   const known = watchedFolderJobs.get(jobId);
   if (known) {
-    // A sync the user asks for joins the pass already running.
     if (!background) known.awaited = true;
     if (known.awaited || (holdUntilRead && !known.read)) holdSends(projectId, known, true);
     return;
@@ -618,12 +614,12 @@ export function watchProjectFolderJob(
             break;
           }
           watched.read = true;
-          // The job knows who started it, also after a reload or when a user's sync joined it.
+          // A user's sync may have joined it since.
           if (!job.background) watched.awaited = true;
           const hold = watched.awaited || folderJobHasWorkLeft(job);
           const changes =
             (job.indexedFiles ?? 0) + (job.removedFiles ?? 0) + (job.renamedFiles ?? 0);
-          // A pass first read once its files were done has no hold whose release would announce them.
+          // No hold, so no release that would announce these.
           if (!hold && !watched.holding && changes !== watched.changes) {
             announceProjectSourcesUpdated(projectId);
           }
@@ -673,9 +669,8 @@ async function joinFolderLookup(projectId: string): Promise<void> {
 }
 
 /**
- * Pick up folder syncs already running (e.g. after a reload): the backend scans before
- * writing rows, so the composer's list cannot see them. The first look holds sends until it is
- * answered; a `quiet` repeat does not, or a slow backend would hold them most of the time.
+ * Pick up folder syncs already running. The first look holds sends until answered;
+ * a `quiet` repeat does not, or a slow backend would hold them most of the time.
  */
 export async function reconcileProjectFolderJobs(
   projectId: string,

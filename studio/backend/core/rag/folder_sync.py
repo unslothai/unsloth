@@ -1085,7 +1085,6 @@ def request_sync(folder_id: str, *, rebuild: bool = False) -> str:
 
 def _fold_into_active_job(conn, active, kind: str) -> None:
     """Pending jobs take the kind; a running job's files are fixed, so the request becomes a successor."""
-    # Only users' requests are folded in, so the job is no longer the timer's alone.
     conn.execute("UPDATE linked_folder_sync_jobs SET periodic=0 WHERE id=?", (active["id"],))
     if active["status"] == "pending":
         if kind == "rebuild":
@@ -1675,7 +1674,6 @@ def _load_failed(folder: dict, ocr_available: Callable[[], bool]) -> dict[str, d
 
 
 def _remembered(known_failed: dict[str, dict], rel: str, metadata: dict) -> dict | None:
-    """The failure recorded for ``rel``, while the file is still the one that failed."""
     entry = known_failed.get(rel)
     return entry if entry and entry.get("sig") == _failure_signature(metadata) else None
 
@@ -1683,15 +1681,11 @@ def _remembered(known_failed: dict[str, dict], rel: str, metadata: dict) -> dict
 def _recheck_entry(
     known_failed: dict[str, dict], rel: str, metadata: dict, error: str
 ) -> tuple[dict, bool]:
-    """Record a failure that every pass checks again, and whether it was already reported.
-
-    ``recheck`` keeps the entry out of the skip list: what stopped the file (its size against a
-    configurable limit, a lock another program holds) can change while its size and mtime do not.
-    """
+    """``recheck`` entries are retried: a size limit or a lock can change while size and mtime do not."""
     previous = _remembered(known_failed, rel, metadata)
     entry = {
         "sig": _failure_signature(metadata),
-        # Kept from the first report, so the entry expires and a lasting failure is logged again.
+        # First report's time, so a lasting failure expires and is logged again.
         "at": previous["at"] if previous else time.time(),
         "error": error,
         "recheck": True,
@@ -1877,7 +1871,6 @@ def _reconcile_folder(job_id: str) -> None:
         return config.OCR_SCANNED and pdf_ocr.local_ocr_configured()
 
     known_failed = {} if rebuild else _load_failed(folder, ocr_available)
-    # Files this pass will not open: over the size limit, or unchanged since they failed.
     skipped_failures: dict[str, dict] = {}
     newly_too_large: list[str] = []
     for rel in work:
@@ -1908,7 +1901,6 @@ def _reconcile_folder(job_id: str) -> None:
             _prune_terminal_jobs(conn)
         return
     if newly_too_large:
-        # One line for all of them, once: a synced folder can hold hundreds.
         logger.warning(
             "linked folder %s: %s file(s) over the %g MB size limit are not indexed (%s)",
             folder["id"],
@@ -1924,7 +1916,7 @@ def _reconcile_folder(job_id: str) -> None:
         stage = "ingesting",
         discovered = len(current),
         up_to_date = len(current) - len(work),
-        # Counted from the start: what is left is what this pass still has to index.
+        # The composer holds sends while checked + up_to_date < discovered.
         checked = len(skipped_failures),
         failed = len(skipped_failures),
         renamed = renamed,
