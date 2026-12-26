@@ -247,6 +247,27 @@ jobs:
     name: GRPO fake-run (CPU spoof, TRL ${{ matrix.slug }})
     runs-on: ubuntu-latest
     timeout-minutes: 18
+    # New suites run here by default; list only what another job runs.
+    env:
+      RUN_ELSEWHERE: >-
+        --ignore=tests/version_compat/test_trl_grpo_pinned_symbols.py
+        --ignore=tests/version_compat/test_grpo_aux_loss_fail_fast.py
+        --ignore=tests/version_compat/test_peft_pinned_symbols.py
+        --ignore=tests/version_compat/test_unsloth_zoo_save_merged_pinned_symbols.py
+        --ignore=tests/version_compat/test_peft_conversion_symbol_backfill.py
+        --ignore=tests/version_compat/test_sentence_transformers_pinned_symbols.py
+        --ignore=tests/version_compat/test_bitsandbytes_pinned_symbols.py
+        --ignore=tests/version_compat/test_transformers_pinned_symbols.py
+        --ignore=tests/version_compat/test_pinned_matrices_resolve_once.py
+        --ignore=tests/version_compat/test_fetch_cut_download.py
+        --ignore=tests/version_compat/test_no_dtype_kwarg_at_load.py
+        --ignore=tests/version_compat/test_trl_vllm_colocate_weight_sync.py
+        --ignore=tests/version_compat/test_router_aux_loss_non_reentrant_gc.py
+        --ignore=tests/version_compat/test_sft_assistant_mask_fallback_trainer.py
+        --ignore=tests/version_compat/test_sft_end_of_turn_eos_trainer.py
+        --ignore=tests/version_compat/test_vllm_generation_sampling_params_all_trainers.py
+        --ignore=tests/version_compat/test_import_leaves_torch_globals_alone.py
+        --ignore=tests/version_compat/test_trl_vllm_generation_lora_patch.py
     strategy:
       fail-fast: false
       matrix:
@@ -324,24 +345,7 @@ jobs:
         run: |
           cd unsloth
           python -c "import trl; print('Resolved TRL', trl.__version__)"
-          PYTHONPATH=. python -m pytest \
-            tests/version_compat/test_grpo_protected_tokens_guard.py \
-            tests/version_compat/test_trl_grpo_fake_run.py \
-            tests/version_compat/test_trl_fake_train_cpu.py \
-            tests/version_compat/test_trl_padding_free_max_length.py \
-            tests/version_compat/test_trl_loss_normalization_contract.py \
-            tests/version_compat/test_grpo_left_pad_probe_at_the_floor.py \
-            tests/version_compat/test_grpo_importance_sampling_level_at_the_floor.py \
-            tests/version_compat/test_trl_config_defaults_contract.py \
-            tests/version_compat/test_dense_router_aux_loss_off.py \
-            tests/version_compat/test_pref_max_length_clamp.py \
-            tests/version_compat/test_orpo_cpo_long_rows.py \
-            tests/version_compat/test_grpo_vllm_top_k_from_fast_inference.py \
-            tests/version_compat/test_trl_experimental_trainers_patched.py \
-            tests/version_compat/test_sft_assistant_only_loss_vision_routing.py \
-            tests/version_compat/test_checkpointing_stays_on_after_eval.py \
-            tests/version_compat/test_dpo_resume_keeps_base_reference.py \
-            -v --tb=short
+          PYTHONPATH=. python -m pytest tests/version_compat/ $RUN_ELSEWHERE -v --tb=short
       # TRL main is schedule/dispatch only so a bleeding-edge break does not red every PR.
       - name: Fake-run vs TRL main (scheduled / dispatch only)
         if: ${{ github.event_name != 'pull_request' && matrix.slug == 'latest' }}
@@ -355,24 +359,7 @@ jobs:
           pip install --upgrade "git+https://github.com/huggingface/trl"
           cd unsloth
           python -c "import trl; print('Resolved TRL', trl.__version__)"
-          PYTHONPATH=. python -m pytest \
-            tests/version_compat/test_grpo_protected_tokens_guard.py \
-            tests/version_compat/test_trl_grpo_fake_run.py \
-            tests/version_compat/test_trl_fake_train_cpu.py \
-            tests/version_compat/test_trl_padding_free_max_length.py \
-            tests/version_compat/test_trl_loss_normalization_contract.py \
-            tests/version_compat/test_grpo_left_pad_probe_at_the_floor.py \
-            tests/version_compat/test_grpo_importance_sampling_level_at_the_floor.py \
-            tests/version_compat/test_trl_config_defaults_contract.py \
-            tests/version_compat/test_dense_router_aux_loss_off.py \
-            tests/version_compat/test_pref_max_length_clamp.py \
-            tests/version_compat/test_orpo_cpo_long_rows.py \
-            tests/version_compat/test_grpo_vllm_top_k_from_fast_inference.py \
-            tests/version_compat/test_trl_experimental_trainers_patched.py \
-            tests/version_compat/test_sft_assistant_only_loss_vision_routing.py \
-            tests/version_compat/test_checkpointing_stays_on_after_eval.py \
-            tests/version_compat/test_dpo_resume_keeps_base_reference.py \
-            -v --tb=short
+          PYTHONPATH=. python -m pytest tests/version_compat/ $RUN_ELSEWHERE -v --tb=short
 
       - name: Save the pip cache
         if: always()

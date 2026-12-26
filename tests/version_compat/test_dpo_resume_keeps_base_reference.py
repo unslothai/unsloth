@@ -16,6 +16,9 @@ from test_trl_fake_train_cpu import (  # noqa: E402, F401
     _load_plain,
     _require_stack,
 )
+import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+
+_spoof.apply()
 
 MARKER = "unsloth_base_reference"
 
