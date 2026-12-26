@@ -511,6 +511,8 @@ def test_numeric_match_does_not_reward_a_mixed_radicand(mode):
         (r"4 +3\frac{1}{2}", 0.5),
         ("4 −3 1/2 ×10^3", 500),
         ("4 - [3 1/2]", 0.5),
+        ("-(3 1/2)", 0.5),
+        (r"−\left[3 1/2 \times10^3\right]", 500),
         (r"4 - \left[3\frac{1}{2} \times10^3\right]", 3),
         (r"4 - \left[3 1/2 \times10^3\right]", 500),
         ("[4] +3 1/2", 0.5),
