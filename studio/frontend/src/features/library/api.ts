@@ -37,6 +37,8 @@ export interface LibraryItem {
   model: LibraryModel | null;
   audio?: LibraryAudio | null;
   archived?: boolean;
+  /** An edit whose page was closed before its last step. */
+  unfinished?: boolean;
 }
 
 export interface LibraryAudio {

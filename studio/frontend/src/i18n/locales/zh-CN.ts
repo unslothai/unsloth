@@ -190,6 +190,8 @@ export const zhCN = {
     alreadyShape: "此图片已经是 {shape}",
     alreadyClear: "此图片没有可移除的背景",
     cutoutFailed: "模型没有留下可供抠除的干净背景。请重试或选择其他模型。",
+    unfinished: "未完成",
+    unfinishedHint: "此次编辑的最后一步之前页面已关闭",
     holdOriginal: "按住查看原图",
     runningEdit: "正在编辑",
     runningCutout: "正在移除背景",

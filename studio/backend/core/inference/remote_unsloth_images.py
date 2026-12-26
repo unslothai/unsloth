@@ -210,6 +210,7 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "saved_prompt",
         "source_image",
         "temporary_chat",
+        "unfinished",
         "snapback",
         "xy",
     }
@@ -306,6 +307,7 @@ def _read_picture(data: bytes) -> Optional[tuple[Any, dict[str, Any]]]:
     from PIL import Image
 
     from core.inference.image_gallery import _META_KEY, _parse_meta
+
     try:
         # PNG only: Pillow hands some other formats, such as EPS, to an outside program.
         with Image.open(io.BytesIO(data), formats = ("PNG",)) as image:

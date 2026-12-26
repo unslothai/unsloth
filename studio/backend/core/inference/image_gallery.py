@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
@@ -507,7 +508,7 @@ def list_images(
             except OSError:
                 key = None
         meta = _listed_meta(path, key)
-        if meta is None:
+        if meta is None or _in_the_page(meta):
             continue
         record = _record(
             stem,
@@ -608,6 +609,30 @@ def source_image(image_id: str, slot: str) -> Optional[Path]:
     return image_sources.path_for(gallery_dir(), found.get("key"))
 
 
+# Longer than the page's last step takes, also in a tab the browser has slowed down.
+UNFINISHED_HIDDEN_S = 180.0
+
+
+def _in_the_page(meta: dict[str, Any]) -> bool:
+    """The page that ordered this picture is at its last step, so it is not listed yet; later it is, marked unfinished."""
+    if not meta.get("unfinished"):
+        return False
+    try:
+        return 0 <= time.time() - float(meta["created_at"]) < UNFINISHED_HIDDEN_S
+    except (TypeError, ValueError):
+        return False
+
+
+def unfinished(key: str) -> list[dict[str, Any]]:
+    """The pictures ordered with this key, listed yet or not, for the page that comes back to finish them."""
+    directory = gallery_dir()
+    return [
+        _record(stem, meta, directory = directory)
+        for stem, meta in _all_meta(directory)
+        if meta.get("unfinished") == key
+    ]
+
+
 _VERSIONS_MAX = 200
 
 
@@ -638,6 +663,7 @@ def versions(image_id: str) -> list[dict[str, Any]]:
     flags = gallery_flags.read(directory)
     if not gallery_flags.is_held(flags, image_id):
         order = [stem for stem in order if not gallery_flags.is_held(flags, stem)]
+    order = [stem for stem in order if stem == image_id or not _in_the_page(metas[stem])]
     records = [
         {**_record(stem, metas[stem], flags, directory = directory), "parent_id": parents.get(stem)}
         for stem in order
@@ -706,7 +732,9 @@ def clear(include_archived: bool = False) -> int:
             meta = _read_meta(path)
             if meta is None:
                 continue
-            if not include_archived and not gallery_flags.on_shelf(flags, path.stem, False):
+            if not include_archived and (
+                _in_the_page(meta) or not gallery_flags.on_shelf(flags, path.stem, False)
+            ):
                 continue
             try:
                 path.unlink()

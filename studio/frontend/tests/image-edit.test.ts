@@ -123,6 +123,7 @@ const editJob = (stubs: Record<string, unknown>) =>
     "../connection-cancel": {},
     "./edit-download": {},
     "./edit-models": models,
+    "./edit-unfinished": { unfinishedKey: () => "k1", rememberEdit: () => {}, forgetEdit: () => {} },
     ...stubs,
   });
 
@@ -182,10 +183,10 @@ test("an edit never goes on in the next account after a sign-out", async () => {
   });
   assert.equal(await startEdit({ ...ask, model: { kind: "arriving", ready: loading } }), false);
   assert.equal(calls.length, 0);
-  const finish = async (made: object) => (calls.push("saved"), made);
+  const finish = { run: async (made: object) => (calls.push("saved"), made), later: {} };
   assert.equal(await startEdit({ ...ask, model: { kind: "connected" }, finish }), false);
   assert.deepEqual(calls, ["drawn"]);
-  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /await finished\(\);\n\s*goOn\(\);\n[^;]*saveCopy\(/);
+  assert.match(readSrc("features/images/edit-bar/edit-finish.ts"), /await goOn\(\);\n[^;]*saveCopy\(/);
 });
 
 test("a model on another computer takes the extra pictures it takes there", () => {
@@ -203,7 +204,8 @@ test("an erase leaves the clear parts of a picture clear", () => {
   const cover = Uint8ClampedArray.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255]);
   edit.keepClear(patched, source, cover);
   assert.deepEqual([...patched], [9, 9, 9, 255, 0, 0, 0, 0, 40, 50, 60, 128, 80, 80, 80, 255]);
-  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /erasedFrom\(source, /);
+  assert.match(readSrc("features/images/edit-bar/image-edit-bar.tsx"), /finishWith\(source, from, \{ tool: "erase"/);
+  assert.match(readSrc("features/images/edit-bar/edit-finish.ts"), /erasedFrom\(source, /);
 });
 
 test("an edit finished after moving to another picture lands beside its own original", async () => {
@@ -256,22 +258,28 @@ test("erasing in the clear part of a cut-out picture leaves it clear, inside the
 test("Stop while the result is being finished saves nothing and removes the model's own picture", async () => {
   const removed: string[] = [];
   const errors: unknown[] = [];
+  const made = { id: "raw" };
   const job = editJob({
     "@/lib/toast": { toast: { success: () => errors.push("delivered"), error: (...said: unknown[]) => errors.push(said) } },
     "../api": {
-      generateDiffusionImage: async () => ({ images: [{ id: "raw" }] }),
+      generateDiffusionImage: async () => ({ images: [made] }),
+      enqueueDiffusionImage: async () => ({ id: "j", status: "completed", image_ids: ["raw"] }),
+      parseJson: async () => ({ images: [made] }),
       getGenerateProgress: async () => null,
       deleteGalleryImage: async (id: string) => removed.push(id),
     },
     "./edit-download": { useEditDownload: { getState: () => ({ now: null }) } },
   });
-  const finish = async (made: object, goOn: () => void) => {
+  const run = async (picture: object, goOn: () => void) => {
     job.stopEdit();
     goOn();
-    return made;
+    return picture;
   };
-  assert.equal(await job.startEdit({ key: "k", tool: "erase", model: { kind: "connected" }, request: () => ({}), finish }), false);
+  const ask = { key: "k", tool: "erase", request: () => ({}), finish: { run, later: {} } };
+  assert.equal(await job.startEdit({ ...ask, model: { kind: "loaded" } }), false);
   assert.deepEqual([removed, errors], [["raw"], []]);
+  assert.equal(await job.startEdit({ ...ask, model: { kind: "connected" } }), false);
+  assert.deepEqual([removed, errors], [["raw"], []], "one that was paid for stays, marked as not finished");
 });
 
 test("leaving a tool drops what was painted for it and keeps the written notes", () => {

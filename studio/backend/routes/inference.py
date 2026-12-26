@@ -59068,6 +59068,7 @@ async def _external_image_generation(
                             "provider_id": provider_id,
                             **({"connection_options": hosted_choices} if hosted_choices else {}),
                             "created_at": created_at,
+                            **_unfinished_mark(body),
                             **(
                                 {
                                     "workflow": "edit",
@@ -59151,6 +59152,7 @@ async def _remote_unsloth_image_generation(
                         "provider_name": run.name,
                         "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
                         "created_at": created_at,
+                        **_unfinished_mark(body),
                         **snapped,
                         **({"sources": kept_sources} if kept_sources else {}),
                     },
@@ -59484,6 +59486,10 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+def _unfinished_mark(request: DiffusionGenerateRequest) -> dict[str, str]:
+    return {"unfinished": request.unfinished} if request.unfinished else {}
+
+
 def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if request.init_image is None:
         return None
@@ -59707,6 +59713,7 @@ async def _generate_diffusion_image_run(
                         "reference_resolution": result.get("reference_resolution"),
                         "localized_edit": result.get("localized_edit"),
                         **snapped,
+                        **_unfinished_mark(request),
                         **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),
@@ -60044,12 +60051,16 @@ async def list_gallery_images(
     limit: int = 50,
     offset: int = 0,
     archived: bool = False,
+    unfinished: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     from pydantic import ValidationError
 
     from core.inference import image_gallery
 
+    if unfinished:
+        found = await asyncio.to_thread(image_gallery.unfinished, unfinished)
+        return GalleryListResponse(images = [GalleryImage(**r) for r in found], has_more = False)
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     if not archived and offset == 0:

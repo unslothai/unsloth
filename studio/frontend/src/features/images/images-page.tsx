@@ -71,6 +71,7 @@ import {
   TileFavorite,
   TileShown,
   TileTick,
+  TileUnfinished,
   TileVersions,
 } from "@/components/gallery-strip-parts";
 import { MediaViewer } from "@/components/media-viewer";
@@ -1965,8 +1966,10 @@ const GalleryStripTile = memo(function GalleryStripTile({
         <span className="mt-0.5 block opacity-70">
           {recipeWorkflowLabel(image.workflow)} · {image.width} × {image.height}
         </span>
+        {image.unfinished && <span className="mt-0.5 block">{translate("imageEdit.unfinishedHint")}</span>}
       </TooltipContent>
       </Tooltip>
+      {image.unfinished && <TileUnfinished className="inset-x-0.5 bottom-0.5 mx-auto w-fit" />}
       {ticked !== null ? <TileTick ticked={ticked} /> : versions > 1 && <TileVersions count={versions} />}
       {favorite && (
         <TileFavorite

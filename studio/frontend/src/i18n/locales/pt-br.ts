@@ -190,6 +190,8 @@ export const ptBR = {
     alreadyShape: "Esta imagem já é {shape}",
     alreadyClear: "Esta imagem não tem fundo para remover",
     cutoutFailed: "O modelo não deixou um fundo limpo para recortar. Tente de novo ou escolha outro modelo.",
+    unfinished: "Não terminada",
+    unfinishedHint: "A página foi fechada antes da última etapa desta edição",
     holdOriginal: "Segure para ver o original",
     runningEdit: "Editando",
     runningCutout: "Removendo o fundo",

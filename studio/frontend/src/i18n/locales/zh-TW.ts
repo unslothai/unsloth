@@ -189,6 +189,8 @@ export const zhTW = {
     alreadyShape: "這張圖片已經是 {shape}",
     alreadyClear: "這張圖片沒有可移除的背景",
     cutoutFailed: "模型沒有留下可供去除的乾淨背景。請再試一次或選擇其他模型。",
+    unfinished: "未完成",
+    unfinishedHint: "此次編輯的最後一步之前頁面已關閉",
     holdOriginal: "按住以查看原圖",
     runningEdit: "正在編輯",
     runningCutout: "正在移除背景",
