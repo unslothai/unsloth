@@ -1977,7 +1977,6 @@ def _config_wants_bitsandbytes(quantization_config):
 
 
 def _drop_bitsandbytes_request(model_name, load_in_4bit, load_in_8bit, kwargs):
-    """Drop a bnb quantization_config: it would still build the bnb quantizer."""
     wants_bnb = _config_wants_bitsandbytes(kwargs.get("quantization_config", None))
     if load_in_4bit or load_in_8bit or wants_bnb or model_name.lower().endswith("-bnb-4bit"):
         print(
@@ -2043,7 +2042,6 @@ def _probe_checkpoint_configs(
     load_in_fp8,
     user_config = None,
 ):
-    """Returns model config, adapter config, the config the model types came from, model types, adapter FP8 source."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     model_config, peft_config = user_config, None
@@ -2130,7 +2128,6 @@ def _probe_checkpoint_configs(
         ) from _cause
 
     if peft_config is not None:
-        # ModelScope adapters are folders by now: check them under their repo id.
         _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
         # Before reading model types: it can put the original base back into peft_config.
         adapter_fp8_source = _adapter_fp8_source(
@@ -2171,7 +2168,6 @@ def _adapter_base_config(
     kwargs,
     revision = None,
 ):
-    # `revision` is the base's own; the caller's names the adapter repo.
     return _memo_config_probe(
         AutoConfig.from_pretrained,
         model_name,
@@ -2202,7 +2198,6 @@ def _resolve_adapter_base(
     fp8_source,
     on_model_resolved,
 ):
-    """Returns the repo to load, the precision flags, the offline FP8 mode, its revision and a ModelScope (repo id, folder)."""
     local_files_only = kwargs.get("local_files_only", False)
     cache_dir = kwargs.get("cache_dir", None)
     quantization_config = kwargs.get("quantization_config", None)
@@ -2218,7 +2213,6 @@ def _resolve_adapter_base(
         )
         model_name = map_name(load_in_fp8 = load_in_fp8)
         if load_in_fp8 != False and model_name.lower().endswith("bnb-4bit"):
-            # No FP8 copy of a 4bit base: convert its 16bit repo, since the 4bit pin does not fit it.
             model_name = fp8_base = map_name(load_in_fp8 = False)
             if fp8_base != base_name:
                 fp8_source = None
@@ -2268,7 +2262,6 @@ def _resolve_adapter_base(
     base_revision = _adapter_base_revision(
         fp8_source, fp8_mode, model_name, base_name, use_exact_model_name, vllm_loads
     )
-    # Runs after the -bf16 rule: the view path drops the source's suffix.
     if _adapter_base_is_mistral_format(
         model_name, token, base_revision, local_files_only, cache_dir
     ):
@@ -2968,7 +2961,6 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
-                # FastModel remaps the name again: repeat the FP8 request unless another precision (4bit default included) is set.
                 load_in_fp8 = fp8_prequantized_request
                 or (
                     load_in_fp8
