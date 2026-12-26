@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-architecture modules kept out of bitsandbytes 4/8-bit. Stdlib only: the CPU backend loads it too."""
+"""Per-architecture modules kept out of bitsandbytes 4/8-bit. Stdlib only: the CPU backend loads this file too."""
 
 
 def _mamba_ssm_importable():

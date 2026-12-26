@@ -347,7 +347,7 @@ def _dequantize_4bit_pairs(
         return _dequantize_4bit_cpu(packed, absmax, code, blocksize, n, dtype, reuse)
     pairs = torch.stack([code.repeat_interleave(16), code.repeat(16)], dim = -1)
     out = torch.empty(packed.numel() * 2, dtype = dtype, device = packed.device)
-    # int64: a CPU lookup first converts int32 indices, single-threaded. On a GPU memory counts.
+    # int64: on a CPU the lookup converts int32 indices first, one thread at a time. On a GPU the memory counts.
     index = torch.int64 if packed.device.type == "cpu" else torch.int32
     half = blocksize // 2
     whole = packed.numel() // half

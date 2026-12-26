@@ -871,7 +871,7 @@ def _check(p, g, *tensors):
 
 
 def _no_temporary_in_capture(step, lr):
-    # A scalar made a tensor here would be freed while a captured graph still reads it.
+    # A scalar turned into a tensor here would be freed while a captured graph still reads it.
     if (
         not (torch.is_tensor(step) and torch.is_tensor(lr))
         and torch.cuda.is_current_stream_capturing()

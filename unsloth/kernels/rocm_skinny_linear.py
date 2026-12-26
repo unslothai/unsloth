@@ -633,7 +633,7 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         if not _compile_failure(error):
             # OOM goes to the caller's recovery; after other device errors the device state may be bad.
             raise
-        # Compilation fails before out is written, so fallback to BLAS is safe.
+        # A compile failure happens before out is written, so falling back to BLAS is safe.
         _BROKEN.add(device.index)
         _warn_broken(error)
         return None
