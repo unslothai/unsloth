@@ -434,6 +434,7 @@ import { promptBoundaryIds } from "./lib/prompt-boundaries";
 import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
+import { isSecondClick } from "@/lib/second-click";
 import {
   shouldContinueGenerating,
   shouldReportGenerateError,
@@ -2394,6 +2395,7 @@ export function ImagesPage({
   // True only once the backend answered {cancelled: true}; otherwise later errors are real.
   const cancelAcked = useRef(false);
   const runToken = useRef(0);
+  const startedAt = useRef<number | null>(null);
   // Stops a late duplicate Stop from hitting the next run; a token, since the clear is async.
   const cancelInFlight = useRef<number | null>(null);
   // A pending cancel can outlive its run via 401 refresh-and-replay and hit a newer run.
@@ -6282,6 +6284,7 @@ export function ImagesPage({
     localRun.current = true;
     setPickedDuringRun(false);
     setStageView("result");
+    startedAt.current = performance.now();
     setBusy("generating");
     setGenDone(0);
     setGenStep(null);
@@ -6472,6 +6475,7 @@ export function ImagesPage({
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
+    if (isSecondClick(startedAt.current, performance.now())) return;
     cancelRequested.current = true;
     setStopping(true);
     // One Stop at a time: a second POST would hit whatever is active on arrival.
@@ -6503,6 +6507,7 @@ export function ImagesPage({
   }, []);
 
   const handleQueue = useCallback(async () => {
+    if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
     await handleGenerate(true);
     await imageQueue.refresh();

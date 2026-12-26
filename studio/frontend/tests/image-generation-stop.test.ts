@@ -10,6 +10,7 @@ import {
   shouldReportGenerateError,
   stopButtonLabel,
 } from "../src/features/images/lib/generation-stop.ts";
+import { isSecondClick } from "../src/lib/second-click.ts";
 
 test("a mounted page with no stop keeps generating", () => {
   assert.equal(
@@ -92,4 +93,10 @@ test("Stop shows Stopping… once clicked, so a cancel waiting on a long step do
   assert.equal(stopButtonLabel({ stopping: true, done: 1, count: 4 }), "Stopping…");
   assert.equal(stopButtonLabel({ stopping: false, done: null, count: 1, idle: "Cancel" }), "Cancel");
   assert.equal(stopButtonLabel({ stopping: true, done: null, count: 1, idle: "Cancel" }), "Stopping…");
+});
+
+test("the second half of a double click on Generate does not press the button that took its place", () => {
+  assert.equal(isSecondClick(1000, 1180), true);
+  assert.equal(isSecondClick(1000, 1600), false);
+  assert.equal(isSecondClick(null, 20), false);
 });
