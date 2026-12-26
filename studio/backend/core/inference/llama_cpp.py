@@ -51301,7 +51301,8 @@ class LlamaCppBackend:
                             if not _uf_slots:
                                 _slots_kept = (n_parallel, _slots)
                             if (
-                                explicit_ctx
+                                _slots_kept is not None
+                                and explicit_ctx
                                 and cache_type_kv is None
                                 and _kv_step_chosen is None
                                 and _kv_can_step()
