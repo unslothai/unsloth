@@ -123,7 +123,7 @@ def workdir(request, project, tmp_path):
 
 
 def test_each_side_reads_what_it_wrote(project, workdir):
-    (workdir / "shop.py").write_text("price = 10\n", encoding = "utf-8")
+    (workdir / "shop.py").write_bytes(b"price = 10\n")
     for side in ("left", "right"):
         old = "" if side == "left" else "<h1>left</h1>\n"
         project.edit(side, "notes/page.html", f"<h1>{side}</h1>\n", old = old)
