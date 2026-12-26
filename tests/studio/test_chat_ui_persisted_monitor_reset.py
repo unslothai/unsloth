@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Storage writes use the fresh page: page.evaluate on the discarded, throttled page can hang."""
+"""page.evaluate on the discarded, throttled page can hang."""
 
 import re
 from pathlib import Path
@@ -63,7 +63,7 @@ def test_every_blocking_call_announces_itself_first():
         "robust_evaluate(": body.index("robust_evaluate(", handoff),
     }
     for call, at in calls.items():
-        # The statement directly before the call (a try: line between is allowed).
+        # A try: line between is allowed.
         preceding = [
             line.strip()
             for line in body[: body.rfind("\n", 0, at)].splitlines()
@@ -75,9 +75,7 @@ def test_every_blocking_call_announces_itself_first():
 
 
 def test_the_stale_page_is_closed_without_waiting_on_its_renderer():
-    """page.close() has no timeout and has sat out the whole step budget on Windows, so the step
-    uses close_page_without_waiting (Target.closeTarget on Chromium) and marks the page stale
-    first; a request sent during teardown is not counted as the fresh page's /api/system poll."""
+    """page.close() has no timeout and has hung the step on Windows."""
     body = _step_body()
     handoff = body.index("page = _fresh_page")
     assert "page.close()" not in body[:handoff], "the reset waits on the stale renderer again"

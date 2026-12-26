@@ -6,6 +6,7 @@ import type {
   ProviderApiType,
   ProviderAuthKind,
   ProviderAuthStatus,
+  ProviderConfig,
 } from "./api/providers-api";
 import { modelCatalogSupportsVision } from "./model-catalog.ts";
 import { normalizeProviderBaseUrl } from "./provider-base-url.ts";
@@ -32,16 +33,19 @@ export interface ExternalProviderConfig {
   apiType?: ProviderApiType;
   reasoningConfig?: CustomReasoningConfig;
   requestUsage?: boolean;
+  remoteToolsOnly?: boolean;
   decisionsOnly?: boolean;
   models: string[];
   availableModels?: string[];
-  /** Ids typed into the manual box, kept there whether or not the endpoint lists them. */
+  /** Ids typed into the manual box, kept whether or not the endpoint lists them. */
   manualModels?: string[];
-  /** The type as the backend stores it (may differ from providerType). Absent means unknown. */
+  /** The type as the backend stores it; absent means unknown. */
   backendProviderType?: string;
   maxOutputTokens?: number;
-  /** Tokens after which chats on this connection compact; unset uses 75% of the model's window. */
+  /** Tokens before chats compact; unset uses 75% of the model's window. */
   autoCompactTokens?: number;
+  /** Minutes to wait for the first token; 0 = unlimited, unset uses the Settings limit. */
+  firstTokenTimeoutMinutes?: number;
   /** Percent of the model's window; replaces autoCompactTokens. */
   autoCompactPercent?: number;
   autoCompactPercentByModel?: Record<string, number>;
@@ -52,11 +56,10 @@ export interface ExternalProviderConfig {
   shared?: boolean;
   sharedByOwner?: boolean;
 
-  /** Sanitized backend-owned authorization state; never contains OAuth material. */
+  /** Never contains OAuth material. */
   authKind?: ProviderAuthKind;
   authStatus?: ProviderAuthStatus;
   enablePromptCaching?: boolean;
-  /** Anthropic cache_control.ttl bucket; omitted inherits the 5-minute default. */
   promptCacheTtl?: "5m" | "1h";
   isReasoningModel?: boolean;
   autoReloadModels?: boolean;
@@ -119,7 +122,6 @@ export function isPromptCacheTtl(value: unknown): value is "5m" | "1h" {
   return typeof value === "string" && PROMPT_CACHE_TTL_VALUES.has(value as "5m" | "1h");
 }
 
-// vLLM's OpenAI-compat endpoint does not advertise reasoning per model.
 const REASONING_TOGGLE_PROVIDER_TYPES = new Set(["vllm"]);
 
 export function supportsProviderReasoningToggle(
@@ -141,6 +143,12 @@ export function isDecisionConnection(
   );
 }
 
+export function servesMediaRequests(
+  provider: Pick<ExternalProviderConfig, "providerType" | "decisionsOnly">,
+): boolean {
+  return !isDecisionConnection(provider) && provider.providerType !== "claude_agent";
+}
+
 export function connectionApiFields(
   apiType: ConnectionApiType | undefined,
 ): Pick<ExternalProviderConfig, "apiType" | "decisionsOnly"> {
@@ -150,15 +158,45 @@ export function connectionApiFields(
   };
 }
 
+export function parseServerTime(value: string): number {
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : Date.now();
+}
+
+/** Takes the server's row as it is; models, headers, reasoning and this browser's own options differ between add, edit and sync, so they stay with the caller. */
+export function savedConnectionFields(row: ProviderConfig) {
+  return {
+    // Only the stored type decides what the backend accepts (legacy rows differ from the UI type).
+    backendProviderType: row.provider_type,
+    name: row.display_name,
+    baseUrl: row.base_url ?? "",
+    ...connectionApiFields(row.api_type),
+    maxOutputTokens: row.max_output_tokens ?? undefined,
+    autoCompactTokens: row.auto_compact_tokens ?? undefined,
+    firstTokenTimeoutMinutes: row.first_token_timeout_minutes ?? undefined,
+    autoCompactPercent: normalizeAutoCompactPercent(row.auto_compact_percent),
+    autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
+      row.auto_compact_percent_by_model,
+    ),
+    compactionMode: normalizeCompactionMode(row.compaction_mode),
+    requestUsage:
+      row.provider_type === "custom" ? row.request_usage === true : undefined,
+    remoteToolsOnly: row.remote_tools_only === true,
+    hasApiKey: row.has_api_key,
+    shared: row.shared === true,
+    updatedAt: parseServerTime(row.updated_at),
+  } satisfies Partial<ExternalProviderConfig>;
+}
+
 const NON_VISION_PROVIDER_TYPES = new Set<string>([
   "github_copilot",
   "cohere",
-  "deepseek",
   "mistral",
 ]);
 const VISION_CAPABLE_PROVIDER_TYPES = new Set<string>([
   "openai",
   "anthropic",
+  "claude_agent",
   "gemini",
   "minimax",
   "openrouter",
@@ -180,6 +218,7 @@ export type ProviderModelCapability = {
   studio_tools?: boolean;
   thinking?: boolean;
   thinkingByBaseUrl?: Record<string, boolean>;
+  fast?: boolean;
 };
 
 const REGISTRY_MODEL_CAPABILITIES = new Map<
@@ -228,7 +267,7 @@ export function getProviderModelCapabilities(
   return REGISTRY_MODEL_CAPABILITIES.get(providerType);
 }
 
-/** SGLang and Vertex save their own type, but the registry describes them as `custom` and `gemini`. */
+/** SGLang and Vertex save their own type, but the registry lists them as custom and gemini. */
 function registryCapabilitiesFor(
   providerType: string,
 ): Record<string, ProviderModelCapability> | undefined {
@@ -248,7 +287,7 @@ export function setProviderModelCapabilities(
   persistProviderModelCapabilities();
 }
 
-/** Drop capabilities for types the registry no longer lists, or stale flags latch forever. */
+/** Drop types the registry no longer lists, or stale capability flags latch forever. */
 export function pruneProviderModelCapabilities(knownProviderTypes: Iterable<string>): void {
   hydrateProviderModelCapabilities();
   const known = new Set(knownProviderTypes);
@@ -263,9 +302,6 @@ export function pruneProviderModelCapabilities(knownProviderTypes: Iterable<stri
 }
 
 
-// The backend strips image parts for these, so do not allow attachments.
-const IMAGE_STRIPPING_PROVIDER_TYPES = new Set<string>(["deepseek"]);
-
 export function providerModelSupportsVision(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -276,16 +312,13 @@ export function providerModelSupportsVision(
     const capability = registryCapabilitiesFor(providerType)?.[modelId];
     if (typeof capability?.vision === "boolean") return capability.vision;
   }
-  if (providerType != null && IMAGE_STRIPPING_PROVIDER_TYPES.has(providerType)) return false;
   const catalogVision = modelCatalogSupportsVision(providerType, modelId);
   if (catalogVision != null) return catalogVision;
   return providerTypeSupportsVision(providerType);
 }
 
 
-// Mirrors _MIXED_CATALOG_PROVIDER_TYPES in studio/backend/routes/inference.py: vision for
-// the family, unknown for a given model, so an MCP picture is not sent to one the
-// registry says nothing about.
+// Mirrors _MIXED_CATALOG_PROVIDER_TYPES in studio/backend/routes/inference.py.
 const MIXED_CATALOG_PROVIDER_TYPES = new Set([
   "huggingface",
   "openrouter",
@@ -300,7 +333,7 @@ const MIXED_CATALOG_PROVIDER_TYPES = new Set([
   "azure",
   "bedrock",
 ]);
-// Mirrors _CATALOG_VISION_NAMESPACES: mixed catalogs whose model catalog answers vision per model.
+// Mirrors _CATALOG_VISION_NAMESPACES: catalogs that answer vision per model.
 const CATALOG_VISION_PROVIDER_TYPES = new Set([
   "openrouter",
   "qwencloud",
@@ -350,7 +383,7 @@ export function providerModelSupportsStudioTools(
   return typeof providerDefault === "boolean" ? providerDefault : null;
 }
 
-/** No wildcard: one Ollama host serves both kinds. `null` = never described, not a yes. */
+/** null = never described, not a yes. */
 export function providerModelSupportsThinking(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -433,7 +466,17 @@ export const CUSTOM_BACKEND_PROVIDER_TYPE = "openai";
 export const LEGACY_CUSTOM_PROVIDER_TYPE = "custom";
 export const CUSTOM_PROVIDER_DISPLAY_NAME = "Custom";
 const OPENAI_CODEX_PROVIDER_TYPE = "openai_codex";
+export const CLAUDE_AGENT_PROVIDER_TYPE = "claude_agent";
 export const PROVIDER_MAX_OUTPUT_TOKENS_MIN = 64;
+export const FIRST_TOKEN_TIMEOUT_MAX_MINUTES = 10080;
+
+export function normalizeFirstTokenTimeoutMinutes(value: unknown): number | undefined {
+  return Number.isInteger(value) &&
+    (value as number) >= 0 &&
+    (value as number) <= FIRST_TOKEN_TIMEOUT_MAX_MINUTES
+    ? (value as number)
+    : undefined;
+}
 
 export function normalizeProviderMaxOutputTokens(
   value: unknown,
@@ -448,7 +491,6 @@ export function normalizeProviderMaxOutputTokens(
   return value;
 }
 
-/** Copy saved headers into chat state. Validation lives in extra-headers.ts, loaded with Connections. */
 export function extraHeadersFromSaved(
   value: unknown,
 ): Record<string, string> | undefined {
@@ -460,7 +502,6 @@ export function extraHeadersFromSaved(
   return Object.keys(headers).length ? headers : undefined;
 }
 
-/** All types except ChatGPT subscriptions; both stored and UI types are checked. */
 export function supportsProviderMaxOutputTokens(
   uiProviderType: string | null | undefined,
   backendProviderType: string | null | undefined,
@@ -474,7 +515,6 @@ export function supportsProviderMaxOutputTokens(
   );
 }
 
-// One picker entry: the plan picks the registry type, and with it the URL that decides the billing.
 export const OPENCODE_PLANS = [
   { providerType: "opencode", label: "Console" },
   { providerType: "opencode_go", label: "Go" },
@@ -492,25 +532,36 @@ export function connectionPickerValue(providerType: string): string {
 
 export { REMOTE_UNSLOTH_PROVIDER_TYPE };
 
+export function remoteToolsRefusalConnection(
+  error: string,
+  providers: ExternalProviderConfig[],
+): string | undefined {
+  return providers.find(
+    (provider) =>
+      provider.remoteToolsOnly &&
+      !provider.sharedByOwner &&
+      error.includes(`because ${provider.name} is set to never run tools on this computer.`),
+  )?.id;
+}
+
 export const CUSTOM_PROVIDER_PRESETS = [
   {
     providerType: "llama_cpp",
     displayName: "llama.cpp",
     baseUrlPlaceholder: "http://localhost:9931/v1",
-    modelIdsPlaceholder: "gpt-oss-20b\nqwen3-14b",
+    modelIdsPlaceholder: "gpt-6.3-astra\nqwen4-32b\ndeepseek-v4",
   },
   {
     providerType: "vllm",
     displayName: "vLLM",
     baseUrlPlaceholder: "https://my-vllm-server.com/v1",
-    modelIdsPlaceholder: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+    modelIdsPlaceholder: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   },
-  // An OpenAI-compatible server like any custom one; the preset only fills in its defaults.
   {
     providerType: "sglang",
     displayName: "SGLang",
     baseUrlPlaceholder: "http://localhost:30000/v1",
-    modelIdsPlaceholder: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+    modelIdsPlaceholder: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   },
   {
     providerType: "ollama",
@@ -524,7 +575,6 @@ export const CUSTOM_PROVIDER_PRESETS = [
     baseUrlPlaceholder: "https://studio.example.com/v1",
     modelIdsPlaceholder: "unsloth/Qwen3.5-9B-GGUF",
   },
-  // Cloud platforms that need an endpoint and typed model IDs, so they use the same form as a custom server.
   {
     providerType: "azure",
     displayName: "Azure OpenAI",
@@ -545,16 +595,14 @@ export const CUSTOM_PROVIDER_PRESETS = [
   },
 ] as const;
 
-/** Presets with one well-known endpoint start with it filled in; Azure's is per resource. */
 const CLOUD_PRESET_DEFAULT_BASE_URLS: Record<string, string> = {
   bedrock: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
   vertex: "https://aiplatform.googleapis.com/v1/publishers/google",
 };
 const CLOUD_PRESET_PROVIDER_TYPES = new Set(["azure", "bedrock", "vertex"]);
-// Mirrors the backend's provider_probes_with_chat: nothing to list, so a check sends one short chat.
+// Mirrors the backend's provider_probes_with_chat.
 const CHAT_PROBED_PROVIDER_TYPES = new Set(["azure", "bedrock", "vertex", "perplexity"]);
 
-/** A cloud platform using the custom-server form: its key is required, not optional. */
 export function isCloudPresetProviderType(providerType: string | null | undefined): boolean {
   return providerType != null && CLOUD_PRESET_PROVIDER_TYPES.has(providerType);
 }
@@ -563,7 +611,6 @@ export function customProviderDefaultBaseUrl(providerType: string | null | undef
   return (providerType && CLOUD_PRESET_DEFAULT_BASE_URLS[providerType]) || "";
 }
 
-// Where each platform's key is created; the registry rows behind these presets are hidden or shared.
 const CLOUD_PRESET_API_KEY_URLS: Record<string, string> = {
   azure: "https://portal.azure.com",
   bedrock: "https://console.aws.amazon.com/bedrock/home#/api-keys/long-term/create",
@@ -574,7 +621,6 @@ export function customProviderApiKeyUrl(providerType: string | null | undefined)
   return (providerType && CLOUD_PRESET_API_KEY_URLS[providerType]) || null;
 }
 
-/** Vertex is the native Gemini API under another type, so it shares Gemini's thought replay and resume. */
 export function isGeminiApiProviderType(providerType: string | null | undefined): boolean {
   return providerType === "gemini" || providerType === "vertex";
 }
@@ -591,7 +637,6 @@ function vertexUrl(baseUrl: string | null | undefined): URL | null {
   }
 }
 
-/** The backend checks every Gemini row on a Vertex host by chat, OpenAI-compatible path included. */
 export function connectionCheckNeedsModel(
   providerType: string | null | undefined,
   baseUrl?: string | null,
@@ -600,7 +645,7 @@ export function connectionCheckNeedsModel(
   return providerType != null && CHAT_PROBED_PROVIDER_TYPES.has(providerType);
 }
 
-/** Native Vertex only: its /endpoints/openapi path is OpenAI-compatible Chat Completions. */
+/** The /endpoints/openapi path is OpenAI-compatible, not native Vertex. */
 export function isVertexBaseUrl(baseUrl: string | null | undefined): boolean {
   const url = vertexUrl(baseUrl);
   return url != null && !url.pathname.toLowerCase().includes("/endpoints/openapi");
@@ -627,7 +672,7 @@ const CUSTOM_PROVIDER_BASE_URL_PLACEHOLDERS: Record<string, string> = {
 };
 
 const CUSTOM_PROVIDER_MODEL_IDS_PLACEHOLDERS: Record<string, string> = {
-  [LEGACY_CUSTOM_PROVIDER_TYPE]: "openai/gpt-oss-20b\nQwen/Qwen3-14B",
+  [LEGACY_CUSTOM_PROVIDER_TYPE]: "openai/gpt-6.3-astra\nQwen/Qwen4-32B\ndeepseek-ai/DeepSeek-V4",
   ...Object.fromEntries(
     CUSTOM_PROVIDER_PRESETS.map((preset) => [
       preset.providerType,
@@ -717,7 +762,7 @@ export function toExternalBackendProviderType(
   if (providerType === "llama_cpp") return "llama_cpp";
   if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
-  // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.
+  // "openai" would send SGLang to /v1/responses.
   if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
   // Vertex speaks the native Gemini API at another host.
   if (providerType === "vertex") return "gemini";
@@ -797,6 +842,8 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
         ? normalizeCustomReasoningConfig(raw.reasoningConfig)
         : undefined,
     requestUsage: providerType === "custom" ? raw.requestUsage === true : undefined,
+    remoteToolsOnly:
+      providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ? raw.remoteToolsOnly === true : undefined,
     models: raw.models
       .map((model) => model.trim())
       .filter((model) => model.length > 0),
@@ -813,6 +860,7 @@ function normalizeProvider(raw: ExternalProviderConfig): ExternalProviderConfig 
         : undefined,
     maxOutputTokens: normalizeProviderMaxOutputTokens(raw.maxOutputTokens),
     autoCompactTokens: normalizeAutoCompactTokens(raw.autoCompactTokens),
+    firstTokenTimeoutMinutes: normalizeFirstTokenTimeoutMinutes(raw.firstTokenTimeoutMinutes),
     autoCompactPercent: normalizeAutoCompactPercent(raw.autoCompactPercent),
     autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
       raw.autoCompactPercentByModel,
@@ -903,12 +951,10 @@ export function saveConnectionsEnabled(enabled: boolean): void {
 
 const NEW_CONNECTION_PREFIX = "new:";
 
-/** A Settings > Connections request that opens the add form, preset to `providerType` when given. */
 export function newConnectionRequest(providerType?: string | null): string {
   return `${NEW_CONNECTION_PREFIX}${providerType ?? ""}`;
 }
 
-/** The provider type a `newConnectionRequest` asks for: "" for any, null when it is not one. */
 export function newConnectionRequestType(request: string): string | null {
   return request.startsWith(NEW_CONNECTION_PREFIX)
     ? request.slice(NEW_CONNECTION_PREFIX.length)
@@ -932,7 +978,6 @@ export function newModelCheckOf(provider: { newModelCheck?: NewModelCheckInterva
   return provider.newModelCheck ?? "daily";
 }
 
-/** Persisted so "weekly" survives restarts. */
 export function loadNewModelChecksAt(): Record<string, number> {
   if (!canUseStorage()) return {};
   try {
@@ -960,7 +1005,7 @@ export function saveNewModelCheckAt(providerId: string, at: number): void {
   }
 }
 
-// Switched-off rows, kept so their browser-only options survive a reload while they are off.
+// Switched-off rows, kept so their browser-only options survive a reload.
 export const DISABLED_EXTERNAL_PROVIDERS_KEY = "unsloth_chat_external_providers_disabled";
 
 export function loadExternalProviders(
@@ -1019,7 +1064,6 @@ export function saveExternalProviders(
   if (!canUseStorage()) return;
   try {
     localStorage.setItem(key, JSON.stringify(providers));
-    // Keep unmatched legacy keys until the backend confirms the exact key was stored.
   } catch {
     // ignore
   }

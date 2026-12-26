@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Sharded loading of a pre-quantized bitsandbytes 4-bit checkpoint on a gloo CPU world (2 ranks), real
-Params4bit: each rank's packed bytes and QuantState equal the slice a full load + split / shard cuts, bitwise,
-the sharded-loaded model trains like the full load, and each rank holds ~1/N of the 4-bit bytes."""
-
 import json
 import multiprocessing
 import os
@@ -13,7 +9,8 @@ if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     multiprocessing.parent_process() is not None
     or getattr(multiprocessing.current_process(), "_inheriting", False)
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import shutil  # noqa: E402
 import sys  # noqa: E402
@@ -54,7 +51,6 @@ def make_checkpoint(
     device = "cpu",
     quant_storage = None,
 ):
-    """A tiny random model quantized by transformers (NF4) and saved pre-quantized in several files."""
     from transformers import AutoModelForCausalLM, BitsAndBytesConfig
 
     overrides = dict(SIZES)
@@ -141,7 +137,6 @@ def _local(t):
 
 
 def _snapshot(model):
-    """{name: (bytes / tensor, QuantState fields, tensor parallel 1-GPU QuantState, layout)} on the CPU."""
     out = {}
     for name, p in model.named_parameters():
         # A plain view: Params4bit.cpu() would move the shared QuantState off the GPU in place.
@@ -184,7 +179,6 @@ def _diff(a, b):
 
 
 def _held_4bit_bytes(model):
-    """Bytes of the 4-bit weights this rank holds: packed storage plus QuantState tensors (zero-stride = 0)."""
     seen, total = set(), 0
 
     def add(t):
@@ -292,7 +286,7 @@ def _case_fsdp2(
     fit = False,
     storage = None,
 ):
-    """storage: repack the 4-bit bytes as that float dtype right after loading, as FastModel does under FSDP2."""
+    """storage: float dtype to repack the 4-bit bytes as after loading, as FastModel does under FSDP2."""
     import importlib
 
     from test_fsdp2_native_sharded_load_gloo import _train
@@ -337,8 +331,6 @@ def _case_fsdp2(
 
 
 def _case_env_auto(rank, world, tmp, ckpt):
-    """Native FSDP2 from the environment without UNSLOTH_FSDP2_SHARDED_LOAD: a checkpoint larger than the GPU
-    loads sharded, one that fits loads whole (the decision stubbed: no GPU here)."""
     import importlib
 
     from test_fsdp2_native_units import _load_native
@@ -366,8 +358,6 @@ def _case_env_auto(rank, world, tmp, ckpt):
 
 
 def _case_env_pp_auto(rank, world, tmp, ckpt):
-    """UNSLOTH_PP_SIZE: a checkpoint larger than the GPU loads only this rank's stages and the Trainer split keeps
-    no replica; one that fits loads whole (the decision stubbed: no GPU here)."""
     import importlib
 
     _load_module("pp_native")
@@ -432,6 +422,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a case that never talks: a rank that leaves first can cut off a joining peer
         finished = True
     finally:
         dist.destroy_process_group()
@@ -509,7 +500,7 @@ def test_pipeline_sharded_loading_reads_only_its_stages_4bit(arch, schedule):
         assert res["sharded"][0] == res["full"][0], (rank, res["sharded"][0], res["full"][0])
         full, held, _, kept = res["bytes"]
         start, stop = res["stats"]["bounds"][res["stats"]["local_stages"][0]]
-        # This rank's layers' 4-bit bytes; a placeholder keeps only its code maps and offset (~1.1 KB).
+        # A placeholder keeps only its code maps and offset (~1.1 KB).
         assert kept == full * (stop - start) // SIZES["num_hidden_layers"], (rank, res["bytes"])
         assert kept <= held <= kept + 1100 * res["placeholders4"], (rank, res["bytes"])
 
@@ -532,7 +523,7 @@ def test_tensor_parallel_sharded_loading_reads_its_4bit_slices(arch, nested):
     [(False, None, None), (True, None, None), (False, "float16", None), (False, None, "float16")],
 )
 def test_fsdp2_sharded_loading_reads_its_4bit_byte_chunks(fit, storage, saved):
-    """saved: the checkpoint itself stores the 4-bit bytes as that float dtype (bnb_4bit_quant_storage)."""
+    """saved: float dtype the checkpoint stores the 4-bit bytes as (bnb_4bit_quant_storage)."""
     ckpt = _checkpoint("llama", quant_storage = getattr(torch, saved) if saved else None)
     results = _spawn("fsdp2", 2, ckpt = ckpt, fit = fit, storage = storage)
     for rank, res in enumerate(results):
@@ -552,5 +543,5 @@ def test_pipeline_env_loads_per_stage_only_when_the_checkpoint_does_not_fit():
     if _torch_pipelining_error():
         pytest.skip(_torch_pipelining_error())
     for res in _spawn("env_pp_auto", 2, ckpt = _checkpoint("llama")):
-        # Larger than the GPU: per stage, no replica kept; fits: whole, replica kept for generate / exports.
+        # Larger than the GPU: per stage, no replica; fits: whole, replica kept for generate / exports.
         assert res == {True: (True, False), False: (False, True)}, res

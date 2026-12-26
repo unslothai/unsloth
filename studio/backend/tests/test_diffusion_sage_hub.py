@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The direct SageAttention hub loader: variant names, arch and digest checks, import, and the order
-``_load_sage_hub_kernel`` tries it in. CPU only, no network."""
-
 from __future__ import annotations
 
 import base64

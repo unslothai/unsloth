@@ -3,12 +3,14 @@
 
 import { attachmentOriginal } from "./attachment-originals";
 import { isToolOnlyAttachmentName } from "./open-document-accept";
+import { isTextAttachmentName } from "./text-attachment-accept";
+import type { ProjectPlace } from "./utils/project-files";
 
 const NAME_BYTES = 80;
 const encoder = new TextEncoder();
 const utf8Length = (text: string) => encoder.encode(text).length;
 
-/** Mirrors sandbox_attachment_path in core/inference/tools.py; must match the server. */
+/** Must match sandbox_attachment_path in core/inference/tools.py. */
 export function sandboxAttachmentPath(sha256: string, name: string): string {
   let base =
     name
@@ -35,12 +37,22 @@ export function sandboxAttachmentPath(sha256: string, name: string): string {
   return `.unsloth_attachments/${sha256.slice(0, 12)}/${base}`;
 }
 
-// Backend cap: past it the whole request is refused.
 const MAX_SANDBOX_ATTACHMENTS = 64;
 
-type Attachment = { name?: string; content?: readonly unknown[] };
+type Attachment = { name?: string; content?: readonly unknown[]; projectPlace?: ProjectPlace };
 
-// attachmentContentText's wrapper, which the server-document adapter sends.
+export function toolOnlyPlaceholder(name: string): string {
+  return `[${name}: only the python tool can read this file]`;
+}
+
+function isToolOnlyPlaceholder(content: readonly unknown[], name: string): boolean {
+  return content.some((part) => (part as { text?: unknown } | null)?.text === toolOnlyPlaceholder(name));
+}
+
+export function lacksPythonCopy(attachment: { name: string; content: readonly unknown[] }, pythonEnabled: boolean, temporary: boolean): boolean {
+  return isToolOnlyPlaceholder(attachment.content, attachment.name) && (!pythonEnabled || (!temporary && !attachmentOriginal(attachment)));
+}
+
 function hasInlineText(content: readonly unknown[]): boolean {
   return content.some((part) => {
     const text = (part as { text?: unknown } | null)?.text;
@@ -55,9 +67,15 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
   return { sha256: original.sha256, path: sandboxAttachmentPath(original.sha256, name) };
 }
 
+function editHint(name: string, path: string): string {
+  // Told to "edit" a .docx, small models write plain text over it.
+  const verb = isTextAttachmentName(name) || /\.x?html?$/i.test(name) ? "edit" : "save your change to";
+  return `; to change the file, ${verb} ${JSON.stringify(path)} in the project`;
+}
+
 export function withSandboxAttachmentPaths<
   M extends { attachments?: readonly unknown[] },
->(messages: readonly M[]) {
+>(messages: readonly M[], sessionId?: string) {
   const latest = new Map<string, string>();
   for (const message of messages) {
     for (const attachment of message.attachments ?? []) {
@@ -78,13 +96,18 @@ export function withSandboxAttachmentPaths<
       const copy = sandboxCopy(attachment);
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
-      const { name = "", content = [] } = attachment as Attachment;
-      const reader = sandboxReader(copy.path);
-      const path = JSON.stringify(copy.path);
-      // By content, not name: an .epub sent before its text was inlined still holds only a placeholder.
-      const note = isToolOnlyAttachmentName(name) && !hasInlineText(content)
-        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}]`
-        : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}]`;
+      const { name = "", content = [], projectPlace } = attachment as Attachment;
+      const own = projectPlace && projectPlace.sessionId === sessionId ? projectPlace.file : null;
+      const edit = own ? editHint(name, own) : "";
+      // The sandbox copy misses the last change, so read the file being changed.
+      const file = own ?? copy.path;
+      const reader = sandboxReader(file);
+      const path = JSON.stringify(file);
+      const textless =
+        isToolOnlyPlaceholder(content, name) || (isToolOnlyAttachmentName(name) && !hasInlineText(content));
+      const note = textless
+        ? `[${name} is saved at ${file} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${edit}]`
+        : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}${edit}]`;
       return {
         ...(attachment as object),
         content: [{ type: "text", text: note }, ...content],
@@ -105,7 +128,6 @@ const READERS: ReadonlyArray<readonly [string, string]> = [
     ".pdf,.pptx,.pptm,.ppsx,.potx,.potm,.ppsm,.docm,.dotx,.dotm,.epub,.mobi,.fb2,.cbz,.xps,.oxps",
     "fitz.open(path)",
   ],
-  // No reader for .ods/.odt or Excel: the raw zip XML confuses small models.
   [".odp,.odg", 'zipfile.ZipFile(path).read("content.xml")'],
   [".zip,.jar,.whl,.apk,.kmz,.3mf,.vsdx", "zipfile.ZipFile(path)"],
   [".tar,.tar.gz,.tgz,.tar.bz2,.tbz2,.tbz,.tar.xz,.txz", "tarfile.open(path)"],

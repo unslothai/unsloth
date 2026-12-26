@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``_files_under_patterns`` parses each pattern and each matched file once per call, and still keeps exactly the
-files, in the same order with the same duplicates, that the per-pair hidden / ignored checks kept."""
-
 import importlib.util
 import random
 from pathlib import Path, PurePosixPath
@@ -123,11 +120,11 @@ def _path(rng, parts, names):
 def _corpus(seed):
     rng = random.Random(seed)
     files = [_path(rng, _DIRS, _NAMES) for _ in range(rng.randint(0, 120))]
-    files += rng.sample(files, k = min(len(files), rng.randint(0, 5)))  # duplicates
+    files += rng.sample(files, k = min(len(files), rng.randint(0, 5)))
     rng.shuffle(files)
     patterns = [_path(rng, _PATTERN_DIRS, _PATTERN_NAMES) for _ in range(rng.randint(0, 5))]
     if files and rng.random() < 0.3:
-        patterns.append(rng.choice(files))  # a pattern that names a file exactly
+        patterns.append(rng.choice(files))
     return patterns, files
 
 
@@ -144,7 +141,7 @@ def test_randomised_corpora_match_the_per_pair_checks(monkeypatch):
             if got != want:
                 differing.append((case, mode, patterns))
     assert not differing, differing[:3]
-    assert kept_any > 500  # the corpora actually keep files, so the skip rules are exercised
+    assert kept_any > 500
 
 
 @pytest.mark.parametrize(

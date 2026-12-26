@@ -1,13 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""from_pretrained(offload_layers = "auto") plans before the adapters exist, pricing LoRA on every linear and
-expert stack. get_peft_model re-plans once the real targets are known: attention-only adapters on a MoE bring
-layers back to the GPU, adapters on the experts keep the load-time plan. A tiny Qwen3-MoE with real PEFT
-adapters on CPU; the planner's GPU side (free memory, BlockSwap) is faked, helpers extracted from _utils.py."""
+import ast, collections, contextlib, os, re, types
 
-import ast, collections, contextlib, os, types
-
+import numpy as np
 import pytest
 import torch
 
@@ -19,11 +15,19 @@ UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 SRC = open(UTILS, encoding = "utf-8").read()
 NAMES = (
     "_training_reserve_bytes",
+    "_outgrows_load_plan",
+    "_drop_layer_int8",
+    "_trainer_evaluates",
+    "_rows_with_eval",
+    "_tokenized_row_lengths",
+    "_known_row_tokens",
+    "_grow_auto_swap",
+    "_note_auto_replan",
     "_optimizer_state_bytes_per_param",
     "_auto_block_swap_indices",
     "_auto_offload_host_bytes",
     "_auto_offload_too_big_message",
-    "_reserve_is_measured",
+    "_step_cannot_fit",
     "AutoOffloadDoesNotFit",
     "auto_plan_depth",
     "_offload_restore_bytes",
@@ -111,15 +115,13 @@ def _layers(model):
 
 
 def _trainable_bytes(model, state_bytes):
-    # The weight plus the optimizer state per trainable parameter.
     return sum(
         p.numel() * (p.element_size() + state_bytes) for p in model.parameters() if p.requires_grad
     )
 
 
 def _harness(layer_bytes, free_after_load):
-    """A card with `free_after_load` bytes free once the load-time swap moved its layers out; every swapped layer
-    frees `layer_bytes`. The reserve is the trainable bytes: what the LoRA targets change."""
+    """The reserve is the trainable bytes: what the LoRA targets change."""
     mod = ast.parse(SRC)
     nodes = {
         n.name: n
@@ -136,7 +138,7 @@ def _harness(layer_bytes, free_after_load):
             and n.targets[0].id in NAMES
         }
     )
-    # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
+    # Missing helpers stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
     state = types.SimpleNamespace(
         free = free_after_load,
@@ -229,6 +231,10 @@ def _harness(layer_bytes, free_after_load):
         "is_integrated_unified_memory_gpu": lambda: False,
         "find_decoder_layers": _layers,
         "auto_swap_indices": auto,
+        "training_step_bytes": None,
+        "_STEP_SURELY_TAKES": 0.85,
+        "_MEDIA_COLUMN": re.compile("image|pixel|video|audio|input_features"),
+        "np": np,
         "estimate_training_reserve_bytes": estimate,
         "_gguf_planner_view": lambda model: contextlib.nullcontext(),
         "_offload_embedding_for_room": lambda model: False,
@@ -265,7 +271,6 @@ def _harness(layer_bytes, free_after_load):
 
 
 def _load_time_plan(ns, model):
-    """What from_pretrained(offload_layers = "auto") leaves: LOAD_SWAPPED layers in host RAM, marked as an auto plan."""
     swapper = ns["_new_block_swap"](_layers(model), LOAD_SWAPPED, 2)
     _layers(model)._unsloth_block_swap = swapper
     # The load marks the HF model; get_peft_model sees it through the PEFT wrapper.
@@ -276,8 +281,7 @@ def _load_time_plan(ns, model):
 
 
 def _sizes():
-    # The load-time plan priced adapters on every expert: with that reserve LOAD_SWAPPED layers had to move out.
-    # The load-time planner assumes adamw_8bit (2 bytes of state); get_peft_model, not knowing the optimizer, 12.
+    # The load-time planner assumes adamw_8bit (2 state bytes); get_peft_model assumes 12.
     expert_reserve = _trainable_bytes(_tiny_moe(True), 2)
     dense_reserve = _trainable_bytes(_tiny_moe(False), 12)
     assert dense_reserve * 3 < expert_reserve
@@ -296,13 +300,10 @@ def test_attention_only_adapters_bring_layers_back():
     kept = len(getattr(swapper, "indices", None) or ())
     expected = max(0, -(-(dense_reserve - free_before_swap) // layer_bytes))
     assert kept == expected < LOAD_SWAPPED
-    # The card still keeps the attention-only reserve free.
     assert state.free >= dense_reserve
-    # The re-planned count is an auto plan the trainer may grow for its real batch.
     assert model._unsloth_offload_layers_auto == 2
     hf_model = model.base_model.model
     assert "_unsloth_offload_layers_load_auto" not in hf_model.__dict__
-    # No wrapper level still names the removed load-time swap.
     assert hf_model._unsloth_block_swap is swapper and _layers(model)._unsloth_block_swap is swapper
 
 
@@ -329,7 +330,6 @@ def test_explicit_count_or_unmarked_load_is_untouched():
 
 def test_restore_that_does_not_fit_keeps_the_plan():
     layer_bytes, free_before_swap, _ = _sizes()
-    # Less free than the swapped layers need to come back first.
     ns, state = _harness(layer_bytes, free_before_swap)
     model = _tiny_moe(targets_experts = False)
     loaded = _load_time_plan(ns, model)
@@ -430,7 +430,6 @@ def test_spare_vram_kill_switch_no_room_and_generating_trainers(monkeypatch):
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     ns["_promote_disk_layers_for_trainer"](_trainer(model, cls = GRPOTrainer))
     assert state.promoted == []
-    # Distributed keeps every rank's plan; a pre-built optimizer is fine (frozen weights only move).
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     trainer = _trainer(model)
     trainer.args.world_size = 2
@@ -453,21 +452,17 @@ def test_replanned_load_does_not_promote():
 
 
 def test_spare_vram_also_serves_host_ram_layers(monkeypatch):
-    """The load priced LoRA on every expert stack; with attention adapters the room left after the real batch's
-    reserve also takes host RAM layers. They are copied at the first training step, not in the trainer constructor
-    (GKD / GOLD place their teacher after it), and given back before evaluate / predict."""
+    """Host layers are copied at the first step, not in the constructor: GKD / GOLD place teachers after it."""
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     trainer = _trainer(model, batch_size = 2)
     ns["_replan_auto_offload_safely"](trainer)
     keep = _reserve(ns, model, 2) + 2 * GiB
     assert state.promoted == [{"cuda:0": 10 * GiB - keep}] and state.host_promoted == []
-    # The first step measures free memory then: a teacher placed after the constructor is already counted.
     state.free = 9 * GiB
     ns["_promote_host_layers_at_step"](trainer)
     assert state.host_promoted == [{"cuda:0": 9 * GiB - keep}]
     ns["_promote_host_layers_at_step"](trainer)
     assert len(state.host_promoted) == 1
-    # evaluate / predict give the card copies back; the next training step copies them again.
     assert ns["_demote_host_layers_for_eval"](trainer) == 1 and state.host_demoted == 1
     assert ns["_demote_host_layers_for_eval"](trainer) == 0
     ns["_promote_host_layers_at_step"](trainer)
@@ -523,7 +518,6 @@ def test_host_promotion_needs_room_and_the_zoo_method(monkeypatch):
     ns["_replan_auto_offload_safely"](trainer)
     ns["_promote_host_layers_at_step"](trainer)
     assert state.host_promoted == []
-    # Room that only appears after the constructor (memory freed before train()) is used at the first step.
     ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
     trainer = _trainer(model)
     ns["_replan_auto_offload_safely"](trainer)
@@ -531,7 +525,6 @@ def test_host_promotion_needs_room_and_the_zoo_method(monkeypatch):
     state.free = 10 * GiB
     ns["_promote_host_layers_at_step"](trainer)
     assert state.host_promoted == [{"cuda:0": 10 * GiB - _reserve(ns, model, 2) - 2 * GiB}]
-    # Without a trainer step nothing moves: a standalone predict() runs with every host layer still in host RAM.
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     ns["_replan_auto_offload_safely"](_trainer(model))
     assert state.host_promoted == []
@@ -561,7 +554,6 @@ def test_evaluate_and_predict_give_promoted_layers_back_first(monkeypatch):
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
     ns["_replan_auto_offload_safely"](trainer)
-    # Nothing promoted yet: the class methods stay as they are.
     assert "predict" not in trainer.__dict__
     ns["_promote_host_layers_at_step"](trainer)
     assert len(state.host_promoted) == 1
@@ -571,7 +563,6 @@ def test_evaluate_and_predict_give_promoted_layers_back_first(monkeypatch):
         and trainer.__dict__["evaluate"]._unsloth_layer_major_safe
     )
     assert trainer.predict("ds") == "ds" and trainer.calls[-1] == ("predict", 1)
-    # Already given back: a second call demotes nothing more.
     assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 1)
     ns["_promote_host_layers_at_step"](trainer)
     assert len(state.host_promoted) == 2
@@ -580,8 +571,6 @@ def test_evaluate_and_predict_give_promoted_layers_back_first(monkeypatch):
 
 
 def test_failed_demotion_stays_pending_and_retries(monkeypatch, capsys):
-    """A failed drain keeps the card copies: the promotion stays pending, evaluate still runs (with a warning), and
-    the next evaluate gives the copies back; the step after that promotes again."""
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
     ns["_replan_auto_offload_safely"](trainer)
@@ -591,7 +580,6 @@ def test_failed_demotion_stays_pending_and_retries(monkeypatch, capsys):
     assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 0)
     assert model._unsloth_block_swap.__dict__["_unsloth_host_promoted_now"]
     assert "could not give its promoted layers back before evaluate" in capsys.readouterr().out
-    # Still promoted: a training step in between copies nothing more.
     ns["_promote_host_layers_at_step"](trainer)
     assert len(state.host_promoted) == 1
     assert trainer.evaluate() == "metrics" and trainer.calls[-1] == ("evaluate", 1)
@@ -601,8 +589,6 @@ def test_failed_demotion_stays_pending_and_retries(monkeypatch, capsys):
 
 
 def test_instance_evaluate_override_is_wrapped_once(monkeypatch):
-    """An evaluate / predict set on the trainer instance still gives the promoted layers back first, keeps its own
-    behaviour and layer-major mark, and repeated promotions do not stack wrappers."""
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     trainer = _trainer(model, cls = EvalTrainer, calls = [], state = state)
 
@@ -621,13 +607,11 @@ def test_instance_evaluate_override_is_wrapped_once(monkeypatch):
     assert trainer.evaluate() == "own metrics" and trainer.calls[-1] == ("override", 1)
     ns["_promote_host_layers_at_step"](trainer)
     assert len(state.host_promoted) == 2
-    # Re-installed on the second promotion: the same wrappers, each demoting once per call.
     assert trainer.__dict__["evaluate"] is wrapped
     assert trainer.evaluate() == "own metrics" and trainer.calls[-1] == ("override", 2)
     predict = trainer.__dict__["predict"]
     ns["_demote_host_layers_before_eval"](trainer)
     assert trainer.__dict__["predict"] is predict and trainer.__dict__["evaluate"] is wrapped
-    # A marked override keeps its mark.
     marked = lambda *a, **k: "marked"
     marked._unsloth_layer_major_safe = True
     trainer2 = _trainer(model, cls = EvalTrainer, calls = [], state = state)
@@ -706,23 +690,20 @@ def _step_inputs(tokens):
 
 
 def test_measured_promotion_uses_the_room_the_first_step_left(monkeypatch):
-    """The estimate prices the step high: after two optimizer steps, the room the second left unused takes more host RAM
-    layers, less the step's measured need and a margin; nothing moves before that step has run."""
     ns, state, model, trainer = _armed(monkeypatch)
     plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     estimate = plan["reserve"]
     seq = plan["tokens"]
-    state.free = 1 * GiB  # no room for the estimate-priced copy at the first step
+    state.free = 1 * GiB
     assert ns["_promote_host_layers_at_step"](trainer, _step_inputs(seq)) == 0
     assert state.host_promoted == []
-    # Step 1 done: its peak came before the optimizer state existed, so it is not measured yet.
+    # Step 1's peak came before the optimizer state existed, so it is not measured.
     trainer.state.global_step = 1
     state.free = 8 * GiB
     _measured_card(ns, state, 5 * GiB, 6 * GiB, 5 * GiB)
     ns["_promote_host_layers_at_step"](trainer, _step_inputs(seq))
     assert plan.get("done") is not True
     state.host_promoted.clear()
-    # Step 2 done: 8 GiB usable, the step peaked 1 GiB above what it holds (more than a third of the estimate).
     trainer.state.global_step = 2
     state.free = 8 * GiB
     held = 5 * GiB
@@ -730,15 +711,12 @@ def test_measured_promotion_uses_the_room_the_first_step_left(monkeypatch):
     assert ns["_promote_host_layers_at_step"](trainer, _step_inputs(seq)) == 1
     need = max(1 * GiB, estimate // 3)
     assert state.host_promoted == [{"cuda:0": 8 * GiB - need - 1536 * 1024**2}]
-    # Once per run.
     assert ns["_promote_host_layers_at_step"](trainer, _step_inputs(seq)) == 0
     assert len(state.host_promoted) == 1
 
 
 def test_measured_promotion_counts_cached_blocks_and_longer_batches(monkeypatch):
-    """A reset peak counter still leaves the allocator's cached blocks; a measured step shorter than the trainer's
-    longest batch keeps the estimate's growth to it, even after a longer first step (that one peaked before the
-    optimizer state existed, so the measured peak does not cover its length)."""
+    """The first step peaked before optimizer state existed, so its peak does not cover its length."""
     ns, state, model, trainer = _armed(monkeypatch)
     plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     plan["reserve"] = 0
@@ -778,14 +756,12 @@ def test_measured_promotion_leaves_a_tight_card_and_its_switches_alone(monkeypat
     state.free = 3 * GiB // 4
     _measured_card(ns, state, 5 * GiB, 5 * GiB + GiB // 2, 5 * GiB)
     assert ns["_promote_host_layers_at_step"](trainer, None) == 0 and state.host_promoted == []
-    # Kill switch, at arm time.
     monkeypatch.setenv("UNSLOTH_OFFLOAD_MEASURED_PROMOTION", "0")
     ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
     trainer = _trainer(model)
     ns["_replan_auto_offload_safely"](trainer)
     assert "_unsloth_measured_promotion" not in model._unsloth_block_swap.__dict__
     monkeypatch.delenv("UNSLOTH_OFFLOAD_MEASURED_PROMOTION")
-    # Generating / teaching trainers keep every host RAM layer where it is.
     ns, state, model, trainer = _armed(monkeypatch, cls = GRPOTrainer)
     assert "_unsloth_measured_promotion" not in model._unsloth_block_swap.__dict__
     ns, state, model, trainer = _armed(monkeypatch, teacher_model = object())
@@ -814,9 +790,7 @@ def test_measured_promotion_measures_again_after_an_evaluate(monkeypatch):
     trainer.state.global_step = 3
     trainer.evaluate()
     assert state.host_demoted == 1
-    # The lengths seen before the evaluate do not describe the step measured after it.
     assert plan["seen"] == 0 and not plan["done"]
-    # The first step after the evaluate copies by the estimate; the one after it measures again.
     ns["_promote_host_layers_at_step"](trainer, None)
     n = len(state.host_promoted)
     trainer.state.global_step = 4
@@ -845,8 +819,7 @@ def test_replanned_auto_plan_still_gets_the_first_step_copy(monkeypatch):
 
 
 def test_measured_promotion_waits_for_a_step_of_this_run_and_reads_batch_encodings(monkeypatch):
-    """A run resumed from a checkpoint starts past step 1: its first step is not measured yet. A BatchEncoding
-    (a UserDict, not a dict) still gives the measured step's token count."""
+    """A resumed run's first step is not measured; BatchEncoding is a UserDict, not a dict."""
     ns, state, model, trainer = _armed(monkeypatch)
     plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     trainer.state.global_step = 50
@@ -865,7 +838,6 @@ def test_measured_promotion_waits_for_a_step_of_this_run_and_reads_batch_encodin
 
 
 def test_measured_promotion_charges_full_growth_for_an_unknown_batch(monkeypatch):
-    """A measured step whose batch length is unknown keeps the estimate's growth from one token to the longest batch."""
     ns, state, model, trainer = _armed(monkeypatch)
     plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     plan["reserve"] = 0
@@ -888,8 +860,7 @@ def test_measured_promotion_charges_full_growth_for_an_unknown_batch(monkeypatch
 
 
 def test_measured_promotion_prices_growth_per_card(monkeypatch):
-    """The growth to the longest batch is estimated for the card holding the layers (its flash attention workspace),
-    not the current one."""
+    """Growth is priced for the card holding the layers (flash attention workspace), not the current one."""
     ns, state, model, trainer = _armed(monkeypatch)
     plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     plan["reserve"] = 0
@@ -921,7 +892,7 @@ def test_measured_promotion_prices_growth_per_card(monkeypatch):
 
 
 def test_measured_promotion_retries_in_a_later_train_run(monkeypatch):
-    """A run whose card had no room measures again in the next train() (each builds a new TrainerState)."""
+    """Each train() builds a new TrainerState."""
     ns, state, model, trainer = _armed(monkeypatch)
     plan = model._unsloth_block_swap.__dict__["_unsloth_measured_promotion"]
     state.free = 1 * GiB
@@ -941,7 +912,6 @@ def test_measured_promotion_retries_in_a_later_train_run(monkeypatch):
 
 
 def test_measured_promotion_switch_off_drops_a_pending_plan(monkeypatch):
-    """Arming again with UNSLOTH_OFFLOAD_MEASURED_PROMOTION=0 leaves no earlier plan behind to copy."""
     ns, state, model, trainer = _armed(monkeypatch)
     swapper = model._unsloth_block_swap
     assert "_unsloth_measured_promotion" in swapper.__dict__

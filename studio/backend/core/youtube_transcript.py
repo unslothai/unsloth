@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Captions via ANDROID InnerTube player API; WEB-client caption URLs need a proof-of-origin token."""
+"""Captions use the ANDROID InnerTube API: WEB-client caption URLs need a proof-of-origin token."""
 
 from __future__ import annotations
 
@@ -28,12 +28,10 @@ _ID_PATH_PREFIXES = ("/shorts/", "/embed/", "/live/", "/v/")
 _CAPTION_HOSTS = frozenset({"youtube.com", "www.youtube.com"})
 
 _TIMEOUT = httpx.Timeout(20.0)
-# Captions are text; a 4 MB track is already an outlier for a very long video.
 _MAX_CAPTION_BYTES = 4 * 1024 * 1024
 _MAX_PLAYER_BYTES = 4 * 1024 * 1024
-# Roughly 25k tokens: a three hour video's captions would swallow the model's context window on their own.
+# Roughly 25k tokens, so long captions do not swallow the model's context window.
 _MAX_TRANSCRIPT_CHARS = 100_000
-# Timedtext normally answers 200, but a hop is re-validated rather than refused.
 _MAX_CAPTION_REDIRECTS = 3
 
 
@@ -55,7 +53,6 @@ class Transcript:
 
 
 def extract_video_id(url: str) -> Optional[str]:
-    """Return the 11-char video id from a youtube.com, youtu.be or youtube-nocookie.com URL (watch, shorts, embed, live, v), else None."""
     try:
         parsed = urlsplit(url.strip())
     except ValueError:
@@ -86,8 +83,7 @@ def watch_url(video_id: str) -> str:
 
 
 async def fetch_transcript(video_id: str, languages: Sequence[str] = ()) -> Transcript:
-    """Languages in order first; within one, human-written beats auto-generated; else default-audio
-    track."""
+    """Languages in order; within one, human-written beats auto-generated; else default-audio track."""
     if not _VIDEO_ID_RE.fullmatch(video_id):
         raise TranscriptUnavailable("That is not a YouTube video link.")
 
@@ -127,7 +123,6 @@ async def fetch_transcript(video_id: str, languages: Sequence[str] = ()) -> Tran
 
 
 def _truncate_transcript(text: str) -> tuple[str, bool]:
-    """Bound the transcript so a long video cannot swallow the model's context."""
     if len(text) <= _MAX_TRANSCRIPT_CHARS:
         return text, False
     return text[:_MAX_TRANSCRIPT_CHARS].rsplit("\n", 1)[0].rstrip(), True
@@ -195,8 +190,7 @@ def _select_track(
 
 
 def _default_track_index(tracks: list[dict[str, Any]], tracklist: dict[str, Any]) -> int:
-    """Track 0 is often an unrelated translation, so pick the caption paired with the default audio
-    track."""
+    """Track 0 is often an unrelated translation."""
     audio_tracks = tracklist.get("audioTracks") or []
     audio_index = tracklist.get("defaultAudioTrackIndex")
     if isinstance(audio_index, int) and 0 <= audio_index < len(audio_tracks):
@@ -214,7 +208,6 @@ def _validated_caption_url(url: str) -> SplitResult:
 
 
 def _caption_url(base_url: str) -> str:
-    """Ask a caption baseUrl for json3, keeping the blank-valued params YouTube sends."""
     parsed = _validated_caption_url(base_url)
     query = parse_qs(parsed.query, keep_blank_values = True)
     query["fmt"] = ["json3"]

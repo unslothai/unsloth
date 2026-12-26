@@ -4,15 +4,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { create } from "zustand";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import {
   prepareQueuedPromptFiles,
   snapshotQueuedTextPrompt,
 } from "../src/features/chat/utils/queued-text-attachments.ts";
-import { readTextAttachmentOnce } from "../src/features/chat/text-attachment-accept.ts";
+import * as textAccept from "../src/features/chat/text-attachment-accept.ts";
 
 const accept = await import("../src/features/chat/open-document-accept.ts");
+const projectFiles = await import("../src/features/chat/utils/project-files.ts");
 const { TOOL_ONLY_ATTACHMENT_EXTENSIONS } = accept;
 const uploads: string[] = [];
 const originals = loadWithStubs<typeof import("../src/features/chat/attachment-originals.ts")>(
@@ -26,13 +28,18 @@ const originals = loadWithStubs<typeof import("../src/features/chat/attachment-o
     },
     "@/lib/audio-utils": {},
     "@/lib/base64-bytes": {},
+    "./utils/project-files": projectFiles,
   },
 );
 const { persistAttachmentOriginals, reuseStagedUpload, withAttachmentOriginal } = originals;
 const { sandboxAttachmentPath, sandboxReader, withSandboxAttachmentPaths } =
   loadWithStubs<typeof import("../src/features/chat/sandbox-attachments.ts")>(
     new URL("../src/features/chat/sandbox-attachments.ts", import.meta.url),
-    { "./attachment-originals": originals, "./open-document-accept": accept },
+    {
+      "./attachment-originals": originals,
+      "./open-document-accept": accept,
+      "./text-attachment-accept": textAccept,
+    },
   );
 
 const SHA = "ab".repeat(32);
@@ -144,12 +151,13 @@ test("a document outside the kept types is uploaded only for the python tool", a
   assert.ok("file" in (await send("a.pdf", false, true)));
   assert.ok("file" in (await send("a.pdf", true, true)));
   await send("t.parquet", true, false, { original });
-  assert.deepEqual(uploads, ["data.csv"]);
+  assert.deepEqual((await send("train.ipynb", false) as { original?: unknown }).original, original);
+  assert.deepEqual(uploads, ["data.csv", "train.ipynb"]);
 });
 
 test("a queued text file is uploaded before the python sandbox request", async () => {
   const file = new File(["a,b"], "data.csv", { type: "text/csv" });
-  await readTextAttachmentOnce(file);
+  await textAccept.readTextAttachmentOnce(file);
   const pending = {
     id: "queued",
     type: "document",
@@ -182,7 +190,7 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   const adapter = read("api/chat-adapter.ts");
   assert.match(
     adapter,
-    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
+    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages, sandboxSessionId\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
   );
   assert.equal(adapter.split("{ sandbox_attachments: sandboxAttachments }").length, 3);
   for (const extension of TOOL_ONLY_ATTACHMENT_EXTENSIONS.split(",")) {
@@ -190,6 +198,53 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   }
   assert.equal(sandboxReader("logs.tar.gz"), "tarfile.open(path)");
   assert.equal(sandboxReader("report.odt"), null);
+});
+
+async function sentFromProject(path: string, extra = {}) {
+  const { attachProjectFile } = loadWithStubs<typeof import("../src/features/chat/api/project-file.ts")>(
+    new URL("../src/features/chat/api/project-file.ts", import.meta.url),
+    {
+      zustand: { create },
+      "@/components/assistant-ui/sandbox-files": await import("../src/components/assistant-ui/sandbox-files.ts"),
+      "@/features/library/file-name": { libraryFileType: () => "text/plain" },
+      "./chat-api": { readProjectFile: async () => new Blob(["x"]) },
+      "../utils/project-files": projectFiles,
+    },
+  );
+  let file!: File;
+  await attachProjectFile("chat", "shop", path, async (attached) => {
+    file = attached;
+    return true;
+  });
+  const { name } = file;
+  const text = `<attachment name=${name}>\nx\n</attachment>`;
+  const complete = { id: "1", type: "document", name, content: [{ type: "text", text }], ...extra } as never;
+  const sent = await withAttachmentOriginal({ file }, complete, false, 0, true);
+  return JSON.parse(JSON.stringify(sent)) as { content: Part[] };
+}
+
+const noteOf = (attachment: { content: Part[] }, sessionId?: string) =>
+  withSandboxAttachmentPaths([{ attachments: [attachment] }], sessionId).messages[0]!.attachments[0]!.content[0]!.text;
+
+test("a file picked from the project is read and changed at its place there", async () => {
+  assert.equal(
+    noteOf(await sentFromProject("website/menu/index.html"), "project-shop"),
+    `[index.html: its text is below, so answer from it. For calculations, the python tool has the file at path = "website/menu/index.html"; to change the file, edit "website/menu/index.html" in the project]`,
+  );
+  assert.match(noteOf(await sentFromProject("notes.md"), "project-shop"), /; to change the file, edit "notes\.md" in the project\]$/);
+  const uploaded = { original: { sha256: SHA, sizeBytes: 3 }, content: [{ type: "text", text: "[t.parquet: only the python tool can read this file]" }] };
+  assert.match(
+    noteOf(await sentFromProject("data/t.parquet", uploaded), "project-shop"),
+    /^\[t\.parquet is saved at data\/t\.parquet in .*where path = "data\/t\.parquet"; to change the file, save your change to "data\/t\.parquet" in the project\]$/,
+  );
+  assert.match(noteOf(await sentFromProject("letters/offer.docx"), "project-shop"), /; to change the file, save your change to "letters\/offer\.docx" in the project\]$/);
+});
+
+test("a chat that left the project is not sent to the project's file", async () => {
+  const sent = await sentFromProject("letters/offer.md");
+  for (const session of ["project-other", "thread-1", undefined]) {
+    assert.match(noteOf(sent, session), /at path = "\.unsloth_attachments\/[0-9a-f]{12}\/offer\.md"\]$/);
+  }
 });
 
 test("a malformed stored hash is left out instead of failing the turn", () => {

@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-// Skills switch: off hides the pill and skill tools; unset follows whether a skill is ticked.
+// Null on follows ticks.
 interface SkillsSwitchState {
   on: boolean | null;
   setOn: (on: boolean | null) => void;

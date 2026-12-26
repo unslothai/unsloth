@@ -6,7 +6,7 @@ import { addressName } from "../utils/address-name";
 import { decodeJwtSubject } from "../utils/jwt-subject";
 import { useUserProfileStore } from "../stores/user-profile-store";
 
-// The owner's id is the literal "unsloth"; shared so every login-id fallback agrees.
+// The owner's login id is the literal unsloth.
 export function loginDisplayName(sessionSub: string | null): string {
   return sessionSub === OWNER_USERNAME ? "Unsloth" : (sessionSub ?? "");
 }

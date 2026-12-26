@@ -17,7 +17,7 @@ const { ToolCodeCell, streamingBlocks, STREAMING_BLOCK_LINES } = loadWithStubs<t
   {
     react: React,
     "react/jsx-runtime": jsxRuntime,
-    "@/lib/copy-to-clipboard": { copyToClipboard: async () => false },
+    "@/hooks/use-copy-feedback": { useCopyFeedback: () => ({ copied: false }) },
     "@/lib/escape-bidi-controls": escapeBidi,
     "@/lib/markdown-plugins": markdownPlugins,
     "@/lib/native-files": { downloadFile: async () => {}, isDownloadCancelled: () => false },

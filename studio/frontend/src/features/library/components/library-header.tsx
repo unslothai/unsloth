@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
@@ -171,7 +172,9 @@ export function LibraryHeader({
   const [controlsWidth, setControlsWidth] = useState(0);
   const [covered, setCovered] = useState(false);
   const [stuck, setStuck] = useState(false);
-  const [stacked, setStacked] = useState(false);
+  const [crowded, setCrowded] = useState(false);
+  const isMobile = useIsMobile();
+  const stacked = isMobile || crowded;
 
   useEffect(() => {
     const bar = barRef.current;
@@ -196,7 +199,7 @@ export function LibraryHeader({
       const titleRoom = heading
         ? Math.min(heading.scrollWidth, 6 * Number.parseFloat(getComputedStyle(heading).fontSize))
         : 0;
-      setStacked(needed + GAP_PX + titleRoom > bar.clientWidth);
+      setCrowded(needed + GAP_PX + titleRoom > bar.clientWidth);
       const top = row.getBoundingClientRect().top;
       setCovered(top < controlsNode.getBoundingClientRect().bottom);
       const above = (row.previousElementSibling as HTMLElement | null) ?? titleNode;
@@ -234,7 +237,7 @@ export function LibraryHeader({
     >
       <div
         ref={controlsRef}
-        className={cn("pointer-events-auto", stacked && "max-w-full [&>*]:flex-wrap [&>*]:gap-y-2")}
+        className={cn("pointer-events-auto", stacked && "max-w-full [&>*]:flex-wrap [&>*]:gap-y-2 max-md:relative max-md:w-full max-md:[&>*]:flex-nowrap")}
       >
         {controls}
       </div>
@@ -244,7 +247,7 @@ export function LibraryHeader({
     <div
       key="title"
       ref={titleRef}
-      className="flex h-9 min-w-0 items-center"
+      className="flex h-9 min-w-0 items-center max-md:pr-36"
       style={{ paddingRight: stacked ? undefined : controlsWidth + GAP_PX }}
     >
       {title}
@@ -257,10 +260,10 @@ export function LibraryHeader({
       <div
         ref={rowRef}
         data-stuck={stuck || undefined}
-        className="library-header-row sticky top-0 z-20 -mx-6 mt-2 bg-background px-6 py-4 transition-shadow sm:-mx-10 sm:px-10"
+        className="library-header-row sticky top-0 z-20 -mx-6 mt-2 bg-background px-6 py-4 max-sm:-mx-4 max-sm:px-4 max-md:mt-0 max-md:py-3 phone:top-12 transition-shadow sm:-mx-10 sm:px-10"
       >
         {tabs ? (
-          <div className="pl-3">
+          <div className="pl-3 max-md:pl-0">
             <TabStrip
               tabs={tabs.items}
               active={tabs.active}

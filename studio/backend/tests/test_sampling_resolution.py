@@ -3,6 +3,7 @@
 
 """Precedence: UNSLOTH_SAMPLING_* pin, client value, model recommendation, then schema default."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -127,6 +128,42 @@ def test_qwen38_reuses_qwen36_sampling_defaults():
         "presence_penalty": 1.5,
         "trust_remote_code": False,
     }
+
+
+_QWEN_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "qwen_thinking_sampling.json").read_text(encoding = "utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    "case", _QWEN_CASES, ids = lambda case: f"{case['model']} {case.get('variant', '')}".strip()
+)
+def test_qwen_thinking_sampling_follows_the_model_card(case):
+    fields = ("temperature", "top_p", "top_k", "min_p", "presence_penalty")
+    for thinking, expected in ((True, case["thinking"]), (False, case["nonThinking"])):
+        effective = resolve_effective_sampling(
+            case["model"], _all_omitted(), thinking = thinking, variant = case.get("variant")
+        )
+        assert [effective[field] for field in fields] == expected
+
+
+def test_the_small_quant_guard_yields_to_pin_client_saved_value_and_extra_argument(monkeypatch):
+    model = "unsloth/Qwen3.8-27B-GGUF"
+
+    def presence(explicit = None, **kwargs):
+        got = resolve_effective_sampling(
+            model, explicit or {}, thinking = True, variant = "UD-IQ1_S", **kwargs
+        )
+        assert got["min_p"] == 0.01
+        return got["presence_penalty"]
+
+    assert presence() == 1.5
+    assert presence(extra_sampling = {"presence_penalty": 0.4}) == 0.4
+    monkeypatch.setattr(ic, "_saved_sampling", lambda model_id: {"presence_penalty": 0.3})
+    assert presence(extra_sampling = {"presence_penalty": 0.4}) == 0.3
+    assert presence({"presence_penalty": 0.0}) == 0.0
+    monkeypatch.setenv("UNSLOTH_SAMPLING_PRESENCE_PENALTY", "0.2")
+    assert presence({"presence_penalty": 0.0}) == 0.2
 
 
 def test_repetition_penalty_not_auto_recommended(monkeypatch):
@@ -432,12 +469,12 @@ def _qwen_backend(
 @pytest.mark.parametrize(
     "model_identifier, supports_reasoning, reasoning_default, request_kwargs, expected",
     [
-        ("unsloth/Qwen3.6-27B-MTP-GGUF", True, True, {}, (0.6, 0.95, 1.5)),
+        ("unsloth/Qwen3.6-27B-MTP-GGUF", True, True, {}, (1.0, 0.95, 0.0)),
         ("unsloth/Qwen3.6-27B-MTP-GGUF", True, True, {"enable_thinking": False}, (0.7, 0.8, 1.5)),
         ("unsloth/Qwen3.5-4B-GGUF", True, False, {}, (0.7, 0.8, 1.5)),
-        ("unsloth/Qwen3.5-4B-GGUF", True, False, {"reasoning_effort": "high"}, (0.6, 0.95, 1.5)),
+        ("unsloth/Qwen3.5-4B-GGUF", True, False, {"reasoning_effort": "high"}, (1.0, 0.95, 1.5)),
         ("unsloth/Qwen3-8B-GGUF", True, True, {"enable_thinking": False}, (0.7, 0.8, 0.0)),
-        ("unsloth/Qwen3-4B-Instruct-2507-GGUF", False, True, {}, (0.6, 0.95, 0.0)),
+        ("unsloth/Qwen3-4B-Instruct-2507-GGUF", False, True, {}, (0.7, 0.8, 0.0)),
     ],
 )
 def test_chat_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(
@@ -491,7 +528,7 @@ def test_chat_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(
 
 
 @pytest.mark.parametrize(
-    "thinking, expected", [(None, (0.6, 0.95)), ({"type": "disabled"}, (0.7, 0.8))]
+    "thinking, expected", [(None, (1.0, 0.95)), ({"type": "disabled"}, (0.7, 0.8))]
 )
 def test_messages_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(
     monkeypatch, thinking, expected
@@ -541,11 +578,11 @@ _PLAIN_TEMPLATE = (
 @pytest.mark.parametrize(
     "template, request_kwargs, expected",
     [
-        (_QWEN_THINKING_TEMPLATE, {}, (0.6, 0.95)),
-        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": True}, (0.6, 0.95)),
-        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": False}, (0.7, 0.8)),
-        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": True, "temperature": 0.3}, (0.3, 0.95)),
-        (_PLAIN_TEMPLATE, {"enable_thinking": True}, (0.7, 0.8)),
+        (_QWEN_THINKING_TEMPLATE, {}, (1.0, 0.95, 0.0)),
+        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": True}, (1.0, 0.95, 0.0)),
+        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": False}, (0.7, 0.8, 1.5)),
+        (_QWEN_THINKING_TEMPLATE, {"enable_thinking": True, "temperature": 0.3}, (0.3, 0.95, 0.0)),
+        (_PLAIN_TEMPLATE, {"enable_thinking": True}, (0.7, 0.8, 1.5)),
     ],
 )
 def test_safetensors_chat_route_recommends_the_qwen_sampling_for_the_active_thinking_mode(
@@ -605,8 +642,7 @@ def test_safetensors_chat_route_recommends_the_qwen_sampling_for_the_active_thin
     )
     asyncio.run(inference_route.openai_chat_completions(payload, _Request(), "test-user"))
 
-    assert (captured["temperature"], captured["top_p"]) == expected
-    assert captured["presence_penalty"] == 1.5
+    assert (captured["temperature"], captured["top_p"], captured["presence_penalty"]) == expected
 
 
 _GLM_EFFORT_TEMPLATE = (

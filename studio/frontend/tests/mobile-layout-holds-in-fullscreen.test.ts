@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Full screen in the narrow overlay widens past mobile; a side-panel swap reloads the frame.
+// A side-panel swap reloads the frame.
 
 import assert from "node:assert/strict";
 import test from "node:test";

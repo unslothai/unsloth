@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two standard Colab T4 (sm_75, 15 GB VRAM, 12.7 GB host RAM) load paths; CPU only, network-free.
-
-1. Z-Image Turbo stores its DiT as float32 (22.9 GiB). The small-host route priced and routed only bf16 components,
-   so the DiT loaded dense float16 on the host (11.5 GiB of converted copies) and the OOM killer ended the load.
-2. An explicit text_encoder_quant='int8' for FLUX.3 klein on a float16 card was refused with a message naming the
-   fp8 fallback ("text-encoder 'fp8' needs ..."), not the int8 that was asked for.
-"""
-
 from __future__ import annotations
 
 import types
@@ -20,13 +12,13 @@ torch = pytest.importorskip("torch")
 import core.inference.diffusion_small_host as sh  # noqa: E402
 
 GIB = 1024
-# Tongyi-MAI/Z-Image-Turbo safetensors headers: transformer 22.93 GiB float32, text_encoder 7.49 GiB bf16, vae fp32.
+# MiB from the Tongyi-MAI/Z-Image-Turbo safetensors headers.
 ZIMAGE = {
     "transformer": sh.StoredComponent("transformer", 23480, "float32"),
     "text_encoder": sh.StoredComponent("text_encoder", 7670, "bfloat16", embed_mib = 742),
     "vae": sh.StoredComponent("vae", 160, "float32"),
 }
-# Colab standard T4: 12.7 GB total; 10977 MiB available at load in the failing run.
+# Colab standard T4: MiB total, and MiB available in the failing run.
 COLAB_T4_TOTAL = 12979
 COLAB_T4_AVAILABLE = 10977
 
@@ -62,12 +54,12 @@ def _decide(
 def test_zimage_float32_dit_is_routed_on_a_colab_t4():
     d = _decide(ZIMAGE)
     assert d.engaged and d.refuse is None, d
-    # the DiT loads memory-mapped at its stored float32 and lands as int8, not as a dense float16 copy on the host
+    # The DiT must not load as a dense float16 copy on the host.
     assert d.storage_dtypes.get("transformer") == "float32"
     assert d.storage_dtypes.get("text_encoder") == "bfloat16"
-    # dense float16 pricing counts the converted DiT: 23480 / 2 + 7670, times the conversion margin
+    # 23480 / 2 is the DiT converted to float16; 1.15 is the conversion margin.
     assert d.dense_host_mib >= int((23480 // 2 + 7670) * 1.15) - 1
-    # int8 DiT is a quarter of its float32 bytes
+    # int8 is a quarter of float32 bytes
     assert d.route_host_mib < 23480 // 4 + 7670 // 4
     assert d.route_host_mib + sh.host_reserve_mib(COLAB_T4_TOTAL) <= COLAB_T4_AVAILABLE
 
@@ -83,9 +75,8 @@ def test_zimage_dense_float16_load_is_not_priced_as_fitting_a_colab_t4():
 
 
 def test_float32_dit_on_a_big_host_and_float32_compute_are_untouched():
-    # 31 GB Kaggle host: dense float16 fits, the route stays off
     assert not _decide(ZIMAGE, total = 31 * GIB, available = 29900).engaged
-    # float32 compute converts nothing in a float32 DiT: only the bf16 encoder is a candidate
+    # float32 compute converts nothing in a float32 DiT.
     d = _decide(ZIMAGE, dtype = torch.float32)
     assert "transformer" not in d.storage_dtypes
 
@@ -125,7 +116,6 @@ def test_int8_route_converts_a_float32_dit_to_the_compute_dtype():
     )
     assert stats["linears"] == 1 and stats["dense_linears"] == 1
     assert model[0].qweight.dtype == torch.int8
-    # every remaining float32 parameter converts as the dense float16 load would; none stays float32
     assert model[1].weight.dtype == torch.float16 and model[2].weight.dtype == torch.float16
     assert {p.dtype for p in model.parameters() if p.is_floating_point()} == {torch.float16}
     x = torch.randn(8, 2048)
@@ -137,7 +127,6 @@ def test_int8_route_converts_a_float32_dit_to_the_compute_dtype():
 def test_int8_route_keeps_bf16_behaviour_without_a_stored_dtype():
     model = _float32_dit()
     sh.quantize_int8_weight_(model, compute_dtype = torch.float16, work_device = "cpu")
-    # unchanged for callers that pass no stored dtype: float32 parameters are left as they are
     assert model[1].weight.dtype == torch.float32
 
 
@@ -150,12 +139,11 @@ def test_resident_and_mapped_casts_convert_a_float32_dit():
     sh.prepare_streamed_encoder_(
         model, torch.float16, keep_mapping = False, stored_dtype = torch.float32
     )
-    # the LayerNorm (not a streamed Linear) converts now; streamed Linears keep their float32 storage
+    # The LayerNorm converts now; streamed Linears keep float32 storage.
     assert model[1].weight.dtype == torch.float16
 
 
 def test_apply_route_passes_the_stored_dtype(monkeypatch):
-    """``_apply_small_host_route`` hands the component's stored dtype to the int8 build."""
     import core.inference.diffusion as D
     import core.inference.diffusion_small_host as small
 
@@ -192,14 +180,11 @@ def test_apply_route_passes_the_stored_dtype(monkeypatch):
     assert seen.get("stored_dtype") is torch.float32
 
 
-# ---- 2. FLUX.3 klein explicit int8 text encoder on a float16 card ----
-
 CUDA_FP16 = types.SimpleNamespace(device = "cuda", dtype = torch.float16, backend = "cuda", index = 0)
 
 
 @pytest.fixture
 def hub(monkeypatch):
-    """The Hub lists every named int8 file; nothing is cached."""
     import core.inference.diffusion_te_prequant as tpq
     from core.inference.diffusion_text_encoder_trim import KEEP_LM_HEAD_ENV
 
@@ -247,7 +232,6 @@ def test_flux3_klein_int8_refusal_on_float16_names_int8(name, hub):
     text = _image_refusal(_family(name), CUDA_FP16)
     assert text.startswith("text_encoder_quant='int8' could not be used: ")
     cause = text.split(" could not be used: ", 1)[1]
-    # the cause names the int8 ConvRot encoder and the float16 card, not the fp8 mode the user never asked for
     assert not cause.startswith("text-encoder 'fp8'"), text
     assert f"int8 ConvRot text encoder for {name}" in cause
     assert "float16" in cause and "sm_80" in cause

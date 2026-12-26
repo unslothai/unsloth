@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The shared fetcher undoes gzip and deflate Content-Encoding. Servers send one unasked (python.org
-does even for ``Accept-Encoding: identity``), and the browser panel, web_fetch and image search all
-read through this fetcher."""
-
 from __future__ import annotations
 
 import gzip
@@ -52,7 +48,6 @@ class _FakeResp:
 
 
 def _serve(monkeypatch, responses):
-    """`responses`: a list, one per request, of a _FakeResp or an exception to raise. Returns the sent headers."""
     sent = []
     queue = list(responses)
 
@@ -118,7 +113,7 @@ def test_a_coded_page_reaches_the_browser_panel_decoded(monkeypatch, coding, bod
 
 
 def test_raw_deflate_output_zlib_held_back_at_the_end_is_not_truncation(monkeypatch):
-    # The last wire bytes fill the 64 KiB output buffer; zlib keeps the rest with no input left.
+    # The last wire bytes fill the 64 KiB output buffer while zlib still holds output.
     body = b"a" * 65_537
     _serve(
         monkeypatch,
@@ -158,7 +153,6 @@ def test_the_fetcher_asks_for_the_codings_it_can_undo(monkeypatch):
     )
     assert tools._fetch_url_raw("https://example.com/", raw_bytes_max = 10_000_000)[0] is None
     assert sent[0]["Accept-encoding"] == "gzip, deflate"
-    # A caller that asks for something else still gets its way.
     tools._fetch_url_raw(
         "https://example.com/",
         raw_bytes_max = 10_000_000,

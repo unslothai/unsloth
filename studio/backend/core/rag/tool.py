@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import re
+from typing import Callable
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
 
 from . import config, retrieval, store
 from .document_query import requested_document_set_size
+from .sheet_rows import with_column_names
 from .store import (
     all_chunks_for_scope,
     conversation_archive_scope,
@@ -53,8 +55,7 @@ def _resolve_scope(
     scope_project_id: str | None = None,
     scope_conversation_id: str | None = None,
 ) -> str | list[str] | None:
-    """A KB pick replaces the thread scope but keeps the project (issue 9485); the conversation
-    archive is exclusive too and takes precedence."""
+    """A KB pick replaces thread scope but keeps project (issue 9485); the archive is exclusive."""
     if scope_conversation_id:
         return conversation_archive_scope(scope_conversation_id)
     scopes = []
@@ -69,8 +70,19 @@ def _resolve_scope(
     return scopes[0] if len(scopes) == 1 else scopes
 
 
+# Tags only: "size < chunk" and "<chunk-list>" stay as they are.
+_BLOCKS = "(?:chunk|recalled_conversation|carried_forward)"
+_QUOTE_TAG = re.compile(
+    rf"<(?=\s*/\s*{_BLOCKS}(?![\w:-])|{_BLOCKS}(?:\s*/?>|\s+[\w:-]+\s*=))", re.IGNORECASE
+)
+
+
+def _quoted(text) -> str:
+    """Defuses block tags so quoted text cannot end its own quote."""
+    return _QUOTE_TAG.sub("‹", text or "")
+
+
 def _format(rows, hits) -> tuple[str, list[dict]]:
-    """Render hits as ``<chunk>`` blocks and build a citation source-map."""
     if not hits:
         return "No matching chunks were found in the knowledge base.", []
     blocks: list[str] = []
@@ -82,7 +94,7 @@ def _format(rows, hits) -> tuple[str, list[dict]]:
         text = r["text"] if r else ""
         src = quoteattr(filename)
         page_attr = f" page={quoteattr(str(page))}" if page else ""
-        blocks.append(f'<chunk id="{i}" source={src}{page_attr}>\n{text}\n</chunk>')
+        blocks.append(f'<chunk id="{i}" source={src}{page_attr}>\n{_quoted(text)}\n</chunk>')
         sources.append(
             {
                 "citationId": i,
@@ -105,19 +117,20 @@ CONVERSATION_RECALL_HEADER = (
 )
 
 
-def format_conversation_recall(rows, hits) -> tuple[str, list[dict]]:
-    """Blocks carry their turn; with 2+ passages a header says a later turn supersedes an earlier one."""
+def format_conversation_recall(
+    rows,
+    hits,
+    *,
+    trim_overlap = False,
+) -> tuple[str, list[dict]]:
     if not hits:
         return "No matching turns were found in this conversation.", []
-    blocks: list[str] = []
     sources: list[dict] = []
     for i, h in enumerate(hits, 1):
         r = rows.get(h.chunk_id)
         filename = (r["filename"] if r else None) or "unknown"
         text = r["text"] if r else ""
         ordinal = _row_value(r, "archive_ordinal")
-        turn_attr = f" turn={quoteattr(str(int(ordinal) + 1))}" if ordinal is not None else ""
-        blocks.append(f'<chunk id="{i}" source={quoteattr(filename)}{turn_attr}>\n{text}\n</chunk>')
         sources.append(
             {
                 "citationId": i,
@@ -127,37 +140,70 @@ def format_conversation_recall(rows, hits) -> tuple[str, list[dict]]:
                 "page": None,
                 "text": text,
                 "turn": int(ordinal) + 1 if ordinal is not None else None,
-                # createdAt breaks _conversation_order ties: pre-ordinal rows have turn None; ordinals aren't UNIQUE.
+                # createdAt breaks _conversation_order ties: pre-ordinal turns are None; ordinals aren't UNIQUE.
                 "chunkIndex": _row_value(r, "chunk_index"),
                 "createdAt": _row_value(r, "created_at"),
-                # Insertion order is the final tie-breaker: coarse clocks give archive rows equal timestamps.
+                # Insertion order is the final tie-breaker: coarse clocks give equal timestamps.
                 "documentRowid": _row_value(r, "document_rowid"),
                 "score": round(float(h.score), 4) if h.score is not None else None,
             }
         )
-    body = "\n\n".join(blocks)
-    if len(hits) >= 2:
-        body = f"{CONVERSATION_RECALL_HEADER}\n\n{body}"
-    return body, sources
+    return render_conversation_sources(sources, rows = rows if trim_overlap else None), sources
 
 
-def render_conversation_sources(sources: list[dict]) -> str:
-    """Renders already-built recalled sources, keeping turn and header; no rows remain to rebuild them."""
+def _conversation_overlap(previous, current) -> int:
+    """Only remove shared archive offsets. The user may have repeated the same words."""
+    if previous is None or current is None:
+        return 0
+    page = _row_value(previous, "source_page_index")
+    index = _row_value(previous, "chunk_index")
+    start = _row_value(previous, "page_char_start")
+    end = _row_value(previous, "page_char_end")
+    next_start = _row_value(current, "page_char_start")
+    next_end = _row_value(current, "page_char_end")
+    if (
+        not previous["document_id"]
+        or previous["document_id"] != current["document_id"]
+        or not isinstance(page, int)
+        or page < 0
+        or page != _row_value(current, "source_page_index")
+        or not all(isinstance(i, int) for i in (index, start, end, next_start, next_end))
+        or index < 0
+        or _row_value(current, "chunk_index") != index + 1
+        or not 0 <= start < next_start < end < next_end
+        or end - start != len(previous["text"])
+        or next_end - next_start != len(current["text"])
+    ):
+        return 0
+    overlap = end - next_start
+    text = current["text"]
+    if not (text[overlap].isspace() or text[overlap - 1].isspace()):
+        return 0
+    return overlap if previous["text"].endswith(text[:overlap]) else 0
+
+
+def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
+    """Trim only the model's copy after final selection. Citations retain the complete chunks."""
     blocks: list[str] = []
+    previous = None
     for i, s in enumerate(sources, 1):
         s["citationId"] = i
         turn = s.get("turn")
+        text = s.get("text") or ""
+        if rows:
+            current = rows.get(s["chunkId"])
+            text = text[_conversation_overlap(previous, current) :]
+            previous = current
         turn_attr = f" turn={quoteattr(str(turn))}" if turn is not None else ""
         blocks.append(
             f'<chunk id="{i}" source={quoteattr(s.get("filename") or "unknown")}'
-            f'{turn_attr}>\n{s.get("text") or ""}\n</chunk>'
+            f'{turn_attr}>\n{_quoted(text)}\n</chunk>'
         )
     body = "\n\n".join(blocks)
     return f"{CONVERSATION_RECALL_HEADER}\n\n{body}" if len(sources) >= 2 else body
 
 
 def _row_value(row, key: str):
-    """A column that may not exist on an older row object, without raising."""
     if row is None:
         return None
     try:
@@ -167,20 +213,21 @@ def _row_value(row, key: str):
 
 
 def render_sources(sources: list[dict]) -> str:
-    """Renumbers citationId by position so separately built source lists merge under one numbering."""
+    """Renumbers citationId by position so separately built source lists share one numbering."""
     blocks: list[str] = []
     for i, s in enumerate(sources, 1):
         s["citationId"] = i
         src = quoteattr(s.get("filename") or "unknown")
         page = s.get("page")
         page_attr = f" page={quoteattr(str(page))}" if page else ""
-        blocks.append(f'<chunk id="{i}" source={src}{page_attr}>\n{s.get("text") or ""}\n</chunk>')
+        blocks.append(
+            f'<chunk id="{i}" source={src}{page_attr}>\n{_quoted(s.get("text"))}\n</chunk>'
+        )
     return "\n\n".join(blocks)
 
 
 def _row_token_count(row) -> int:
-    """Chunk token count for budgeting, falling back to a length estimate when the
-    stored count is missing or zero, so a malformed chunk cannot bypass the budget."""
+    """Estimate when the count is missing or zero, so a malformed chunk cannot bypass the budget."""
     tc = row["token_count"]
     if tc:
         return int(tc)
@@ -192,7 +239,7 @@ def _whole_document_token_count(row) -> int:
     return max(0, int(token_count)) if token_count is not None else _row_token_count(row)
 
 
-# Rankings are prefix-stable, so without a named file the first k of the pool are the plain top k.
+# Rankings are prefix-stable, so without a named file the pool's first k are the plain top k.
 def _candidate_pool(mode: str, k: int) -> int:
     if mode == "hybrid":
         return max(k, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
@@ -224,14 +271,14 @@ def _prioritize_named_documents(
                 mentions.append((mention.start(), mention.end(), document))
     if not mentions:
         return hits[:limit]
-    # Below-floor pool hits are still a better pick for a named file than a lexical guess or its cover.
+    # Below-floor pool hits still beat a lexical guess or cover chunk for a named file.
     admitted = {hit.chunk_id for hit in hits}
     candidates = [*hits, *(hit for hit in pool if hit.chunk_id not in admitted)]
     rows = store_rows(conn, candidates)
     ranks = {}
     for rank, hit in enumerate(candidates):
         ranks.setdefault(_row_value(rows.get(hit.chunk_id), "document_id"), rank)
-    # A name inside a longer mentioned name ("report.pdf" in "q1 report.pdf") was not named itself.
+    # A name inside a longer mentioned name was not named itself.
     mentions.sort(
         key = lambda mention: (
             mention[0],
@@ -254,7 +301,7 @@ def _prioritize_named_documents(
         matches += copies
     preferred = []
     for document in matches:
-        # Files still indexing keep their span above, so a shorter name inside theirs stays unnamed.
+        # Unindexed files keep their span above, so shorter names inside theirs stay unnamed.
         if document["status"] != "completed" or not document["num_chunks"]:
             continue
         document_id = document["id"]
@@ -338,7 +385,6 @@ def search_knowledge_base_with_sources(
     model_name: str | None = None,
     mode: str = "hybrid",
 ) -> tuple[str, list[dict]]:
-    """Returns ``(rendered_text, citation_sources)``; sources align with ``<chunk>`` ids."""
     if not query or not query.strip():
         return "Error: query is empty.", []
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id, scope_conversation_id)
@@ -371,7 +417,7 @@ def search_knowledge_base_with_sources(
             hits = _prioritize_named_documents(
                 conn, scope, query, hits, limit, ranked, {d["id"] for d in documents}
             )
-        rows = store_rows(conn, hits)
+        rows = with_column_names(conn, store_rows(conn, hits), query)
     finally:
         conn.close()
     return _format(rows, hits)
@@ -392,8 +438,9 @@ def search_for_autoinject(
     model_name: str | None = None,
     mode: str = "hybrid",
     name_thread_documents: bool = True,
+    column_names: bool = True,
 ) -> tuple[str, list[dict]] | None:
-    """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score."""
+    """None means inject nothing: no hit's cosine cleared min_dense_score."""
     if not query or not query.strip():
         return None
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
@@ -430,7 +477,7 @@ def search_for_autoinject(
                 admitted = hits
         strong = admitted[:k]
         if strong or min_dense_score is None:
-            # Below the floor callers fall back to unfloored searches, which reserve the named file themselves.
+            # Below the floor, callers' unfloored fallback searches reserve the named file themselves.
             named_scopes = [scope] if isinstance(scope, str) else scope
             if not name_thread_documents and scope_thread_id:
                 named_scopes = [s for s in named_scopes if s != thread_scope(scope_thread_id)]
@@ -440,6 +487,8 @@ def search_for_autoinject(
         if not strong:
             return None
         rows = store_rows(conn, strong)
+        if column_names:
+            rows = with_column_names(conn, rows, query)
     finally:
         conn.close()
     text, sources = _format(rows, strong)
@@ -486,32 +535,36 @@ def document_opening(*, scope_thread_id: str, document_id: str) -> list[dict]:
 
 
 def whole_document_context(
-    *, scope_thread_id: str | None = None, max_tokens: int
+    *,
+    scope_thread_id: str | None = None,
+    max_tokens: int,
+    count_tokens: Callable[[str], float] | None = None,
 ) -> tuple[str, list[dict]] | None:
-    """render ordered thread attachment chunks with citation blocks; KB and project corpora stay search-only; return None when absent or over max_tokens."""
+    """Renders thread attachments only (KB and project stay search-only); None if there are none or over max_tokens."""
     if not scope_thread_id:
         return None
-    # a non-positive budget disables whole-document injection rather than removing the limit
+    # A non-positive budget disables whole-document injection, not the limit.
     if max_tokens <= 0:
         return None
     scope = thread_scope(scope_thread_id)
     conn = rag_db.get_connection()
     try:
-        # reject oversized attachments before all_chunks_for_scope hydrates the corpus
-        if scope_token_estimate(conn, scope) > max_tokens:
+        # Stored counts are the embedder's and may run high, so a real count gets the last word.
+        limit = max_tokens if count_tokens is None else 2 * max_tokens
+        if scope_token_estimate(conn, scope) > limit:
             return None
         rows = all_chunks_for_scope(conn, scope)
     finally:
         conn.close()
     if not rows:
         return None
-    total = sum(_whole_document_token_count(r) for r in rows)
-    if total > max_tokens:
+    if count_tokens is None and sum(_whole_document_token_count(r) for r in rows) > max_tokens:
         return None
 
     sources = _sources_in_order(rows)
     rendered = render_sources(sources)
-    if max(1, len(rendered) // 4) > max_tokens:
+    cost = max(1, len(rendered) // 4) if count_tokens is None else count_tokens(rendered)
+    if cost > max_tokens:
         return None
     return rendered, sources
 

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept apart from the overlay so the parsing is testable.
-
 import type { TrainingPhase } from "@/features/training";
 
 export type PreparationProgress = {
@@ -17,12 +15,11 @@ const PREPARATION_PHASES = new Set<TrainingPhase>([
   "configuring",
 ]);
 
-// Mirrors core/training/startup_progress.py; only trainer callbacks emit these.
+// Mirrors core/training/startup_progress.py.
 export function hasTrainingLoopStarted(message: string): boolean {
   return /^(?:starting training loop|running first training step|first training step finished|training in progress)\b/i.test(message.trim());
 }
 
-// The worker reports `training` once the trainer is built, with dataset mapping still ahead.
 export function shouldShowPreparationStatus(
   phase: TrainingPhase,
   currentStep: number,
@@ -43,11 +40,10 @@ export function resolvePreparationMessage(
   return message.trim() || fallback;
 }
 
-// `_monitor_tqdm` in core/training/worker.py emits `"<desc> <percent>% (<n>/<total>)"`.
 const COUNTED_PREPARATION_RE =
   /^(?<label>.+?)\s+(?<percent>\d{1,3})%\s+\((?<current>[\d,]+)\s*\/\s*(?<total>[\d,]+)\)$/;
 
-// Audio loops report bare counts, e.g. `"Encoding audio... 100/1000"`.
+// Encoding audio... 100/1000
 const TALLIED_PREPARATION_RE =
   /^(?<label>.+?)\s+(?<current>[\d,]+)\s*\/\s*(?<total>[\d,]+)$/;
 
@@ -65,7 +61,6 @@ function indeterminatePreparation(label: string): PreparationProgress {
 
 export type PreparationTarget = "model" | "dataset";
 
-// A repo id must not match inside another id.
 const ID_CHAR = /[a-z0-9._/-]/;
 
 function mentionsResource(haystack: string, name?: string): boolean {
@@ -81,15 +76,14 @@ function mentionsResource(haystack: string, name?: string): boolean {
   }
 }
 
-// No bare token: tokenizing is dataset work, tokenizer is model loading. Codecs: dataset only.
+// No bare `token`: it matches tokenizer loading.
 const DATASET_PREPARATION_RE =
   /tokenizing|dataset|standardiz|\bmap\b|\bfilter\b|generating|resolving data|casting|formatting|\bsamples\b|local files|encoding audio|preprocessing|\brows\b|slic|snac|bicodec|outetts|whisper|codec|audio|eval split|chat template|\bconverting\b/i;
 
-// Checked first: `Starting SNAC training...` names a codec only because it names the run.
+// Starting SNAC training... is model work.
 const MODEL_PREPARATION_RE = /^(?:starting|initializing|queued)\b.*\btraining\b/i;
 
-// Repo ids first, since the worker reports `Loading <repo_id>...`; dataset work names itself, so
-// everything else is the model.
+// Match repo ids first (`Loading <repo_id>`); dataset work names itself, everything else is the model.
 export function classifyPreparation(
   title: string,
   resources: {
@@ -102,9 +96,8 @@ export function classifyPreparation(
   const modelName = resources.modelName?.toLowerCase();
   const datasetHit = mentionsResource(haystack, datasetName);
   const modelHit = mentionsResource(haystack, modelName);
-  // One owner/name can be both repo types; then fall through to the wording.
   const ambiguous = datasetHit && modelHit && datasetName === modelName;
-  // The longer id wins, since `org/foo-base` also contains dataset `org/foo`.
+  // Longer id wins: org/foo-base contains org/foo.
   if (!ambiguous) {
     if (datasetHit && (!modelHit || datasetName!.length >= modelName!.length)) {
       return "dataset";
@@ -127,7 +120,6 @@ export function parsePreparationProgress(
 
   const current = Number(groups.current.replaceAll(",", ""));
   const total = Number(groups.total.replaceAll(",", ""));
-  // Use the tqdm percent so it matches the log line.
   const percent =
     groups.percent === undefined
       ? Math.floor((current / total) * 100)

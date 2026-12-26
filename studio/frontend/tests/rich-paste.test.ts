@@ -68,6 +68,124 @@ test("tables become GFM tables with escaped pipes and ragged rows padded", () =>
   );
 });
 
+test("a button that is all a heading or a table cell says keeps its words", () => {
+  const sort = (name: string) => el("th", el("div", el("button", name, el("svg", "arrow"))));
+  const body = el(
+    "body",
+    el("h3", el("button", "Can I cancel any time?")),
+    el("p", "Yes."),
+    el(
+      "table",
+      el("thead", el("tr", sort("Country"), sort("Population 2026"))),
+      el("tbody", el("tr", el("th", el("button", el("span", "India"), el("span", "Show details"))), el("td", el("button", "1,476,625,576")))),
+    ),
+  );
+  assert.equal(
+    htmlNodeToMarkdown(body),
+    [
+      "### Can I cancel any time?",
+      "",
+      "Yes.",
+      "",
+      "| Country | Population 2026 |",
+      "| --- | --- |",
+      "| India Show details | 1,476,625,576 |",
+    ].join("\n"),
+  );
+});
+
+test("a button's value stays in one piece, and its words apart", () => {
+  const says = (...parts: (string | PasteNode)[]) =>
+    htmlNodeToMarkdown(el("h2", el("button", ...parts.map((part) => (typeof part === "string" ? el("span", part) : part)))));
+  const kept = (value: string) => el("span", { style: "white-space: pre-wrap" }, value);
+  assert.equal(says("1", ",", "234"), "## 1,234");
+  assert.equal(says(kept("1,234"), kept(".56")), "## 1,234.56");
+  assert.equal(says("$", "10", "/mo"), "## $10/mo");
+  assert.equal(says("12", ":", "30"), "## 12:30");
+  assert.equal(says("-", "5", "%"), "## -5%");
+  assert.equal(says(kept("Total"), kept("2026")), "## Total 2026");
+  assert.equal(says("In 2024,", "25 people"), "## In 2024, 25 people");
+  assert.equal(says("1", "234"), "## 1 234");
+  assert.equal(says("1234.", "56"), "## 1234.56");
+  assert.equal(says("$", "1000,", "50/mo"), "## $1000,50/mo");
+  assert.equal(says("In 12024,", "25"), "## In 12024, 25");
+  assert.equal(says("2024.", "25 people"), "## 2024. 25 people");
+  assert.equal(says("Step 1.", "2 minutes"), "## Step 1. 2 minutes");
+  assert.equal(says("Total $1,", "234"), "## Total $1,234");
+  assert.equal(says("1.", "5 million"), "## 1.5 million");
+  assert.equal(says("12:", "30 pm"), "## 12:30 pm");
+  assert.equal(says("3:", "10 rules"), "## 3: 10 rules");
+  const flex = { style: "display: flex; gap: 8px;" };
+  const label = (...parts: (string | PasteNode)[]) => htmlNodeToMarkdown(el("h2", el("button", ...parts)));
+  assert.equal(htmlNodeToMarkdown(el("h2", el("button", flex, "Total", el("span", "2026")))), "## Total 2026");
+  assert.equal(label(el("span", flex, el("span", "Open"), el("span", "now"))), "## Open now");
+  assert.equal(label("Un", el("b", "sloth")), "## Unsloth");
+  assert.equal(says("Weights:", "All"), "## Weights: All");
+  assert.equal(says("Any fees?", "See prices"), "## Any fees? See prices");
+  assert.equal(says("New", " ", "York"), "## New York");
+});
+
+test("a table cell of several buttons is a toolbar, and an icon button beside a heading's is not counted", () => {
+  const body = el(
+    "table",
+    el("tr", el("th", el("button", "File"), el("button", el("svg", "sort"))), el("th")),
+    el("tr", el("td", "a.txt"), el("td", el("button", "Copy"), el("button", "Delete"))),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "| File |  |\n| --- | --- |\n| a.txt |  |");
+});
+
+test("a button that opens a section keeps its words, and other buttons are dropped", () => {
+  const expander = (name: string, more: Record<string, string> = {}) => el("button", { "aria-expanded": "false", ...more }, name);
+  const body = el(
+    "body",
+    el("nav", expander("Products"), el("h3", expander("Pricing")), el("a", { href: "https://x.com/docs" }, "Docs")),
+    el("header", el("div", expander("Theme")), el("table", el("tr", el("td", expander("Region")), el("td", "EU")))),
+    el("div", el("b", "Plan"), expander("Do you offer refunds?"), "Within 30 days."),
+    el("div", el("button", { "aria-expanded": "true" }, el("span", "1,234"), el("span", ".56"), el("span", "dollars"))),
+    "Alpha", el("h2"), "Beta",
+    el("div", "Code", el("button", "Copy"), el("button", "Share"), expander("More", { "aria-haspopup": "menu" })),
+    el("h2", "Results", el("button", "Copy link"), expander("hide")),
+    el("table", el("tr", el("th", "Pro", el("button", "Get started")), el("td", "$10"), el("td", el("nav", expander("Plans"))))),
+    el("footer", expander("English")),
+  );
+  assert.equal(
+    htmlNodeToMarkdown(body),
+    [
+      "[Docs](https://x.com/docs)",
+      "",
+      "|  | EU |",
+      "| --- | --- |",
+      "",
+      "**Plan** Do you offer refunds? Within 30 days.",
+      "",
+      "1,234.56 dollars",
+      "",
+      "Alpha",
+      "",
+      "Beta",
+      "",
+      "Code",
+      "",
+      "## Results",
+      "",
+      "| Pro | $10 |  |",
+      "| --- | --- | --- |",
+    ].join("\n"),
+  );
+});
+
+test("a section's own header keeps its question, and the page's header does not", () => {
+  const question = (name: string) => el("button", { "aria-expanded": "false" }, name);
+  const body = el(
+    "body",
+    el("header", el("section", el("header", question("Theme")))),
+    el("article", el("header", el("h2", question("How long is shipping?"))), el("p", "Two days.")),
+    el("main", el("section", el("header", question("Is it free?")), "Yes.", el("footer", el("nav", question("Share")), el("button", "Copy")))),
+    el("footer", question("English")),
+  );
+  assert.equal(htmlNodeToMarkdown(body), "## How long is shipping?\n\nTwo days.\n\nIs it free?\n\nYes.");
+});
+
 test("merged cells keep the other values under their own headers", () => {
   const body = el(
     "body",
@@ -332,4 +450,26 @@ test("table section and row white-space resets reach their cells", () => {
     el("table", { style: "white-space:pre-wrap" }, el("tbody", { style: "white-space:normal" }, el("tr", el("th", "k")), el("tr", el("td", el("b", "a    b"))))),
   );
   assert.equal(htmlNodeToMarkdown(body), "| k |\n| --- |\n| **a b** |");
+});
+
+test("code lines drawn as blocks keep their line breaks", () => {
+  const code = "```python\na = 1  # x\n\n\nb = 2\n```";
+  const pre = (...lines: Child[]) => el("body", el("pre", { class: "language-python" }, el("code", ...lines)));
+  for (const [tag, attrs] of [
+    ["span", { class: "block before:w-6" }],
+    ["span", { class: "line" }],
+    ["span", { style: "color: red; display: block;" }],
+    ["div", {}],
+    ["li", {}],
+    ["tr", {}],
+  ] as [string, Record<string, string>][]) {
+    const line = (...kids: Child[]) => el(tag, attrs, ...kids);
+    const lines = [line(el("span", "a = 1"), "  # x"), line("\n"), line("\n"), line("b = 2")];
+    assert.equal(htmlNodeToMarkdown(pre(...lines)), code, `${tag} ${JSON.stringify(attrs)}`);
+    const spaced = [line("a = 1  # x"), "\n", line(), "\n", line(), "\n", line("b = 2"), "\n"];
+    assert.equal(htmlNodeToMarkdown(pre(...spaced)), code, `${tag} with line breaks between`);
+  }
+  assert.equal(htmlNodeToMarkdown(pre(el("div", "a = 1"), el("div", el("br")), el("div", "b = 2"), "c = 3")), "```python\na = 1\n\nb = 2\nc = 3\n```");
+  const added = [el("span", { class: "token prefix" }, "+"), el("span", { class: "token inserted line" }, "a = "), el("span", { style: "display: inline-block" }, "1")];
+  assert.equal(htmlNodeToMarkdown(pre(...added)), "```python\n+a = 1\n```");
 });

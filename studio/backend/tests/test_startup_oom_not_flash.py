@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A startup abort after a GPU allocation failure is out of memory, not a flash-attention crash:
-the ladder must not turn flash attention off for it (that only grows the compute buffer), a
-projector that ran out of memory goes straight to the projector on CPU, and a flash-attention-off
-retry that itself runs out of compute-buffer memory hands flash attention back to later rungs."""
-
 from __future__ import annotations
 
 import os
@@ -22,7 +17,7 @@ import test_llama_cpp_placement as placement  # noqa: E402
 
 from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend  # noqa: E402
 
-# The projector's weights fail to allocate after the text model is up, then ggml aborts (exit -6).
+# Projector weights fail to allocate after the text model loads; ggml aborts (exit -6).
 PROJECTOR_OOM_ABORT = """\
 load_hparams: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks
 ggml_backend_cuda_buffer_type_alloc_buffer: allocating 857.61 MiB on device 0: cudaMalloc failed: out of memory
@@ -32,13 +27,12 @@ ggml_backend_buft_alloc_buffer_n_default: failed to allocate CUDA0 buffer of siz
 #6  0x00007fddd9f5077b in ggml_backend_buffer_set_usage () from libggml-base.so.1
 #7  0x00007fddd91f5777 in mtmd_model_loader::load_tensors(mtmd_model&, ggml_backend_buffer_type*, bool) () from libmtmd.so.1
 #11 0x00007fddd90e3852 in mtmd_init_from_file () from libmtmd.so.1"""
-# The flash-attention-off launch's compute buffer then does not fit either (exit 1).
+# The flash-attention-off launch's compute buffer does not fit either (exit 1).
 COMPUTE_OOM = """\
 ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9301.77 MiB on device 0: cudaMalloc failed: out of memory
 graph_reserve: failed to allocate compute buffers
 llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers
 srv  server_run_i: exiting due to model loading error"""
-# A genuine flash-attention kernel fault: no allocation failure anywhere.
 FLASH_KERNEL_ABORT = """\
 CUDA error: an illegal memory access was encountered
   current device: 0, in function ggml_cuda_flash_attn_ext at fattn.cu:312
@@ -46,7 +40,6 @@ CUDA error: an illegal memory access was encountered
 
 
 def _replay(tmp_path, outcomes):
-    """Each spawn takes the next (exit code, output) from ``outcomes``; past the end, healthy."""
     backend, gguf = placement._backend_non_vulkan(tmp_path, memory = [(0, 24_000, 24_576)])
     mmproj = placement._write_gguf(tmp_path / "mmproj.gguf", architecture = "clip")
     backend._resolve_launch_mmproj_path = lambda **_kw: str(mmproj)
@@ -86,7 +79,7 @@ def _replay(tmp_path, outcomes):
                     gguf_path = str(gguf),
                     model_identifier = "test",
                     is_vision = True,
-                    # Manual layers with the fitter off, as in the report: no fit-on recovery.
+                    # Manual layers with the fitter off: no fit-on recovery.
                     gpu_memory_mode = "manual",
                     gpu_layers = 14,
                     extra_args = ["--flash-attn", "on"],

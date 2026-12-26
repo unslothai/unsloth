@@ -34,10 +34,7 @@ const themePlugin: JupyterFrontEndPlugin<void> = {
   }
 };
 
-/**
- * The stock logo plugin is disabled + locked at build, so this is the only logo
- * widget. An <img> with inline styles, not a LabIcon, so it shows in any theme.
- */
+/** The stock logo plugin is disabled and locked at build, so this is the only logo widget. */
 const logoPlugin: JupyterFrontEndPlugin<void> = {
   id: 'unsloth-jupyterlab:logo',
   description: 'Replace the top-left Jupyter logo with the Unsloth logo.',

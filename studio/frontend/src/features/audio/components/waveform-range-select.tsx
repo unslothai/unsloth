@@ -64,7 +64,9 @@ export function WaveformRangeSelect({
   beyondEndS = 0,
   disabled = false,
   className,
+  onError,
 }: {
+  onError?: () => void;
   peaks: readonly number[] | null;
   durationS: number | null;
   src: string | null;
@@ -279,6 +281,7 @@ export function WaveformRangeSelect({
           peaks={peaks}
           durationS={durationS}
           src={src}
+          onError={onError}
           label={label}
           tailS={duration > 0 ? beyondEndS : 0}
           overlay={overlay}

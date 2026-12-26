@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Runs save_to_gguf with ntpath standing in for os, so the Windows join arithmetic runs on Linux."""
-
 from __future__ import annotations
 
 import contextlib
@@ -11,11 +9,9 @@ import posixpath
 
 import pytest
 
-# Drives the real save_to_gguf, so it needs the ML stack; see test_gguf_model_basename.py.
 save_mod = pytest.importorskip("unsloth.save", reason = "needs torch + unsloth_zoo")
 
 
-# OS shim: pure path ops from ntpath/posixpath, filesystem ops stay real.
 _PURE = {
     "join",
     "basename",
@@ -42,8 +38,6 @@ class _PathShim:
 
 
 class _OsShim:
-    """`os` with a swapped `.path`; makedirs/listdir/remove stay real."""
-
     def __init__(self, flavour):
         self.path = _PathShim(flavour)
 
@@ -53,8 +47,6 @@ class _OsShim:
 
 
 class _Harness:
-    """convert/quantize mocked, reproducing unsloth_zoo's real output naming."""
-
     def __init__(self, monkeypatch, tmp_path, flavour):
         self.tmp_path = tmp_path
         self.flavour = flavour
@@ -72,7 +64,7 @@ class _Harness:
         monkeypatch.setattr(save_mod, "convert_to_gguf", self._convert)
         monkeypatch.setattr(save_mod, "quantize_gguf", self._quantize)
         monkeypatch.setattr(save_mod, "os", _OsShim(flavour))
-        # The real staging folder comes from tempfile, which joins with the host os.path; keep it virtual.
+        # tempfile joins with the host os.path, so fake the staging folder to keep it virtual.
         monkeypatch.setattr(
             save_mod,
             "_gguf_conversion_staging",
@@ -80,7 +72,6 @@ class _Harness:
         )
 
     def _scratch(self, virtual_path: str):
-        """Materialise a virtual (possibly Windows) path as one real POSIX file."""
         safe = virtual_path.replace("\\", "#").replace("/", "#").replace(":", "%")
         real = self.tmp_path / "artifacts" / safe
         real.parent.mkdir(parents = True, exist_ok = True)
@@ -96,9 +87,8 @@ class _Harness:
         # Mirrors the name unsloth_zoo/llama_cpp.py would build.
         final = model_name if model_name.endswith(".gguf") else f"{model_name}.{qtype.upper()}.gguf"
         self.initial_names.append(final)
-        # save.py requires the returned paths to exist; the escape under test is at the quantize join.
         real = self._scratch(final)
-        # Under the posixpath shim on a Windows host, a backslash path has no posix basename; "C:/..." still opens.
+        # Under the posixpath shim on Windows, a backslash path has no posix basename.
         return [real.as_posix() if self.flavour is posixpath else str(real)], False
 
     def _quantize(self, input_gguf, output_gguf, quant_type, **kw):
@@ -123,7 +113,7 @@ def _run(
 ):
     harness = _Harness(monkeypatch, tmp_path, flavour)
     monkeypatch.setattr(save_mod, "shutil", _NoMove(), raising = False)
-    # os.makedirs is real, so chdir into tmp so a literal "C:\..." directory cannot land in the repo.
+    # os.makedirs is real: chdir so a literal "C:\..." directory cannot land in the repo.
     monkeypatch.chdir(tmp_path)
     save_mod.save_to_gguf(
         model_name = model_name,
@@ -136,8 +126,6 @@ def _run(
 
 
 class _NoMove:
-    """Stubs shutil.move: save_to_gguf's sources are virtual Windows paths absent on POSIX."""
-
     def move(self, src, dst):
         return dst
 
@@ -152,7 +140,6 @@ class _NoMove:
 
 
 def test_derived_stem_keeps_quantized_gguf_inside_gguf_directory(monkeypatch, tmp_path):
-    """The fixed derivation: output stays under <model_directory>_gguf."""
     stem = save_mod._model_basename(_WINDOWS_BASE)
     harness = _run(monkeypatch, tmp_path, stem, _EXPORT_DIR)
 
@@ -168,7 +155,6 @@ def test_derived_stem_keeps_quantized_gguf_inside_gguf_directory(monkeypatch, tm
 
 
 def test_legacy_stem_escaped_to_the_base_model_drive(monkeypatch, tmp_path):
-    """Pin the #7897 failure mode: the pre-fix stem relocated the output to D:."""
     legacy_stem = _WINDOWS_BASE.split("/")[-1]
     harness = _run(monkeypatch, tmp_path, legacy_stem, _EXPORT_DIR)
 
@@ -179,7 +165,6 @@ def test_legacy_stem_escaped_to_the_base_model_drive(monkeypatch, tmp_path):
 
 
 def test_trailing_separator_no_longer_yields_a_hidden_gguf(monkeypatch, tmp_path):
-    """OS-agnostic half of the bug: a trailing sep gave an empty stem."""
     assert "".join(_WINDOWS_BASE.rsplit("\\", 1)[1:]) == "MyModel"
     legacy_stem = "/home/u/models/MyModel/".split("/")[-1]
     assert legacy_stem == ""
@@ -206,7 +191,6 @@ def test_multi_quant_all_outputs_stay_inside(monkeypatch, tmp_path, methods):
 
 
 def test_posix_paths_route_identically(monkeypatch, tmp_path):
-    """Control arm: the fix must not change POSIX behaviour."""
     stem = save_mod._model_basename("/home/u/models/MyModel")
     assert stem == "MyModel"
     export_dir = str(tmp_path / "exports" / "run")

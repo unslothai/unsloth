@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A user's UNSLOTH_RETURN_LOGITS=1 must survive trainer.train() (#3071): mode switches never write the flag
-beyond defaulting it to "0". Methods are lifted out with ``ast`` so this runs without ``import unsloth``.
-"""
+"""A user's UNSLOTH_RETURN_LOGITS=1 must survive trainer.train() (#3071)."""
 
 from __future__ import annotations
 
@@ -27,8 +25,7 @@ class _Namespace(dict):
 
 
 class _StrictNamespace(dict):
-    # for_training has no optional globals: a helper it gained and the stubs below lack must
-    # fail as a NameError naming it, not as "'NoneType' object is not callable" (#13374).
+    # A missing stub must fail as a NameError naming it (#13374).
     def __missing__(self, name):
         try:
             return getattr(builtins, name)
@@ -37,7 +34,7 @@ class _StrictNamespace(dict):
 
 
 def _torch_or_stub():
-    """The fakes here are not nn.Modules, so without torch the lifted code takes its non-Module path."""
+    """Without torch, the lifted code takes its non-Module path."""
     try:
         import torch
     except ImportError:
@@ -46,8 +43,6 @@ def _torch_or_stub():
 
 
 class _RelativeImports(ast.NodeTransformer):
-    """Rewrite `from ..pkg.mod import a` as `a = _relative_import("pkg.mod", "a")`."""
-
     def visit_ImportFrom(self, node):
         if not node.level:
             return node
@@ -70,7 +65,10 @@ def _resolve_relative_imports(module):
 
 def _relative_importer(table):
     def resolve(module, name):
-        # Raised only when a fake reaches the import, so guarded branches it never takes need no stub.
+        if module.startswith("kernels."):
+            source = MODELS.parent / (module.replace(".", "/") + ".py")
+            assert FLAG not in source.read_text(encoding = "utf-8"), f"{module} uses {FLAG}"
+            return lambda *args, **kwargs: None
         assert (
             module,
             name,
@@ -107,7 +105,6 @@ def _fast_base_model():
         ):
             node.decorator_list = []
             wanted.insert(0, node)
-    # Follows lifted helpers (_utils.py and vision.py's own, #20739) so guards such as #15137 run, not None.
     helpers = {n.name: n for n in utils.body if isinstance(n, ast.FunctionDef)}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name not in ("for_inference", "for_training"):
@@ -118,18 +115,14 @@ def _fast_base_model():
             and isinstance(node.targets[0], ast.Name)
         ):
             helpers[node.targets[0].id] = node
-    # Helpers that import a sibling module (a relative import has no package in this namespace): stubbed with what
-    # they return for these fakes. A model split by hand (apply_pipeline_parallel) keeps no UNSLOTH_PP_SIZE replica.
     stubbed = {
         "_pipeline_keeps_replica": lambda model: False,
-        "enable_fp8_lora": lambda model: [],
-        "restore_fp8_lora_for_inference": lambda model: None,
-        # for_training frees kept decode graphs and their cache; none exist for these fakes.
+        "enable_fp8_lora_for_training": lambda model: [],
+        "restore_fp8_lora_for_inference": lambda model, **kwargs: None,
         "_decode_graphs": types.SimpleNamespace(release_for_training = lambda model: None),
         "demote_for_training": lambda model: (0, 0),
     }
-    # Lifted relative imports resolve here (#18285); missing ones fail naming what to stub.
-    relative = {("kernels.dequant_cache", "clear_dequant_cache"): lambda: None}
+    relative = {("pp_driver", "driving"): lambda model: False}
     lifted = {n.name for n in wanted} | set(stubbed)
     todo = list(wanted)
     while todo:
@@ -177,13 +170,15 @@ def fbm(monkeypatch):
     utils.disable_use_cache = lambda model: None
     monkeypatch.setitem(sys.modules, "unsloth_zoo", zoo)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.training_utils", utils)
-    monkeypatch.delenv(FLAG, raising = False)
+    # delenv of an unset variable records nothing to undo, so set it first.
+    for name in (FLAG, "UNSLOTH_RETURN_HIDDEN_STATES"):
+        monkeypatch.setenv(name, "0")
+        monkeypatch.delenv(name)
     monkeypatch.delenv("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", raising = False)
     return _fast_base_model()
 
 
 def _cycle(fbm, model):
-    # The trainer's own cycle: for_training in __init__, for_inference, for_training in train().
     fbm.for_training(model)
     fbm.for_inference(model)
     fbm.for_training(model)
@@ -199,7 +194,6 @@ def test_mode_switches_keep_a_user_set_flag(fbm, monkeypatch, user_flag):
 
 
 def test_flag_set_after_for_inference_is_kept(fbm):
-    # model.generate() / for_inference() first, then the flag, then train(): the residual #3071 path.
     model = _Model()
     fbm.for_inference(model)
     assert FLAG not in os.environ
@@ -209,7 +203,6 @@ def test_flag_set_after_for_inference_is_kept(fbm):
 
 
 def test_lifted_for_inference_runs_its_real_helpers(fbm):
-    # The lifted for_inference calls the real _utils.py guards, not a None the namespace made up.
     model = _Model()
     model._unsloth_pp = True
     with pytest.raises(RuntimeError, match = "pipeline parallel"):
@@ -223,16 +216,13 @@ def _fast_llama_for_training():
     fn.decorator_list = []
     namespace = _StrictNamespace(
         os = os,
-        # for_training's helpers since #13374: one walk returns (checkpointing modules, apply).
         switch_training_mode = lambda model, training, defer = False: ([], lambda: None),
         resolve_training_gradient_checkpointing = lambda model, flag, checkpointing = None: False,
         arm_gradient_checkpointing = lambda model, checkpointing = None: False,
         set_module_gradient_checkpointing = lambda module, flag: None,
-        _tensor_parallel_for_training = lambda model: None,  # tp_replica.py: no tp model here
-        enable_fp8_lora = lambda model: [],
-        _decode_graphs = types.SimpleNamespace(
-            release_for_training = lambda model: None
-        ),  # no graphs held here
+        _tensor_parallel_for_training = lambda model: None,
+        enable_fp8_lora_for_training = lambda model: [],
+        _decode_graphs = types.SimpleNamespace(release_for_training = lambda model: None),
         demote_for_training = lambda model: (0, 0),
     )
     module = ast.fix_missing_locations(ast.Module(body = [fn], type_ignores = []))
@@ -242,8 +232,6 @@ def _fast_llama_for_training():
 
 @pytest.mark.parametrize("before", [None, "0", "1"])
 def test_fast_language_model_after_fastmodel_generate(fbm, monkeypatch, before):
-    # FastModel-backed models (Qwen3.5, Gemma 3/4) run FastBaseModel.for_inference() in generate(),
-    # then FastLanguageModel.for_training(): the flag is whatever the user left, "0" when unset.
     if before is not None:
         monkeypatch.setenv(FLAG, before)
     model = _Model()
@@ -256,7 +244,6 @@ def test_fast_language_model_after_fastmodel_generate(fbm, monkeypatch, before):
 
 
 def test_unset_flag_defaults_to_zero_for_training(fbm):
-    # Default training keeps the fused CE path after generation / GRPO rollouts.
     model = _Model()
     fbm.for_inference(model)
     fbm.for_training(model)
@@ -280,7 +267,7 @@ def _prepare_for_training_mode():
     start = lines.index("def prepare_for_training_mode(f):")
     end = lines.index("    return wrapper", start)
     namespace = _Namespace(os = os, functools = functools)
-    # The template is filled with str.format: a literal brace in the block breaks every trainer.
+    # The template goes through str.format: a literal brace breaks every trainer.
     exec("\n".join(lines[start : end + 1]).format(), namespace)
     return namespace["prepare_for_training_mode"]
 
@@ -309,7 +296,7 @@ def test_flag_set_between_two_train_calls_is_kept(fbm):
 
 
 def test_generated_trainer_init_never_writes_the_flag():
-    # Never set the flag in init (it leaks into later trainers); eval forces it per call.
+    # Setting the flag in init would leak into later trainers.
     tree = ast.parse((MODELS / "rl.py").read_text(encoding = "utf-8"))
     patcher = next(
         n

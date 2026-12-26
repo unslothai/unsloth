@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""VLM DPO on TRL < 0.29 with a grid-layout processor (Qwen2-VL, Qwen2.5-VL, Qwen3-VL).
-
-These processors return every image's patch rows flattened into one (patches, dim) array plus one
-image_grid_thw row per image. TRL's legacy row format keeps pixel_values[0] (a single patch row) and drops
-image_grid_thw, so the vision tower fails. Unsloth's rewrites keep every row and carry image_grid_thw through
-the collator, concatenated_inputs and the forward. CPU only.
-"""
+"""VLM DPO on TRL < 0.29: legacy rows drop patch rows and image_grid_thw."""
 
 from __future__ import annotations
 
@@ -39,6 +33,7 @@ LIFTED = (
     "_unsloth_dpo_align_mm_token_type_ids",
     "_dpo_trainer_align_mm_token_type_ids",
     "_dpo_trainer_extend_vision_model_kwargs",
+    "_unsloth_dpo_set_token_types",
     "dpo_trainer_concatenated_forward",
     "dpo_trainer_data_collator_vision_keys",
 )
@@ -52,7 +47,10 @@ def _lift():
         if (isinstance(n, ast.FunctionDef) and n.name in LIFTED)
         or (
             isinstance(n, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "_DPO_VISION_KEYS" for t in n.targets)
+            and any(
+                isinstance(t, ast.Name) and t.id in ("_DPO_VISION_KEYS", "_DPO_PICTURE_COLUMNS")
+                for t in n.targets
+            )
         )
     ]
     ns = {"torch": torch}
@@ -70,7 +68,6 @@ def _legacy_module():
 
 
 def _patched_trainer_class(mod):
-    """TRL's legacy DPOTrainer with the rewrites rl.py applies, on a private copy of TRL's module."""
     ns = _lift()
     g = dict(vars(mod))
     g.update({k: v for k, v in ns.items() if not k.startswith("__")})
@@ -170,7 +167,6 @@ def test_grid_rows_reach_the_vision_tower_and_train(name, tmp_path):
         optim = "adamw_torch",
         max_length = None,
         max_prompt_length = None,
-        remove_unused_columns = False,
         dataset_num_proc = None,
     )
     cfg.dataset_num_proc = None
@@ -180,6 +176,9 @@ def test_grid_rows_reach_the_vision_tower_and_train(name, tmp_path):
     )
     assert trainer.is_vision_model
     assert "image_grid_thw" in trainer.train_dataset.column_names
+
+    # What a training step gets with TRL's default settings: the dataloader drops columns it does not know.
+    assert "pixel_values" in next(iter(trainer.get_train_dataloader()))
 
     rows = [trainer.train_dataset[i] for i in range(2)]
     batch = trainer.data_collator(rows)
@@ -195,9 +194,8 @@ def test_grid_rows_reach_the_vision_tower_and_train(name, tmp_path):
     model.eval()
     with torch.no_grad():
         out = trainer.concatenated_forward(model, batch)
-        # Chosen rows then rejected rows, each with every patch row of its image.
+        # Chosen then rejected rows, hence twice the patches.
         assert seen == [2 * int(grid.prod(-1).sum())]
-        # Oracle: one plain forward per (prompt + completion) on the processor's own output.
         want = []
         for i, row in enumerate(rows):
             enc = proc(images = dataset[i]["images"], text = row["prompt"], return_tensors = "pt")

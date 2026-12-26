@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the macOS Seatbelt profile generator, asserting on the profile TEXT."""
-
 from __future__ import annotations
 
 import os
@@ -43,7 +41,6 @@ def profile(monkeypatch) -> str:
 
 @pytest.fixture
 def launchable(monkeypatch):
-    """Only the availability gate is stubbed; everything else runs for real."""
     monkeypatch.setattr(backend, "available", lambda: (True, "stubbed for this test"))
 
 
@@ -105,7 +102,6 @@ def test_every_rule_is_a_balanced_s_expression(profile):
 
 
 def test_login_keychain_mach_service_is_absent(profile):
-    """com.apple.SecurityServer would make the login Keychain readable through Security.framework."""
     assert "com.apple.SecurityServer" not in profile
     assert "com.apple.SecurityServer" not in backend._MACH_SERVICES
     assert 'com.apple.trustd"' in profile
@@ -157,7 +153,7 @@ def test_optional_literals_are_allowed_even_though_they_do_not_exist(profile):
 
 
 def test_optional_read_literals_never_follow_a_symlink(tmp_path):
-    """Read literals must not resolve: an /etc/gitconfig symlinked at ~/dotfiles would put a home path in the read set."""
+    """Resolving a symlinked /etc/gitconfig would put a home path in the read set."""
     target = tmp_path / "secret"
     target.write_text("")
     link = tmp_path / "link"
@@ -195,7 +191,7 @@ def test_workdir_and_private_tmp_are_the_only_writable_subpaths(profile):
 
 
 def test_no_read_root_reaches_the_users_home(profile):
-    """Asserted against the tables, not the profile text: the read roots are existence-filtered and mostly vanish on a non-macOS host."""
+    """Check the tables: read roots are existence-filtered and mostly vanish off macOS."""
     home = str(Path.home())
     assert f'(subpath "{home}")' not in profile
     assert "/Users/" not in profile
@@ -235,7 +231,7 @@ def test_ip_egress_is_unrestricted_but_unix_sockets_are_not(profile):
 
 
 def test_process_substitution_descriptors_are_readable(profile):
-    """bash process substitution hands the child /dev/fd/63, so narrowing the rule to 0, 1 and 2 fails a command that works everywhere else."""
+    """bash process substitution passes /dev/fd/63, so the rule cannot be limited to 0, 1 and 2."""
     assert '(allow file-read* (regex #"^/dev/fd/[0-9]+$"))' in profile
     assert '(allow file-write* (regex #"^/dev/fd/[0-9]+$"))' in profile
 
@@ -389,6 +385,18 @@ def test_sysctl_and_shm_rules_survive(profile):
     assert "^/torch_[0-9]+_[0-9]+_[0-9]+$" in profile
 
 
+def test_a_uv_minor_version_link_is_readable_when_no_prefix_names_it(tmp_path, monkeypatch):
+    patch = tmp_path / "cpython-3.13.18-macos-aarch64-none"
+    (patch / "bin").mkdir(parents = True)
+    linked = tmp_path / "cpython-3.13-macos-aarch64-none"
+    linked.symlink_to(patch)
+    for name in ("prefix", "exec_prefix", "base_prefix", "base_exec_prefix"):
+        monkeypatch.setattr(sys, name, str(patch))
+    monkeypatch.setattr(sys, "_base_executable", str(linked / "bin" / "python3.13"))
+    assert str(linked / "bin") in backend.runtime_read_paths()
+    assert str(linked / "bin") not in backend.runtime_read_paths(str(patch))
+
+
 def test_runtime_read_paths_cover_the_interpreter_and_the_site_shim():
     paths = backend.runtime_read_paths()
     shim = os.path.normpath(os.path.join(os.path.dirname(backend.__file__), "sandbox_site"))
@@ -498,7 +506,6 @@ def test_prepare_refuses_a_workdir_that_is_a_link(tmp_path, launchable):
 def test_prepare_refuses_a_workdir_replaced_by_a_link_after_its_check(
     tmp_path, launchable, monkeypatch
 ):
-    """The scan runs for seconds on a large workdir; the profile is built from the path after it."""
     state = tmp_path / "auth"
     state.mkdir()
     workdir = tmp_path / "session"
@@ -529,7 +536,7 @@ def test_prepare_refuses_a_workdir_replaced_by_a_link_after_its_check(
 def test_a_link_target_seatbelt_cannot_name_fails_the_call_rather_than_de_isolating_it(
     tmp_path, launchable, monkeypatch
 ):
-    """Plain SandboxUnavailableError here reads as a vanished backend, which `auto` answers with no OS sandbox."""
+    """Plain SandboxUnavailableError reads as a vanished backend, which `auto` answers with no OS sandbox."""
     unnameable = tmp_path / "a\nb"
     unnameable.mkdir()
     workdir = tmp_path / "session"
@@ -546,7 +553,6 @@ def test_a_link_target_seatbelt_cannot_name_fails_the_call_rather_than_de_isolat
 
 
 def test_prepare_refuses_when_the_launcher_is_missing(tmp_path):
-    """No stub here: argv[0] must never become a sandbox-exec that is not there."""
     if os.path.exists(backend.SANDBOX_EXEC):
         pytest.skip("this host has a real /usr/bin/sandbox-exec, so the gate cannot be observed")
     workdir = tmp_path / "session"
@@ -611,7 +617,7 @@ def test_profile_compiles_under_sandbox_exec(tmp_path):
 
 @_darwin_only
 def test_a_child_spawns_promptly_under_an_unlimited_fd_limit(tmp_path):
-    """Before /dev/fd was listable, this spawn spun forever at 100% CPU, unkillable by its parent's timeout."""
+    """Without a listable /dev/fd, this spawn spins forever, unkillable by the parent's timeout."""
     import resource
     import signal
 
@@ -665,7 +671,6 @@ def test_a_child_spawns_promptly_under_an_unlimited_fd_limit(tmp_path):
 
 @_darwin_only
 def test_home_is_unreadable_inside_the_sandbox(tmp_path):
-    """The file is created and proven readable on the host first: a read that fails for an unrelated reason proves nothing."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     canary = Path(os.path.expanduser("~")) / ".unsloth-seatbelt-canary"
@@ -762,7 +767,6 @@ def test_a_runtime_under_the_workdir_is_denied_write_after_the_allowance(tmp_pat
 
 
 def test_no_write_denial_is_emitted_when_the_runtime_is_outside_the_workdir(tmp_path, monkeypatch):
-    """The negative control: the rule above must not fire for an ordinary layout, where denying anything under the workdir would take away the one writable place."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     monkeypatch.setattr(sys, "prefix", "/usr")
@@ -966,7 +970,6 @@ def test_a_runtime_origin_is_excluded_under_either_workdir_spelling(tmp_path, mo
 
 
 def test_an_interpreter_symlinked_out_of_the_workdir_fails_the_call(tmp_path, monkeypatch):
-    """The Linux twin's guard, on this backend."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     outside = tmp_path / "elsewhere"
@@ -1017,7 +1020,6 @@ def test_a_path_that_cannot_be_encoded_is_refused_rather_than_carried():
 
 
 def test_studio_state_under_an_optional_read_root_is_denied(monkeypatch, tmp_path):
-    """A Homebrew-prefixed Studio home is inside a recursive read root."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "Cellar" / "unsloth-studio"
@@ -1032,7 +1034,7 @@ def test_studio_state_under_an_optional_read_root_is_denied(monkeypatch, tmp_pat
 
 
 def test_a_studio_home_that_does_not_exist_yet_is_still_denied(monkeypatch, tmp_path):
-    """Measured on macos-15/26: with no Studio home the probe raised 'no paths survived' and never isolated."""
+    """With no Studio home on macOS, the probe can raise 'no paths survived' and never isolate."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "not-created-yet" / "studio"
@@ -1045,7 +1047,6 @@ def test_a_studio_home_that_does_not_exist_yet_is_still_denied(monkeypatch, tmp_
 
 
 def test_the_runtime_inside_a_custom_studio_home_is_restored(monkeypatch, tmp_path):
-    """A blanket deny would break a custom-home install: the managed venv lives under the Studio root, so the interpreter itself would stop being readable."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "studio"
@@ -1063,7 +1064,6 @@ def test_the_runtime_inside_a_custom_studio_home_is_restored(monkeypatch, tmp_pa
 
 
 def test_the_studio_state_deny_keeps_path_traversal_working(monkeypatch, tmp_path):
-    """The workdir lives under the Studio root on a default install."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "studio"
@@ -1084,7 +1084,7 @@ def test_the_studio_state_deny_keeps_path_traversal_working(monkeypatch, tmp_pat
 def test_the_workdir_under_the_studio_home_is_restored_for_the_operation_the_deny_names(
     monkeypatch, tmp_path
 ):
-    """Measured on macos-15: a later (allow file-read* ...) loses to (deny file-read-data ...), so every Python call in the default workdir failed with Operation not permitted."""
+    """On macOS 15, a later (allow file-read* ...) loses to (deny file-read-data ...)."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "studio"
@@ -1102,7 +1102,7 @@ def test_the_workdir_under_the_studio_home_is_restored_for_the_operation_the_den
 
 
 def test_a_registered_model_folder_is_readable(monkeypatch, tmp_path):
-    """The approval gate treats registered model folders as read-silent, so a read from one never prompts."""
+    """The approval gate never prompts for reads from registered model folders."""
     from core.inference import os_sandbox, sandbox_macos
 
     library = tmp_path / "models"
@@ -1126,7 +1126,6 @@ def test_a_registered_model_folder_is_readable(monkeypatch, tmp_path):
 
 @_darwin_only
 def test_a_hard_link_to_a_readable_file_cannot_be_created_in_the_workdir(tmp_path, monkeypatch):
-    """The workdir is writable and the model folders are readable, both on one volume."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     library = tmp_path / "library"
@@ -1164,7 +1163,7 @@ def test_a_hard_link_to_a_readable_file_cannot_be_created_in_the_workdir(tmp_pat
 def test_a_workdir_spelled_differently_from_the_studio_home_is_still_readable(
     monkeypatch, tmp_path
 ):
-    """The deny rules are emitted in every spelling a path has, so the restore list has to be built the same way."""
+    """Deny rules cover every spelling of a path, so the restore list must too."""
     real_home = tmp_path / "private" / "studio-home"
     workdir = real_home / "sandbox" / "_default"
     workdir.mkdir(parents = True)

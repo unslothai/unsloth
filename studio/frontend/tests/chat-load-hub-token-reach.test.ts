@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load served from disk must not prepare a Hub credential: validation can open a blocking dialog.
-// Ollama ids are `ollama-manifest:` references, neither a path nor a repo id.
+// Disk loads must not prepare a Hub credential; validation can block.
 
 import assert from "node:assert/strict";
 import test from "node:test";

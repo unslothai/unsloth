@@ -102,7 +102,12 @@ function loadCard(
           onClick: noop,
         }),
       },
-      "./delete-impact": { DeleteImpactSummary: noop, useDeleteImpact: noop },
+      "./delete-impact": {
+        DeleteImpactSummary: noop,
+        deleteConfirmGate: () => ({ blocked: false }),
+        listedDependents: () => [],
+        useDeleteImpact: noop,
+      },
       "./use-delete-confirm-action": {
         useDeleteConfirmAction: () => ({ deleting: false, runDelete: noop }),
       },

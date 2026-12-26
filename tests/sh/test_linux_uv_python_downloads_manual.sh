@@ -11,6 +11,8 @@ _FN=$(mktemp)
     sed -n '/^PYTHON_SKIP=/p' "$INSTALL_SH"
     sed -n '/^_python_skip_applies()/,/^}/p' "$INSTALL_SH"
     sed -n '/^_python_request()/,/^}/p' "$INSTALL_SH"
+    # The attempt before this request has its own test (test_linux_venv_managed_python.sh): here it found nothing.
+    echo '_uv_venv_managed_linux() { return 1; }'
     sed -n '/^_uv_venv_requested()/,/^}/p' "$INSTALL_SH"
 } > "$_FN"
 [ -s "$_FN" ] || { echo "  FAIL: _uv_venv_requested not found in install.sh"; exit 1; }
@@ -18,8 +20,7 @@ grep -q '^_uv_venv_requested()' "$_FN" || { echo "  FAIL: _uv_venv_requested not
 
 _FEDORA_HINT="hint: A managed Python download is available for Python >=3.13, !=3.13.8, <3.14, but Python downloads are set to 'manual', use \`uv python install >=3.13, !=3.13.8, <3.14\` to install the required version"
 
-# $1 = shell, $2 = first-venv mode (clean|fedora|other), $3 = python-install rc.
-# Pass the hint as data so sh -c does not evaluate its backticked example.
+# Hint goes in as data so sh -c runs no backticks.
 _run() {
     FEDORA_HINT="$_FEDORA_HINT" "$1" -c '
         . "'"$_FN"'"

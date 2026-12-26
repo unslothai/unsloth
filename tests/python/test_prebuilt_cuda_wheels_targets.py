@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SASS trimming for the prebuilt CUDA wheels: patch_cuda_targets.py, cuda_archs, targets-gate."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -31,8 +29,7 @@ def _load(name: str, path: Path):
 prebuilt_wheels = _load("prebuilt_wheels", SCRIPTS / "prebuilt_wheels.py")
 sys.modules["patch_cuda_targets"] = _load("patch_cuda_targets", SCRIPTS / "patch_cuda_targets.py")
 
-# The gencode block and nvcc list of causal-conv1d's setup.py at the pinned commit (mamba-ssm's is
-# the same shape).
+# Copied from causal-conv1d's setup.py at the pinned commit; mamba-ssm's has the same shape.
 SSM_SETUP = """
 def build():
     cc_flag = []
@@ -216,6 +213,48 @@ class TestFlashTrim:
         assert result.returncode == 1
 
 
+class TestArmPtx:
+    LINE = 'cc_flag += ["-gencode", "arch=compute_80,code=compute_80"]'
+
+    def test_flash_gets_the_asked_ptx_instead_of_the_newest(self, tmp_path):
+        result, setup = _patch(tmp_path, FLASH_SETUP, "--package", "flash-attn", "--ptx", "80")
+        assert result.returncode == 0, result.stderr
+        patched = setup.read_text(encoding = "utf-8")
+        assert patched.count("code=compute_") == 1 and self.LINE in patched
+        scope = {}
+        exec(patched, scope)
+        assert scope["add_cuda_gencodes"]([], {"80"}, None)[-1] == "arch=compute_80,code=compute_80"
+        again, _ = _patch(tmp_path, patched, "--package", "flash-attn", "--ptx", "80")
+        assert again.returncode == 0 and "already" in again.stdout
+        other, _ = _patch(tmp_path, patched, "--package", "flash-attn")
+        assert other.returncode == 1
+
+    @pytest.mark.parametrize("package", ["causal-conv1d", "mamba-ssm"])
+    def test_ssm_keeps_every_sass_and_gets_the_ptx_once(self, tmp_path, package):
+        args = ("--package", package, "--archs", prebuilt_wheels.SSM_SASS_ARM, "--ptx", "80")
+        result, setup = _patch(tmp_path, SSM_SETUP, *args)
+        assert result.returncode == 0, result.stderr
+        patched = setup.read_text(encoding = "utf-8")
+        assert _gencodes(patched) == set(prebuilt_wheels.SSM_SASS_ARM.split(";"))
+        assert patched.count(self.LINE) == 1
+        compile(patched, "setup.py", "exec")
+        again, _ = _patch(tmp_path, patched, *args)
+        assert again.returncode == 0, again.stderr
+        assert setup.read_text(encoding = "utf-8") == patched
+
+    @pytest.mark.parametrize("ptx", ["80;120", "newest", "80,code=sm_80"])
+    def test_only_one_plain_architecture_is_taken(self, tmp_path, ptx):
+        result, _ = _patch(tmp_path, FLASH_SETUP, "--package", "flash-attn", "--ptx", ptx)
+        assert result.returncode == 1
+
+    def test_arm_cells_ask_for_ptx_and_x86_cells_do_not(self):
+        cells = prebuilt_wheels.build_matrix(platforms = ",".join(prebuilt_wheels.PLATFORMS))
+        assert {cell["platform"] for cell in cells} == set(prebuilt_wheels.PLATFORMS)
+        for cell in cells:
+            arm = cell["platform"] in ("linux_aarch64", "win_arm64")
+            assert cell["cuda_ptx"] == ("80" if arm else ""), cell["label"]
+
+
 class TestCudaArchs:
     def _cells(self):
         cells = prebuilt_wheels.build_matrix(
@@ -233,7 +272,8 @@ class TestCudaArchs:
         for cell in cells:
             archs = cell["cuda_archs"].split(";")
             if cell["package"] == "flash-attn":
-                assert archs == ["80", "90", "100", "120"]
+                arm = {"win_arm64": ["120"], "linux_aarch64": ["90", "100", "110", "120"]}
+                assert archs == arm.get(cell["platform"], ["80", "90", "100", "120"])
             elif cell["platform"] in ("linux_aarch64", "win_arm64"):
                 # The full upstream list: only -lineinfo goes.
                 assert set(archs) == set(
@@ -249,13 +289,12 @@ class TestCudaArchs:
         assert prebuilt_wheels.cuda_archs("flash-attn", "linux_x86_64") == env
 
     def test_the_ccache_tag_changed_with_the_targets(self):
-        """ccache would miss on the changed command lines anyway; a new tag keeps the cache key
-        from restoring objects built for the old target list at all."""
+        """A new tag keeps the cache key from restoring objects built for the old target list."""
         assert prebuilt_wheels.CCACHE_TAG != "fatbin-size"
 
 
 def _fatbin(*entries: tuple[int, int]) -> bytes:
-    """A fatbin container holding (kind, arch) entries, kind 1 PTX / 2 ELF, laid out like nvcc's."""
+    """Entries are (kind, arch), kind 1 PTX / 2 ELF, laid out like nvcc's."""
     body = b""
     for kind, arch in entries:
         payload = bytes(16)
@@ -279,7 +318,6 @@ X86 = (75, 80, 90, 100, 120)
 
 
 def _so(*entries: tuple[int, int], containers: int = 2) -> bytes:
-    """Host bytes around the fatbin, split over several containers as a real extension is."""
     pieces = [b"\x7fELF" + bytes(100)]
     for i in range(containers):
         pieces.append(_fatbin(*entries[i::containers]) + bytes(37))
@@ -309,6 +347,15 @@ class TestTargetsGate:
         assert any("sm_87 was not asked for" in p for p in problems)
         assert any("PTX for compute_120" in p for p in problems)
 
+    def test_check_targets_demands_exactly_the_asked_ptx(self):
+        want = {"120"}
+        assert prebuilt_wheels.check_targets("x", want, {"80"}, want, {"80"}) == []
+        assert prebuilt_wheels.check_targets("x", want, set(), want, {"80"}) == [
+            "x: no PTX for compute_80"
+        ]
+        wrong = prebuilt_wheels.check_targets("x", want, {"120"}, want, {"80"})
+        assert len(wrong) == 2
+
     def _wheel(
         self,
         tmp_path,
@@ -333,6 +380,15 @@ class TestTargetsGate:
     def test_gate(self, tmp_path, archs, extra, status):
         wheel = self._wheel(tmp_path, _so(*((ELF, a) for a in X86), *extra))
         assert prebuilt_wheels.main(["targets-gate", "--archs", archs, str(wheel)]) == status
+
+    @pytest.mark.parametrize(
+        "ptx, extra, status",
+        [("80", ((PTX, 80),), 0), ("80", (), 1), ("80", ((PTX, 80), (PTX, 120)), 1), ("", (), 0)],
+    )
+    def test_gate_with_ptx(self, tmp_path, ptx, extra, status):
+        wheel = self._wheel(tmp_path, _so(*((ELF, a) for a in X86), *extra))
+        args = ["targets-gate", "--archs", "75;80;90;100;120", "--ptx", ptx, str(wheel)]
+        assert prebuilt_wheels.main(args) == status
 
     def test_reads_a_windows_pyd(self, tmp_path):
         data = b"MZ" + bytes(200) + _fatbin(*((ELF, a) for a in X86)) + bytes(64)
@@ -368,7 +424,8 @@ class TestWorkflowWiring:
         # Unconditional: every package and platform builds trimmed, or the gate below fails.
         assert "if" not in step
         assert step["env"]["CUDA_ARCHS"] == "${{ matrix.cuda_archs }}"
-        assert "patch_cuda_targets.py" in step["run"]
+        assert step["env"]["CUDA_PTX"] == "${{ matrix.cuda_ptx }}"
+        assert "patch_cuda_targets.py" in step["run"] and '--ptx "$CUDA_PTX"' in step["run"]
 
     def test_the_targets_gate_runs_before_the_wheel_leaves_the_build(self, workflow):
         steps = workflow["jobs"]["build"]["steps"]
@@ -379,3 +436,5 @@ class TestWorkflowWiring:
         assert "if" not in steps[gate]
         assert "targets-gate" in steps[gate]["run"]
         assert steps[gate]["env"]["CUDA_ARCHS"] == "${{ matrix.cuda_archs }}"
+        assert steps[gate]["env"]["CUDA_PTX"] == "${{ matrix.cuda_ptx }}"
+        assert '--ptx "$CUDA_PTX"' in steps[gate]["run"]

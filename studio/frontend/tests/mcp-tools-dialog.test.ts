@@ -122,18 +122,18 @@ test("tools fall into the five groups in order, with unknown areas last", () => 
   }
 });
 
-test("each group and every tool get one row that says what a click does, and every change sends only the changed tools", () => {
-  assert.doesNotMatch(TOOLS, /<Switch|groupTurnO|"mixed"/);
+test("All tools is a settings switch, each group has a heading with Select all or none, and every change sends only the changed tools", () => {
+  // Tools stay checkbox pills; only the master control is a switch.
+  assert.equal((TOOLS.match(/<Switch\b/g) ?? []).length, 1);
+  assert.match(TOOLS, /<AllToolsRow tools=\{tools\} onSet=\{setEnabled\} \/>/);
+  assert.match(TOOLS, /checked=\{on === tools\.length\}\s+onCheckedChange=\{\(next\) => onSet\(namesToFlip\(tools, next\), next\)\}/);
+  assert.match(TOOLS, /tools\.filter\(\(tool\) => tool\.enabled !== on\)\.map\(\(tool\) => tool\.name\)/);
   assert.match(TOOLS, /const allOn = on === tools\.length;/);
+  assert.match(TOOLS, /onClick=\{\(\) => onSet\(namesToFlip\(tools, !allOn\), !allOn\)\}/);
   assert.match(
     TOOLS,
     /allOn\s+\? "settings\.mcp\.tools\.selectNone"\s+: "settings\.mcp\.tools\.selectAll"/,
   );
-  assert.match(
-    TOOLS,
-    /tools\s+\.filter\(\(tool\) => tool\.enabled === allOn\)\s+\.map\(\(tool\) => tool\.name\),\s+!allOn,/,
-  );
-  assert.match(TOOLS, /label=\{t\("settings\.mcp\.tools\.allTools"\)\}\s+prominent=\{true\}/);
   assert.match(TOOLS, /t\("settings\.mcp\.tools\.count", \{ on, total: tools\.length \}\)/);
   assert.equal(en.settings.mcp.tools.selectAll, "Select all");
   assert.equal(en.settings.mcp.tools.selectNone, "Select none");
@@ -141,7 +141,10 @@ test("each group and every tool get one row that says what a click does, and eve
     TOOLS,
     /onSave\(Object\.fromEntries\(names\.map\(\(name\) => \[name, on\]\)\)\)/,
   );
-  assert.match(TOOLS, /moreBelow \? "border-border" : "border-transparent"/);
+  // The list's edges fade as it scrolls, with no rules under the header or above Done.
+  assert.match(TOOLS, /"@container panel-scroll-fade-action /);
+  assert.match(TOOLS, /className: fades \} = useScrollFades\(\);/);
+  assert.doesNotMatch(TOOLS, /moreBelow|scrolled \?|border-t\b/);
 });
 
 test("each tool is a checkbox pill with its own icon", () => {
@@ -153,6 +156,26 @@ test("each tool is a checkbox pill with its own icon", () => {
   for (const name of CATALOG) {
     assert.match(TOOLS, new RegExp(`\\n  ${name}: \\w+Icon,`), name);
   }
+});
+
+test("each tool shows the icon its feature already has in the app", () => {
+  const icons: Record<string, string> = {
+    studio_status: "ActivityIcon",
+    list_models: "AiMagicIcon",
+    chat: "MessageCircleIcon",
+    generate_image: "ImageIcon",
+    generate_audio: "AiSpeechIcon",
+    generate_video: "FlimSlateIcon",
+    run_recipe: "ChefHatIcon",
+    start_training: "TestTubeOutlineIcon",
+    list_media: "LibrariesIcon",
+    voices: "MicIcon",
+    cancel: "StopCircleIcon",
+  };
+  for (const [name, icon] of Object.entries(icons)) {
+    assert.match(TOOLS, new RegExp(`\\n  ${name}: ${icon},`), name);
+  }
+  assert.match(TOOLS, /<ToolGlyph name=\{tool\.name\} \/>/);
 });
 
 test("saves flip at once, a late reply never undoes a newer change, and a rejected one resyncs", () => {

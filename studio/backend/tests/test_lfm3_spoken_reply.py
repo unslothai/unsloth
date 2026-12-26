@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LFM3-Audio / -Omni on the transformers backend: spoken replies (the MLX contract from #15889)
-and reading text aloud through the chat model's TTS mode."""
-
 import asyncio
 import base64
 import importlib
@@ -219,6 +216,30 @@ def test_spoken_reply_yields_text_then_one_wav():
     assert b.last_generation_stats["usage"]["completion_tokens"] == 5
 
 
+def test_a_spoken_reply_with_no_user_turn_still_hears_the_clip():
+    processor = _Processor(_Codec())
+    b = _backend(_Model(frames = 3), processor)
+    clip = np.zeros(1600, dtype = np.float32)
+    list(
+        inf.InferenceBackend.generate_audio_input_response(
+            b,
+            messages = [{"role": "assistant", "content": "Hi."}],
+            system_prompt = "",
+            audio_array = clip,
+            temperature = 0.7,
+            top_p = 0.9,
+            top_k = 40,
+            min_p = 0.0,
+            max_new_tokens = 64,
+            repetition_penalty = 1.0,
+            speak = True,
+        )
+    )
+    conversation, _ = processor.rendered
+    assert [m["role"] for m in conversation] == ["system", "user", "assistant"]
+    assert conversation[1]["content"][0]["audio"] is clip
+
+
 def test_spoken_reply_without_speech_frames_returns_text_alone():
     b = _backend(_Model(frames = 0), _Processor(_Codec()))
     assert _spoken(b, speak = True) == ["Paris is the capital."]
@@ -268,6 +289,72 @@ def test_read_aloud_with_no_speech_is_an_error_and_a_stop_is_a_cancel():
             text = "hi",
             cancel_event = cancel,
         )
+
+
+_LONG_TEXT = " ".join(f"Sentence {n} tells of the weather in London today." for n in range(16))
+
+
+class _PartModel(_Model):
+    """Speaks ``frames[i]`` random frames for part i and notes each token limit."""
+
+    def __init__(self, *frames):
+        super().__init__()
+        self.left, self.limits = list(frames), []
+
+    def generate(self, **kwargs):
+        self.frames = self.left.pop(0)
+        self.limits.append(kwargs["max_new_tokens"])
+        out = super().generate(**kwargs)
+        out.audio_codes = torch.randint(0, 1000, out.audio_codes.shape)
+        return out
+
+
+class _PartCodec(_Codec):
+    def decode(self, codes):
+        return types.SimpleNamespace(audio_values = codes[:, :1].float() / 1000)
+
+
+def _read_long(model, **kwargs):
+    processor, read = _Processor(_PartCodec()), []
+    render = processor.apply_chat_template
+    processor.apply_chat_template = lambda conversation, **k: (
+        read.append(conversation[1]["content"]) or render(conversation, **k)
+    )
+    b = _backend(model, processor)
+    wav, _ = inf.InferenceBackend.generate_audio_response(b, text = _LONG_TEXT, **kwargs)
+    return read, wave.open(io.BytesIO(wav)).getnframes(), b.last_generation_stats, wav
+
+
+def test_read_aloud_reads_long_text_in_parts_as_one_clip():
+    read, samples, stats, _ = _read_long(_PartModel(1, 2, 3, 4))
+
+    assert " ".join(read) == _LONG_TEXT
+    assert len(read) == 4 and all(len(p) <= 240 and p.endswith("today.") for p in read)
+    assert samples == 10 and stats["truncated"] is False
+    assert (stats["usage"]["prompt_tokens"], stats["usage"]["completion_tokens"]) == (28, 20)
+
+
+@pytest.mark.parametrize(
+    "frames, budget, limits",
+    [((1, 1, 1, 1), 12, [12, 7, 2]), ((1, 0, 1, 1), 100, [100, 95, 90, 85])],
+    ids = ["shared budget", "silent part"],
+)
+def test_read_aloud_reports_missing_speech_as_cut(frames, budget, limits):
+    model = _PartModel(*frames)
+    _, samples, stats, _ = _read_long(model, max_new_tokens = budget)
+
+    assert model.limits == limits and samples == 3
+    assert stats["truncated"] is True
+
+
+def test_read_aloud_honours_a_seed_for_its_own_request():
+    speak = lambda **kwargs: _read_long(_PartModel(5, 5, 5, 5), **kwargs)[2:]
+    before = torch.random.get_rng_state()
+    (stats, first), (_, again), (_, other) = speak(seed = 11), speak(seed = 11), speak(seed = 12)
+
+    assert first == again != other and stats["seed"] == 11
+    assert torch.equal(before, torch.random.get_rng_state())
+    assert speak()[1] != speak()[1]
 
 
 @pytest.mark.parametrize(
@@ -323,6 +410,12 @@ def test_tts_route_serves_a_speaking_chat_model_and_refuses_a_silent_one(monkeyp
     assert (wav, rate, audio_type) == (b"RIFFwav", 24000, "audio_vlm")
     asyncio.run(route._generate_tts_wav("hello", payload, None, "t", voice = "male"))
     assert seen[-1]["audio_options"] == {"voice": "male"}
+
+    mlx = backend_for(True, is_mlx = True)
+    mlx.models[mlx.active_model_name]["audio_workflows"] = ["speak"]
+    monkeypatch.setattr(route, "get_inference_backend", lambda: mlx)
+    wav, rate, _, audio_type = asyncio.run(route._generate_tts_wav("hello", payload, None, "t"))
+    assert (wav, rate, audio_type) == (b"RIFFwav", 24000, "audio_vlm")
 
     for silent in (backend_for(False), backend_for(True, is_mlx = True)):
         monkeypatch.setattr(route, "get_inference_backend", lambda silent = silent: silent)

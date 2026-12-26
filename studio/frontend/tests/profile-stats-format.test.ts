@@ -31,26 +31,25 @@ test("compact numbers match the tile format", () => {
   assert.equal(formatCompactNumber(12_340, "en"), "12.3K");
   assert.equal(formatCompactNumber(1_900_000_000, "en"), "1.9B");
   assert.equal(formatCompactNumber(19_800_000_000, "en"), "19.8B");
-  // Past 100 of a unit the decimal is noise.
   assert.equal(formatCompactNumber(123_400, "en"), "123K");
   assert.equal(formatCompactNumber(Number.NaN, "en"), "0");
 });
 
 test("sub-unit counts stay whole, in every locale", () => {
-  // Whole tokens: the unit boundary is per-locale (ja/de compact later), not a fixed 1000.
+  // The unit boundary is per-locale (ja/de compact later), not a fixed 1000.
   assert.equal(formatCompactNumber(12.5, "en"), "13");
   assert.equal(formatCompactNumber(12.4, "en"), "12");
   assert.equal(formatCompactNumber(0.5, "en"), "1");
-  // Intl rounds half away from zero, unlike Math.round; pinned so the difference is deliberate.
+  // Intl rounds half away from zero, unlike Math.round; this is deliberate.
   assert.equal(formatCompactNumber(-12.5, "en"), "-13");
-  // ja does not compact below \u4e07, so a four-digit value is still whole there.
+  // ja does not compact below 万.
   assert.equal(formatCompactNumber(5000.4, "ja"), "5000");
   assert.equal(formatCompactNumber(12_340, "en"), "12.3K");
   assert.equal(formatCompactNumber(12_340, "ja"), "1.2\u4e07");
 });
 
 test("a non-Latin numbering system keeps its decimal", () => {
-  // Non-ASCII digits once made the threshold NaN; pin ar-EG since `arab` default varies by ICU.
+  // Non-ASCII digits once made the threshold NaN; `arab` default varies by ICU.
   const arab = "ar-EG" as Parameters<typeof formatCompactNumber>[1];
   const onePointNine = formatCompactNumber(1_900_000, arab);
   assert.ok(
@@ -64,7 +63,7 @@ test("a non-Latin numbering system keeps its decimal", () => {
 });
 
 test("the latn probe does not change which unit Intl picked", () => {
-  // Unit grouping is a locale property, so probing in latn must not change ja/zh/hi.
+  // Probing in latn must not change ja/zh/hi unit grouping.
   assert.equal(formatCompactNumber(1_900_000, "ja"), "190\u4e07");
   assert.equal(formatCompactNumber(190_000_000, "ja"), "1.9\u5104");
   assert.equal(formatCompactNumber(1_900_000, "zh-CN"), "190\u4e07");
@@ -72,7 +71,6 @@ test("the latn probe does not change which unit Intl picked", () => {
 });
 
 test("rounding up a unit steps to the next suffix", () => {
-  // Rounding 999.5K to "1000K" is four digits, which is not compact.
   assert.equal(formatCompactNumber(999_999, "en"), "1M");
   assert.equal(formatCompactNumber(999_500, "en"), "1M");
   assert.equal(formatCompactNumber(999_999_999, "en"), "1B");
@@ -82,7 +80,6 @@ test("rounding up a unit steps to the next suffix", () => {
 });
 
 test("compact numbers use each locale's own magnitude units", () => {
-  // K/M/B is English-only; ja/ko/zh/hi group differently.
   assert.equal(formatCompactNumber(12_340, "ja"), "1.2万");
   assert.equal(formatCompactNumber(1_900_000_000, "ja"), "19億");
   assert.equal(formatCompactNumber(12_340, "zh-CN"), "1.2万");
@@ -98,7 +95,7 @@ test("compact numbers use each locale's own magnitude units", () => {
 test("full numbers group the way the chosen locale groups", () => {
   assert.equal(formatFullNumber(1_234_567, "en"), "1,234,567");
   assert.equal(formatFullNumber(1_234_567, "de"), "1.234.567");
-  // Indian grouping is 2-2-3, not 3-3-3.
+  // Indian grouping is 2-2-3.
   assert.equal(formatFullNumber(1_234_567, "hi"), "12,34,567");
   assert.equal(formatFullNumber(Number.NaN, "en"), "0");
 });
@@ -167,7 +164,6 @@ test("heat levels split the active days into quartiles", () => {
   assert.equal(heatLevel(100, thresholds), 1);
   assert.equal(heatLevel(400, thresholds), 2);
   assert.equal(heatLevel(600, thresholds), 3);
-  // One outlier no longer drops every other day to the faintest shade.
   assert.equal(heatLevel(50_000, thresholds), 4);
   assert.notEqual(heatLevel(700, thresholds), 1);
 });
@@ -195,7 +191,7 @@ test("the busiest day takes the strongest shade with only a few active days", ()
 });
 
 test("the grid ends on today's week and pads only real gaps", () => {
-  // Wed 2026-10-07 .. Wed 2026-10-21: three Monday-started weeks.
+  // Wed to Wed: three Monday-started weeks.
   const daily = Array.from({ length: 15 }, (_, index) => ({
     date: `2026-10-${String(7 + index).padStart(2, "0")}`,
     tokens: index,
@@ -203,11 +199,9 @@ test("the grid ends on today's week and pads only real gaps", () => {
   const grid = buildActivityColumns(daily, seriesForMode(daily, "daily"), 10, "daily");
   assert.equal(grid.length, 3);
   assert.ok(grid.every((column) => column.length === 7));
-  // Monday and Tuesday before the first day, Thursday to Sunday after today.
   assert.deepEqual(grid[0]?.slice(0, 2).map((cell) => cell.day), [null, null]);
   assert.equal(grid[2]?.[2]?.day?.date, "2026-10-21");
   assert.deepEqual(grid[2]?.slice(3).map((cell) => cell.day), [null, null, null, null]);
-  // Narrower than the series: the oldest week falls off, today stays.
   const narrow = buildActivityColumns(daily, seriesForMode(daily, "daily"), 2, "daily");
   assert.equal(narrow.length, 2);
   assert.equal(narrow[0]?.[0]?.day?.date, "2026-10-12");
@@ -221,12 +215,11 @@ test("every month whose 1st is shown gets a label, and a leading sliver yields",
       return { date: toLocalDayKey(date), tokens: 0 };
     });
   };
-  // Starts Mon 2025-12-22: Dec is a sliver two columns before January.
+  // Dec is a sliver two columns before January.
   const winter = days("2025-12-22", 60);
   const grid = buildActivityColumns(winter, seriesForMode(winter, "daily"), 20, "daily");
   const labels = monthLabelColumns(grid).map((label) => label.date.slice(0, 7));
   assert.deepEqual(labels, ["2026-01", "2026-02"]);
-  // A sliver with room before the next month keeps its label.
   const autumn = days("2025-09-08", 60);
   const autumnGrid = buildActivityColumns(autumn, seriesForMode(autumn, "daily"), 20, "daily");
   assert.equal(monthLabelColumns(autumnGrid)[0]?.date, "2025-09-08");
@@ -299,7 +292,6 @@ test("daily and cumulative still total the window, as the card always did", () =
 });
 
 test("the shapes a real grid actually takes summarise without NaN", () => {
-  // Columns are padded to Monday-started weeks, so nulls are normal and the last column is short.
   const allPadding = [Array.from({ length: 7 }, () => ({ day: null }))];
   const ragged = [
     [
@@ -323,7 +315,7 @@ test("the shapes a real grid actually takes summarise without NaN", () => {
 });
 
 test("series modes reshape the same daily data", () => {
-  // 2026-03-02 is a Monday, so this spans exactly two calendar weeks.
+  // 2026-03-02 is a Monday.
   const daily = [
     { date: "2026-03-02", tokens: 10 },
     { date: "2026-03-03", tokens: 20 },
@@ -347,7 +339,6 @@ test("a trimmed cumulative window rebases off the last hidden day", () => {
   const values = seriesForMode(daily, "cumulative");
   assert.deepEqual(values, [1000, 3000, 3005, 3015]);
 
-  // Without rebasing both bars sit near 3000 and the 5 vs 10 difference is invisible.
   const baseline = windowBaseline(values, 2, "cumulative");
   assert.equal(baseline, 3000);
   assert.deepEqual(
@@ -368,7 +359,6 @@ test("only cumulative rebases: daily and weekly are already per-window", () => {
 });
 
 test("week chart points carry the week total and the running total", () => {
-  // Monday 2026-09-07 through Wednesday 2026-09-16: one full week, one partial.
   const daily = [
     { date: "2026-09-07", tokens: 100 },
     { date: "2026-09-08", tokens: 0 },
@@ -401,7 +391,6 @@ test("week chart points carry the week total and the running total", () => {
       { week: "2026-09-14", tokens: 190 },
     ],
   );
-  // Leading pad cells before the first shown day do not create a point.
   assert.deepEqual(
     weekChartPoints([
       [

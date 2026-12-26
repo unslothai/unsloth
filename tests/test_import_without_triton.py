@@ -170,13 +170,16 @@ _LAUNCH = textwrap.dedent("""
     import torch
     import unsloth  # noqa: F401
     from unsloth_zoo.stubs import triton_stub
-    from unsloth.kernels.rms_layernorm import fast_rms_layernorm
+    from unsloth.kernels.rms_layernorm import _fast_rms_layernorm_untraced, fast_rms_layernorm
 
     # The wrapped jit lives only while `import unsloth` runs.
     assert triton_stub.jit(len) is len
     norm = torch.nn.RMSNorm(16, eps = 1e-6)
+    X = torch.randn(2, 3, 16)
+    # A tensor on the CPU needs no Triton.
+    assert torch.allclose(fast_rms_layernorm(norm, X), norm(X), atol = 1e-5)
     try:
-        fast_rms_layernorm(norm, torch.randn(2, 3, 16))
+        _fast_rms_layernorm_untraced(X, norm.weight, norm.eps, False)
     except RuntimeError as error:
         message = str(error)
         assert "triton-windows" in message and "_rms_layernorm_forward" in message, message

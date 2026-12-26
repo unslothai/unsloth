@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { getAuthSessionEpoch, hasSettledAuthSession } from "@/features/auth";
 import { useRouterState } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect } from "react";
@@ -43,8 +44,10 @@ export function OnboardingMount() {
 
   if (!pages) return null;
   return (
-    <Suspense fallback={null}>
-      <OnboardingDialog key={pages.join()} pages={pages} />
-    </Suspense>
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <OnboardingDialog key={pages.join()} pages={pages} />
+      </Suspense>
+    </LazyImportBoundary>
   );
 }

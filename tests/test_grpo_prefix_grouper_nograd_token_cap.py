@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The GRPO no-grad PrefixGrouper must stay within one padded mini-batch's tokens, like the packed path."""
-
 import ast
 import os
 import textwrap
@@ -87,6 +85,7 @@ def _run(
         "logits_to_keep": KEEP,
         "left_pad_tokens_per_prompt": torch.zeros(ROWS, dtype = torch.long),
         "max_left_pad": 0,
+        "_sampling_support": None,
         "total_rows": ROWS,
         "seq_len": L,
         "batch_size": batch_size,

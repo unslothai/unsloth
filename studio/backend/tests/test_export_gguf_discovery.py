@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""export_gguf uses the paths save_pretrained_gguf returns and fails when none exist."""
-
 from __future__ import annotations
 
 import os
@@ -32,7 +30,6 @@ def _backend(
     model,
     checkpoint = None,
 ):
-    """An ExportBackend wired to `model`, exporting into tmp_path/'export'."""
     _install_export_backend_stubs(monkeypatch)
     export_mod = _load_module("test_core_export_backend", "core/export/export.py", monkeypatch)
 
@@ -178,7 +175,7 @@ def test_reported_files_accepts_future_keys(monkeypatch, tmp_path):
 
 
 def test_gguf_beside_base_model_is_relocated(monkeypatch, tmp_path):
-    """The #7897 shape: output lands outside the save dir, cwd and checkpoint."""
+    """#7897: output lands outside the save dir, cwd and checkpoint."""
     sibling = tmp_path / "Models" / "Merged Models"
 
     class _Model:
@@ -197,8 +194,6 @@ def test_gguf_beside_base_model_is_relocated(monkeypatch, tmp_path):
 
 
 def test_zero_files_is_a_failure_not_a_silent_success(monkeypatch, tmp_path):
-    """Old unsloth (no manifest) plus a lost output must not report success."""
-
     class _Model:
         def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):
             Path(model_save_path).mkdir(parents = True)
@@ -240,7 +235,7 @@ def test_nested_gguf_is_rescued_before_rmtree(monkeypatch, tmp_path):
 
 
 def test_hidden_gguf_is_reported_not_none(monkeypatch, tmp_path):
-    """Dot-leading GGUF names need Path.glob, since glob.glob misses them and zero files now fails."""
+    """glob.glob misses dot-leading GGUF names, so Path.glob is needed."""
 
     class _Model:
         def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):
@@ -257,8 +252,6 @@ def test_hidden_gguf_is_reported_not_none(monkeypatch, tmp_path):
 
 
 def test_files_already_in_place_are_not_moved_onto_themselves(monkeypatch, tmp_path):
-    """The normal PEFT path already lands inside the save dir."""
-
     class _Model:
         def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):
             Path(model_save_path).mkdir(parents = True)
@@ -316,9 +309,30 @@ def test_vlm_mmproj_companion_is_relocated(monkeypatch, tmp_path):
     assert (save_dir / "MyVLM.F16-mmproj.gguf").is_file()
 
 
-def test_modelfile_is_relocated_not_deleted(monkeypatch, tmp_path):
-    """The Modelfile lived in the temp *_gguf dir the flatten pass rmtree's."""
+def test_prefixed_projector_replaces_the_older_suffixed_one(monkeypatch, tmp_path):
+    sibling = tmp_path / "beside"
 
+    class _Model:
+        def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):
+            Path(model_save_path).mkdir(parents = True)
+            names = ("MyVLM.Q4_K_M.gguf", "mmproj-MyVLM.F16.gguf")
+            return {"gguf_files": [str(_gguf(sibling / name)) for name in names]}
+
+    _m, backend, save_dir, _cwd = _backend(monkeypatch, tmp_path, _Model())
+    save_dir.mkdir(parents = True, exist_ok = True)
+    _gguf(save_dir / "MyVLM.F16-mmproj.gguf")
+    _gguf(save_dir / "Other.F16-mmproj.gguf")
+    success, message, _p = backend.export_gguf(str(save_dir), "q4_k_m")
+
+    assert success is True, message
+    assert sorted(p.name for p in save_dir.glob("*.gguf")) == [
+        "MyVLM.Q4_K_M.gguf",
+        "Other.F16-mmproj.gguf",
+        "mmproj-MyVLM.F16.gguf",
+    ]
+
+
+def test_modelfile_is_relocated_not_deleted(monkeypatch, tmp_path):
     class _Model:
         def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):
             tmp = Path(model_save_path)
@@ -338,8 +352,6 @@ def test_modelfile_is_relocated_not_deleted(monkeypatch, tmp_path):
 
 
 def test_stale_gguf_alone_does_not_fake_a_successful_export(monkeypatch, tmp_path):
-    """A leftover destination artifact must not hide a conversion with no output."""
-
     class _Model:
         def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):
             Path(model_save_path).mkdir(parents = True)
@@ -398,8 +410,6 @@ def test_materialized_imatrix_is_not_exported_as_a_model(monkeypatch, tmp_path):
 
 
 def test_materialized_imatrix_does_not_block_temp_root_cleanup(monkeypatch, tmp_path):
-    """The imatrix is not an unrelocated output, so it must not retain the merged checkpoint."""
-
     class _Model:
         def save_pretrained_gguf(
             self,
@@ -425,7 +435,6 @@ def test_materialized_imatrix_does_not_block_temp_root_cleanup(monkeypatch, tmp_
 
 
 def test_imatrix_named_like_the_output_does_not_suppress_the_real_gguf(monkeypatch, tmp_path):
-    """An imatrix whose derived name collides with the quant must not drop the quant too."""
     imatrix_src = _gguf(tmp_path / "MyModel.Q5_K_M.gguf_file", b"IMATRIX")
 
     class _Model:
@@ -452,8 +461,6 @@ def test_imatrix_named_like_the_output_does_not_suppress_the_real_gguf(monkeypat
 
 
 def test_modelfile_relocation_failure_does_not_fail_the_export(monkeypatch, tmp_path):
-    """The Modelfile is optional, so a locked destination must not sink placed GGUFs."""
-
     class _Model:
         def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):
             out = Path(f"{model_save_path}_gguf")
@@ -477,7 +484,7 @@ def test_modelfile_relocation_failure_does_not_fail_the_export(monkeypatch, tmp_
     assert not (save_dir / "Modelfile").exists()
 
 
-# the upstream imatrix lives in a Hub repo, so the local export needs the token too
+# The upstream imatrix is in a Hub repo, so the local export needs the token too.
 
 
 def _imatrix_model(accepts_token: bool, calls: dict):
@@ -536,7 +543,6 @@ def test_local_gguf_export_forwards_the_token_for_the_upstream_imatrix(monkeypat
 
 
 def test_hub_push_uploads_the_local_export_instead_of_converting_again(monkeypatch, tmp_path):
-    """push_to_hub_gguf would re-run the whole conversion into the system temp dir."""
     calls: dict = {}
     export_mod, backend, save_dir, _cwd = _backend(
         monkeypatch, tmp_path, _imatrix_model(True, calls)
@@ -561,7 +567,6 @@ def test_hub_push_uploads_the_local_export_instead_of_converting_again(monkeypat
 @pytest.mark.parametrize("imatrix_file", [None, False, True])
 @pytest.mark.parametrize("private", [True, False])
 def test_hub_push_gguf_forwards_private_flag(monkeypatch, tmp_path, imatrix_file, private):
-    """The created repo receives the requested private flag for standard and imatrix exports."""
     calls: dict = {}
     export_mod, backend, save_dir, _cwd = _backend(
         monkeypatch, tmp_path, _imatrix_model(True, calls)
@@ -673,7 +678,6 @@ def test_imatrix_disabled_explicitly_does_not_forward_the_token(monkeypatch, tmp
 
 
 def test_disabled_imatrix_is_never_blocked_by_the_capability_probe(monkeypatch, tmp_path):
-    """imatrix_file=False asks for no imatrix, so an old zoo must not refuse the export."""
     calls: dict = {}
     module, backend, save_dir, _cwd = _backend(monkeypatch, tmp_path, _KwargsOnlyModel(calls))
     monkeypatch.setattr(
@@ -705,8 +709,6 @@ def test_broken_unsloth_zoo_yields_a_failure_tuple_not_an_exception(monkeypatch,
 
 
 class _OldSaver:
-    """Predates the imatrix kwarg entirely: no `imatrix_file`, no `**kwargs`."""
-
     def __init__(self, calls):
         self._calls = calls
 
@@ -716,7 +718,6 @@ class _OldSaver:
 
 
 def test_disabled_imatrix_does_not_reach_an_older_exporter(monkeypatch, tmp_path):
-    """imatrix_file=False means off, so the keyword must be omitted, not passed as False."""
     calls: dict = {}
     _m, backend, save_dir, _cwd = _backend(monkeypatch, tmp_path, _OldSaver(calls))
 
@@ -744,8 +745,6 @@ def test_a_positional_only_imatrix_parameter_is_not_support(monkeypatch, tmp_pat
 
 
 class _ImatrixNamingModel:
-    """Writes the imatrix under the name the filesystem chose, as a folding or NFD mount does."""
-
     def __init__(self, on_disk_name):
         self.on_disk_name = on_disk_name
 
@@ -794,8 +793,7 @@ def test_the_materialized_imatrix_is_never_exported_as_a_model(
 
 
 def test_a_broken_unsloth_zoo_does_not_fail_a_plain_export(monkeypatch, tmp_path):
-    """The scripts pin is an optimisation, so a half-built zoo must not fail the export: it
-    raises RuntimeError or AttributeError, which `except ImportError` did not catch."""
+    """A half-built zoo raises RuntimeError or AttributeError, which `except ImportError` misses."""
 
     class _Exploding(types.ModuleType):
         def __getattr__(self, name):

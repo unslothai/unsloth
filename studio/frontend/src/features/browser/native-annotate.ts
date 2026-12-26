@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Commands go via browser_view_annotate; reports are polled as the view can't message back. */
-
 import { type AnnotateEvent, parseFrameMessage } from "./frame-message";
 import { callNative } from "./native-support";
-import type { FrameCommand } from "./page-frame";
+import type { FrameCommand, MarkNumber } from "./page-frame";
 
-// Hover outlines draw in the page; this only paces marks and scrolled rects.
 const POLL_MS = 80;
 
 type NativeCommand =
@@ -20,16 +17,31 @@ type NativeCommand =
 
 type Answer = { installed: boolean; events: unknown[] };
 
+const MAX_MARKS_CHARS = 150_000;
+
+function withMarks(code: string, numbers: MarkNumber[]): string {
+  const lost: MarkNumber[] = [];
+  let left = MAX_MARKS_CHARS;
+  for (const entry of numbers) {
+    left -= JSON.stringify(entry).length;
+    if (left < 0) break;
+    lost.push(entry);
+  }
+  return lost.length === 0
+    ? code
+    : `const annotation = ((post) => {\n${code}\n})(post);\nannotation.number(${JSON.stringify(lost)});\nreturn annotation;`;
+}
+
 function nativeCommand(command: FrameCommand): NativeCommand | null {
   switch (command.command) {
     case "annotateInstall":
-      return { command: "install", code: command.code };
+      return { command: "install", code: withMarks(command.code, command.numbers ?? []) };
     case "annotate":
       return command.on ? { command: "start", color: command.color ?? "" } : { command: "stop" };
     case "annotateForget":
       return { command: "forget", id: command.id };
     case "annotateNumbers":
-      return { command: "number", numbers: command.numbers };
+      return { command: "number", numbers: command.numbers.map(([id, number]) => [id, number]) };
     default:
       return null;
   }
@@ -41,25 +53,22 @@ function answerOf(value: unknown): Answer | null {
   return typeof installed === "boolean" && Array.isArray(events) ? { installed, events } : null;
 }
 
-// One queue per tab across channels, so a closing channel's stop can't land after a new one's start.
+// One queue per tab: an old channel's stop must not land after a new start.
 const tabQueues = new Map<string, Promise<void>>();
 
-/** Drives `tabId`'s page until `stop`. Reports `ready` when a navigation drops the code, so the layer reinstalls it. */
 export function startNativeAnnotate(
   tabId: string,
   listener: (event: AnnotateEvent) => void,
 ): { send: (command: FrameCommand) => void; stop: () => void } {
   let live = true;
-  // Null until the first answer; `ready` fires on installed -> not installed.
   let installed: boolean | null = null;
-  // Install or start calls that failed or found no code, replayed after the next answer.
   const failed = new Map<"install" | "start", NativeCommand>();
 
   const deliver = (answer: Answer) => {
     if (!live) return;
     if (installed === true && !answer.installed) listener({ kind: "ready" });
     installed = answer.installed;
-    // The page can write to the queue too, so validate like frame messages.
+    // The page can write to the queue, so validate like frame messages.
     for (const event of answer.events) {
       if (!live) return;
       const data = event && typeof event === "object" ? { ...event, source: "unsloth-browser" } : null;
@@ -74,7 +83,6 @@ export function startNativeAnnotate(
         (value) => {
           const answer = answerOf(value);
           if (answer) deliver(answer);
-          // A start that found no code (its install failed) goes again behind the install.
           if (live && command.command === "start" && answer && !answer.installed) failed.set("start", command);
           replay();
         },
@@ -84,7 +92,6 @@ export function startNativeAnnotate(
           }
         },
       );
-    // Serial, so install lands before start. A closed channel only sends its stop.
     const next = (tabQueues.get(tabId) ?? Promise.resolve()).then(() =>
       live || command.command === "stop" ? call() : undefined,
     );
@@ -103,7 +110,7 @@ export function startNativeAnnotate(
       failed.delete("install");
       void run(install);
     }
-    // Start only behind its install or once the code is in, so a navigating page can't loop it.
+    // Start only queued behind an install or once the code is in, so a navigating page can't loop it.
     if (start && (install || installed)) {
       failed.delete("start");
       void run(start);

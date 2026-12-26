@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A rendered chat prompt carries one BOS, decided by whether the text already starts with it."""
-
 from __future__ import annotations
 
 import importlib
@@ -26,7 +24,7 @@ def _stub_if_missing(
     attrs = (),
     named_spec = False,
 ):
-    """Stub a missing dep so CI collection passes without unsloth and trl; real installs are kept."""
+    """Stubs a dep only if it fails to import, so CI collects without unsloth and trl."""
     if name in sys.modules:
         return
     try:
@@ -47,8 +45,7 @@ def _stub_if_missing(
         setattr(sys.modules[parent], child, module)
 
 
-# Fires only where torchao is installed but unusable against the local torch, in which
-# case transformers.quantizers imports it and poisons transformers for every later module.
+# Stub torchao only if installed but unusable; transformers.quantizers would poison later imports.
 for _torchao in (
     "torchao",
     "torchao.prototype",

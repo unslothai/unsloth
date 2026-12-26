@@ -20,7 +20,7 @@ import {
   type InferenceStatusResponse,
   buildExternalModelId,
   getInferenceStatus,
-  isDecisionConnection,
+  servesMediaRequests,
   syncKeepModelsLoaded,
   useExternalProvidersStore,
 } from "@/features/chat";
@@ -93,6 +93,7 @@ import { useAudioModelSlot } from "./hooks/use-audio-model-slot";
 import { useCloneGeneration } from "./hooks/use-clone-generation";
 import { useConvertGeneration } from "./hooks/use-convert-generation";
 import { adoptEditSource, useEditGeneration } from "./hooks/use-edit-generation";
+import { useGenerationRun } from "./hooks/use-generation-run";
 import { useSeparateGeneration } from "./hooks/use-separate-generation";
 import { useSpeakConnection } from "./hooks/use-speak-connection";
 import { useSpeechGeneration } from "./hooks/use-speech-generation";
@@ -316,6 +317,7 @@ export function AudioPage({
     controller.abort();
   }, [updateGenerationPhase]);
   const ttsStatusRefreshGeneration = useRef(0);
+  const selectedSpeaker = useRef<string | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   const modeRef = useRef(mode);
@@ -341,8 +343,10 @@ export function AudioPage({
       const next = await getInferenceStatus();
       if (generation !== ttsStatusRefreshGeneration.current) return;
       syncKeepModelsLoaded(next.multi_model_mode);
-      const view = await describeAudioSlot(next, (model) =>
-        getInferenceStatus(undefined, model),
+      const view = await describeAudioSlot(
+        next,
+        (model) => getInferenceStatus(undefined, model),
+        selectedSpeaker.current,
       );
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(view.slotModel, view.slotLabel);
@@ -350,8 +354,7 @@ export function AudioPage({
     } catch {
       if (generation !== ttsStatusRefreshGeneration.current) return;
       setAudioSlotModel(null);
-      // Do not leave Generate enabled against residency the backend can no longer confirm. A later
-      // refresh adopts the recovered runtime.
+      // Never leave Generate enabled on unconfirmed residency.
       setStatus(null);
     }
   }, []);
@@ -532,6 +535,7 @@ export function AudioPage({
     invalidatePendingTtsSelection,
     trainedTtsModels,
   } = useAudioModelSlot({
+    selectedSpeaker,
     active,
     activeRef,
     busy,
@@ -581,6 +585,24 @@ export function AudioPage({
     if (busy === "generating") setAnnouncement("");
   }, [busy]);
 
+  const runGeneration = useGenerationRun({
+    busyRef,
+    setBusy,
+    updateGenerationPhase,
+    generateAbort,
+    setMode,
+    setAdvancedOpen,
+    refreshStatus,
+    activeRef,
+    modeRef,
+    refreshGallery,
+    selectClip: selectGeneratedClip,
+    setFallbackClip,
+    setSelectedId,
+    pendingTranscribeRelease,
+    replayQueuedTtsPick,
+  });
+
   const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
     mode === "speak" && ttsWorkflow === "speak"
@@ -626,41 +648,17 @@ export function AudioPage({
   } = useSpeechGeneration({
     workflow: ttsWorkflow === "music" ? "music" : "speak",
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
+    runGeneration,
     refreshGallery,
     selectClip: selectGeneratedClip,
     setFallbackClip,
     setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
     connection,
   });
 
   const music = useMusicGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     lyrics: prompt,
     description: audioInstructions,
     advancedOptionSpecs,
@@ -695,19 +693,7 @@ export function AudioPage({
     busy,
     busyRef,
     setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
     sttReady: cloneSttReady,
@@ -715,61 +701,20 @@ export function AudioPage({
   });
   const convert = useConvertGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
   });
   const edit = useEditGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    setAdvancedOpen,
-    refreshStatus,
-    activeRef,
-    modeRef,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
+    runGeneration,
     audioOptionValues,
     sttRepo: cloneSttRepo,
   });
   const separate = useSeparateGeneration({
     status,
-    busyRef,
-    setBusy,
-    updateGenerationPhase,
-    generateAbort,
-    setMode,
-    refreshStatus,
-    activeRef,
-    modeRef,
+    runGeneration,
     audioDevice,
-    refreshGallery,
-    selectClip: selectGeneratedClip,
-    setFallbackClip,
-    setSelectedId,
-    pendingTranscribeRelease,
-    replayQueuedTtsPick,
     audioOptionValues,
   });
   const generationPresentation = audioGenerationPresentation(
@@ -1100,8 +1045,7 @@ export function AudioPage({
       }
       if (rememberedModelIsGone(id, inventory)) forgetModel(id);
     }
-    // A listing newer than the delete was just judged, so the marker is spent; kept, a package
-    // marker would forget a folder downloaded again later.
+    // A kept marker would forget a package folder downloaded again later.
     for (const repoId of settledDeleteMarkers(deleted, inventory)) {
       deleted.delete(repoId);
     }
@@ -1451,7 +1395,7 @@ export function AudioPage({
     () =>
       connectionsEnabled
         ? connections
-            .filter((c) => !isDecisionConnection(c))
+            .filter((c) => servesMediaRequests(c))
             .flatMap((c) =>
               connectionTranscribeModels(
                 c,
@@ -1606,8 +1550,7 @@ export function AudioPage({
     if (!source) return;
     const target = transcribeTarget;
     alignerDownload.runWithAligner(transcribeOptions.request.timestamps, () => {
-      // The download can outlast the click: run only while Transcribe still shows the same audio
-      // and model, so a connection picked meanwhile never receives audio nobody sent it.
+      // The download can outlast the click: run only if Transcribe shows the same audio and model.
       if (
         !activeRef.current ||
         modeRef.current !== "transcribe" ||
@@ -1863,9 +1806,7 @@ export function AudioPage({
           toast.success(`Saved ${voice.name}. Pick it under Saved voice next time.`);
         }}
       />
-      {/* Keep the tabs centered over the preview at every width. The model rail holds at its
-          (draggable) width when space permits and shrinks only to preserve the controls. */}
-      <div className="pointer-events-none relative z-40 grid h-[calc(48px*var(--ui-space-scale,1))] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto]">
+      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(13rem,1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
         <div
           className={cn(
             "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
@@ -1955,7 +1896,7 @@ export function AudioPage({
           </div>
         </div>
         <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
-          <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[var(--studio-chat-header-padding-top,11px)]">
+          <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
             <PillTabs
               ariaLabel="Page mode"
               // Always "create": Train navigates away, so the pill never latches.

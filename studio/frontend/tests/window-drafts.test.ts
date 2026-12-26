@@ -1,0 +1,649 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import assert from "node:assert/strict";
+import { beforeEach, mock, test } from "node:test";
+
+import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
+import * as schedule from "../src/features/scheduled-tasks/schedule.ts";
+import { jsxRuntime, open, type Props, react, zustandCreate } from "./helpers/component-view.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+const SRC = new URL("../src/", import.meta.url);
+const SIGNED_OUT = "unsloth:auth-session-cleared";
+const SESSION_MARK = "unsloth_auth_session_mark";
+
+const t = (key: string) => key.split(".").at(-1)!;
+const TASK = {
+  id: "7", title: "Prices", named: true, prompt: "saved", schedule: { kind: "daily", time: "09:00" }, timezone: "UTC",
+  notify: "all", model: null, reasoningEffort: null, allowModelLoad: false, archiveSuccessful: false, projectId: null, threadId: null,
+};
+
+let listeners: Record<string, (event: Props) => void>;
+let writes: any[];
+let world: ReturnType<typeof makeWorld>;
+
+function makeWorld() {
+  listeners = {};
+  writes = [];
+  const globals = globalThis as any;
+  globals.window = {
+    addEventListener: (type: string, listener: (event: Props) => void) => {
+      const earlier = listeners[type];
+      listeners[type] = (event) => { earlier?.(event); listener(event); };
+    },
+  };
+  globals.document = { getElementById: () => null };
+  globals.requestAnimationFrame = () => 0;
+
+  const global = { systemPrompt: "saved", systemVariables: "" };
+  const chat = zustandCreate(() => ({
+    incognito: false, activeThreadId: null, rememberParamsPerModel: true,
+    params: { checkpoint: "other", maxTokens: 100 },
+    paramsByModel: Object.fromEntries(["a", "b"].map((id) => [id, { systemPrompt: "saved" }])),
+    setRememberedParamsForModel: (id: string, patch: Props) => writes.push({ id, ...patch }),
+  }));
+  const failures = { portrait: false };
+  const personas: string[] = [];
+  const names = new Proxy({}, { get: (_t, name) => name });
+  const nothing = () => undefined;
+  const known: Props = {
+    react,
+    zustand: { create: zustandCreate },
+    "zustand/react/shallow": { useShallow: (select: unknown) => select },
+    "react/jsx-runtime": jsxRuntime,
+    "@/i18n": { useT: () => t, useLocale: () => "en-US" },
+    "@/lib/utils": { cn: () => "" },
+    "@/lib/time-format": { useTimeFormat: () => "24h" },
+    "@/lib/toast": { toast: { success: nothing, error: nothing } },
+    "@/lib/error-message": { errorMessage: String },
+    "@/lib/api-base": { isTauri: false },
+    "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT, AUTH_SESSION_MARK_KEY: SESSION_MARK },
+    "@/components/ui/dialog": new Proxy({}, {
+      get: (_t, name) => name === "Dialog" ? (props: Props) => (props.open ? { type: "Window", props } : null) : name,
+    }),
+    "../stores/chat-runtime-store": { useChatRuntimeStore: chat },
+    "../utils/draft-project-pick": draftPick,
+    "./learned-memory-section": {},
+    "./schedule": schedule,
+    "@/hooks/use-scroll-fades": { useScrollFades: () => ({ attach: nothing, onScroll: nothing }) },
+    "@/components/assistant-ui/skill-mentions": {
+      useTextareaSkillMentions: () => ({ update: nothing, onKeyDown: nothing, close: nothing, inputProps: {} }),
+    },
+    "@/features/chat/components/thinking-note": {},
+    "@/features/chat/hooks/use-loaded-thinking": { useLoadedThinking: () => null },
+    "@/features/chat/thinking-levels": { THINKING_LEVELS: [], isThinkingLevel: () => false },
+    "./task-model-picker": { TaskModelPicker: "TaskModelPicker", useTaskModelMissing: () => false },
+    "./store": {
+      useScheduledTasksStore: (select: any) => select({
+        refresh: async () => {},
+        create: async (input: Props) => { writes.push(input); },
+        update: async (id: string, patch: Props) => { writes.push({ id, ...patch }); },
+      }),
+    },
+    "@/features/native-intents": { useNativeFileDrop: () => ({ dragHandlers: {} }) },
+    "@/hooks/use-object-url": { useObjectUrl: () => null },
+    "@/lib/open-file-picker": { openFilePicker: (_accept: string, pick: (files: unknown[]) => void) => pick(["portrait"]) },
+    "../avatar-upload": {
+      avatarFits: () => true,
+      applyAvatarChoice: async (persona: Props, choice: unknown) => {
+        if (choice && failures.portrait) throw new Error("no portrait");
+        return persona;
+      },
+    },
+    "../store": { useCharactersStore: { getState: () => ({ upsertPersona: nothing, refreshPersonas: async () => {} }) } },
+    "../api": {
+      createPersona: async (input: Props) => {
+        writes.push(input);
+        personas.push(input.name);
+        return { ...input, id: `made-${personas.length}` };
+      },
+      updatePersona: async (id: string, input: Props) => {
+        writes.push({ id, ...input });
+        return { ...input, id };
+      },
+    },
+    "@/features/chat/api/model-sampling-defaults-api": { readSavedSampling: async () => null },
+    "@/features/chat/api/recommended-sampling": { readRecommendedSampling: async () => { throw new Error("offline"); } },
+    "@/features/chat/types/runtime": { DEFAULT_INFERENCE_PARAMS: { maxTokens: 100 } },
+    "@/features/chat/provider-capabilities": {
+      externalReasoningTakesEffort: () => true,
+      getExternalReasoningCapabilities: () => ({ reasoningEffortLevels: ["low", "high"] }),
+      getExternalMinOutputTokens: () => 1,
+      getExternalMaxOutputTokens: () => 1000,
+    },
+    "@/features/chat/served-window-refresh": { ensureServedWindow: nothing },
+    "./model-reasoning-effort": {
+      useModelReasoningEffortStore: (select: any) => select({ effortByModel: {}, setModelReasoningEffort: nothing }),
+    },
+    "../api/templates": { validateChatTemplate: async () => ({ valid: true }) },
+    "../model-config/per-model-config": { chatTemplateByteLength: (s: string) => s.length, isChatTemplateWithinLimit: () => true, MAX_CHAT_TEMPLATE_BYTES: 9 },
+  };
+  const loaded: Props = {};
+  const real: Record<string, string> = {
+    "@/features/chat/sandbox-level": "features/chat/sandbox-level.ts",
+    "@/stores/window-drafts": "stores/window-drafts.ts",
+    "../stores/personalization-drafts-store": "features/settings/stores/personalization-drafts-store.ts",
+    "../utils/prompt-variables": "features/chat/utils/prompt-variables.ts",
+  };
+  const stubs: Props = new Proxy(known, {
+    has: () => true,
+    get: (_t, specifier: string) =>
+      known[specifier] ?? (real[specifier] ? (loaded[specifier] ??= load(real[specifier])) : names),
+  });
+  const load = (path: string) => loadWithStubs<Props>(new URL(path, SRC), stubs);
+  const { SystemPromptEditorDialog } = load("features/chat/components/system-prompt-editor-dialog.tsx");
+  known["@/features/chat"] = {
+    SystemPromptEditorDialog,
+    ParamSlider: "ParamSlider",
+    getPromptVariablesError: (raw: string) => load("features/chat/utils/prompt-variables.ts").getPromptVariablesError(raw),
+    refreshContextUsage: async () => {},
+    useChatRuntimeStore: chat,
+    useGlobalSystemPromptStore: (select: any) => select({
+      ...global,
+      setGlobalSystemPrompt: (value: Props) => { writes.push(value); Object.assign(global, value); },
+    }),
+    listMcpServers: async () => [],
+    useSkillsCatalog: () => ({ skills: [], initialized: true, error: null }),
+    useChatProjects: () => ({ projects: [] }),
+    useModelDisplayNamesVersion: () => 0,
+    useExternalProvidersStore: (select: any) => select({ providers: [], connectionsEnabled: false }),
+    parseExternalModelId: () => null,
+    subscribeModelCatalog: nothing,
+    modelCatalogVersion: () => 0,
+  };
+  known["@/features/chat/served-windows"] = { subscribeServedWindows: nothing, servedWindowsVersion: () => 0 };
+
+  let chatDraft: Props;
+  const prompts: Record<string, string> = {};
+  function ChatPrompt({ id }: Props) {
+    chatDraft ??= load("features/chat/hooks/use-system-prompt-draft.ts");
+    const draft = chatDraft.useSystemPromptDraft(id);
+    const [shown, setShown] = react.useState(false);
+    const prompt = prompts[id] ?? "saved";
+    return [
+      { type: "Button", props: { children: "open", onClick: () => { draft.open(); setShown(true); } } },
+      { type: "Button", props: { children: "type beside", onClick: () => { prompts[id] = "beside"; draft.typedBeside(); } } },
+      { type: SystemPromptEditorDialog, props: {
+        open: shown, onOpenChange: setShown, systemPrompt: prompt, systemVariables: "", canClearDefault: true,
+        draft: draft.draft, onDraftChange: draft.keep,
+        onSave: (value: Props, clearDefault: boolean) => {
+          writes.push({ id, ...value, clearDefault });
+          prompts[id] = value.systemPrompt;
+        },
+      } },
+    ];
+  }
+  return {
+    chat, failures, personas, prompts, tasks: { 7: TASK, 8: { ...TASK, id: "8" } } as Props,
+    TaskDialog: load("features/scheduled-tasks/task-dialog.tsx").TaskDialog,
+    PersonaDialog: load("features/characters/components/persona-dialog.tsx").PersonaDialog,
+    ModelGenerationDefaults: load("features/model-picker/components/model-generation-defaults.tsx").ModelGenerationDefaults,
+    ConnectedModelSettingsDialog: load("features/model-picker/components/model-selector/connected-model-settings-dialog.tsx").ConnectedModelSettingsDialog,
+    ChatTemplateEditorDialog: load("features/model-picker/components/chat-template-editor-dialog.tsx").ChatTemplateEditorDialog,
+    GlobalSystemPromptSection: load("features/settings/components/global-system-prompt-section.tsx").GlobalSystemPromptSection,
+    ChatPrompt,
+  };
+}
+
+beforeEach(() => {
+  world = makeWorld();
+});
+
+type View = ReturnType<typeof open> & { box: () => Props; esc: () => Promise<void>; save: () => Promise<void> };
+type Case = { ids: [string, string]; original: string; save: string; show: (id: string) => Promise<View> };
+
+async function show(component: any, props: (close: () => void) => Props, label: string, button?: (view: any) => Promise<void>): Promise<View> {
+  let mounted = true;
+  const Host = () => (mounted ? { type: component, props: props(() => (mounted = false)) } : null);
+  const view = open(Host);
+  await view.settle();
+  if (button) await button(view);
+  const frame = () => view.find("Window").at(-1)!.props;
+  return {
+    ...view,
+    box: () => view.find("Textarea").at(-1)!.props,
+    type: async (value) => {
+      view.find("Textarea").at(-1)!.props.onChange({ target: { value } });
+      await view.settle();
+    },
+    esc: async () => {
+      frame().onOpenChange(false);
+      await view.settle();
+    },
+    save: async () => {
+      const form = view.find("form").at(-1);
+      if (form) form.props.onSubmit({ preventDefault() {} });
+      else await view.click(label);
+      await view.settle();
+    },
+  };
+}
+const press = (label: string) => (view: any) => view.click(label);
+const edit = async (view: any) => {
+  view.find("Button", { "aria-label": "Edit system prompt" })[0].props.onClick();
+  await view.settle();
+};
+
+const CASES: Record<string, Case> = {
+  "new task from a chat": { ids: ["a", "b"], original: "", save: "create",
+    show: (id) => show(world.TaskDialog, (onClose) => ({ task: null, chat: { id, title: id }, onClose }), "create") },
+  "scheduled task": { ids: ["7", "8"], original: "saved", save: "save",
+    show: (id) => show(world.TaskDialog, (onClose) => ({ task: world.tasks[id], onClose }), "save") },
+  "chat system prompt": { ids: ["a", "b"], original: "saved", save: "Save",
+    show: (id) => show(world.ChatPrompt, () => ({ id }), "Save", press("open")) },
+  "global system prompt": { ids: ["", ""], original: "saved", save: "Save",
+    show: () => show(world.GlobalSystemPromptSection, () => ({}), "Save", press("edit")) },
+  "new persona": { ids: ["new", "p1"], original: "", save: "save",
+    show: (id) => show(world.PersonaDialog, (onClose) => ({ open: true, persona: id === "new" ? null : { id, name: id, description: "" }, onClose }), "save") },
+  "model default prompt": { ids: ["a", "b"], original: "saved", save: "Save",
+    show: (id) => show(world.ModelGenerationDefaults, () => ({ modelId: id, checkpointIds: MODEL_IDS[id] }), "Save", edit) },
+  "connected model settings": { ids: ["a", "b"], original: "saved", save: "Save",
+    show: (id) => show(world.ConnectedModelSettingsDialog, (close) => ({ open: true, checkpointId: id, modelId: id, onOpenChange: close }), "Save") },
+  "chat template": { ids: ["a", "b"], original: "saved", save: "save",
+    show: (id) => show(world.ChatTemplateEditorDialog, (close) => ({ open: true, modelKey: id, value: "saved", defaultTemplate: "", onOpenChange: close, onSave: (template: string) => writes.push({ id, template }) }), "save") },
+};
+const MODEL_IDS: Record<string, string[]> = { a: ["a"], b: ["b"] };
+const name = async (view: View) => {
+  view.find("Input", { id: "persona-name" })[0]?.props.onChange({ target: { value: "Ann" } });
+  await view.settle();
+};
+const canSave = (view: View, { save }: Case) =>
+  !view.find("Button").filter((e) => e.props.children === save || String(e.props.children).includes(save)).at(-1)!.props.disabled;
+
+for (const [what, window] of Object.entries(CASES)) {
+  const [id, other] = window.ids;
+  const cancel = window.save === "Save" ? "Cancel" : "cancel";
+
+  test(`${what}: text typed before Esc or a click outside is there on reopening, until Save or Cancel`, async () => {
+    let view = await window.show(id);
+    assert.equal(view.box().value, window.original);
+    await name(view);
+    await view.type("typed");
+    await view.esc();
+    assert.deepEqual(writes, [], "closing must not save");
+
+    view = await window.show(id);
+    assert.equal(view.box().value, "typed");
+    assert.equal(canSave(view, window), true);
+    await view.click(cancel);
+
+    view = await window.show(id);
+    assert.equal(view.box().value, window.original);
+    await name(view);
+    await view.type("typed again");
+    await view.save();
+    if (what !== "model default prompt") assert.equal(writes.length, 1);
+    assert.equal(view.find("Window").length, 0);
+    if (!window.original) assert.equal((await window.show(id)).box().value, "");
+  });
+
+  if (id !== other) {
+    test(`${what}: the text stays with the one it was typed for`, async () => {
+      const view = await window.show(id);
+      await view.type("typed");
+      await view.esc();
+      assert.equal((await window.show(other)).box().value, window.original);
+      assert.equal((await window.show(id)).box().value, "typed");
+    });
+  }
+
+  for (const [where, type, event] of [
+    ["here", SIGNED_OUT, {}],
+    ["in another tab", "storage", { key: SESSION_MARK, newValue: null }],
+  ] as const) {
+    test(`${what}: signing out ${where} drops the text`, async () => {
+      const view = await window.show(id);
+      await view.type("private");
+      await view.esc();
+      listeners.storage({ key: "unrelated", newValue: null });
+      assert.equal((await window.show(id)).box().value, "private");
+      listeners[type](event);
+      assert.equal((await window.show(id)).box().value, window.original);
+    });
+  }
+}
+
+test("a task window keeps its whole form, and opens Advanced on what was set there", async () => {
+  const { show } = CASES["new task from a chat"];
+  let view = await show("a");
+  const pick = async (id: RegExp, value: unknown, handler: string) => {
+    const field = [...view.find("Select"), ...view.find("Input"), ...view.find("Switch")].find((e) => {
+      const trigger = JSON.stringify(e.props.children ?? "");
+      return id.test(e.props.id ?? "") || id.test(trigger);
+    })!;
+    field.props[handler](value);
+    await view.settle();
+  };
+  await pick(/-repeat"/, "weekly", "onValueChange");
+  await pick(/-web-search$/, true, "onCheckedChange");
+  view.find("button").find((e) => "aria-expanded" in e.props)!.props.onClick();
+  await view.settle();
+  await pick(/-notify"/, "none", "onValueChange");
+  await view.type("typed");
+  await view.esc();
+
+  view = await show("a");
+  await view.save();
+  assert.equal(writes[0].schedule.kind, "weekly");
+  assert.equal(writes[0].notify, "none");
+  assert.deepEqual(writes[0].tools, ["web_search"]);
+  assert.equal(writes[0].threadId, "a");
+  view = await show("a");
+  await pick(/-repeat"/, "daily", "onValueChange");
+  assert.equal(view.box().value, "", "a created task leaves the next one empty");
+});
+
+for (const [what, id] of [["new task from a chat", "a"], ["scheduled task", "7"]] as const)
+test(`${what}: a repeat kept overnight still runs on the day it showed`, async () => {
+  const { show } = CASES[what];
+  mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 21, 12) });
+  try {
+    let view = await show(id);
+    const repeat = view.find("Select").find((e) => /-repeat"/.test(JSON.stringify(e.props.children ?? "")))!;
+    repeat.props.onValueChange("weekly");
+    await view.type("typed");
+    await view.esc();
+    mock.timers.setTime(new Date(2026, 11, 22, 12).getTime());
+    view = await show(id);
+    await view.save();
+  } finally {
+    mock.timers.reset();
+  }
+  assert.deepEqual(writes[0].schedule.days, [1]);
+});
+
+test("typing in the box beside the prompt window outdates what the window kept", async () => {
+  let view = await CASES["model default prompt"].show("a");
+  await view.type("in the window");
+  await view.esc();
+  view.find("Textarea")[0].props.onChange({ target: { value: "beside" } });
+  await view.settle();
+  await edit(view);
+  assert.equal(view.box().value, "beside");
+
+  view = await CASES["chat system prompt"].show("a");
+  await view.type("in the window");
+  await view.esc();
+  await view.click("type beside");
+  await view.click("open");
+  assert.equal(view.box().value, "beside");
+});
+
+test("a kept task edit saves only what was typed, not what changed elsewhere since", async () => {
+  const { show } = CASES["scheduled task"];
+  let view = await show("7");
+  await view.type("typed");
+  await view.esc();
+  world.tasks[7] = { ...TASK, notify: "none", schedule: { kind: "daily", time: "18:00" } };
+  view = await show("7");
+  await view.save();
+  assert.deepEqual(writes, [{ id: "7", prompt: "typed" }]);
+
+  view = await show("7");
+  view.find("Switch").find((e) => /-web-search$/.test(e.props.id ?? ""))!.props.onCheckedChange(true);
+  await view.esc();
+  world.tasks[7] = { ...TASK, maxRunMinutes: 5 };
+  view = await show("7");
+  await view.save();
+  assert.deepEqual(writes[1], { id: "7", tools: ["web_search"] });
+});
+
+const remember = (id: string, systemPrompt: string) =>
+  world.chat.setState((state: Props) => ({ paramsByModel: { ...state.paramsByModel, [id]: { systemPrompt } } }));
+const SAVE_ELSEWHERE: Record<string, (text: string) => void> = {
+  "scheduled task": (prompt) => { world.tasks[7] = { ...TASK, prompt }; },
+  "chat system prompt": (prompt) => { world.prompts.a = prompt; },
+  "model default prompt": (prompt) => remember("a", prompt),
+  "connected model settings": (prompt) => remember("a", prompt),
+};
+
+for (const [what, saveElsewhere] of Object.entries(SAVE_ELSEWHERE)) {
+  test(`${what}: text saved since shows instead of what was typed over the old one`, async () => {
+    const { show, ids: [id] } = CASES[what];
+    let view = await show(id);
+    await view.type("typed");
+    await view.esc();
+    saveElsewhere("newer");
+    view = await show(id);
+    assert.equal(view.box().value, "newer");
+    await view.esc();
+    saveElsewhere("saved");
+    view = await show(id);
+    assert.equal(view.box().value, "typed", "a model picked and left again keeps the edit");
+    await view.esc();
+    saveElsewhere("newer");
+    view = await show(id);
+    await view.type("newer, edited");
+    await view.esc();
+    assert.equal((await show(id)).box().value, "newer, edited");
+  });
+}
+
+const LIVE: Record<string, { save: (text: string) => void; show: () => Promise<View> }> = {
+  "connected model settings": { save: (text) => remember("a", text), show: () => CASES["connected model settings"].show("a") },
+  "chat template": {
+    save: (text) => { template = text; },
+    show: () => show(world.ChatTemplateEditorDialog, (close) => ({ open: true, modelKey: "a", value: template, defaultTemplate: "", onOpenChange: close, onSave: () => {} }), "save"),
+  },
+};
+let template = "saved";
+
+for (const [what, { save, show }] of Object.entries(LIVE)) {
+  test(`${what}: an edit of a value that arrived after opening is kept, and never covers a later one`, async () => {
+    template = "saved";
+    let view = await show();
+    save("arrived");
+    await view.settle();
+    assert.equal(view.box().value, "arrived");
+    await view.type("arrived, edited");
+    await view.type("arrived, edited twice");
+    await view.esc();
+    view = await show();
+    assert.equal(view.box().value, "arrived, edited twice");
+    save("later");
+    await view.settle();
+    await view.type("arrived, edited three times");
+    await view.esc();
+    assert.equal((await show()).box().value, "later");
+  });
+}
+
+test("a scheduled task's text typed over the old one is dropped when a newer one was saved meanwhile", async () => {
+  const { show } = CASES["scheduled task"];
+  let view = await show("7");
+  world.tasks[7] = { ...TASK, prompt: "newer" };
+  await view.settle();
+  assert.equal(view.box().value, "saved", "this window shows what it opened with");
+  await view.type("saved, edited");
+  await view.esc();
+  view = await show("7");
+  assert.equal(view.box().value, "newer");
+  view.find("Input", { id: view.find("Input")[0].props.id })[0].props.onChange({ target: { value: "Renamed" } });
+  await view.settle();
+  await view.save();
+  assert.deepEqual(writes, [{ id: "7", title: "Renamed" }], "the dropped text does not come back with another edit");
+});
+
+const control = (view: View, id: string) =>
+  [...view.find("Select"), ...view.find("Switch")].find((e) =>
+    new RegExp(`-${id}(?![\\w-])`).test(JSON.stringify([e.props.id, e.props.children ?? ""])))!.props;
+
+for (const [what, saved, raise] of [
+  ["Computer use", { tools: ["code"] }, (view) => control(view, "computer").onCheckedChange(true)],
+  ["Full access", { tools: ["code"] }, (view) => control(view, "access").onValueChange("full")],
+  ["the Low sandbox", { tools: ["code"] }, (view) => control(view, "sandbox").onValueChange("low")],
+  ["Code on a task saved with full access", { tools: [], access: "full" }, (view) => control(view, "code").onCheckedChange(true)],
+] as Array<[string, Props, (view: View) => void]>) {
+  test(`${what}, turned on before Esc, is not granted by saving something else later`, async () => {
+    world.tasks[7] = { ...TASK, access: "sandboxed", sandboxLevel: "high", ...saved };
+    const { show } = CASES["scheduled task"];
+    let view = await show("7");
+    raise(view);
+    control(view, "web-search").onCheckedChange(true);
+    await view.settle();
+    await view.esc();
+    view = await show("7");
+    assert.equal(control(view, "web-search").checked, true, "the rest of the window is kept");
+    await view.type("typed");
+    await view.save();
+    assert.deepEqual(writes, [{ id: "7", prompt: "typed", tools: ["web_search", ...saved.tools] }]);
+  });
+}
+
+test("the skills picked before All come back in a reopened task window", async () => {
+  world.tasks[7] = { ...TASK, skills: ["notes"] };
+  const { show } = CASES["scheduled task"];
+  let view = await show("7");
+  control(view, "skills-which").onValueChange("all");
+  await view.settle();
+  await view.esc();
+  view = await show("7");
+  assert.equal(control(view, "skills-which").value, "all");
+  control(view, "skills-which").onValueChange("chosen");
+  await view.type("typed");
+  await view.save();
+  assert.deepEqual(writes, [{ id: "7", prompt: "typed" }]);
+});
+
+test("a persona whose portrait failed is not created a second time", async () => {
+  const { show } = CASES["new persona"];
+  world.failures.portrait = true;
+  let view = await show("new");
+  await name(view);
+  await view.type("typed");
+  view.find("Button", { variant: "outline" })[0].props.onClick();
+  await view.settle();
+  await view.save();
+  assert.equal(view.box().value, "typed");
+  world.failures.portrait = false;
+  await view.save();
+  assert.deepEqual(world.personas, ["Ann"]);
+  assert.equal(writes.at(-1).id, "made-1");
+
+  world.failures.portrait = true;
+  view = await show("new");
+  await name(view);
+  view.find("Button", { variant: "outline" })[0].props.onClick();
+  await view.settle();
+  await view.save();
+  await view.esc();
+  assert.equal((await show("new")).find("Input", { id: "persona-name" })[0].props.value, "");
+});
+
+test("the global prompt's box and window show the same text and save the same variables", async () => {
+  const { show } = CASES["global system prompt"];
+  let view = await show("");
+  await view.type("typed");
+  view.find("Button").find((e) => "aria-expanded" in e.props)!.props.onClick();
+  await view.settle();
+  const variables = () => view.find("Textarea", { "aria-label": "Prompt variables JSON" })[0];
+  variables().props.onChange({ target: { value: "{" } });
+  await view.settle();
+  await view.esc();
+  assert.equal(view.text(), "typed");
+
+  await view.type("typed below");
+  await view.click("save");
+  assert.deepEqual(writes, []);
+  assert.equal(variables().props.value, "{", "invalid variables open the window that shows them");
+  variables().props.onChange({ target: { value: '{"env":"x"}' } });
+  await view.settle();
+  await view.esc();
+  await view.click("save");
+  assert.deepEqual(writes, [{ systemPrompt: "typed below", systemVariables: '{"env":"x"}' }]);
+
+  view = await show("");
+  await view.esc();
+  await view.type("in the box");
+  await view.click("edit");
+  await view.type("in the window");
+  await view.click("Cancel");
+  assert.equal(view.text(), "in the box", "Cancel in the window drops only what was typed there");
+});
+
+test("a read-only chat template shows the template, not an edit kept for it", async () => {
+  const view = await CASES["chat template"].show("a");
+  await view.type("typed");
+  await view.esc();
+  const viewer = await show(world.ChatTemplateEditorDialog, (close) => ({ open: true, readOnly: true, modelKey: "a", value: "saved", onOpenChange: close }), "");
+  assert.equal(viewer.box().value, "saved");
+});
+
+test("a chat's draft keeps following a prompt nobody typed over, and drops the tick for new chats", async () => {
+  const { show } = CASES["chat system prompt"];
+  let view = await show("a");
+  await view.click("Reset");
+  await view.esc();
+  view = await show("a");
+  assert.equal(view.box().value, "");
+  assert.equal(view.find("Checkbox")[0].props.checked, false);
+  await view.type("saved");
+  await view.esc();
+  world.prompts.a = "from a preset";
+  view = await show("a");
+  assert.equal(view.box().value, "from a preset");
+});
+
+function openChat(props: { id: string }) {
+  const view = open(world.ChatPrompt as any, () => props);
+  const write = async (text: string) => {
+    await view.click("open");
+    view.find("Textarea").at(-1)!.props.onChange({ target: { value: text } });
+    await view.settle();
+    view.find("Window")[0].props.onOpenChange(false);
+    await view.settle();
+  };
+  const read = async () => {
+    await view.click("open");
+    const { value } = view.find("Textarea").at(-1)!.props;
+    view.find("Window")[0].props.onOpenChange(false);
+    await view.settle();
+    return value;
+  };
+  const chat = async (state: Props) => {
+    world.chat.setState(state);
+    await view.settle();
+  };
+  return { ...view, write, read, chat };
+}
+
+test("an unsent chat moved into a project takes its draft along, and the next chat there does not", async () => {
+  const props = { id: "single:n1" };
+  const { settle, write, read } = openChat(props);
+  const goTo = async (id: string) => {
+    props.id = id;
+    await settle();
+  };
+  await settle();
+  await write("typed");
+  draftPick.carryDraftToProject("p");
+  await goTo("project:p:old");
+  draftPick.settleCarriedDraft("p", "n2");
+  await goTo("project:p:n2");
+  assert.equal(draftPick.takeCarriedDraft("p", "n2"), true);
+  assert.equal(await read(), "typed");
+  await goTo("project:p:n3");
+  assert.equal(await read(), "saved");
+  await goTo("single:n1");
+  assert.equal(await read(), "saved");
+});
+
+test("a temporary chat takes its draft with it, unless it is saved", async () => {
+  const { settle, write, read, chat } = openChat({ id: "k" });
+  await settle();
+  await write("normal");
+  await chat({ incognito: true });
+  assert.equal(await read(), "saved");
+  await write("temporary");
+  await chat({ incognito: false });
+  assert.equal(await read(), "normal");
+  await chat({ incognito: true });
+  assert.equal(await read(), "saved", "turning temporary off and on starts clean");
+
+  await write("sent");
+  await chat({ activeThreadId: "t1" });
+  assert.equal(await read(), "sent");
+  await chat({ incognito: false });
+  assert.equal(await read(), "sent", "saving the chat keeps its draft");
+});

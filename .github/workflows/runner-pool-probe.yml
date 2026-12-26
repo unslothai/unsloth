@@ -1,6 +1,5 @@
 name: Runner pool probe
 
-# Measures queue wait per runner label: identical no-op cells dispatched together.
 on:
   pull_request:
     paths:

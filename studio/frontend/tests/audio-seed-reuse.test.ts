@@ -50,7 +50,7 @@ test("ignored options read as one sentence", () => {
   );
   assert.equal(warn("a", "b", "c"), `Kokoro doesn't take A, B or C, ${them}`);
   assert.match(
-    readSrc("features/audio/hooks/use-clone-generation.ts"),
+    readSrc("features/audio/hooks/use-generation-run.ts"),
     /warnIgnoredOptions\(response\.ignored_options, response\.model\)/,
   );
   assert.match(

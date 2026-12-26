@@ -31,16 +31,13 @@ export const inputQuietIn = (): number => {
   return INPUT_QUIET_MS - (performance.now() - lastInputAt);
 };
 
-/** Like inputQuietIn, but wheel and touch scrolling do not count: work sliced per frame can run under them. */
+/** Ignores wheel and touch scrolling, unlike inputQuietIn. */
 export const nonScrollInputQuietIn = (): number => {
   watchInput();
   return INPUT_QUIET_MS - (performance.now() - lastNonScrollInputAt);
 };
 
-/**
- * Runs callback when the main thread is idle or after timeout, returning a canceller; falls back to
- * setTimeout without requestIdleCallback (Safari, WebKitGTK) and runs synchronously with no window.
- */
+/** Runs synchronously when there is no window. */
 export function scheduleIdleTask(
   callback: () => void,
   timeout = 250,

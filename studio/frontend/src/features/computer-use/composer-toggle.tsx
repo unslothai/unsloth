@@ -12,7 +12,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect } from "react";
 import { computerUseReady, refreshComputerUseStatus, useComputerUseStore } from "./store";
 
-/** Why the loaded model can't use the tool, or null. The server decides for connected models. */
+/** For connected models the server decides vision support. */
 function useModelProblem(): "tools" | "vision" | null {
   return useChatRuntimeStore((s) => {
     if (!s.params.checkpoint || s.modelLoading) return null;

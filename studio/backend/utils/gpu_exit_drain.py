@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm: a process exiting with unsynchronized GPU work spins forever in the HIP runtime's DLL detach.
-Synchronizing first, or ``TerminateProcess`` (which skips DLL detach), lets it exit."""
+"""Windows ROCm: exit with unsynced GPU work hangs HIP DLL detach."""
 
 from __future__ import annotations
 
@@ -14,7 +13,6 @@ DRAIN_TIMEOUT_S = 15.0
 
 
 def _hip_torch() -> Optional[Any]:
-    """Never imports or initializes torch."""
     torch = sys.modules.get("torch")
     if torch is None:
         return None
@@ -43,7 +41,6 @@ def _terminate_current_process(status: int) -> None:
 
 
 def drain_gpu_before_exit(status: int = 0, timeout: float = DRAIN_TIMEOUT_S) -> bool:
-    """A device that does not drain within ``timeout``, or fails, would hang ``os._exit`` too: terminate instead."""
     if sys.platform != "win32":
         return True
     torch = _hip_torch()

@@ -13,12 +13,10 @@ import { buildImpersonationMessages, stripSpeakerPrefix } from "../prompt/build"
 import { characterPromptOptions } from "../preferences-store";
 import { useCharactersStore } from "../store";
 
-/** Writes the persona's next line with the loaded model, for the user to edit and send. */
 export async function writeMyReply(threadId: string, messages: readonly ThreadMessage[], signal?: AbortSignal): Promise<string> {
   const scene = useCharactersStore.getState().scenes[threadId];
   if (!scene) throw new Error(translate("characters.chat.noCast", undefined, getLocale()));
   const { cast, persona } = await loadParticipants(scene);
-  // Pinned like a character reply's prompt, so a draft reuses the same cached system block.
   const { input } = promptHistoryOf(threadId, messages);
   const prompt = buildImpersonationMessages({
     cast: cast.map(toPromptCharacter),
@@ -27,25 +25,21 @@ export async function writeMyReply(threadId: string, messages: readonly ThreadMe
     ...input,
     options: characterPromptOptions(),
   });
-  // A project chat's draft follows its instructions and AGENTS.md, as the reply does; imported late (cycle).
   const { projectInstructionsFor } = await import("@/features/chat/api/chat-adapter");
   const system = await projectInstructionsFor(threadId, prompt.system);
   const state = useChatRuntimeStore.getState();
   const { params } = state;
   const text = await completeChat(
     {
-      // A quant loaded beside its repo's other quant answers only to its own name.
       model: servedCheckpoint(state.loadedModels, params.checkpoint, state.activeGgufVariant),
       messages: [{ role: "system", content: system }, ...prompt.messages],
       max_tokens: 320,
       ...localSamplingFields(params),
       stop: prompt.stop,
       enable_thinking: false,
-      // A draft must never run tools: --enable-tools overrides enable_tools, so withdraw the catalog too.
       enable_tools: false,
       tool_choice: "none",
       enabled_tools: [],
-      // Fitted like a character reply, minus thread_id: a draft must not touch the thread's compaction state.
       ...localCompactionFields(state, true),
     },
     { signal, failure: translate("characters.chat.writeFailed", undefined, getLocale()) },

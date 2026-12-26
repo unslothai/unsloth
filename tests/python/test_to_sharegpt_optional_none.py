@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 import ast
 import re
 from pathlib import Path
@@ -274,3 +275,27 @@ def test_empty_escaped_pair():
 def test_misspelled_column_still_rejected():
     with pytest.raises(KeyError, match = "instrution"):
         _render("Task: {instrution}", _COLS, _ROWS)
+
+
+def test_format_spec_and_conversion_are_not_part_of_the_column_name():
+    out = _render("{instruction:>14}|{input!r}", _COLS, _ROWS)
+    assert out == ["   Sum 1 and 2|'1 2'"]
+
+
+def test_format_spec_inside_an_optional_block():
+    out = _render("{instruction}[[ / {input:>5}]]", _COLS, _ROWS)
+    assert out == ["Sum 1 and 2 /   1 2"]
+
+
+def test_misspelled_column_with_a_format_spec_still_rejected():
+    with pytest.raises(KeyError, match = "instrution'"):
+        _render("Task: {instrution:>5}", _COLS, _ROWS)
+
+
+def test_index_and_attribute_access_read_the_base_column():
+    out = _render(
+        "{choices[0]} or {meta[src]}[[ ({choices[1]})]]",
+        ["choices", "meta"],
+        {"choices": [["yes", "no"]], "meta": [{"src": "web"}]},
+    )
+    assert out == ["yes or web (no)"]

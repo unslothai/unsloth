@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# CPU only: the per-GPU NVFP4 fused row gate scales with the weight size (capability monkeypatched).
 import os
 import types
 
@@ -24,7 +23,7 @@ def _weight(n, k):
 
 
 def _rows(rows, width):
-    # A CPU tensor dressed as CUDA: the gate reads only shape, dtype, device and is_cuda.
+    # A CPU tensor posing as CUDA; the gate reads only its metadata.
     t = torch.zeros((rows, width), dtype = torch.bfloat16)
     return types.SimpleNamespace(
         is_cuda = True,
@@ -54,25 +53,25 @@ def _decide(
     return N._fused_ok(_rows(rows, inner), packed, scale, gs, inner, dx = dx)
 
 
-# (capability, direction, N, K, rows fused up to): the measured crossovers of the bf16 sweep.
+# (capability, direction, N, K, rows fused up to)
 CASES = [
-    ((8, 0), "fwd", 4096, 4096, 42),  # was 64 rows: slower than dense at M=64
-    ((8, 0), "fwd", 3072, 768, 64),  # narrow reduction: c // K
+    ((8, 0), "fwd", 4096, 4096, 42),
+    ((8, 0), "fwd", 3072, 768, 64),
     ((8, 0), "fwd", 4096, 14336, 64),
     ((8, 0), "dx", 2048, 2048, 16),
     ((8, 0), "dx", 8192, 8192, 64),
     ((8, 9), "fwd", 4096, 4096, 85),
-    ((8, 9), "dx", 4096, 4096, 170),  # dX turns over later than forward
+    ((8, 9), "dx", 4096, 4096, 170),
     ((8, 9), "dx", 3072, 768, 32),
     ((8, 9), "fwd", 4096, 14336, 256),
-    ((12, 0), "fwd", 4096, 4096, 42),  # was 128 rows: +12% slower than dense at M=64
-    ((12, 0), "dx", 4096, 4096, 73),  # fused dX still wins at M=64 here
-    ((12, 0), "dx", 1024, 4096, 32),  # wide dX output: K // c
+    ((12, 0), "fwd", 4096, 4096, 42),
+    ((12, 0), "dx", 4096, 4096, 73),
+    ((12, 0), "dx", 1024, 4096, 32),
     ((12, 0), "dx", 3072, 768, 16),
     ((12, 0), "fwd", 3072, 768, 85),
     ((12, 0), "fwd", 8192, 8192, 128),
     ((12, 0), "dx", 8192, 8192, 256),
-    ((12, 0), "dx", 2880, 2880, 16),  # N, K not multiples of 128: the floor
+    ((12, 0), "dx", 2880, 2880, 16),
     ((8, 9), "fwd", 2880, 2880, 32),
 ]
 
@@ -93,7 +92,6 @@ def test_unmeasured_gpus_stay_dense(N, monkeypatch, cap):
 
 
 def test_env_overrides(N, monkeypatch):
-    # UNSLOTH_NVFP4_FUSED=1 fuses past the gate (even on unmeasured GPUs), 0 never fuses, _MAX_ROWS is a flat limit.
     assert _decide(N, monkeypatch, (9, 0), 4096, 4096, 4096, mode = "1")
     assert _decide(N, monkeypatch, (12, 0), 4096, 4096, 4096, dx = True, mode = "1")
     assert not _decide(N, monkeypatch, (12, 0), 1, 8192, 8192, mode = "0")
@@ -128,14 +126,14 @@ def test_degenerate_weights_stay_dense(N, monkeypatch):
     assert not N._fused_ok(_rows(1, 4096), flat, torch.ones(1, 1), torch.tensor([1.0]), 4096)
 
 
-# (capability, SMs, dx, M, n_out, k_red, split): sm89 dX up to 32 rows skips split K once the output fills every SM.
+# (capability, SMs, dx, M, n_out, k_red, split)
 SPLIT_CASES = [
-    ((8, 9), 58, True, 1, 14336, 4096, 1),  # Llama-3-8B down_proj dX: was 4
-    ((8, 9), 58, True, 32, 12288, 4096, 1),  # Qwen3-8B down_proj dX: was 4
-    ((8, 9), 58, True, 64, 14336, 4096, 2),  # past 32 rows: unchanged
-    ((8, 9), 58, True, 16, 4096, 14336, 8),  # 32 output tiles: still split
-    ((8, 9), 58, False, 16, 4096, 14336, 4),  # forward: unchanged
-    ((8, 0), 108, True, 16, 14336, 4096, 4),  # A100: split 4 stays fastest
+    ((8, 9), 58, True, 1, 14336, 4096, 1),
+    ((8, 9), 58, True, 32, 12288, 4096, 1),
+    ((8, 9), 58, True, 64, 14336, 4096, 2),
+    ((8, 9), 58, True, 16, 4096, 14336, 8),
+    ((8, 9), 58, False, 16, 4096, 14336, 4),
+    ((8, 0), 108, True, 16, 14336, 4096, 4),
     ((12, 0), 188, True, 16, 14336, 4096, 8),
 ]
 

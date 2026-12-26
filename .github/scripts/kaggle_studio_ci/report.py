@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Turn the Unsloth payload's report into a job summary and an exit code.
-
-Sibling of ``.github/scripts/kaggle_t4_ci/report.py``, which holds the same line and is reused wholesale for everything that is not rendering: the launcher's verdict vocabulary, the kernel-log flattening and the "infra is not a failure" policy are all imported, not copied. What is local is the rendering, because that file renders a training trace (a loss table, a canary, a reference band) and this payload produces a list of assertions about a server.
-
-The line itself is unchanged: red means the payload ran on a GPU and disagreed with its assertions. Kaggle being busy, out of quota or unreachable teaches nothing about the code and must never colour a pull request.
-
-Exit codes: 0 passed, partially reported, or never ran; 1 the payload ran and failed an assertion.
-"""
+"""Exit codes: 0 passed, partially reported or never ran; 1 the payload ran and failed an assertion."""
 
 from __future__ import annotations
 
@@ -22,7 +15,7 @@ _SHARED = Path(__file__).resolve().parents[1] / "kaggle_t4_ci" / "report.py"
 
 
 def _load_shared():
-    """The notebook leg's reporter, imported by path rather than duplicated. Degrades instead of exploding: this file is owned elsewhere and under active change, and the only thing borrowed is a log-flattening helper, so losing it costs a diagnostic section, not the verdict."""
+    """Returns None on failure: losing the shared log helper costs a diagnostic section, not the verdict."""
     try:
         spec = importlib.util.spec_from_file_location("kaggle_t4_ci_report", _SHARED)
         if spec is None or spec.loader is None:
@@ -127,12 +120,7 @@ STUDIO_LABEL = "studio-gpu"
 
 
 def own_verdict(kernel_verdict: str, kernel_reason: str, reports: list, expect: int):
-    """This reporter's verdict over ITS OWN payloads, not the kernel's.
-
-    The launcher writes one verdict for the whole kernel, and since --with-studio that kernel holds two unrelated experiments. Reading the kernel verdict here means a failing training leg prints "Studio GPU smoke: FAIL" above a section listing zero failures, and a failing Studio payload prints the same over four green legs: both are the misleading-red twin of the green tick that tested nothing, and both send someone to read the wrong payload. So the verdict is recomputed from the filtered reports, keeping the kernel reason only when the two agree.
-
-    `infra` is deliberately not synthesised: with nothing of ours back, the kernel-level reason (quota, concurrency cap, a throttled push) is the only account of why, and it applies to every payload equally.
-    """
+    """Verdict over our own payloads: the shared kernel's verdict also covers unrelated training legs."""
     if not reports:
         return (kernel_verdict if kernel_verdict == "infra" else "partial"), kernel_reason
     failing = [r for r in reports if not r.get("passed")]

@@ -93,7 +93,6 @@ function fakeDocument({
       if (bodyPointerEventsNone && !optsIntoHitTesting(probe)) {
         return documentElement;
       }
-      // The rail occupies the trailing columns of the padding box.
       if (x >= PROBE_WIDTH - railPx) {
         return probe;
       }

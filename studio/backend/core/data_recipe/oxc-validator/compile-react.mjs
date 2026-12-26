@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// TSX/JSX -> module-runner JS for the preview frame. The source is parsed and printed, never run.
-
 const DYNAMIC_IMPORT_MESSAGE =
   "Dynamic import() isn't supported in previews; import the module at the top of the file.";
 const MAX_DIAGNOSTICS = 20;
-// Linking spells the imported name at every use of its alias: 256 KB once printed 480 MB.
+// Linking spells the imported name at every alias use, so output can explode.
 const MAX_IMPORT_NAME_CHARS = 64;
 // Under the backend's 4 MB stdout cap, so an oversized component reads as a compile error.
 const MAX_CODE_CHARS = 3 * 1024 * 1024;
@@ -100,7 +98,7 @@ function compile(oxc, parser, source, lang) {
   const problem = moduleProblem(parser, transformed.code);
   if (problem !== null) return errorMessage(problem);
 
-  // Offsets here point into the transformed code, not the user's source.
+  // Offsets here point into the transformed code, not the source.
   const linked = oxc.moduleRunnerTransformSync("App.js", transformed.code);
   const linkErrors = (linked.errors || []).filter(isFatal);
   if (linkErrors.length > 0) {

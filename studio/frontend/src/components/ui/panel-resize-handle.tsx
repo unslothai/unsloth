@@ -15,9 +15,7 @@ import { getClientPlatform } from "@/components/tauri/window-titlebar"
 import { PANEL_RESIZE_SCOPED_VARS_ENABLED } from "@/components/ui/panel-resize-recalc-flags"
 import { acquireDragOverlay, releaseDragOverlay } from "@/components/ui/panel-drag-overlay"
 
-/** Pointer travel (px) below which a drag counts as a plain click. */
 const DRAG_SLOP = 4
-/** A compatibility click lands immediately after pointer-up. */
 const CLICK_COMPAT_WINDOW_MS = 300
 const RESIZE_STEP = 16
 
@@ -31,7 +29,7 @@ export type PanelResizeHandleProps = {
   edge: "left" | "right"
   open: boolean
   width: number
-  /** Uncapped stored preference, so a capped drag does not lower it. */
+  /** Uncapped preference. */
   stored: number
   min: number
   max: number
@@ -39,12 +37,10 @@ export type PanelResizeHandleProps = {
   setWidth: (px: number) => void
   resetWidth: () => void
   onToggle: () => void
-  /** Element to paint the live width onto, and the property to paint. */
   target: () => HTMLElement | null
   cssVar: string
-  /** Measured to start a drag from the rendered size when collapsed, in layout px. */
   measure: () => number
-  /** Browser interface scale: widths are layout px, painted times this. */
+  /** Widths are layout px, painted times this. */
   scale?: number
   label: string
   toggleLabel: string
@@ -57,13 +53,11 @@ export type PanelResizeHandleProps = {
   dataSlot?: string
   className?: string
   rootVar?: string
-  /** Narrower `cssVar` target under PANEL_RESIZE_SCOPED_VARS_ENABLED; must hold every consumer. */
+  /** Narrower cssVar target under PANEL_RESIZE_SCOPED_VARS_ENABLED; must hold every consumer. */
   scopedTarget?: () => HTMLElement | null
-  /** Consumers of `rootVar` under PANEL_RESIZE_SCOPED_VARS_ENABLED; empty skips the write. */
   rootVarTargets?: () => HTMLElement[]
 }
 
-/** Drag to resize, click to collapse; the width is painted while dragging and persisted on release. */
 export function PanelResizeHandle({
   edge,
   open,
@@ -104,9 +98,8 @@ export function PanelResizeHandle({
   const targetRef = React.useRef<HTMLElement | null>(null)
   const frameRef = React.useRef(0)
   const pendingRef = React.useRef(0)
-  // Pre-cap value, so a narrow window cannot downgrade the stored preference.
   const rawRef = React.useRef(0)
-  // The compatibility click lands in the same tick; a timestamp cannot go stale like a flag.
+  // A timestamp can't go stale when swallowing the compat click.
   const handledAtRef = React.useRef(0)
   const committedRef = React.useRef(width)
   React.useEffect(() => {
@@ -117,9 +110,7 @@ export function PanelResizeHandle({
     scaleRef.current = scale
   }, [scale])
 
-  // Where `rootVar` is painted, resolved on pointer down; documentElement with the flag off.
   const rootTargetsRef = React.useRef<HTMLElement[]>([])
-  // Whether THIS handle holds the overlay; endDrag also runs as cleanup with nothing held.
   const overlayHeldRef = React.useRef(false)
 
   const paint = React.useCallback(
@@ -134,7 +125,6 @@ export function PanelResizeHandle({
     [cssVar, rootVar],
   )
 
-  // pointermove outpaces the display; coalesce to one paint per frame.
   const paintWidth = React.useCallback(
     (px: number) => {
       pendingRef.current = px
@@ -148,14 +138,12 @@ export function PanelResizeHandle({
   )
 
   const endDrag = React.useCallback(() => {
-    // Only a started sequence can produce a compatibility click; this also runs as cleanup.
     if (dragRef.current) handledAtRef.current = Date.now()
     dragRef.current = null
     if (frameRef.current) {
       cancelAnimationFrame(frameRef.current)
       frameRef.current = 0
     }
-    // Restore the committed value so DOM and store stay in step on cancel or no-commit.
     paint(`${committedRef.current * scaleRef.current}px`)
     if (rootVar) {
       for (const el of rootTargetsRef.current) el.style.removeProperty(rootVar)
@@ -181,7 +169,6 @@ export function PanelResizeHandle({
       : PANEL_RESIZE_SCOPED_VARS_ENABLED
         ? (rootVarTargets?.() ?? [])
         : [document.documentElement]
-    // Collapsed: grow from the rendered size so the edge tracks the pointer.
     const start = open ? width : measure()
     dragRef.current = { startX: event.clientX, startWidth: start, moved: false }
     pendingRef.current = start
@@ -199,18 +186,15 @@ export function PanelResizeHandle({
     if (!drag.moved && Math.abs(delta) < DRAG_SLOP) return
     drag.moved = true
 
-    // Screen px to layout px, so the edge stays under the pointer at any scale.
     const next = drag.startWidth + delta / scaleRef.current
     rawRef.current = next
     if (!open) {
-      // Past the minimum, dragging the collapsed edge reopens it.
       if (next >= min) {
         paintWidth(clamp(next))
         onToggle()
       }
       return
     }
-    // Dragging inward stops at the minimum. Collapsing is click or the shortcut.
     paintWidth(clamp(next))
   }
 
@@ -226,18 +210,16 @@ export function PanelResizeHandle({
       onToggle()
       return
     }
-    // A drag below the minimum leaves the stored width alone.
     if (!open) return
-    // Capped: an outward pull cannot express intent past the cap, so do not lower the stored preference.
+    // An outward pull past the cap must not lower the stored preference.
     if (stored > max && rawRef.current >= max) return
-    // Commit the raw request, not the capped paint, so narrow windows keep the preference.
+    // Commit the requested width, not the capped paint, so narrow windows keep the preference.
     setWidth(rawRef.current)
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    // Keyboard collapse/expand; pointer-up handles the mouse.
     if (event.key === "Enter" || event.key === " ") {
-      // preventDefault cancels the native click; arming here would swallow the next AT click.
+      // Arming the click guard here would swallow the next AT click.
       event.preventDefault()
       onToggle()
       return
@@ -247,7 +229,6 @@ export function PanelResizeHandle({
     if (event.key === outward || event.key === inward) {
       event.preventDefault()
       if (!open) {
-        // Collapsed there is nothing to resize, so the outward arrow reopens.
         if (event.key === outward) onToggle()
         return
       }
@@ -261,7 +242,6 @@ export function PanelResizeHandle({
     }
   }
 
-  // Clear a stuck cursor override if we unmount mid-drag.
   React.useEffect(() => endDrag, [endDrag])
 
   const handle = (
@@ -285,7 +265,7 @@ export function PanelResizeHandle({
           }}
           onKeyDown={handleKeyDown}
           onClick={() => {
-            // Switch and voice control dispatch a bare click with no pointer or key events.
+            // Switch and voice control click without pointer or key events.
             if (Date.now() - handledAtRef.current < CLICK_COMPAT_WINDOW_MS) return
             onToggle()
           }}
@@ -302,7 +282,6 @@ export function PanelResizeHandle({
           className={cn(
             "absolute inset-y-0 z-30 hidden w-2 touch-none select-none sm:block",
             edge === "left" ? "-left-1" : "-right-1",
-            // `!` overrides the app-wide hand cursor on buttons.
             open
               ? "cursor-col-resize!"
               : edge === "left"
@@ -311,7 +290,6 @@ export function PanelResizeHandle({
             "after:absolute after:inset-y-0 after:w-px after:bg-transparent after:transition-colors after:duration-150",
             edge === "left" ? "after:left-1" : "after:right-1",
             "hover:after:bg-sidebar-ring/25 data-dragging:after:bg-sidebar-ring/25",
-            // The app zeroes the native outline on buttons, so mark focus here.
             "focus-visible:outline-none focus-visible:after:bg-sidebar-ring/60",
             className,
           )}

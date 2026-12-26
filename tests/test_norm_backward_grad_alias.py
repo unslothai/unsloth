@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# incoming grads may be shared by nodes or passed through grad_outputs; do not overwrite them
+# Incoming grads may be shared or come via grad_outputs: never overwrite them.
 
 import pytest
 from real_accelerator import has_real_cuda
@@ -66,7 +66,7 @@ def test_rms_layernorm_backward_leaves_shared_grad_alone(
     from unsloth.kernels import rms_layernorm
     from unsloth.kernels.rms_layernorm import Fast_RMS_Layernorm
 
-    # save_output only engages under UNSLOTH_RMSNORM_SAVE_OUTPUT, read once at import.
+    # UNSLOTH_RMSNORM_SAVE_OUTPUT is read once at import.
     monkeypatch.setattr(rms_layernorm, "_SAVE_OUTPUT", save_output)
     W = (1.0 + 0.1 * torch.randn(256, device = "cuda")).to(dtype).requires_grad_(train_weight)
     norm = lambda x: Fast_RMS_Layernorm.apply(x, W, 1e-6, gemma, save_output)
@@ -98,8 +98,6 @@ def test_layernorm_backward_leaves_shared_grad_alone(train_weight, dtype):
 def test_rms_layernorm_reuse_grad_matches_and_saves_a_buffer(
     gemma, save_output, dtype, monkeypatch
 ):
-    # Pre-norm decoder norms feed only layers that return a fresh grad, so they let dX overwrite
-    # dY: same bits as the fresh buffer, and about one activation less at the backward peak.
     from unsloth.kernels import rms_layernorm
     from unsloth.kernels.rms_layernorm import Fast_RMS_Layernorm
 
@@ -107,13 +105,23 @@ def test_rms_layernorm_reuse_grad_matches_and_saves_a_buffer(
     torch.manual_seed(0)
     shape = (2, 512, 1024)
     W = (1.0 + 0.1 * torch.randn(shape[-1], device = "cuda")).to(dtype)
-    proj = torch.randn(shape[-1], 64, device = "cuda", dtype = dtype) / 32
     x0 = torch.randn(shape, device = "cuda", dtype = dtype)
+    grad0 = torch.randn(shape, device = "cuda", dtype = dtype)
+
+    # Not a matmul: torch 2.16 frees the cuBLAS workspace per call, which would then be the peak.
+    class Head(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, y):
+            return y.sum()
+
+        @staticmethod
+        def backward(ctx, grad):
+            return grad0.clone()
 
     def step(reuse_grad):
         x = x0.clone().requires_grad_()
         y = Fast_RMS_Layernorm.apply(x, W, 1e-6, gemma, save_output, reuse_grad)
-        (y @ proj).float().square().mean().backward()
+        Head.apply(y).backward()
         return x.grad
 
     results = {}
@@ -128,7 +136,7 @@ def test_rms_layernorm_reuse_grad_matches_and_saves_a_buffer(
     assert torch.equal(results[False][0], results[True][0])
     saved = results[False][1] - results[True][1]
     activation = x0.numel() * x0.element_size()
-    # The peak moves to a neighbouring allocation, so the drop is most of an activation, not all.
+    # The peak moves to a neighbour, so the drop may be under a full activation.
     if gemma:
         assert saved == 0, saved
     else:
@@ -138,8 +146,6 @@ def test_rms_layernorm_reuse_grad_matches_and_saves_a_buffer(
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA Triton kernels required")
 def test_final_norm_reuses_grad_only_under_the_causal_lm_head(monkeypatch):
-    # A base model hands the final norm's output to the caller, so the caller's grad_outputs must
-    # survive; only the CausalLM head, which consumes it itself, lets the norm write over its grad.
     from unsloth import FastLanguageModel
     from unsloth.kernels.rms_layernorm import Fast_RMS_Layernorm
 
@@ -177,7 +183,7 @@ def test_final_norm_reuses_grad_only_under_the_causal_lm_head(monkeypatch):
     calls.clear()
     backbone(input_ids = ids, use_cache = False)
     assert calls and not calls[-1]
-    # GRPO / DPO style: hidden states come back as logits, so the caller owns their grad.
+    # Returned hidden states are logits, so the caller owns their grad.
     calls.clear()
     monkeypatch.setenv("UNSLOTH_RETURN_HIDDEN_STATES", "1")
     embeds = backbone.embed_tokens(ids).detach().requires_grad_()
@@ -196,8 +202,6 @@ def test_final_norm_reuses_grad_only_under_the_causal_lm_head(monkeypatch):
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "CUDA Triton kernels required")
 def test_returned_hidden_states_leave_caller_and_shared_grads_alone(monkeypatch):
-    # Under UNSLOTH_RETURN_HIDDEN_STATES the final norm's output reaches the caller as .logits; a
-    # caller grad_outputs or a second branch reading the same grad (h + x) must stay intact.
     from unsloth import FastLanguageModel
 
     model, _ = FastLanguageModel.from_pretrained(
@@ -222,5 +226,4 @@ def test_returned_hidden_states_leave_caller_and_shared_grads_alone(monkeypatch)
         (dx,) = torch.autograd.grad(h + x, x, go)
         assert torch.equal(go, incoming), "caller's grad_outputs were overwritten"
         grads.append(dx)
-    # output_hidden_states = True always kept the norm's own buffer: the reference.
     assert torch.equal(grads[0], grads[1])

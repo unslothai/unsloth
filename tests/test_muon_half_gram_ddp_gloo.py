@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DDP replicas step Muon identically with the half-Gram dispatch: a rank-local fallback (out of memory) or other
-kernel numerics on one rank must not make replicas drift apart; the stand-in kernel differs numerically to expose it."""
+"""The stand-in kernel differs numerically, so replica drift shows."""
 
 import multiprocessing
 import os
@@ -53,6 +52,9 @@ def _worker(rank, world, port, out, mode):
         torch.set_num_threads(2)
         os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
         os.environ.pop("UNSLOTH_MUON_HALF_GRAM", None)
+        os.environ.pop("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT", None)
+        if mode == "offload_auto":
+            os.environ["UNSLOTH_OFFLOAD_OPTIMIZER_STATE_RESIDENT"] = "auto"
         import torch.distributed as dist
 
         dist.init_process_group(
@@ -60,7 +62,6 @@ def _worker(rank, world, port, out, mode):
         )
         M = _load("_muon_hg_ddp", "muon.py")
         kernel = _load("_muon_hg_ddp_kernel", "muon_half_gram.py")
-        # CPU tensors stand in for CUDA ones on a measured card; small matrices qualify.
         M._on_cuda = lambda Y: True
         M._capturing = lambda device: False
         if mode == "fp32_big":
@@ -68,7 +69,7 @@ def _worker(rank, world, port, out, mode):
             M._capturing_on = lambda device: False
             M._GRAPH_MAX_TOTAL_BYTES = 1024
         if mode == "mixed_cards" and rank == 1:
-            # A smaller card's stack cap: one matrix per stack where rank 0 batches same-shaped weights.
+            # A smaller card's stack cap: one matrix per stack.
             M._stack_bytes = lambda device: 1
         M._half_gram_kernel = lambda: None if M._HALF_GRAM_BROKEN else kernel
         M._HALF_GRAM_MIN_ROWS = (("A100", 8),)
@@ -93,17 +94,24 @@ def _worker(rank, world, port, out, mode):
 
         kernel.sym_gram = gram
         pinned = []
-        # No autotuner: "tiles" pins config = rank, "tiles_unknown" gives -rank (unknown on rank 1), else 0.
         tiles = {"tiles": rank, "tiles_locked": rank, "tiles_unknown": -rank}.get(mode, 0)
         if mode == "tiles_locked" and rank == 1:
-            # Another (overlapping) group already relies on rank 1's tiles for this stack: no re-pin, cuBLAS here.
+            # Another group already relies on rank 1's tiles: no re-pin, cuBLAS here.
             M._HALF_GRAM_LOCKED.add(
                 (16, 16, 1, True)
-            )  # another stack with 16 rows shares the epilogue entry
+            )  # Stacks with 16 rows share the epilogue entry.
         M._half_gram_config = lambda kernel, key: tiles
         M._pin_half_gram_config = lambda kernel, key, index: pinned.append(index) or True
         torch.manual_seed(0)
         layer = torch.nn.Linear(48, 16, bias = False)
+        if mode in ("offload_auto", "offload_even"):
+            same = torch.nn.Linear(16, 16, bias = False)
+            layer = torch.nn.Sequential(
+                layer,
+                same,
+                torch.nn.Linear(16, 16, bias = False),
+                torch.nn.Linear(16, 16, bias = False),
+            )
         if mode in ("broken_later", "two_optimizers", "late_grad"):
             layer = torch.nn.Sequential(layer, torch.nn.Linear(16, 16, bias = False))
         if mode == "mixed_cards":
@@ -113,12 +121,10 @@ def _worker(rank, world, port, out, mode):
         if mode == "layouts":
             layer = torch.nn.Sequential(layer, *([torch.nn.Linear(16, 16, bias = False)] * rank))
         if mode == "dormant":
-            # Same first-step stacks, but rank 0 alone holds a weight that is stepped later.
             layer = torch.nn.Sequential(
                 layer, *([torch.nn.Linear(16, 24, bias = False)] * (1 - rank))
             )
         if mode == "layouts_late":
-            # Layouts already differ on the first step; rank 0 then steps a new shape alone.
             extra = torch.nn.Linear(16, 16 if rank else 24, bias = False)
             layer = torch.nn.Sequential(layer, extra)
         model = (
@@ -129,7 +135,6 @@ def _worker(rank, world, port, out, mode):
         params = list(model.parameters())
         opts = []
         if mode == "two_optimizers":
-            # The second optimizer's probe breaks rank 1's kernel after the first agreed: the first keeps it everywhere.
             opts.append(
                 M.UnslothMuon(
                     [{"params": params[1:], "use_muon": True}], lr = 0.05, ns_dtype = torch.bfloat16
@@ -145,9 +150,22 @@ def _worker(rank, world, port, out, mode):
             if mode in ("layouts", "layouts_late", "dormant")
             else None,
         )
-        g = torch.Generator().manual_seed(
-            100 + rank
-        )  # different data per rank, DDP averages the gradients
+        g = torch.Generator().manual_seed(100 + rank)
+        reduces = [0]
+        if mode in ("offload_auto", "offload_even"):
+            S = _load("_muon_hg_ddp_offload", "state_offload.py")
+            S._CHUNK_SAFE_MODULES = S._CHUNK_SAFE_MODULES + ("_muon_hg_ddp",)
+            offloader = S._StateOffloader(opt, pin_memory = False, chunk_bytes = 1 << 30)
+            opt.register_step_pre_hook(offloader._pre_step)
+            opt.register_step_post_hook(offloader._post_step)
+            opt._unsloth_state_offloader = offloader
+            all_reduce = dist.all_reduce
+
+            def counted(*args, **kwargs):
+                reduces[0] += 1
+                return all_reduce(*args, **kwargs)
+
+            dist.all_reduce = counted
         if mode == "dead_proxy":
 
             class _Gone:
@@ -166,6 +184,9 @@ def _worker(rank, world, port, out, mode):
             if mode in ("layouts_late", "dormant") and step == 0 and rank == 0:
                 params[1].grad = None
             opt.step()
+            if mode == "offload_auto" and step == 0 and rank == 1:
+                # Simulates rank 1's resident set shrinking: one weight per chunk afterwards.
+                offloader.chunk_bytes = 1
             for other in opts:
                 other.step()
         weight = next(model.parameters()).detach().clone()
@@ -176,6 +197,7 @@ def _worker(rank, world, port, out, mode):
                 rank = rank,
                 same = all(torch.equal(w, every[0]) for w in every),
                 calls = calls[0],
+                reduces = reduces[0],
                 triton = M._HALF_GRAM_CALLS["triton"],
                 pinned = pinned,
                 plans = [
@@ -221,14 +243,14 @@ def _spawn(world, mode):
 @pytest.fixture(autouse = True)
 def _needs_triton(monkeypatch):
     pytest.importorskip("triton")
-    # Owned stacks (distributed_ns) would take the Gram-space path; these tests pin the direct half-Gram.
+    # Owned stacks take the Gram-space path; turn it off to pin the direct half-Gram.
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
     if not torch.distributed.is_available():
         pytest.skip("torch.distributed unavailable")
 
 
 def test_replicas_agree_and_keep_the_half_gram():
-    """First step is cuBLAS (verdicts come at its end); later steps take the kernel on every rank."""
+    """The first step is cuBLAS: verdicts come at its end."""
     rows = _spawn(2, "replicated")
     assert all(r["same"] for r in rows), rows
     assert all(r["triton"] == STEPS - 1 for r in rows), rows
@@ -264,14 +286,12 @@ def test_non_replicas_take_cublas_without_hanging(mode):
 
 
 def test_owned_newton_schulz_keeps_the_half_gram():
-    """distributed_ns: one rank computes each stack and shares it, so the half-Gram stays on there."""
     rows = _spawn(2, "owned")
     assert all(r["same"] for r in rows), rows
     assert sum(r["triton"] for r in rows) >= 1, rows
 
 
 def test_a_later_probe_breaking_the_kernel_on_one_rank_turns_every_stack_down():
-    """Rank 1's kernel breaks on the second stack's probe, after the first stack probed fine: no rank keeps either."""
     rows = _spawn(2, "broken_later")
     assert all(r["same"] for r in rows), rows
     assert all(r["triton"] == 0 for r in rows), rows
@@ -297,14 +317,13 @@ def test_float32_weights_over_the_graph_cap_keep_the_half_gram():
 
 
 def test_a_weight_first_stepped_later_joins_the_agreement():
-    """The 16x16 weight has no grad on the first step: agreed at the second step's end, kernel on the third."""
+    """The 16x16 weight has no first-step grad: agreed at step two's end, kernel on step three."""
     rows = _spawn(2, "late_grad")
     assert all(r["same"] for r in rows), rows
     assert all(r["triton"] == (STEPS - 1) + (STEPS - 2) for r in rows), rows
 
 
 def test_replicas_with_other_stack_layouts_agree_on_a_later_weight_together():
-    """Rank 0 batches the late weight into a new stack, rank 1 reuses an agreed single stack: both agree, no hang."""
     rows = _spawn(2, "mixed_cards")
     assert rows[0]["triton"] == STEPS - 1, rows
     assert rows[1]["triton"] == 3 * (STEPS - 1), rows
@@ -313,3 +332,16 @@ def test_replicas_with_other_stack_layouts_agree_on_a_later_weight_together():
 def test_an_explicit_group_never_agrees_again_on_one_ranks_dormant_weight():
     rows = _spawn(2, "dormant")
     assert all(r["triton"] == STEPS - 1 for r in rows), rows
+
+
+def test_state_offload_with_per_rank_chunks_takes_cublas_without_hanging():
+    rows = _spawn(2, "offload_auto")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] == 0 and r["reduces"] == 0 for r in rows), rows
+
+
+def test_state_offload_with_even_chunks_keeps_the_half_gram():
+    rows = _spawn(2, "offload_even")
+    assert all(r["same"] for r in rows), rows
+    assert all(r["triton"] > 0 for r in rows), rows
+    assert rows[0]["reduces"] == rows[1]["reduces"] == 1, rows

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RDNA W8A8 Triton kernels: gating on CPU / CUDA hosts, tile planning, and the kernels' maths in the Triton
-interpreter (fp16: the interpreter has no bf16 dot)."""
+"""The Triton interpreter tests use fp16 because it has no bf16 dot."""
 
 from __future__ import annotations
 
@@ -60,7 +59,7 @@ def test_prepare_off_rocm_and_kill_switch(monkeypatch):
 def test_cpu_layer_keeps_stock_path():
     lin = torch.nn.Linear(512, 256, dtype = torch.float32)
     layer = nq.native_linear_class()(lin, nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
-    # ``_rdna`` follows the card's probe (a CPU-built layer may move to the GPU); a CPU input never engages it.
+    # A CPU-built layer may move to the GPU, but a CPU input never engages RDNA.
     x = torch.randn(4, 512)
     assert layer._rdna_on(x) is False
     assert layer(x).shape == (4, 256)
@@ -181,12 +180,7 @@ def _fresh_state(monkeypatch, on = None):
 
 
 def _fake_linear(in_features, out_features, device):
-    """An nn.Linear whose weights are fake tensors on ``device``, built inside an active FakeTensorMode.
-
-    ``nn.Linear(..., device="cuda:N")`` initialises its weights, and on a CPU-only torch build the fake
-    ``uniform_`` reaches CUDA's generator and raises "PyTorch is not linked with support for cuda devices";
-    moving a fake CUDA tensor that requires grad aborts the process there. Inference weights carry no grad,
-    so these are plain uninitialised fakes and the test runs on any build."""
+    """Fake CUDA weights without grad: nn.Linear init or moving a grad tensor fails on CPU-only torch."""
     lin = torch.nn.Linear(in_features, out_features, device = "meta")
     lin.weight = torch.nn.Parameter(
         torch.empty(out_features, in_features, device = device), requires_grad = False
@@ -196,7 +190,6 @@ def _fake_linear(in_features, out_features, device):
 
 
 def test_layer_probes_the_card_its_weight_is_on(monkeypatch):
-    # A layer quantised on cuda:1 must probe cuda:1, not whichever card is current.
     from torch._subclasses.fake_tensor import FakeTensorMode
 
     _fresh_state(monkeypatch)
@@ -220,7 +213,6 @@ def _operand(index):
 
 @pytest.mark.parametrize("rocm", [True, False])
 def test_layer_built_off_its_card_follows_the_operand_card(monkeypatch, rocm):
-    # Built while an unsupported card (or the CPU) is current: an operand on a ready RDNA card still takes the kernels.
     import core.inference.rocm_bf16 as rocm_bf16
 
     _fresh_state(monkeypatch, on = {1: True} if rocm else {})
@@ -234,7 +226,7 @@ def test_layer_built_off_its_card_follows_the_operand_card(monkeypatch, rocm):
 
 
 def test_kill_switch_keeps_a_layer_off_the_rdna_kernels_after_a_card_passed(monkeypatch):
-    # A card that passed its probe earlier in the process must not pull a new layer onto RDNA once disabled.
+    # A card that passed its probe earlier must not pull a new layer onto RDNA once disabled.
     import core.inference.rocm_bf16 as rocm_bf16
 
     _fresh_state(monkeypatch, on = {1: True})
@@ -352,11 +344,18 @@ def test_gemm_tiles_unchanged_off_gfx1201(shipped_gemm_tiles, arch):
 
 
 def test_gemm_tiles_gfx1201_are_the_measured_ones(shipped_gemm_tiles):
-    # R9700 sweep at the Qwen-Image-2.1 1024^2 shapes: one stage, 4 warps; small-M calls keep the shared tile.
+    # R9700 sweep at Qwen-Image-2.1 1024^2 shapes; small-M calls keep the shared tile.
     assert rdna._mm_cfg(4160, 4096, "gfx1201") == (128, 128, 128, 8, 4, 1)
     assert rdna._mm_cfg(4301, 3072, "gfx1201") == (128, 128, 128, 8, 4, 1)
     assert rdna._mm_cfg(4160, 12288, "gfx1201") == (64, 128, 128, 8, 4, 1)
     assert rdna._mm_cfg(512, 4096, "gfx1201") == _SHARED_GEMM_TILES["mm_small"]
+
+
+def test_long_calls_on_gfx1201_take_the_128_row_tile(shipped_gemm_tiles):
+    for k in (5376, 7168, 14336):
+        assert rdna._mm_cfg(15431, k, "gfx1201") == (128, 128, 128, 8, 4, 1)
+        assert rdna._mm_cfg(4301, k, "gfx1201") == (64, 128, 128, 8, 4, 1)
+        assert rdna._mm_cfg(15431, k, "gfx1151") == _SHARED_GEMM_TILES["mm_large"]
 
 
 def test_gemm_tile_env_override_beats_the_arch_table(shipped_gemm_tiles, monkeypatch):
@@ -368,11 +367,10 @@ def test_gemm_tile_env_override_beats_the_arch_table(shipped_gemm_tiles, monkeyp
 
 
 def test_gemm_tile_arch_tiles_are_bit_exact_shapes(shipped_gemm_tiles):
-    # Same kernel, other blocking: int32 accumulation and the fp32 epilogue keep the output bit-identical, so the
-    # tiles must be ones the kernel can launch (power-of-two blocks, BLOCK_K a multiple of the int8 WMMA K of 16).
+    # Tiles must be launchable: power-of-two blocks, BLOCK_K a multiple of the int8 WMMA K of 16.
     for table in rdna._ARCH_CFG.values():
         for name, (bm, bn, bk, gm, warps, stages) in table.items():
-            assert name in ("mm_large", "mm_large_short_k", "mm_small")
+            assert name in ("mm_large", "mm_large_short_k", "mm_small", "mm_long")
             for v in (bm, bn, bk):
                 assert v >= 16 and v & (v - 1) == 0
             assert gm >= 1 and warps in (4, 8) and stages >= 1

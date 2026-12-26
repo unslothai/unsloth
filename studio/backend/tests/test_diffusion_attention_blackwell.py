@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto attention on Blackwell: native SDPA when torch's own dispatch already runs cuDNN at every DiT head dim (the
-pin changes no kernel and costs a per-call wrapper), the cuDNN pin everywhere else and for an explicit request."""
-
 from __future__ import annotations
 
 import types
@@ -33,7 +30,7 @@ def _target(dtype = torch.bfloat16):
 
 @pytest.fixture
 def blackwell(monkeypatch):
-    """An NVIDIA SM100 card whose native dispatch picks cuDNN up to head_dim 128 and FLASH above (torch 2.13 / B200)."""
+    """Fake SM100 card: native dispatch picks cuDNN up to head_dim 128, FLASH above."""
     att._NATIVE_DISPATCH_CACHE.clear()
     monkeypatch.delenv(att.BLACKWELL_NATIVE_ATTN_ENV, raising = False)
     monkeypatch.setenv(att.CUDNN_HEAD_DIM_PROBE_ENV, "0")
@@ -113,7 +110,7 @@ def test_mixed_head_dims_need_cudnn_at_every_one(blackwell):
     assert (
         att._native_dispatches_cudnn(types.SimpleNamespace(transformer = _Dit(64)), _target()) is True
     )
-    assert blackwell["asked"] == [(torch.bfloat16, 64)]  # cached per (device, dtype, head_dim)
+    assert blackwell["asked"] == [(torch.bfloat16, 64)]
 
 
 def test_an_unaskable_probe_keeps_the_pin(blackwell, monkeypatch):

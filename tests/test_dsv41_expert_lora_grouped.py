@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""DSV4.1 packed expert LoRA: grouped GEMMs over device offsets vs the old per-expert loop (CPU, stubbed GEMM)."""
-
 import contextlib
 
 import pytest
 import torch
 from torch.overrides import TorchFunctionMode
 
-from dsv41_native import native_experts_forward  # tests/_shared, on sys.path via tests/conftest.py
+from dsv41_native import native_experts_forward
 from unsloth.models.deepseek_v41 import modeling as dsv41
 
 moe_utils = pytest.importorskip("unsloth_zoo.temporary_patches.moe_utils")
@@ -84,7 +82,7 @@ def _setup(monkeypatch, dtype):
             2.0,
         ],
     }
-    # zoo's patch_deepseek_v41_moe replaces forward process-wide and never calls _take_expert_lora; pin per setup (tests undo midway).
+    # zoo replaces forward process-wide without _take_expert_lora; pin per setup, as tests undo midway.
     monkeypatch.setattr(dsv41._DeepseekV41Experts, "forward", native_experts_forward(dsv41))
     monkeypatch.setattr(dsv41, "_packed_grouped_linear", lambda *p: _dense_grouped)
     monkeypatch.setattr(dsv41, "_take_expert_lora", lambda module, name: tuple(loras[name]))
@@ -133,7 +131,9 @@ def _check_close(got, want, dtype):
     names = ["out", "dX", "dA_gate_up", "dB_gate_up", "dA_down", "dB_down"]
     for name, a, b in zip(names, got, want):
         if dtype == torch.float32:
-            torch.testing.assert_close(a, b, rtol = 2e-6, atol = 2e-6, msg = name)
+            # Gradients reach 4e4, so float32 atol scales with the largest one.
+            atol = 1e-6 * b.abs().max().item()
+            torch.testing.assert_close(a, b, rtol = 2e-6, atol = atol, msg = name)
         else:
             torch.testing.assert_close(a.float(), b.float(), rtol = 1.6e-2, atol = 1e-2, msg = name)
 

@@ -9,7 +9,6 @@ import { transcribeAudioInput } from "../api";
 import { type AudioSourceSelection, sourceRefOf } from "../audio-run-request";
 import { sttEngineForRepoId, sttSidecarKeyFor } from "../catalog";
 
-/** fills the prompt without a transcript entry or language hint for cross-lingual references. */
 export function useReferenceTranscribe({
   sttRepo,
   onText,
@@ -17,7 +16,7 @@ export function useReferenceTranscribe({
 }: {
   sttRepo: string | null;
   onText: (text: string, reference: AudioSourceSelection) => void;
-  /** "convert" transcribes up to Convert's cap instead of the 30 s clone reference. */
+  /** "convert" transcribes up to Convert's cap, not the 30 s clone one. */
   purpose?: "reference" | "convert";
 }) {
   const [transcribing, setTranscribing] = useState(false);
@@ -29,7 +28,6 @@ export function useReferenceTranscribe({
   const transcribe = useCallback(
     async (reference: AudioSourceSelection | null) => {
       if (!reference) return;
-      // a newer clip wins so its transcription is never skipped.
       abort.current?.abort();
       const controller = new AbortController();
       abort.current = controller;
@@ -42,7 +40,7 @@ export function useReferenceTranscribe({
         const result = await transcribeAudioInput(
           sourceRefOf(reference),
           {
-            // the Settings model uses its saved quant; a Transcribe selection is already resident.
+            // The Settings model needs its saved quant; a Transcribe pick is already loaded.
             model: sttRepo
               ? model
               : withSttVariant(model, voice.sttGgufVariant),

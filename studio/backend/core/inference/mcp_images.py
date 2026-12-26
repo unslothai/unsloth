@@ -18,11 +18,12 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 SENTINEL = "__MCP_IMAGES__:"
-# Provenance the envelope is trusted on (live and replay).
 MCP_TOOL_PREFIX = "mcp__"
 IMAGE_TURN_TEXT = "Images returned by the tool call above:"
-# Turn cannot sit beside its result locally: passthrough flattens parts, so "above" may misname.
+# Local passthrough flattens parts, so "above" may name the wrong call.
 DETACHED_IMAGE_TURN_TEXT = "Images returned by earlier tool calls in this conversation:"
+_IMAGE_FILE_TEXT = "\nImage file "
+MAX_IMAGE_NAME_CHARS = 200
 
 MAX_MODEL_IMAGES = 4
 MAX_TOTAL_MODEL_IMAGES = 8
@@ -32,13 +33,13 @@ IMAGE_TRIM_STEP = 4
 LOCAL_MAX_IMAGES_PER_TURN = 1
 # Mirrors DECODE_FAILURE_ALLOWANCE in studio/frontend/src/features/chat/api/mcp-images.ts.
 DECODE_FAILURE_ALLOWANCE = 4
-# MIME type has no length bound; metadata must not hide megabytes from the byte budgets on both sides
+# An unbounded MIME type could hide megabytes from the byte budgets.
 MAX_MCP_IMAGE_MIME_CHARS = 256
 MAX_IMAGE_EDGE = 1024
-# Images these tools return are already sized for the model, and x and y are read off them: sent as taken.
+# These tools' images are sent as taken: the model reads x and y off them, so they must not be resized.
 AS_TAKEN_TOOLS = frozenset({"computer"})
 _AS_TAKEN = "as_taken"
-# Bounded off the header: a small PNG can hold tens of gigapixels.
+# A small PNG can hold tens of gigapixels.
 MAX_IMAGE_PIXELS = 40_000_000
 
 
@@ -52,16 +53,19 @@ def stepped_keep(
         return 0
     if count <= limit:
         return count
-    # Too small to batch: slide one at a time.
     step = step if limit >= step else 1
     return count - -(-(count - limit) // step) * step
 
 
 def is_image_tool(name: str) -> bool:
-    # "Read": Claude Code's file reader, whose images the frontend replays only for imported chats.
-    return name in ("view_image", "browser_screenshot", "computer", "Read") or name.startswith(
-        MCP_TOOL_PREFIX
-    )
+    # "Read" (Claude Code) and "read" (Pi) are file readers, replayed by the frontend only for imported chats.
+    return name in (
+        "view_image",
+        "browser_screenshot",
+        "computer",
+        "Read",
+        "read",
+    ) or name.startswith(MCP_TOOL_PREFIX)
 
 
 # The tool loop's own notes, which results saved before #11367 carry after the array (#11358).
@@ -72,9 +76,8 @@ _LOOP_NOTE = re.compile(
 
 
 def split_images(result: str) -> tuple[str, list[dict]]:
-    """Validated, so tool text that merely mentions the marker is not truncated."""
+    """Validated, so text that merely mentions the marker is not truncated."""
     end = len(result)
-    # At most the starved note and then the repeat note; peeled first so the array parses once.
     for _ in range(2):
         if not result.endswith("]", 0, end):
             break
@@ -100,7 +103,7 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
         return result, []
     if not all(_is_image(image) for image in images):
         return result, []
-    # Only Studio marks an image as taken, and only where it knows the tool (mark_as_taken).
+    # Only Studio may set the as-taken flag, so a server's own is stripped.
     return head.rstrip(), [
         {k: v for k, v in image.items() if k != _AS_TAKEN} if _AS_TAKEN in image else image
         for image in images
@@ -108,6 +111,9 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
 
 
 def mark_as_taken(images: list[dict], tool_name: Any) -> list[dict]:
+    if tool_name != "view_image":
+        # The name is shown in a user turn, so a server or the page it read must not write it.
+        images = [{k: v for k, v in image.items() if k != "name"} for image in images]
     if tool_name not in AS_TAKEN_TOOLS:
         return images
     return [{**image, _AS_TAKEN: True} for image in images]
@@ -121,7 +127,7 @@ def _is_image(image: Any) -> bool:
     )
 
 
-# Denylist, not allowlist: false positives only over-reserve KV.
+# Denylist: false positives only over-reserve KV.
 _UNDECODABLE_PREFIXES = (
     b"<svg",
     b"<?xml",
@@ -133,13 +139,12 @@ _UNDECODABLE_PREFIXES = (
 
 
 def _mime_is_bounded(image: Any) -> bool:
-    """Metadata must not hide megabytes from byte budgets; an over-long mimeType is not sent."""
     mime = image.get("mimeType") if isinstance(image, dict) else None
     return not (isinstance(mime, str) and len(mime) > MAX_MCP_IMAGE_MIME_CHARS)
 
 
 def probably_decodable(image: Any) -> bool:
-    """Header sniff only, to avoid decoding rasters per request; True unless plainly not an image."""
+    """Header sniff only; True unless plainly not an image."""
     data = image.get("data") if isinstance(image, dict) else None
     if not isinstance(data, str) or not data:
         return False
@@ -155,7 +160,7 @@ def probably_decodable(image: Any) -> bool:
 
 
 def _sniffed_undecodable(image: Any) -> bool:
-    """Header plainly not a raster; an unreadable one is left to the decoder. Mirrors sniffedUndecodable."""
+    """Mirrors sniffedUndecodable; an unreadable header is left to the decoder."""
     data = image.get("data") if isinstance(image, dict) else None
     if not isinstance(data, str):
         return False
@@ -171,7 +176,7 @@ def count_probably_decodable(images: Sequence[dict]) -> int:
 
 
 def text_before_envelope(result: str) -> str:
-    """Display only: no json parse, which a 12 MB envelope cannot afford on the event loop."""
+    """Display only: no JSON parse, as a 12 MB envelope would stall the event loop."""
     index = result.rfind("\n" + SENTINEL)
     return result if index == -1 else result[:index]
 
@@ -181,17 +186,41 @@ def has_images(result: str) -> bool:
 
 
 def mentions_images(result: str) -> bool:
-    """Substring test only: a false positive costs a thread hop, not an event-loop parse of the array."""
     return ("\n" + SENTINEL) in result
 
 
-def _decoded_urls(
+def image_file_name(path: str) -> str:
+    return " ".join(path.split())[-MAX_IMAGE_NAME_CHARS:]
+
+
+def _file_label(image: dict) -> list[dict]:
+    name = image.get("name")
+    name = image_file_name(name) if isinstance(name, str) else ""
+    return [{"type": "text", "text": f"{_IMAGE_FILE_TEXT}{name}:\n"}] if name else []
+
+
+def picture_not_shown_text(image: dict) -> str:
+    name = image_file_name(str(image.get("name") or "the picture"))
+    return (
+        f"{name} is not shown: this model sees one picture per reply, the last one opened. "
+        "To see this one, open it again in a reply of its own."
+    )
+
+
+def is_file_label(part: Any) -> bool:
+    return (
+        isinstance(part, dict)
+        and part.get("type") == "text"
+        and str(part.get("text") or "").startswith(_IMAGE_FILE_TEXT)
+    )
+
+
+def _decoded(
     images: Sequence[dict],
     limit: int = MAX_MODEL_IMAGES,
     attempts: "list | None" = None,
     cache: "dict | None" = None,
-) -> list[str]:
-    """Successful decodes are capped, but attempts are capped too and shared across a parallel batch."""
+) -> list[tuple[str, dict]]:
     urls = []
     own = [limit + DECODE_FAILURE_ALLOWANCE] if attempts is None else attempts
     for image in images:
@@ -203,7 +232,6 @@ def _decoded_urls(
         data = image.get("data", "")
         as_taken = image.get(_AS_TAKEN) is True
         key = (data, True) if as_taken else data
-        # cache holds one request's decodes keyed by payload, so a repeated promotion does not decode twice.
         if cache is not None and key in cache:
             url = cache[key]
         else:
@@ -211,23 +239,21 @@ def _decoded_urls(
             if cache is not None:
                 cache[key] = url
         if url:
-            urls.append(url)
+            urls.append((url, image))
     return urls
 
 
-def _decoded_urls_per_result(results: Sequence[Sequence[dict]]) -> list[str]:
-    """Quota per result, not per concatenated batch, so one call cannot take it all; newest filled first."""
-    chosen: list[list[str]] = []
+def _decoded_per_result(results: Sequence[Sequence[dict]]) -> list[tuple[str, dict]]:
+    """Quota per result, newest filled first, so one call cannot take it all."""
+    chosen: list[list[tuple[str, dict]]] = []
     room = MAX_TOTAL_MODEL_IMAGES
-    # One attempt budget per batch, so failing decodes cannot multiply the allowance.
     attempts = [MAX_TOTAL_MODEL_IMAGES + DECODE_FAILURE_ALLOWANCE]
     for images in reversed(results):
         if room <= 0 or attempts[0] <= 0:
             break
-        urls = _decoded_urls(images, min(MAX_MODEL_IMAGES, room), attempts = attempts)
+        urls = _decoded(images, min(MAX_MODEL_IMAGES, room), attempts = attempts)
         room -= len(urls)
         chosen.append(urls)
-    # Restore document order: parts are positional, and a batch's results must read in call order.
     return [url for urls in reversed(chosen) for url in urls]
 
 
@@ -238,12 +264,11 @@ def eligible_replay_images(
     budget: int = MAX_TOTAL_MODEL_IMAGES,
     parsed: "dict | None" = None,
 ) -> dict:
-    """Chooses survivors before any decode, so Pillow work follows the cap, not the history."""
     eligible: dict = {}
-    # Keep spares: header-only selection cannot tell which images decode; no budget means no spares.
+    # Header-only selection cannot tell which images decode, so keep spares.
     spare = DECODE_FAILURE_ALLOWANCE if budget > 0 else 0
     per_result = LOCAL_MAX_IMAGES_PER_TURN if local else MAX_MODEL_IMAGES
-    # Use promotion's provenance rules so unnamed non-MCP results cannot spend the replay allowance.
+    # Unnamed non-MCP results must not spend the replay allowance.
     call_names = resolve_tool_names(messages)
 
     def _is_tool(position: int) -> bool:
@@ -271,10 +296,9 @@ def eligible_replay_images(
         if local:
             while start > 0 and _is_tool(start - 1):
                 start -= 1
-        # Newest first within the batch, the order the local decoder tries them.
         batch = [position for position in range(index, start - 1, -1)]
         index = start - 1
-        # Whole windows: the oldest-first trim afterwards must find each result's tail.
+        # Take whole per-result windows: the later oldest-first trim must find each result's tail.
         room = per_result if not local and budget > 0 else min(budget, per_result)
         allowance = room + spare
         taken = 0
@@ -304,7 +328,6 @@ def eligible_replay_images(
 
 
 def replay_image_total(messages: Sequence[dict], parsed: "dict | None" = None) -> int:
-    """Counts images the loop admits (per-result quota, batch cap); fills parsed for replay."""
     call_names = resolve_tool_names(messages)
     total = 0
     batch = 0
@@ -333,63 +356,102 @@ def replay_image_total(messages: Sequence[dict], parsed: "dict | None" = None) -
     return total + min(batch, MAX_TOTAL_MODEL_IMAGES)
 
 
+def _image_url_parts(decoded: Sequence[tuple[str, dict]]) -> list[dict]:
+    return [
+        part
+        for url, image in decoded
+        for part in (*_file_label(image), {"type": "image_url", "image_url": {"url": url}})
+    ]
+
+
+def _pictures(parts: Sequence[dict]) -> list[dict]:
+    return [part for part in parts if part.get("type") == "image_url"]
+
+
 def content_parts(images: Sequence[dict]) -> list[dict]:
-    return [{"type": "image_url", "image_url": {"url": url}} for url in _decoded_urls(images)]
+    return _image_url_parts(_decoded(images))
 
 
 def content_parts_per_result(results: Sequence[Sequence[dict]]) -> list[dict]:
-    """content_parts for a batch, keeping each result's own quota."""
-    return [
-        {"type": "image_url", "image_url": {"url": url}}
-        for url in _decoded_urls_per_result(results)
-    ]
+    return _image_url_parts(_decoded_per_result(results))
+
+
+def newest_picture(
+    results: Sequence[Sequence[dict]], cache: "dict | None" = None
+) -> tuple[list[str], list[dict], int]:
+    attempts = [LOCAL_MAX_IMAGES_PER_TURN + DECODE_FAILURE_ALLOWANCE]
+    for index in range(len(results) - 1, -1, -1):
+        if attempts[0] <= 0:
+            break
+        decoded = _decoded(
+            results[index], LOCAL_MAX_IMAGES_PER_TURN, attempts = attempts, cache = cache
+        )
+        if decoded:
+            return (
+                [url.split(",", 1)[1] for url, _image in decoded],
+                [part for _url, image in decoded for part in _file_label(image)],
+                index,
+            )
+    return [], [], -1
 
 
 def png_payloads_per_result(
     results: Sequence[Sequence[dict]], cache: "dict | None" = None
 ) -> list[str]:
-    """Newest decoding result only; one attempt budget across the batch, not per result, bounds decodes"""
-    attempts = [LOCAL_MAX_IMAGES_PER_TURN + DECODE_FAILURE_ALLOWANCE]
-    for images in reversed(list(results)):
-        if attempts[0] <= 0:
-            break
-        urls = _decoded_urls(images, LOCAL_MAX_IMAGES_PER_TURN, attempts = attempts, cache = cache)
-        if urls:
-            return [url.split(",", 1)[1] for url in urls]
-    return []
+    return newest_picture(results, cache)[0]
 
 
-def flattened_rgb(image, background = None):
-    """Composites alpha onto white (black for light ink), since convert('RGB') keeps the colour under it."""
-    from PIL import Image, ImageChops, ImageStat
-
-    # Scale I;16 to 8-bit before RGB, which clips; I;16B/I;16L go via I since point() rejects them.
+def _alpha_source(image):
+    # convert("RGB") clips I;16, and point() rejects I;16B and I;16L.
     if image.mode.startswith("I;16"):
         if image.mode != "I;16":
             image = image.convert("I")
         image = image.point(lambda v: v * (1.0 / 257), mode = "L")
-        # A 16-bit tRNS key would match the wrong 8-bit samples; drop it, as convert("RGB") did.
+        # A 16-bit tRNS key would match the wrong 8-bit samples.
         image.info.pop("transparency", None)
-    # "transparency" also keys a colour out of L / RGB PNGs (tRNS), not just P.
-    has_alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
-    if not has_alpha:
-        return image.convert("RGB")
+    # "transparency" also marks a see-through colour in L and RGB PNGs (tRNS), not only in P.
+    if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
+        return image, None
     rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     alpha = rgba.getchannel("A")
-    # Browser canvas exports are RGBA even when opaque; skip the composite (same pixels).
     if alpha.getextrema()[0] == 255:
+        return rgba, None
+    return rgba, alpha
+
+
+def _ink_background(rgba, alpha):
+    from PIL import ImageChops, ImageStat
+
+    ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
+    light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
+    return (0, 0, 0) if light else (255, 255, 255)
+
+
+def flatten_background(image):
+    """flattened_rgb's backdrop for image: None when opaque, False when nothing is visible."""
+    rgba, alpha = _alpha_source(image)
+    if alpha is None:
+        return None
+    return _ink_background(rgba, alpha) if alpha.getextrema()[1] else False
+
+
+def flattened_rgb(image, background = None):
+    """convert("RGB") would keep the colour under transparent pixels."""
+    from PIL import Image
+
+    rgba, alpha = _alpha_source(image)
+    if alpha is None:
         return rgba.convert("RGB")
     if background is None:
-        # Alpha-weighted: light ink (dark-mode logos, white text) goes onto black, not white.
-        ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
-        light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
-        background = (0, 0, 0) if light else (255, 255, 255)
+        background = _ink_background(rgba, alpha)
     canvas = Image.new("RGB", rgba.size, background)
     canvas.paste(rgba, mask = alpha)
+    # LTX-2.5 converts tagged Start frames to sRGB, so keep the profile.
+    if rgba.info.get("icc_profile"):
+        canvas.info["icc_profile"] = rgba.info["icc_profile"]
     return canvas
 
 
-# Normalized PNG per payload, so a long replay decodes only pictures it has not seen (#18231).
 _PNG_MEMO: "collections.OrderedDict[bytes, str]" = collections.OrderedDict()
 _PNG_MEMO_MAX_CHARS = 64 * 1024 * 1024
 _png_memo_chars = 0
@@ -407,7 +469,6 @@ def _png_data_url(data: str, as_taken: bool = False) -> str | None:
             _PNG_MEMO.move_to_end(key)
             return url
     url = _normalized_png_data_url(data, as_taken)
-    # Failures are not kept: they are cheap and must keep being refused.
     if url is not None and len(url) <= _PNG_MEMO_MAX_CHARS:
         with _PNG_MEMO_LOCK:
             if key not in _PNG_MEMO:
@@ -419,7 +480,7 @@ def _png_data_url(data: str, as_taken: bool = False) -> str | None:
 
 
 def _normalized_png_data_url(data: str, as_taken: bool = False) -> str | None:
-    # PNG always: llama-server's stb_image reads few formats (MCP servers often send WebP).
+    # PNG always: llama-server's stb_image reads few formats.
     try:
         raw = base64.b64decode(data, validate = True)
     except (binascii.Error, ValueError, TypeError):
@@ -428,17 +489,16 @@ def _normalized_png_data_url(data: str, as_taken: bool = False) -> str | None:
     try:
         from PIL import Image
 
-        # open() reads only the header, so the size is checked before load() allocates the raster.
+        # open() reads only the header; check the size before load() allocates.
         image = Image.open(io.BytesIO(raw))
         width, height = image.size
         if width * height > MAX_IMAGE_PIXELS:
             logger.debug("MCP image is %dx%d, past the pixel budget", width, height)
             return None
         if not as_taken:
-            # JPEG decodes straight to a smaller raster; a no-op for every other format.
+            # Only JPEG decodes straight to a smaller raster.
             image.draft("RGB", (MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
         image.load()
-        # Apply EXIF orientation, or the model sees camera JPEGs sideways.
         from PIL import ImageOps
 
         image = ImageOps.exif_transpose(image) or image
@@ -453,8 +513,7 @@ def _normalized_png_data_url(data: str, as_taken: bool = False) -> str | None:
 
 
 def png_payloads(images: Sequence[dict]) -> list[str]:
-    """Normalized PNG base64 for backends taking image objects, not data URLs in the prompt."""
-    return [url.split(",", 1)[1] for url in _decoded_urls(images)]
+    return [url.split(",", 1)[1] for url, _image in _decoded(images)]
 
 
 def _turn_text(
@@ -462,9 +521,8 @@ def _turn_text(
     total: int,
     lead: str = IMAGE_TURN_TEXT,
 ) -> str:
-    # The note counts every image the tool returned, so a turn carrying fewer must say so.
     if total > shown:
-        # Report counts, not positions: a label could identify images the model never saw.
+        # Counts, not positions: a label could identify images the model never saw.
         return f"{lead} ({shown} of {total})"
     return lead
 
@@ -473,12 +531,12 @@ def placeholder_turn(
     count: int,
     total: "int | None" = None,
     lead: str = IMAGE_TURN_TEXT,
+    label: Sequence[dict] = (),
 ) -> dict:
-    """The user turn a local processor renders: ``{"type": "image"}`` markers the
-    template turns into image tokens, with the pixels passed alongside."""
     return {
         "role": "user",
         "content": [
+            *label,
             *({"type": "image"} for _ in range(count)),
             {
                 "type": "text",
@@ -494,7 +552,6 @@ def _relabelled(
     original: int,
     owned: "set | None" = None,
 ) -> list:
-    """Rewrites the note for the pictures left after a partial trim, not counting the caller's own."""
     remaining = sum(
         1
         for part in kept
@@ -508,6 +565,7 @@ def _relabelled(
             isinstance(part, dict)
             and part.get("type") == "text"
             and _is_image_turn_note(part.get("text"))
+            and not is_file_label(part)
         ):
             lead = (
                 DETACHED_IMAGE_TURN_TEXT
@@ -522,7 +580,6 @@ def _relabelled(
 
 
 def _note_total(text, original: int) -> int:
-    """Keeps the note's own 'of N', else falls back to the pre-trim count, not the post-trim one."""
     match = re.search(r"\((?:first )?\d+ of (\d+)\)\s*$", str(text or ""))
     if match:
         return int(match.group(1))
@@ -530,9 +587,28 @@ def _note_total(text, original: int) -> int:
 
 
 def _is_image_turn_note(text) -> bool:
-    """Matches either placeholder lead, so a turn that lost its last picture counts as empty."""
-    value = str(text or "")
-    return value.startswith(IMAGE_TURN_TEXT) or value.startswith(DETACHED_IMAGE_TURN_TEXT)
+    return str(text or "").startswith((IMAGE_TURN_TEXT, DETACHED_IMAGE_TURN_TEXT, _IMAGE_FILE_TEXT))
+
+
+def without_image_notes(message: dict) -> dict:
+    """Drops Studio's image lines: file names must not read as the user's words."""
+    content = message.get("content")
+    if message.get("role") != "user" or not isinstance(content, list):
+        return message
+    own = [p for p in content if not (isinstance(p, dict) and _is_image_turn_note(p.get("text")))]
+    return message if len(own) == len(content) else {**message, "content": own}
+
+
+_LEAD = (
+    rf"(?:{re.escape(IMAGE_TURN_TEXT)}|{re.escape(DETACHED_IMAGE_TURN_TEXT)})(?: \(\d+ of \d+\))?"
+)
+_FILE_LINE = rf"{_IMAGE_FILE_TEXT.strip()} [^\n]{{1,{MAX_IMAGE_NAME_CHARS}}}:"
+_NAMES_BEFORE = re.compile(rf"^(user: )?(?:{_FILE_LINE}\n\s*)+(?={_LEAD})", re.MULTILINE)
+_NAMES_AFTER = re.compile(rf"({_LEAD})(?:\s*\n{_FILE_LINE}$)+", re.MULTILINE)
+
+
+def without_image_names(text: str) -> str:
+    return _NAMES_AFTER.sub(r"\1", _NAMES_BEFORE.sub(r"\1", text))
 
 
 def _image_parts(conversation: Sequence[dict], part_type: str):
@@ -558,7 +634,6 @@ def _drop_oldest_image_parts(
     part_type: str,
     only: "list | None" = None,
 ) -> None:
-    """With only, touches just the promoted parts, so a caller's own attachments survive the cap."""
     owned = {id(part) for part in only} if only is not None else None
     ordinals = set()
     for ordinal, part in enumerate(_image_parts(conversation, part_type)):
@@ -576,7 +651,7 @@ def _drop_image_parts_at(
     *,
     owned: "set | None" = None,
 ) -> None:
-    """Drops by position, not oldest-first: a count would bind later pixels to the wrong markers."""
+    """Drops by position: a count would bind later pixels to the wrong markers."""
     if not ordinals:
         return
     seen = 0
@@ -598,6 +673,8 @@ def _drop_image_parts_at(
                 ordinal = seen
                 seen += 1
                 if ordinal in ordinals:
+                    if kept and is_file_label(kept[-1]):
+                        kept.pop()
                     continue
             kept.append(part)
         if len(kept) == len(content):
@@ -623,7 +700,6 @@ def trim_image_turns(
     limit: int = MAX_TOTAL_MODEL_IMAGES,
     keep: "Sequence[int] | None" = None,
 ) -> tuple:
-    """Keeps the newest limit pictures; protected indexes survive, and all markers count against limit."""
     protected = sorted(index for index in (keep or ()) if 0 <= index < len(payloads))
     excess = len(payloads) - limit
     if excess <= 0:
@@ -634,7 +710,6 @@ def trim_image_turns(
     _drop_image_parts_at(conversation, set(drop), "image")
     for index in reversed(drop):
         del payloads[index]
-    # Rebase protected positions; callers reuse them on later trims.
     dropped = set(drop)
     return tuple(index - sum(1 for gone in dropped if gone < index) for index in protected)
 
@@ -645,9 +720,9 @@ def trim_image_url_turns(
     only: "list | None" = None,
     step: int = 1,
 ) -> None:
-    """Same cap for data-URL pixels; only promoted parts count, never the caller's own attachments."""
+    """If `only` is given, just those parts count toward the cap, not the caller's own attachments."""
     if only is not None:
-        # Prune first: the context fitter may have evicted turns.
+        # The context fitter may have evicted turns.
         present = {id(part) for part in _all_image_url_parts(conversation)}
         only[:] = [part for part in only if id(part) in present]
     counted = len(only) if only is not None else count_image_parts(conversation, "image_url")
@@ -656,13 +731,13 @@ def trim_image_url_turns(
         return
     _drop_oldest_image_parts(conversation, excess, "image_url", only = only)
     if only is not None:
-        # Drop what the trim removed, or the next call counts absent parts and cuts more than the cap asks.
+        # Remove trimmed parts from `only`, or the next call counts absent parts and cuts too much.
         still_present = {id(part) for part in _all_image_url_parts(conversation)}
         only[:] = [part for part in only if id(part) in still_present]
 
 
 def _merge_into_trailing_user_turn(conversation: list, parts: list[dict]) -> bool:
-    """Folds parts into the last user turn; adjacent user messages break strict VLM templates."""
+    """Adjacent user messages break strict VLM templates."""
     last = conversation[-1] if conversation else None
     if not isinstance(last, dict) or last.get("role") != "user":
         return False
@@ -683,34 +758,33 @@ def append_image_turn(
     returned: "int | None" = None,
     lead: str = IMAGE_TURN_TEXT,
 ) -> None:
-    """Adds a user turn, since tool messages take no image parts; per_result keeps each result's quota."""
+    """Tool messages take no image parts, so this adds a user turn."""
     parts = content_parts_per_result(images) if per_result else content_parts(images)
     if not parts:
         return
-    # Count what the TOOL returned, not the admission-sliced candidates.
+    pictures = _pictures(parts)
     total = (
         returned
         if returned is not None
         else (sum(len(result) for result in images) if per_result else len(images))
     )
     if owned is not None:
-        # Everything this loop appended; the cap counts tool images, never the caller's own attachments.
-        owned.extend(parts)
-    # The note must ride the merge too, or pictures merged bare read as attachments, not tool output.
-    note = {"type": "text", "text": _turn_text(len(parts), total, lead)}
+        owned.extend(pictures)
+    # Without the note, merged pictures read as user attachments.
+    note = {"type": "text", "text": _turn_text(len(pictures), total, lead)}
     if not _merge_into_trailing_user_turn(conversation, [*parts, note]):
         conversation.append(
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": _turn_text(len(parts), total, lead)},
+                    note,
                     *parts,
                 ],
             }
         )
     if limit is not None:
         if reserve_caller_images:
-            # Providers cap images in document order; reserve attachment slots so the newest survive.
+            # Providers cap images in document order, so reserve the attachments' slots.
             limit = max(0, limit - (len(_all_image_url_parts(conversation)) - len(owned or ())))
         trim_image_url_turns(conversation, limit, only = owned, step = IMAGE_TRIM_STEP)
 
@@ -722,7 +796,6 @@ def insert_placeholder_turn(
     total: "int | None" = None,
     lead: str = IMAGE_TURN_TEXT,
 ) -> None:
-    """Marker-only turn placed before index, as a positional processor binds pixels to markers in order."""
     if count > 0:
         conversation.insert(index, placeholder_turn(count, total, lead))
 
@@ -732,20 +805,18 @@ def append_placeholder_turn(
     count: int,
     total: "int | None" = None,
     lead: str = IMAGE_TURN_TEXT,
+    label: Sequence[dict] = (),
 ) -> None:
-    """The note rides on the merge, so markers are not misattributed to a nudge or the user's question."""
     markers = [{"type": "image"} for _ in range(count)]
     if not markers:
         return
     note = {"type": "text", "text": _turn_text(count, count if total is None else total, lead)}
-    if not _merge_into_trailing_user_turn(conversation, [*markers, note]):
-        conversation.append(placeholder_turn(count, total, lead))
+    if not _merge_into_trailing_user_turn(conversation, [*label, *markers, note]):
+        conversation.append(placeholder_turn(count, total, lead, label))
 
 
 def _without_replay_parts(content: list) -> list:
-    """The turn without a replay's marker AND its note. A non-GGUF message takes one
-    image, so the attachment displaces a replay marker merged into its turn; the
-    note that came with it would then say the caller's own picture was the tool's."""
+    """Strips replayed images and their note: a non-GGUF message takes one image, so the attachment displaces them."""
     return [
         part
         for part in content
@@ -765,7 +836,7 @@ def top_up_image_markers(
     *,
     ordinal: "int | None" = None,
 ) -> list[dict]:
-    """Adds the shortfall to the newest user turn, since replayed markers belong to earlier turns."""
+    """Adds missing markers; replayed ones belong to an earlier turn."""
     out = list(messages)
     have = sum(
         1
@@ -779,7 +850,7 @@ def top_up_image_markers(
         return out
     markers = [{"type": "image"} for _ in range(missing)]
     if ordinal is not None:
-        # Turn that supplied the attachment, not always the newest; a later text question must not carry it.
+        # The turn that supplied the attachment: a later text question must not carry it.
         seen = 0
         for index, message in enumerate(out):
             if not isinstance(message, dict) or message.get("role") != "user":
@@ -790,7 +861,7 @@ def top_up_image_markers(
                 out[index] = _with_attachment_markers(message, markers, after_text = True)
                 return out
             seen += 1
-    # Legacy top-level images have no ordinal: use the newest real user turn, displacing replay markers.
+    # Legacy top-level images have no ordinal, so use the newest real user turn.
     candidates = [
         index
         for index in range(len(out) - 1, -1, -1)
@@ -804,7 +875,6 @@ def top_up_image_markers(
 
 
 def image_marker_parts(conversation: Sequence[dict]) -> list:
-    """Every ``{"type": "image"}`` marker part, in document order."""
     return list(_image_parts(conversation, "image"))
 
 
@@ -815,17 +885,15 @@ def pixels_in_marker_order(
     new_payload,
     placed_at: "list | None" = None,
 ) -> list:
-    """Orders pixels by where their markers sit, since a positional VLM binds pixels to markers in order."""
-    # Pair payloads with markers by identity; popping from the front caused an off-by-one.
+    """A positional VLM binds pixels to markers in document order."""
+    # Pair by identity: popping from the front is off by one.
     by_marker = {id(part): payload for part, payload in zip(prior_markers, prior_payloads)}
     ordered = []
     placed_new = False
     for part in image_marker_parts(conversation):
-        # A pre-existing marker with no history pixel is the caller's own attachment, not a replay.
         if id(part) in by_marker:
             ordered.append(by_marker[id(part)])
         elif not placed_new:
-            # Record where the attachment landed so the cap skips it; it is not always last.
             if placed_at is not None:
                 placed_at.append(len(ordered))
             ordered.append(new_payload)
@@ -834,13 +902,13 @@ def pixels_in_marker_order(
 
 
 def is_synthetic_image_turn(message) -> bool:
-    """Ordinals count real user turns only, so skip promotion's inserted turns or markers hit history."""
+    """Ordinals count real user turns only, so promotion's turns must be skipped."""
     if not isinstance(message, dict) or message.get("role") != "user":
         return False
     content = message.get("content")
     if not isinstance(content, list):
         return False
-    # Match ALL text parts: a replay merged into the user's question still belongs to that user turn.
+    # All text parts: a replay merged into the user's question is still a user turn.
     texts = [
         part.get("text")
         for part in content
@@ -850,7 +918,7 @@ def is_synthetic_image_turn(message) -> bool:
 
 
 def prepare_image_turn_boundaries(messages: list, template: str | None) -> list:
-    """Balance inserted image turns for Ministral's tool-skipping alternation check."""
+    """Balances inserted image turns, since Ministral's template alternation check skips tool turns."""
     if not isinstance(template, str) or (
         "conversation roles must alternate user and assistant roles except for tool calls and results."
         not in template
@@ -878,7 +946,6 @@ def _with_attachment_markers(
     *,
     after_text: bool = False,
 ) -> dict:
-    """Replace a replay's marker and attribution with the caller's attachment."""
     content = message.get("content")
     own = (
         _without_replay_parts(content)
@@ -895,13 +962,12 @@ def mark_last_user_turn(
     *,
     ordinal: "int | None" = None,
 ) -> list[dict]:
-    """Marks the turn at ordinal, since an attachment can belong to an older question than the newest."""
     out = list(messages)
     markers = [{"type": "image"} for _ in range(count)]
     if ordinal is not None:
         seen = 0
         for index, message in enumerate(out):
-            # Promotion inserts its own user turns first, so the ordinal was counted before they existed.
+            # Ordinals were counted before promotion inserted its user turns.
             if message.get("role") != "user" or is_synthetic_image_turn(message):
                 continue
             if seen == ordinal:
@@ -923,7 +989,7 @@ def promote_history(
     reserve_for_caller: bool = False,
     limit: "int | None" = MAX_TOTAL_MODEL_IMAGES,
 ) -> list[dict]:
-    """Strips envelopes either way (text-only models never see base64); limit None keeps all."""
+    """Strips envelopes even without vision; limit None keeps all images."""
     out, _payloads, promoted = _promote(
         messages, vision, local = False, reserve_for_caller = reserve_for_caller, limit = limit
     )
@@ -939,7 +1005,7 @@ def promote_history_local(
     decode_cache: "dict | None" = None,
     caller_images: Sequence = (),
 ) -> tuple[list[dict], list[str]]:
-    """Pixel-beside-prompt backends; caller_images fills existing markers, kept through trims."""
+    """caller_images fills existing markers and survives trims."""
     out, payloads, _promoted = _promote(
         messages, vision, local = True, decode_cache = decode_cache, caller_images = caller_images
     )
@@ -951,7 +1017,7 @@ def _field(message, key):
 
 
 def resolve_tool_names(messages: Sequence) -> dict:
-    """Pairs each result with the nearest unmatched earlier call of its id; ids like call_0 repeat."""
+    """Pairs each result with the nearest unmatched earlier call of its id, as ids like call_0 repeat."""
     open_calls: dict = {}
     names: dict = {}
     for index, message in enumerate(messages or ()):
@@ -995,36 +1061,30 @@ def _promote(
     caller_payloads = (
         dict(zip(map(id, image_marker_parts(messages)), caller_images)) if caller_images else {}
     )
-    # Resolve once so the provenance gate works on every wire format, not just those that send name.
     call_names = resolve_tool_names(messages)
-    # Set when a later image-free result follows a waiting image, so "above" would name the wrong call.
     interrupted = [False]
-    # Reserve the caller's room before decoding so replay candidates are not decoded just to be dropped.
     _reserved = (
         len(caller_payloads)
         if local
         else (len(_all_image_url_parts(messages)) if vision and reserve_for_caller else 0)
     )
     parsed: dict = {}
-    # Only the final trim is stepped (from the whole history's count); admission keeps the full budget.
+    # Only the final trim is stepped; admission keeps the full budget.
     _total = replay_image_total(messages, parsed) if vision and not local else 0
     eligible = (
         eligible_replay_images(
             messages,
             local = local,
-            # Uncapped: every result's window; the per-turn cap applies at decode.
             budget = len(messages) * MAX_MODEL_IMAGES if limit is None else max(0, limit - _reserved),
             parsed = None if local else parsed,
         )
         if vision
         else {}
     )
-    # One entry per tool result so parallel calls do not share one quota.
     pending: list[list[dict]] = []
-    # One per entry in *pending*: how many that result really returned.
     returned_totals: list[int] = []
     payloads: list[str] = []
-    # Exact part objects promotion creates, so the cap can leave a caller's own attachments alone.
+    # The exact part objects promotion creates, so the cap spares a caller's own attachments.
     promoted: list[dict] = []
 
     def flush(into: "dict | None" = None) -> "dict | None":
@@ -1033,7 +1093,6 @@ def _promote(
             returned_totals.clear()
             return into
         returned = sum(returned_totals) or sum(len(result) for result in pending)
-        # Detached wording for multi-result batches too: 'the tool call above' would be wrong.
         lead = DETACHED_IMAGE_TURN_TEXT if interrupted[0] or len(pending) > 1 else IMAGE_TURN_TEXT
         interrupted[0] = False
         if local:
@@ -1044,7 +1103,7 @@ def _promote(
                 pending.clear()
                 returned_totals.clear()
                 return into
-            encoded = png_payloads_per_result(pending, cache = decode_cache)
+            encoded, label, _index = newest_picture(pending, decode_cache)
             pending.clear()
             returned_totals.clear()
             if not encoded:
@@ -1052,11 +1111,10 @@ def _promote(
             payloads.extend(encoded)
             markers = [{"type": "image"} for _ in encoded]
             if into is None:
-                out.append(placeholder_turn(len(encoded), returned, lead))
+                out.append(placeholder_turn(len(encoded), returned, lead, label))
                 return None
-            # The note must ride the merge: merged bare, the markers read as user attachments, not tool output.
             note = {"type": "text", "text": _turn_text(len(encoded), returned, lead)}
-            return _with_parts(into, [*markers, note])
+            return _with_parts(into, [*label, *markers, note])
         results = list(pending)
         pending.clear()
         returned_totals.clear()
@@ -1068,10 +1126,11 @@ def _promote(
             promoted.extend(part for part in _all_image_url_parts(out) if id(part) not in before)
             return None
         parts = content_parts_per_result(results)
-        promoted.extend(parts)
+        pictures = _pictures(parts)
+        promoted.extend(pictures)
         if not parts:
             return into
-        note = {"type": "text", "text": _turn_text(len(parts), returned, lead)}
+        note = {"type": "text", "text": _turn_text(len(pictures), returned, lead)}
         return _with_parts(into, [*parts, note])
 
     for position, message in enumerate(messages):
@@ -1082,7 +1141,6 @@ def _promote(
             name = message.get("name") or call_names.get(position)
             images = mark_as_taken(images, name)
             if isinstance(name, str) and name and not is_image_tool(name):
-                # A non-MCP result between the images and their turn makes "the tool call above" name web_search.
                 if pending:
                     interrupted[0] = True
                 out.append(
@@ -1090,24 +1148,21 @@ def _promote(
                 )
                 continue
             if images:
-                # Only the entries the cap can still admit are decoded; the text suffix is stripped regardless.
                 admitted = images[: eligible.get(position, len(images))]
                 if admitted:
                     pending.append(admitted)
-                # Count the tool's returned total, not the admitted slice; the frontend's recorded start count wins.
                 returned_totals.append(_returned_count(images))
             elif pending:
                 interrupted[0] = True
             out.append({**message, "content": text or "[image returned]"} if images else message)
             continue
         if pending and vision and message.get("role") == "user":
-            # Merged: two consecutive user turns break strict templates.
             out.append(flush(message))
             continue
         flush()
         out.append(message)
     flush()
-    # A replay carries all image turns, so the cap must hold here or history is re-sent every turn.
+    # A replay carries all image turns, so the cap must hold here too.
     if local:
         protected = ()
         if caller_payloads:
@@ -1122,7 +1177,6 @@ def _promote(
             )
         trim_image_turns(out, payloads, keep = protected)
     elif limit is not None:
-        # Providers cap images in document order (Gemini: 8, rest dropped), so reserve the attachment's room.
         _caller_parts = len(_all_image_url_parts(out)) - len(promoted) if reserve_for_caller else 0
         trim_image_url_turns(
             out,

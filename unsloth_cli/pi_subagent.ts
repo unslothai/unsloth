@@ -216,7 +216,12 @@ async function runLocalAgent(
 			}
 			if (event.type !== "message_end") return;
 			const message = event.message;
-			// Pi reports model/API failures as message_end events while still exiting 0.
+			if (message?.stopReason === "length") {
+				childError = boundedResult(
+					`The local Unsloth agent reached its token limit. Partial response:\n${finalText(message)}`,
+				);
+				return;
+			}
 			if (message?.stopReason === "error" || message?.stopReason === "aborted") {
 				childError =
 					(typeof message.errorMessage === "string" && message.errorMessage) ||

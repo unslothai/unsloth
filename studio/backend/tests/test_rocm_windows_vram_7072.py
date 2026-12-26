@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows hipMemGetInfo reports free equal to total, so per-GPU VRAM comes from the adapter counter."""
-
 from __future__ import annotations
 
 import subprocess
@@ -32,6 +30,11 @@ def _shared_setup_2(monkeypatch):
     )
 
 
+@pytest.fixture(autouse = True)
+def _get_counter_only(monkeypatch):
+    monkeypatch.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
+
+
 GB = 1024**3
 MiB = 1024**2
 
@@ -42,7 +45,6 @@ def _fake_torch(
     free_equals_total = False,
     used_per_device = None,
 ):
-    """Build a fake `torch` module. devices: list of (name, total_bytes[, gfx])."""
     dev = list(devices)
 
     class _Props:
@@ -87,7 +89,6 @@ def _adapter_output(adapters):
 
 
 def _engine_output(samples):
-    """``GPU Engine`` rows in the shape Get-Counter is asked to emit."""
     if not samples:
         return "__NONE__\n"
     return "".join(f"{name}|{value}\n" for name, value in samples)
@@ -120,21 +121,19 @@ def _subprocess_run(
 
 
 def _pdh_feed(luid):
-    """The in-process PDH read, fed by whatever fake ``subprocess.run`` the test installed."""
     out = hw.subprocess.run(["pdh", f"GPU Engine(*luid {luid:#x}*)"], capture_output = True).stdout
     return [tuple(line.rsplit("|", 1)) for line in out.splitlines() if "|" in line]
 
 
 @pytest.fixture
 def win_rocm(monkeypatch):
-    """Configure the hardware module as a Windows ROCm host with 2 visible GPUs."""
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
     monkeypatch.setattr(hw, "IS_ROCM", True)
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw.sys, "platform", "win32")
     monkeypatch.setattr(hw, "_smi_query", lambda *a, **k: None)
     monkeypatch.setattr(hw, "_rocm_windows_adapter_engine_samples", _pdh_feed)
-    # Force the capacity-ranking path: a Windows dev box would otherwise query its own HIP/registry.
+    # Force capacity ranking: a Windows dev box would otherwise query its own HIP/registry.
     monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda: {})
     monkeypatch.setattr(hw, "_rocm_windows_hip_adapter_ids", lambda ordinals, names: None)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,1")
@@ -223,7 +222,7 @@ def test_match_adapter_pairs_and_clamps():
 
 
 def test_match_adapter_pairs_single_device_past_placeholder_adapters():
-    # gfx1151 Strix Halo shape: placeholders at exactly 0 cannot hold the survivor's bytes.
+    # Placeholders at exactly 0 cannot hold the survivor's bytes.
     assert hw._match_adapter_used_to_devices([1.2 * GB, 0.0, 0.0], [89 * GB]) == [1.2 * GB]
     assert hw._match_adapter_used_to_devices([0.0, 1.2 * GB, 0.0], [89 * GB]) == [1.2 * GB]
     assert hw._match_adapter_used_to_devices([100 * GB, 0.0, 0.0], [48 * GB]) == [None]
@@ -237,7 +236,7 @@ def test_match_adapter_reports_unknown_when_more_active_than_visible():
 
 
 def test_unified_used_sums_dedicated_and_shared_for_the_compute_adapter(monkeypatch):
-    # APU: Dedicated saturates at the carve-out and overflow lands in Shared, so only the sum tracks.
+    # On APUs Dedicated saturates at the carve-out and overflows into Shared, so sum both.
     def fake(counter = "Dedicated Usage"):
         if counter == "Dedicated Usage":
             return [("luid_compute", 30.5 * GB), ("luid_placeholder", 0.0)]
@@ -280,7 +279,6 @@ def test_unified_used_declines_when_the_compute_adapter_is_ambiguous(monkeypatch
 
 
 def test_unified_used_declines_rather_than_falling_back_to_dedicated_only(monkeypatch):
-    # A failed Shared query declines: dedicated-only is wrong above the carve-out and overstates free.
     def fake(counter = "Dedicated Usage"):
         return [("luid_compute", 1.2 * GB)] if counter == "Dedicated Usage" else None
 
@@ -323,7 +321,6 @@ def test_match_adapter_reports_unknown_when_hidden_usage_fits_visible_card():
 
 
 def test_match_adapter_capacity_forced_matrix():
-    """Usage is attributed only if counters match the visible devices and exceed every smaller card."""
     m = hw._match_adapter_used_to_devices
     assert m([40 * GB, 0.5 * GB, 3 * MiB], [48 * GB, 8 * GB]) == [40 * GB, None]
     assert m([40 * GB, 20 * GB, 5 * GB, 3 * MiB], [48 * GB, 24 * GB, 8 * GB]) == [
@@ -376,7 +373,6 @@ SOLO_REGISTRY = {0x15369: {"name": "AMD Radeon RX 9060 XT", "gfx": "gfx1200"}}
 
 @pytest.fixture
 def win_rocm_solo(win_rocm, monkeypatch):
-    """Windows ROCm host with a single visible GPU and a readable DirectX map."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(SOLO_DEVICE, free_equals_total = True))
     monkeypatch.setattr(
@@ -404,6 +400,9 @@ def test_normalize_adapter_name():
     assert hw._normalize_adapter_name("AMD Radeon RX 9070") != hw._normalize_adapter_name(
         "AMD Radeon RX 9070 XT"
     )
+    assert hw._normalize_adapter_name("AMD Radeon RX6500 XT") == hw._normalize_adapter_name(
+        "AMD Radeon RX 6500 XT"
+    )
 
 
 def test_parse_adapter_family_gfx():
@@ -415,7 +414,6 @@ def test_parse_adapter_family_gfx():
 
 
 def test_single_gpu_reports_used_instead_of_unknown(win_rocm_solo):
-    """The regression: one visible GPU plus placeholder counters read Unknown."""
     result = hw.get_visible_gpu_utilization()
     (device,) = result["devices"]
     assert device["vram_used_gb"] == pytest.approx(3.0, abs = 0.01)
@@ -425,15 +423,12 @@ def test_single_gpu_reports_used_instead_of_unknown(win_rocm_solo):
 
 
 def test_single_gpu_train_page_reports_used(win_rocm_solo):
-    """Same figure on get_gpu_utilization, the Train page's GPU Monitor."""
     (device,) = hw.get_gpu_utilization()["devices"]
     assert device["vram_used_gb"] == pytest.approx(3.0, abs = 0.01)
     assert device["gpu_utilization_pct"] == 12.0
 
 
 def test_luid_join_beats_a_busy_foreign_adapter(win_rocm, monkeypatch):
-    """An idle AMD card beside a busy foreign GPU reports the AMD card's own
-    usage. Capacity ranking has no vendor key here and declines outright."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(SOLO_DEVICE, free_equals_total = True))
     adapters = [
@@ -451,7 +446,6 @@ def test_luid_join_beats_a_busy_foreign_adapter(win_rocm, monkeypatch):
 
 
 def test_identical_cards_keep_aggregate_but_not_per_device(win_rocm, monkeypatch):
-    """Identical cards share Description and arch; keep the sum, not per-device readings."""
     monkeypatch.setitem(
         sys.modules,
         "torch",
@@ -485,7 +479,6 @@ IGPU_DGPU_ADAPTERS = [
 
 
 def test_igpu_and_dgpu_each_report_their_own(win_rocm, monkeypatch):
-    """The dGPU keeps its LUID usage while the shared iGPU declines."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(
         hw,
@@ -502,7 +495,6 @@ def test_igpu_and_dgpu_each_report_their_own(win_rocm, monkeypatch):
 
 
 def test_a_name_the_two_sides_spell_differently_still_joins(win_rocm, monkeypatch):
-    """DirectX reads the INF name, HIP the ASIC record; one iGPU gets two spellings."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(
         hw,
@@ -518,7 +510,6 @@ def test_a_name_the_two_sides_spell_differently_still_joins(win_rocm, monkeypatc
 
 
 def test_the_arch_answers_when_the_names_do_not(win_rocm, monkeypatch):
-    """A generic iGPU name that normalising cannot fix; the gfx target still separates it."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(
         hw,
@@ -535,7 +526,6 @@ def test_the_arch_answers_when_the_names_do_not(win_rocm, monkeypatch):
 
 
 def test_a_partial_name_pass_still_lets_the_arch_finish_the_job(win_rocm, monkeypatch):
-    """After a partial name pass, the arch pass still runs and places the remaining cards."""
     devices_spec = [
         ("AMD Radeon PRO W7900", 48 * GB, "gfx1100"),
         ("AMD Radeon RX 9070", 16 * GB, "gfx1201"),
@@ -570,7 +560,6 @@ def test_a_partial_name_pass_still_lets_the_arch_finish_the_job(win_rocm, monkey
 
 
 def test_the_arch_pass_needs_every_record_to_have_one(win_rocm, monkeypatch):
-    """Records lacking AdapterFamily must abort the arch pass, else others stand in for the missing one."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(
         sys.modules,
@@ -599,7 +588,6 @@ def test_the_arch_pass_needs_every_record_to_have_one(win_rocm, monkeypatch):
 
 
 def test_luid_join_declines_and_falls_back(win_rocm, monkeypatch):
-    """A decline returns the counters to capacity ranking rather than inventing a figure."""
     dev_meta = [{"name": "AMD Radeon RX 9060 XT", "gfx": "gfx1200", "total_bytes": 16 * GB}]
     join = hw._match_adapter_used_by_luid
 
@@ -631,9 +619,6 @@ def test_luid_join_declines_and_falls_back(win_rocm, monkeypatch):
 
 
 def _fake_winreg(subkeys):
-    """A `winreg` over ``{subkey: {value: data}}``. An Exception in place of a
-    subkey's dict raises on open; one in place of a value raises on read."""
-
     class _Key:
         def __init__(self, name):
             self.name = name
@@ -732,7 +717,6 @@ def test_registry_reads_optional_dedicated_memory(on_windows, monkeypatch):
 
 
 def test_a_record_that_will_not_read_declines_the_whole_map(on_windows, monkeypatch):
-    """A partial map looks complete at the join; one unreadable record declines the whole map."""
     denied = PermissionError(5, "access is denied")
     for broken in (
         denied,
@@ -782,8 +766,6 @@ TWIN_ADAPTERS = [
 
 
 def _hip_ids(*identities):
-    """Stand in for the ctypes probe: (luid, node_mask) per queried ordinal."""
-
     def probe(ordinals, names):
         probe.asked = list(ordinals)
         return [identities[o] for o in ordinals]
@@ -793,7 +775,6 @@ def _hip_ids(*identities):
 
 
 def test_hip_luid_separates_two_of_one_model(win_rocm, monkeypatch):
-    """DirectX cannot split identical cards: aggregate only; HIP LUIDs stay distinct."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(TWIN_CARDS, free_equals_total = True))
     monkeypatch.setattr(
         hw.subprocess, "run", _subprocess_run(adapter_output = _adapter_output(TWIN_ADAPTERS))
@@ -809,7 +790,7 @@ def test_hip_luid_separates_two_of_one_model(win_rocm, monkeypatch):
 
 
 def test_hip_is_asked_about_the_ordinal_that_answered(win_rocm, monkeypatch):
-    """dev_meta compacts when a probe fails, so its positions are not HIP ordinals; ask by ordinal."""
+    """dev_meta compacts when a probe fails, so its positions are not HIP ordinals."""
     monkeypatch.setitem(
         sys.modules,
         "torch",
@@ -830,7 +811,6 @@ def test_hip_is_asked_about_the_ordinal_that_answered(win_rocm, monkeypatch):
 
 
 def test_linked_nodes_keep_the_aggregate_but_not_per_device(win_rocm, monkeypatch):
-    """Two ordinals share one LUID; phys_N nodes have no owner map, so only the sum is trusted."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(TWIN_CARDS, free_equals_total = True))
     adapters = [
         ("luid_0x00000000_0x0000aaaa_phys_0", 10 * GB),
@@ -849,7 +829,6 @@ def test_linked_nodes_keep_the_aggregate_but_not_per_device(win_rocm, monkeypatc
 
 
 def test_a_node_the_visible_ordinals_do_not_own_declines(win_rocm, monkeypatch):
-    """One ordinal holds one node of a two-node adapter; the node mask keeps the other node out."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(sys.modules, "torch", _fake_torch([TWIN_CARDS[0]], free_equals_total = True))
     adapters = [
@@ -867,9 +846,6 @@ def test_a_node_the_visible_ordinals_do_not_own_declines(win_rocm, monkeypatch):
 
 
 def test_a_node_count_that_matches_the_wrong_nodes_is_not_ownership(win_rocm, monkeypatch):
-    """One ordinal owning node 0 of a linked adapter, whose own sample is missing while
-    the node it does NOT own reports: the counts agree, only the identities disagree.
-    Taking that as ownership would sum the other node's work as this card's."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(sys.modules, "torch", _fake_torch([TWIN_CARDS[0]], free_equals_total = True))
     monkeypatch.setattr(hw, "_rocm_windows_hip_adapter_ids", _hip_ids((0xAAAA, 0b01)))
@@ -917,7 +893,6 @@ def test_hip_luid_join_declines_and_falls_back(win_rocm, monkeypatch):
 
 
 def test_hip_luid_join_bounds_the_counter_by_the_carve_out(win_rocm, monkeypatch):
-    """Unified APUs report the whole pool as total, so bound the counter by the carve-out instead."""
     apu = [
         {
             "visible_ordinal": 0,
@@ -939,8 +914,6 @@ def test_hip_luid_join_bounds_the_counter_by_the_carve_out(win_rocm, monkeypatch
 
 
 class _Callable:
-    """A ctypes function pointer: callable, and argtypes/restype are settable."""
-
     def __init__(self, fn):
         self._fn = fn
         self.argtypes = None
@@ -971,8 +944,6 @@ def _fake_ctypes(
     has_symbol = True,
     rc = 0,
 ):
-    """A `ctypes` whose loaded amdhip64 answers with ``blobs[ordinal]``."""
-
     class _Buffer:
         def __init__(self, size):
             self.data = bytes(size)
@@ -1008,7 +979,6 @@ def _fake_ctypes(
 
 @pytest.fixture
 def hip_probe_host(monkeypatch):
-    """Windows with torch's HIP 7 runtime loaded, so the probe runs for real."""
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(SOLO_DEVICE))
     return monkeypatch
@@ -1025,7 +995,6 @@ def test_hip_probe_reads_the_luid_and_node_mask(hip_probe_host, monkeypatch):
 
 
 def test_hip_probe_needs_the_name_to_read_back(hip_probe_host, monkeypatch):
-    """The R0600 offsets are hardcoded, so reading the name back is what catches a moved layout."""
     monkeypatch.setitem(
         sys.modules, "ctypes", _fake_ctypes([_r0600_blob("Some Other Struct", 0x14AD4)])
     )
@@ -1050,9 +1019,6 @@ def test_hip_probe_is_windows_only(monkeypatch):
 
 
 def test_unified_memory_adopts_torch_total_even_when_used_unknown():
-    """Windows ROCm unified-memory APU: torch's used is None but its total (the full
-    GTT pool) is authoritative. The correction must still adopt the larger total;
-    used stays at amd-smi's figure when torch's is unknown."""
     metrics = {"vram_total_gb": 8.0, "vram_used_gb": 2.0, "vram_utilization_pct": 25.0}
     hw._apply_unified_memory_correction(metrics, {"total_gb": 124.0, "used_gb": None, "index": 0})
     assert metrics["vram_total_gb"] == 124.0
@@ -1061,7 +1027,6 @@ def test_unified_memory_adopts_torch_total_even_when_used_unknown():
 
 
 def test_unified_memory_overwrites_used_when_torch_used_known():
-    """Torch's larger total and known used are both adopted; utilization is recomputed."""
     metrics = {"vram_total_gb": 8.0, "vram_used_gb": 2.0, "vram_utilization_pct": 25.0}
     hw._apply_unified_memory_correction(metrics, {"total_gb": 124.0, "used_gb": 40.0, "index": 0})
     assert metrics["vram_total_gb"] == 124.0
@@ -1070,7 +1035,6 @@ def test_unified_memory_overwrites_used_when_torch_used_known():
 
 
 def test_unified_memory_no_op_when_torch_total_not_larger():
-    """A discrete GPU where torch total does not exceed amd-smi's is left untouched."""
     metrics = {"vram_total_gb": 48.0, "vram_used_gb": 10.0, "vram_utilization_pct": 20.8}
     hw._apply_unified_memory_correction(metrics, {"total_gb": 48.0, "used_gb": None, "index": 0})
     assert metrics["vram_total_gb"] == 48.0
@@ -1097,7 +1061,6 @@ def test_unified_used_keeps_a_successful_query_that_omits_the_luid(monkeypatch):
 
 
 def test_per_device_vram_uses_the_snapshot_it_is_given(monkeypatch):
-    # No re-sample: the cardinality check must see the same sample attribution runs on.
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(
         hw,
@@ -1124,10 +1087,7 @@ def test_per_device_vram_uses_the_snapshot_it_is_given(monkeypatch):
     assert devices[0]["used_gb"] == round(1.2 * GB / (1024**3), 2)
 
 
-# Capacity comparisons must use the dedicated carve-out, not the widened pool total.
 def test_counter_capacity_prefers_the_dedicated_total():
-    """dedicated_bytes wins when present, total_bytes when it is not, so this is
-    right both before and after the widening lands."""
     assert hw._adapter_counter_capacity({"total_bytes": 8 * GB}) == float(8 * GB)
     assert hw._adapter_counter_capacity(
         {"total_bytes": 128 * GB, "dedicated_bytes": 8 * GB}
@@ -1135,7 +1095,6 @@ def test_counter_capacity_prefers_the_dedicated_total():
 
 
 def test_the_luid_join_bounds_counters_by_the_carve_out_not_the_pool():
-    """A 9 GiB counter fits no 8 GiB carve-out, so the join declines rather than using the 128 GiB pool."""
     dev_meta = [
         {
             "name": "AMD Radeon(TM) 8060S Graphics",
@@ -1154,7 +1113,6 @@ def test_the_luid_join_bounds_counters_by_the_carve_out_not_the_pool():
 
 
 def test_a_name_collision_falls_through_to_the_gfx_pass(win_rocm, monkeypatch):
-    """Two cards share a Description but differ in arch, so a name collision must fall through to gfx."""
     monkeypatch.setitem(
         sys.modules,
         "torch",
@@ -1193,7 +1151,6 @@ def test_a_name_collision_falls_through_to_the_gfx_pass(win_rocm, monkeypatch):
 
 
 def test_the_measured_strix_halo_registry(win_rocm, monkeypatch):
-    """Windows 8060S registry: LUID is an Int64, no AdapterFamily is written, one instance has no record."""
     records = {86826: {"name": "AMD Radeon(TM) 8060S Graphics"}}
     monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda: records)
     adapters = [
@@ -1218,7 +1175,6 @@ def test_the_measured_strix_halo_registry(win_rocm, monkeypatch):
 
 
 def test_the_measured_strix_halo_needs_the_join_for_any_aggregate(win_rocm, monkeypatch):
-    """gfx1151 shows three counter instances for one GPU, so only the LUID join yields an aggregate."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(
         sys.modules,
@@ -1263,7 +1219,6 @@ def test_the_measured_strix_halo_needs_the_join_for_any_aggregate(win_rocm, monk
 
 
 def test_the_join_declines_usage_it_cannot_place(win_rocm, monkeypatch):
-    """Unclaimed counter must not pair with the remaining card, or a hidden card's bytes read as visible."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(
         sys.modules,
@@ -1319,9 +1274,6 @@ def test_windows_apu_total_is_the_driver_pool_not_the_carve_out(win_rocm, monkey
 
 
 def test_an_unsettled_classifier_does_not_cost_a_card_its_occupancy(win_rocm, monkeypatch):
-    """The classifier answers "carve-out" for a discrete card too whenever the
-    runtime leaves it unsettled (no integrated flag, HIP below 6.2). The driver
-    total comes back equal there, so nothing widened and nothing is unknown."""
     torch = _fake_torch(DEVICES, free_equals_total = True)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(hw, "_rocm_props_total_is_carve_out", lambda props: True)
@@ -1331,7 +1283,6 @@ def test_an_unsettled_classifier_does_not_cost_a_card_its_occupancy(win_rocm, mo
 
 
 def test_a_discrete_card_must_not_pay_a_context_for_its_total(win_rocm, monkeypatch):
-    """Only APUs call mem_get_info for total; a discrete card must not attach a context."""
     torch = _fake_torch(DEVICES, free_equals_total = True)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(
@@ -1354,7 +1305,6 @@ MIXED_ADAPTERS = [
 
 
 def _mixed_host(monkeypatch):
-    """APU (8 GiB carve-out, 128 GiB pool) at ordinal 0, discrete 24 GiB at 1."""
     torch = _fake_torch(MIXED, free_equals_total = True)
     monkeypatch.setitem(sys.modules, "torch", torch)
     # _Props has no is_integrated, so the classifier stays patched, keyed on the total.
@@ -1372,7 +1322,6 @@ def _mixed_host(monkeypatch):
 
 
 def test_widened_apu_total_does_not_cost_the_discrete_card_its_usage(win_rocm, monkeypatch):
-    """A widened APU pool must not cost the discrete card its usage; the 10 GiB counter stays on it."""
     _mixed_host(monkeypatch)
     monkeypatch.setattr(
         hw.subprocess, "run", _subprocess_run(adapter_output = _adapter_output(MIXED_ADAPTERS))
@@ -1386,7 +1335,6 @@ def test_widened_apu_total_does_not_cost_the_discrete_card_its_usage(win_rocm, m
 
 
 def test_widened_apu_total_does_not_make_every_pairing_ambiguous(win_rocm, monkeypatch):
-    """Widening the APU to the pool must not make every mixed-host ranking look swappable."""
     _mixed_host(monkeypatch)
     monkeypatch.setattr(
         hw.subprocess, "run", _subprocess_run(adapter_output = _adapter_output(MIXED_ADAPTERS[:2]))
@@ -1398,7 +1346,6 @@ def test_widened_apu_total_does_not_make_every_pairing_ambiguous(win_rocm, monke
 
 
 def test_widened_apu_total_does_not_admit_an_impossible_counter(win_rocm, monkeypatch):
-    """A 50 GiB counter that fits no visible card must make every device Unknown, not shift the readings."""
     torch = _fake_torch(
         [
             ("AMD Radeon(TM) 8060S Graphics", 8 * GB),
@@ -1430,7 +1377,6 @@ def test_widened_apu_total_does_not_admit_an_impossible_counter(win_rocm, monkey
 
 
 def test_a_driver_total_below_the_carve_out_is_not_adopted(win_rocm, monkeypatch):
-    """A driver total below props.total_memory is refused, or free clamps to zero on a mostly empty card."""
     torch = _fake_torch(DEVICES, free_equals_total = True)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setattr(hw, "_rocm_props_total_is_carve_out", lambda props: True)
@@ -1444,7 +1390,6 @@ def test_a_driver_total_below_the_carve_out_is_not_adopted(win_rocm, monkeypatch
 
 
 def test_a_failing_carve_out_probe_keeps_the_device(win_rocm, monkeypatch):
-    """A throwing carve-out probe costs only the correction, never the device's visible-set slot."""
     torch = _fake_torch(DEVICES, free_equals_total = True)
     monkeypatch.setitem(sys.modules, "torch", torch)
 
@@ -1458,7 +1403,6 @@ def test_a_failing_carve_out_probe_keeps_the_device(win_rocm, monkeypatch):
 
 
 def test_the_inventory_path_also_refuses_to_shrink_a_total(monkeypatch):
-    """Inventory path must not shrink a total either, since an understated total hides models that fit."""
     # Pin get_device: on a GPU-less CI runner cached detection answers CPU and empties the inventory.
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
     monkeypatch.setattr(hw, "IS_ROCM", True)
@@ -1475,7 +1419,6 @@ def test_the_inventory_path_also_refuses_to_shrink_a_total(monkeypatch):
 
 
 def _apu_host(monkeypatch, unified_used = 12.0 * GB):
-    """Lone 8 GiB carve-out APU with a 128 GiB pool; the Dedicated plus Shared figure is patched in."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     torch = _fake_torch([APU])
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -1489,8 +1432,6 @@ def _apu_host(monkeypatch, unified_used = 12.0 * GB):
 
 
 def test_widened_total_survives_get_gpu_utilization(win_rocm, monkeypatch):
-    """The corrected total must reach the get_gpu_utilization payload, and unknown occupancy must
-    stay unknown, not zero, through the legacy primary-device mirror."""
     _apu_host(monkeypatch)
 
     result = hw.get_gpu_utilization()
@@ -1502,8 +1443,6 @@ def test_widened_total_survives_get_gpu_utilization(win_rocm, monkeypatch):
 
 
 def test_the_system_tab_does_not_invent_free_vram_on_an_apu(win_rocm, monkeypatch):
-    """Guards against a 128 GiB card reporting 128 GiB free while a model sits in the shared pool;
-    free is total minus used, so unknown used must not default to zero."""
     _apu_host(monkeypatch)
 
     devices = hw.get_visible_gpu_utilization()["devices"]
@@ -1513,8 +1452,6 @@ def test_the_system_tab_does_not_invent_free_vram_on_an_apu(win_rocm, monkeypatc
 
 
 def test_a_declining_unified_read_leaves_the_apu_unknown(win_rocm, monkeypatch):
-    """If the unified sum cannot be established, the carve-out reading must not stand under a
-    pool-sized total, where it makes a loaded 128 GiB card look nearly free."""
     _apu_host(monkeypatch, unified_used = None)
 
     devices, aggregate = hw._rocm_windows_per_device_vram([0])
@@ -1524,7 +1461,6 @@ def test_a_declining_unified_read_leaves_the_apu_unknown(win_rocm, monkeypatch):
 
 
 def test_shared_usage_needs_a_positively_unified_part(win_rocm, monkeypatch):
-    """Shared usage is outside props.total_memory; sum it only for positively unified cards."""
     _apu_host(monkeypatch, unified_used = 90.0 * GB)
     monkeypatch.setattr(hw, "_rocm_props_are_positively_unified", lambda props: False)
 
@@ -1535,7 +1471,7 @@ def test_shared_usage_needs_a_positively_unified_part(win_rocm, monkeypatch):
 
 
 def test_a_nonzero_sub_threshold_row_declines_the_unified_sum(win_rocm, monkeypatch):
-    """A nonzero sub-threshold row could be a hidden GPU's counter, so the unified sum needs exact zeros."""
+    """A nonzero sub-threshold row may be a hidden GPU's counter."""
     _apu_host(monkeypatch, unified_used = 30.0 * GB)
     monkeypatch.setattr(
         hw.subprocess,
@@ -1556,8 +1492,7 @@ def test_a_nonzero_sub_threshold_row_declines_the_unified_sum(win_rocm, monkeypa
 
 
 def test_a_negative_counter_never_publishes_negative_usage(win_rocm, monkeypatch):
-    """A negative counter must never publish negative usage; the helper is stubbed here so the
-    consumer clamp, not the helper's decline, is what gets tested."""
+    """The helper is stubbed so the consumer clamp is tested, not the helper's decline."""
     _apu_host(monkeypatch, unified_used = -5.0 * GB)
 
     devices, aggregate = hw._rocm_windows_per_device_vram([0])
@@ -1566,7 +1501,6 @@ def test_a_negative_counter_never_publishes_negative_usage(win_rocm, monkeypatch
 
 
 def test_an_apu_beside_a_discrete_card_probes_only_the_apu(win_rocm, monkeypatch):
-    """APU beside a discrete card: the APU widens, the discrete card keeps its usage and is never probed."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,1")
     torch = _fake_torch(
         [
@@ -1608,7 +1542,7 @@ def test_an_apu_beside_a_discrete_card_probes_only_the_apu(win_rocm, monkeypatch
 
 
 def test_the_poll_does_not_probe_an_unclassified_discrete_card(win_rocm, monkeypatch):
-    """mem_get_info leaves a ~612 MiB HIP context behind, so the poll must not probe unclassified cards."""
+    """mem_get_info leaves a HIP context behind, so the poll must not probe unclassified cards."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,1")
     torch = _fake_torch(DEVICES)
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -1622,7 +1556,7 @@ def test_the_poll_does_not_probe_an_unclassified_discrete_card(win_rocm, monkeyp
 
 
 def test_a_failed_driver_probe_keeps_the_apu_on_the_dedicated_counter(win_rocm, monkeypatch):
-    """A confirmed APU whose probe fails keeps Dedicated usage; summing Shared would fabricate 100%."""
+    """Summing Shared after a failed probe would fabricate 100% usage."""
     _apu_host(monkeypatch, unified_used = 40.0 * GB)
     torch = sys.modules["torch"]
     monkeypatch.setattr(
@@ -1638,7 +1572,7 @@ def test_a_failed_driver_probe_keeps_the_apu_on_the_dedicated_counter(win_rocm, 
 
 
 def test_the_measured_strix_halo_at_64_gib_held(win_rocm, monkeypatch):
-    """Dedicated plateaus at the carve-out at 64 GiB held; alone it overstates free, the OOM direction."""
+    """Dedicated plateaus at the carve-out, so alone it overstates free memory."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     torch = _fake_torch([("AMD Radeon(TM) 8060S Graphics", int(89.465 * GB))])
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -1674,7 +1608,6 @@ def test_the_measured_strix_halo_at_64_gib_held(win_rocm, monkeypatch):
 
 
 def test_a_confirmed_apu_takes_the_unified_sum_even_unwidened(win_rocm, monkeypatch):
-    """Confirmed APU uses the unified sum even unwidened, because Dedicated alone plateaus at carve-out."""
     _apu_host(monkeypatch, unified_used = 4.0 * GB)
     torch = sys.modules["torch"]
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda i: (0, APU[1]))
@@ -1686,7 +1619,7 @@ def test_a_confirmed_apu_takes_the_unified_sum_even_unwidened(win_rocm, monkeypa
 
 
 def test_the_unified_sum_is_clamped_to_the_widened_total(win_rocm, monkeypatch):
-    """Driver and desktop use can exceed the pool, so the unified sum is clamped to the total."""
+    """Driver and desktop use can exceed the pool."""
     _apu_host(monkeypatch, unified_used = 140.0 * GB)
 
     devices, aggregate = hw._rocm_windows_per_device_vram([0])
@@ -1695,7 +1628,6 @@ def test_the_unified_sum_is_clamped_to_the_widened_total(win_rocm, monkeypatch):
 
 
 def test_the_dedicated_snapshot_is_not_sampled_twice(win_rocm, monkeypatch):
-    """Re-sampling would spawn another PowerShell call and answer from a different instant."""
     _apu_host(monkeypatch)
     seen = []
     monkeypatch.setattr(
@@ -1709,8 +1641,7 @@ def test_the_dedicated_snapshot_is_not_sampled_twice(win_rocm, monkeypatch):
 
 
 def test_an_unavailable_dedicated_snapshot_is_not_requeried(win_rocm, monkeypatch):
-    """Passing None for an unavailable Dedicated snapshot reads as not supplied, so the helper
-    re-runs the query on the polled telemetry path."""
+    """The helper reads a None snapshot as not supplied and re-runs the query."""
     _apu_host(monkeypatch)
     monkeypatch.setattr(hw, "_rocm_windows_perf_counter_vram_by_adapter", lambda *a, **k: None)
     seen = []
@@ -1727,9 +1658,6 @@ def test_an_unavailable_dedicated_snapshot_is_not_requeried(win_rocm, monkeypatc
 
 
 def test_a_negative_counter_reading_is_declined(win_rocm, monkeypatch):
-    """A negative counter is a broken reading, not low usage; the caller clamps only the upper
-    bound, so it would publish negative used and free above total."""
-
     def counters(counter = "Dedicated Usage"):
         if counter == "Dedicated Usage":
             return [("luid_0x00000000_0x0000abcd_phys_0", 2.0 * GB)]
@@ -1741,7 +1669,7 @@ def test_a_negative_counter_reading_is_declined(win_rocm, monkeypatch):
 
 @pytest.mark.parametrize("system", ["Linux", "Darwin"])
 def test_the_windows_path_is_inert_off_windows(win_rocm, monkeypatch, system):
-    """Linux, macOS and WSL (which reports Linux) never reach this path."""
+    """WSL reports Linux."""
     monkeypatch.setattr(hw.platform, "system", lambda: system)
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(DEVICES))
     monkeypatch.setattr(
@@ -1751,7 +1679,7 @@ def test_the_windows_path_is_inert_off_windows(win_rocm, monkeypatch, system):
     assert hw._rocm_windows_per_device_vram([0, 1]) == ([], None)
 
 
-# Radeon 780M (gfx1103): mem_get_info total 17303 MiB = 8 GiB carve-out + 75% of the WDDM shared heap.
+# Radeon 780M: mem_get_info total = 8 GiB carve-out + 75% of the WDDM shared heap.
 PHOENIX_CARVE_OUT = 8.0 * GB
 PHOENIX_POOL = 17303 * MiB
 PHOENIX_RESIDENT = 12.0 * GB
@@ -1764,7 +1692,6 @@ def _phoenix_host(
     gfx = "gfx1103",
     name = "AMD Radeon(TM) 780M Graphics",
 ):
-    """The real _rocm_props_are_positively_unified runs unpatched on a pre-6.2 HIP runtime APU."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     torch = _fake_torch([(name, int(PHOENIX_POOL), gfx)])
     torch.__version__ = "2.9.0+rocm6.1"
@@ -1785,7 +1712,7 @@ def _phoenix_host(
 
 
 def test_a_phoenix_apu_is_positively_unified_by_exact_arch(win_rocm):
-    """gfx1103 is an integrated part only, so naming it cannot upgrade a carve-out total."""
+    """gfx1103 is only an integrated part."""
 
     class _P:
         name = "AMD Radeon(TM) 780M Graphics"
@@ -1801,8 +1728,6 @@ def test_a_phoenix_apu_is_positively_unified_by_exact_arch(win_rocm):
 
 
 def test_a_discrete_card_is_not_positively_unified(win_rocm):
-    """Shared bytes are host memory that a discrete card's props.total_memory never counted."""
-
     class _P:
         name = "AMD Radeon RX 7900 XTX"
         gcnArchName = "gfx1100"
@@ -1815,7 +1740,6 @@ def test_a_discrete_card_is_not_positively_unified(win_rocm):
 
 
 def test_a_phoenix_pool_total_takes_the_shared_sum_not_the_plateau(win_rocm, monkeypatch):
-    """A phoenix pool total takes the shared sum, not the plateau, or free is overstated by 4.10 GB."""
     _phoenix_host(monkeypatch)
 
     devices, aggregate = hw._rocm_windows_per_device_vram([0])
@@ -1826,8 +1750,6 @@ def test_a_phoenix_pool_total_takes_the_shared_sum_not_the_plateau(win_rocm, mon
 
 
 def test_a_discrete_card_on_the_same_runtime_keeps_the_dedicated_counter(win_rocm, monkeypatch):
-    """An unsettled runtime must not let Shared Usage into a discrete card's numerator, and its
-    total is never probed for a pool it lacks."""
     torch = _phoenix_host(monkeypatch, gfx = "gfx1100", name = "AMD Radeon RX 7900 XTX")
     monkeypatch.setattr(
         torch.cuda, "mem_get_info", lambda i: pytest.fail("a discrete card must not be asked")
@@ -1839,7 +1761,7 @@ def test_a_discrete_card_on_the_same_runtime_keeps_the_dedicated_counter(win_roc
     assert aggregate == pytest.approx(7.90, abs = 0.01)
 
 
-# This card at 17%, other adapters at 61%, so a wrong selection still reads 78.
+# This card reads 17 and others 61, so a wrong selection reads 78.
 FOREIGN_ENGINES = [
     ("pid_100_luid_0x00000000_0x00015369_phys_0_eng_0_engtype_3D", 12.0),
     ("pid_101_luid_0x00000000_0x00015369_phys_0_eng_0_engtype_3D", 5.0),
@@ -1853,7 +1775,6 @@ def _engine_query(
     adapters,
     engine_samples = None,
 ):
-    """Run the poll; hand back the devices and the counter path."""
     seen = []
     inner = _subprocess_run(adapter_output = _adapter_output(adapters), engine_samples = engine_samples)
 
@@ -1882,7 +1803,6 @@ def test_gpu_utilization_counts_only_this_adapters_engines(win_rocm, monkeypatch
 
 
 def test_gpu_utilization_falls_back_to_every_engine(win_rocm, monkeypatch):
-    """No HIP identity means no LUID to narrow to, and the host sum beats no reading."""
     _solo_host(monkeypatch)
 
     (device,), _ = _engine_query(monkeypatch, SOLO_ADAPTERS, FOREIGN_ENGINES)
@@ -1890,7 +1810,6 @@ def test_gpu_utilization_falls_back_to_every_engine(win_rocm, monkeypatch):
 
 
 def test_a_linked_adapters_hidden_nodes_are_not_this_devices_engines(win_rocm, monkeypatch):
-    """Narrowing needs the VRAM join to prove the device is the whole adapter."""
     _solo_host(monkeypatch, (0x15369, 0b01))
     linked = [
         ("luid_0x00000000_0x00015369_phys_0", 3 * GB),
@@ -1903,7 +1822,6 @@ def test_a_linked_adapters_hidden_nodes_are_not_this_devices_engines(win_rocm, m
 
 
 def test_a_known_luid_reads_in_process_not_through_powershell(win_rocm, monkeypatch):
-    """Ref 18005: a standard user's Get-Counter overran its timeout; the LUID match here still decides."""
     _solo_host(monkeypatch, (0x15369, 0))
 
     _, query = _engine_query(monkeypatch, SOLO_ADAPTERS, FOREIGN_ENGINES)
@@ -1911,7 +1829,6 @@ def test_a_known_luid_reads_in_process_not_through_powershell(win_rocm, monkeypa
 
 
 def test_a_longer_luid_that_starts_the_same_is_not_this_adapter(win_rocm, monkeypatch):
-    """0x153690 begins with 0x15369. Matching on a prefix would count it."""
     _solo_host(monkeypatch, (0x15369, 0))
 
     (device,), _ = _engine_query(
@@ -1926,7 +1843,7 @@ def test_a_longer_luid_that_starts_the_same_is_not_this_adapter(win_rocm, monkey
 
 
 def test_engtype_spelled_in_lower_case_is_still_a_3d_engine(win_rocm, monkeypatch):
-    """Hosts emit engtype_3D and engtype_3d both; PDH folded the case for us before."""
+    """Hosts emit both engtype_3D and engtype_3d."""
     _solo_host(monkeypatch, (0x15369, 0))
 
     (device,), _ = _engine_query(
@@ -1941,7 +1858,7 @@ def test_engtype_spelled_in_lower_case_is_still_a_3d_engine(win_rocm, monkeypatc
 
 
 def test_the_busiest_engine_type_is_the_reading(win_rocm, monkeypatch):
-    """#18005: HIP runs on Compute while 3D idles. Each type sums its processes; types do not add."""
+    """#18005: HIP runs on Compute while 3D idles."""
     _solo_host(monkeypatch, (0x15369, 0))
 
     (device,), _ = _engine_query(
@@ -1958,7 +1875,6 @@ def test_the_busiest_engine_type_is_the_reading(win_rocm, monkeypatch):
 
 
 def test_separate_engines_of_one_type_do_not_add_up(win_rocm, monkeypatch):
-    """Two Compute engines at 60 % each are a 60 % adapter, as Task Manager and the NPU reading say."""
     _solo_host(monkeypatch, (0x15369, 0))
 
     (device,), _ = _engine_query(
@@ -1973,7 +1889,7 @@ def test_separate_engines_of_one_type_do_not_add_up(win_rocm, monkeypatch):
 
 
 def test_without_a_luid_only_3d_engines_count(win_rocm, monkeypatch):
-    """The host-wide fallback stays the 3D query: every engine of every adapter overruns the timeout."""
+    """Querying every engine of every adapter overruns the timeout."""
     _solo_host(monkeypatch)
 
     (device,), query = _engine_query(
@@ -2002,7 +1918,6 @@ def test_an_idle_engine_reads_zero_rather_than_unknown(win_rocm, monkeypatch):
 
 
 def test_unusable_samples_are_dropped_and_the_sum_is_bounded(win_rocm, monkeypatch):
-    """The clamp used to live in the PowerShell expression, so it has to live here now."""
     _solo_host(monkeypatch, (0x15369, 0))
 
     (device,), _ = _engine_query(
@@ -2043,7 +1958,7 @@ def test_no_engine_instances_at_all_reads_unknown(win_rocm, monkeypatch):
 
 
 def test_a_high_luid_half_selects_its_own_adapter(win_rocm, monkeypatch):
-    """The high half is only ever zero on ordinary hardware, so nothing else covers it."""
+    """The LUID high half is zero on ordinary hardware."""
     high = (0xA << 32) | 0x15369
     _solo_host(monkeypatch, (high, 0))
 
@@ -2059,7 +1974,6 @@ def test_a_high_luid_half_selects_its_own_adapter(win_rocm, monkeypatch):
 
 
 def test_the_luid_is_internal_and_never_reaches_a_payload(win_rocm, monkeypatch):
-    """Keeping the internal LUID out of both payloads is a convention, not a mechanism."""
     _solo_host(monkeypatch, (0x15369, 0))
     monkeypatch.setattr(
         hw.subprocess, "run", _subprocess_run(adapter_output = _adapter_output(SOLO_ADAPTERS))
@@ -2125,7 +2039,6 @@ def test_an_igpu_beside_a_discrete_card_reports_its_own_used(win_rocm, monkeypat
 
 
 def test_a_failed_shared_query_leaves_the_igpu_unknown(win_rocm, monkeypatch):
-    """A failed Shared query is not zero: past the carve-out the overflow lives there."""
     _igpu_beside_dgpu(monkeypatch, shared = None)
 
     devices, aggregate = hw._rocm_windows_per_device_vram([0, 1])
@@ -2135,7 +2048,6 @@ def test_a_failed_shared_query_leaves_the_igpu_unknown(win_rocm, monkeypatch):
 
 
 def test_without_hip_luids_the_igpu_stays_unknown(win_rocm, monkeypatch):
-    """Without a LUID the lone busy adapter is the discrete card, so no sum."""
     _igpu_beside_dgpu(monkeypatch)
     monkeypatch.setattr(hw, "_rocm_windows_hip_adapter_ids", lambda ordinals, names: None)
 
@@ -2172,7 +2084,7 @@ def test_an_igpu_enumerated_first_is_still_paired_by_luid(win_rocm, monkeypatch)
 @pytest.mark.parametrize(
     "gfx, name",
     [
-        ("gfx1153", "AMD Radeon(TM) 820M Graphics"),  # Krackan Point 2, Windows-supported
+        ("gfx1153", "AMD Radeon(TM) 820M Graphics"),  # Krackan Point 2
         ("gfx1036", "AMD Radeon(TM) Graphics"),  # Raphael / Granite Ridge iGPU
         ("gfx1035", "AMD Radeon(TM) 680M"),
         ("gfx1033", "AMD Custom GPU 0405"),  # Van Gogh
@@ -2180,8 +2092,7 @@ def test_an_igpu_enumerated_first_is_still_paired_by_luid(win_rocm, monkeypatch)
     ],
 )
 def test_every_llvm_apu_target_is_positively_unified_without_the_flag(win_rocm, gfx, name):
-    """LLVM's AMDGPUUsage processor table types these APU only; a runtime that leaves is_integrated 0 must not
-    make one read as a discrete card (the diffusion layer split would then hand it denoiser blocks)."""
+    """A missed APU looks discrete, and the diffusion layer split hands it denoiser blocks."""
 
     class _P:
         gcnArchName = f"{gfx}:xnack-"
@@ -2194,8 +2105,6 @@ def test_every_llvm_apu_target_is_positively_unified_without_the_flag(win_rocm, 
 
 
 def test_a_krackan_point_2_with_no_arch_attrs_or_flag_is_unified_by_name(win_rocm):
-    """AMD SDK / Radeon wheels may leave every arch attribute and is_integrated unset: the name is all there is."""
-
     class _P:
         name = "AMD Radeon(TM) 820M Graphics"
         total_memory = int(PHOENIX_POOL)
@@ -2205,7 +2114,7 @@ def test_a_krackan_point_2_with_no_arch_attrs_or_flag_is_unified_by_name(win_roc
 
 
 def test_display_polls_share_one_combined_counter_read(win_rocm_solo, monkeypatch):
-    """2 s Get-Counter spawns: one combined spawn serves every counter for 4x its duration."""
+    """One combined Get-Counter spawn serves every counter for 4x its duration."""
     import time
 
     from utils.hardware import gpu_query
@@ -2256,9 +2165,8 @@ def test_display_polls_share_one_combined_counter_read(win_rocm_solo, monkeypatc
     with gpu_query.display_reads(max_stale = 0):
         for _ in range(10):
             assert poll() == fresh
-        # Ten back-to-back polls: one spawn, against 10 * per_poll before.
         assert len(spawns) - per_poll == 1
-        # The reading lives 4 x 2 s from completion: still served at 7.9 s, refreshed at 8 s.
+        # The reading lives 4 x 2 s from completion.
         clock.now += 7.9
         assert poll() == fresh
         assert len(spawns) - per_poll == 1
@@ -2272,8 +2180,6 @@ def test_display_polls_share_one_combined_counter_read(win_rocm_solo, monkeypatc
 
 
 def test_counters_unavailable_still_name_a_plain_adapter_from_hip(win_rocm, monkeypatch):
-    """#18005: a standard user's Get-Counter overruns its timeout; HIP's LUID keeps the in-process
-    engine and temperature reads alive. A linked node (mask set) stays unknown."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(SOLO_DEVICE, free_equals_total = True))
     monkeypatch.setattr(hw, "_rocm_windows_perf_counter_vram_by_adapter", lambda *a, **k: None)
@@ -2286,8 +2192,7 @@ def test_counters_unavailable_still_name_a_plain_adapter_from_hip(win_rocm, monk
 
 
 def test_the_monitor_poll_starts_nothing_that_can_elevate(win_rocm, monkeypatch):
-    """No UAC prompt, ever (#14041, #18005): a Windows ROCm poll launches only PowerShell Get-Counter;
-    the per-adapter engine and temperature reads launch nothing."""
+    """No UAC prompt may ever appear (#14041, #18005)."""
     _solo_host(monkeypatch, (0x15369, 0))
     monkeypatch.delenv("UNSLOTH_ENABLE_AMD_SMI", raising = False)
     inner = _subprocess_run(adapter_output = _adapter_output(SOLO_ADAPTERS))
@@ -2315,8 +2220,6 @@ def test_the_monitor_poll_starts_nothing_that_can_elevate(win_rocm, monkeypatch)
 
 
 def test_hip_luids_without_dedicated_counters_never_sum_a_missing_snapshot(win_rocm, monkeypatch):
-    """APU beside a discrete card, Dedicated Usage failed, Shared Usage answered: the HIP LUIDs that keep
-    the engine and temperature reads alive must not send a missing snapshot into the unified sum."""
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,1")
     _mixed_host(monkeypatch)
     monkeypatch.setattr(
@@ -2343,8 +2246,7 @@ def test_hip_luids_without_dedicated_counters_never_sum_a_missing_snapshot(win_r
 
 
 def test_one_bit_per_physical_device_still_names_each_whole_adapter(win_rocm, monkeypatch):
-    """ROCm 7.14 on Windows reports luidDeviceNodeMask as 1 << physical index (measured on 2x R9700 +
-    iGPU: 1, 2, 4), not a node mask. Each adapter is still one phys_0 node, so each keeps its LUID."""
+    """ROCm 7.14 on Windows reports the node mask as 1 << physical index, not a real node mask."""
     _igpu_beside_dgpu(monkeypatch)
     monkeypatch.setattr(
         hw, "_rocm_windows_hip_adapter_ids", _hip_ids((DGPU_LUID, 0b01), (IGPU_LUID, 0b10))
@@ -2373,8 +2275,6 @@ def test_each_visible_gpu_reads_its_own_engines(win_rocm, monkeypatch):
 
 
 def test_rows_the_hip_join_rejects_still_leave_each_gpu_its_luid(win_rocm, monkeypatch):
-    """Dedicated rows that do not join by LUID (here the discrete card's row is missing) cost the VRAM
-    join, not the adapter identity the engine and temperature reads need."""
     _igpu_beside_dgpu(monkeypatch)
     rows = [(f"luid_0x00000000_0x{IGPU_LUID:08x}_phys_0", 0.3 * GB)]
     monkeypatch.setattr(

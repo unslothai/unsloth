@@ -38,6 +38,7 @@ interface RemoteCodeScanResponse {
     snippet?: SnippetRowResponse[];
   }>;
   findings_summary?: string;
+  code_sources?: Array<{ source: string; files: string[] }>;
   model_name?: string;
   created_by_scan?: boolean;
   scan_created_repos?: string[];
@@ -106,6 +107,7 @@ export async function getRemoteCodeScan(
     fingerprint: data.fingerprint ?? null,
     findings,
     findingsSummary: data.findings_summary ?? "",
+    codeSources: data.code_sources ?? [],
     modelName: data.model_name ?? modelName,
     createdByScan: Boolean(data.created_by_scan),
     // Fall back to the primary flag for an older backend.
@@ -119,7 +121,7 @@ export async function getRemoteCodeScan(
   };
 }
 
-/** Fire-and-forget purge of the metadata-only cache the scan created, never weights. */
+/** Purges only the metadata cache the scan created, never weights. */
 export async function discardRemoteCodeDownload(
   modelName: string,
 ): Promise<void> {

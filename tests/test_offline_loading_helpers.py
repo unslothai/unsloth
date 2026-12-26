@@ -1,6 +1,4 @@
-"""Unit tests for the offline-loading helpers in unsloth/models/loader_utils.py:
-error classification, _force_hf_offline flip/restore, and the retry orchestrator.
-Pure CPU, no network, no GPU."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import socket
@@ -146,7 +144,6 @@ def test_urllib_httperror_503_is_offline():
 
 
 def test_ssl_error_is_not_offline():
-    # TLS/cert failure must surface, not silently fall back to cached files.
     import ssl
     assert L._is_offline_related_error(ssl.SSLError("certificate verify failed")) is False
 
@@ -311,7 +308,6 @@ def test_has_local_tokenizer_model(tmp_path):
 
 
 def test_has_local_tokenizer_bpe_needs_merges(tmp_path):
-    # vocab.json alone is not loadable BPE; it needs merges.txt.
     _touch(tmp_path, "vocab.json")
     assert L._has_local_tokenizer_files(str(tmp_path)) is False
     _touch(tmp_path, "merges.txt")
@@ -410,7 +406,6 @@ def test_offline_error_when_already_offline_propagates(monkeypatch):
 
 
 def test_kwargs_preserved_across_retry(monkeypatch):
-    # fn(*args, **kwargs) re-packs kwargs per call, so callee pops must not affect the retry.
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     seen = []
@@ -475,7 +470,6 @@ def test_force_offline_restores_freshly_imported_constant(monkeypatch):
 
 
 def test_resolve_tokenizer_vlm_without_processor_falls_back(tmp_path):
-    # VLM without processor config resolves to the base repo so its cached processor loads.
     _touch(tmp_path, "tokenizer_config.json")
     _touch(tmp_path, "tokenizer.json")
     assert L._resolve_checkpoint_tokenizer_name(str(tmp_path), {}, require_processor = True) is None
@@ -491,9 +485,7 @@ def test_resolve_tokenizer_vlm_with_processor_uses_local_dir(tmp_path):
 
 
 def test_the_online_error_is_what_surfaces_when_the_cache_is_empty(monkeypatch):
-    """The retry only succeeds on what is cached, so its own failure names an empty
-    cache badly: offline mode skips Transformers' "does not appear to have a file
-    named" raise, so the user saw `AttributeError: 'NoneType' ... 'endswith'`."""
+    """Offline mode skips Transformers' missing-file error, so an empty cache raises an obscure AttributeError."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -513,8 +505,6 @@ def test_the_online_error_is_what_surfaces_when_the_cache_is_empty(monkeypatch):
 
 
 def test_the_surfaced_error_is_tagged_so_an_outer_wrapper_does_not_retry(monkeypatch):
-    """Stacked loaders must not reload twice more, so the tag has to travel on
-    whichever exception actually leaves."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -535,8 +525,6 @@ def test_the_surfaced_error_is_tagged_so_an_outer_wrapper_does_not_retry(monkeyp
 
 
 def test_an_out_of_memory_retry_reports_itself(monkeypatch):
-    """A large VLM can exhaust memory on the retry's second load. That says nothing
-    about the network, so it must not be replaced by the network error."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -553,8 +541,6 @@ def test_an_out_of_memory_retry_reports_itself(monkeypatch):
 
 
 def test_a_wrapped_out_of_memory_retry_is_recognised(monkeypatch):
-    """Loaders re-raise through their own error types, so the OOM is usually a
-    cause rather than the exception itself."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -575,7 +561,6 @@ def test_a_wrapped_out_of_memory_retry_is_recognised(monkeypatch):
 
 
 def test_a_successful_retry_is_unchanged(monkeypatch):
-    """The point of the retry: a cached model still loads after the network drops."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -592,8 +577,7 @@ def test_a_successful_retry_is_unchanged(monkeypatch):
 
 
 def test_the_failed_attempt_is_not_pinned_by_the_error_it_raised(monkeypatch):
-    """Holding the online error keeps its frames and the partial model they hold alive, so the retry
-    reallocates alongside it and a large VLM can run out of memory."""
+    """Holding the online error's frames keeps the partial model alive, so the retry can run out of memory."""
     import gc
     import weakref
 
@@ -624,8 +608,6 @@ def test_the_failed_attempt_is_not_pinned_by_the_error_it_raised(monkeypatch):
 
 
 def test_a_real_retry_failure_is_not_replaced_by_the_network_error(monkeypatch):
-    """A corrupt checkpoint found offline is actionable and must reach the user.
-    Reporting the earlier connection error instead sends them to fix their wifi."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -643,8 +625,7 @@ def test_a_real_retry_failure_is_not_replaced_by_the_network_error(monkeypatch):
 
 
 def test_an_oom_spelled_as_a_bare_runtimeerror_still_surfaces(monkeypatch):
-    """accelerate re-raises an accelerator OOM as a plain RuntimeError and XPU has its own class;
-    selecting on the empty-cache artifact covers both without listing OOM spellings."""
+    """accelerate re-raises an accelerator OOM as plain RuntimeError and XPU has its own class."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -662,9 +643,6 @@ def test_an_oom_spelled_as_a_bare_runtimeerror_still_surfaces(monkeypatch):
 
 
 def test_a_network_error_wrapped_in_a_runtimeerror_keeps_its_cause(monkeypatch):
-    """`FastModel.from_pretrained` raises a RuntimeError FROM the connection error,
-    so the chain is the only thing that makes it classifiable. Overwriting the cause
-    with the retry's failure loses that."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -690,8 +668,6 @@ def test_a_network_error_wrapped_in_a_runtimeerror_keeps_its_cause(monkeypatch):
 
 
 def test_a_wrapped_online_error_does_not_pin_the_failed_attempt(monkeypatch):
-    """Same pinning through the wrapper path the retry supports: the loader re-raises the connection
-    error as its own type, so the partial model is held by the CAUSE's traceback."""
     import gc
     import weakref
 
@@ -753,9 +729,7 @@ def test_an_implicitly_chained_network_error_stays_recognisable(monkeypatch):
 
 
 def test_the_retry_is_reported_even_when_the_online_error_has_an_explicit_cause(monkeypatch):
-    """`FastModel.from_pretrained` raises `RuntimeError(...) from _cause` for a failed
-    config probe (loader.py:756). Python prints a cause INSTEAD of a context, so hanging
-    the retry off `__context__` there shows the user nothing about the cache attempt."""
+    """Python prints an explicit cause instead of the context, which would hide the retry failure."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -780,9 +754,7 @@ def test_the_retry_is_reported_even_when_the_online_error_has_an_explicit_cause(
 
 
 def test_a_context_the_loader_suppressed_is_not_promoted_to_a_cause(monkeypatch):
-    """`raise ... from None` keeps `__context__` but sets `__suppress_context__` to keep
-    it out of the traceback. Copying it into `__cause__` publishes what the loader chose
-    to hide."""
+    """`raise ... from None` hides __context__, so it must not be copied into __cause__."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -821,8 +793,6 @@ def test_a_context_the_loader_suppressed_is_not_promoted_to_a_cause(monkeypatch)
     ],
 )
 def test_a_tokenizer_cache_miss_also_surfaces_the_network_error(monkeypatch, artifact):
-    """The retry loads the tokenizer and processor too, and an empty cache there is just
-    as opaque as it is for the weights."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -841,8 +811,7 @@ def test_a_tokenizer_cache_miss_also_surfaces_the_network_error(monkeypatch, art
 
 
 def test_the_same_wording_about_a_real_path_is_not_a_cache_miss():
-    """The TypeError spellings are generic, so they must stay gated on the None: a real
-    path in that message is a caller bug and has to reach the user unchanged."""
+    """The TypeError spellings are generic, so they must stay gated on the None."""
     assert (
         L._empty_cache_artifact(
             TypeError("stat: path should be string, bytes, os.PathLike or integer, not int")
@@ -852,7 +821,7 @@ def test_the_same_wording_about_a_real_path_is_not_a_cache_miss():
 
 
 def test_the_vlm_tokenizer_fallback_does_not_pin_the_built_model(monkeypatch):
-    """Also clear the chained patch failure's traceback, or its frame keeps the whole built model alive."""
+    """The chained patch failure's traceback would also keep the whole built model alive."""
     import gc
     import weakref
 
@@ -897,7 +866,6 @@ def test_the_vlm_tokenizer_fallback_does_not_pin_the_built_model(monkeypatch):
 
 
 def test_the_surfaced_online_error_still_names_where_it_failed(monkeypatch):
-    """Keep the network error's traceback when freeing memory, so the report still shows where it failed."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     calls = []
@@ -921,7 +889,6 @@ def test_the_surfaced_online_error_still_names_where_it_failed(monkeypatch):
 
 
 def test_the_retrys_own_frames_do_not_pin_the_cached_model(monkeypatch):
-    """A tokenizer error after the cached model loads must not keep the model alive through its frames."""
     import gc
     import weakref
 

@@ -160,3 +160,22 @@ test("the chat load failure panel releases the startup screen", () => {
     /const signalReady = useAppShellReadySignal\(\);[^]*?useLayoutEffect\(\(\) => \{\s*signalReady\(\);/,
   );
 });
+
+test("a hidden part of the root page that fails to load leaves the page standing", () => {
+  for (const file of [
+    "app/routes/__root.tsx",
+    "components/app-sidebar.tsx",
+    "components/command-palette.tsx",
+    "components/floating-monitor.tsx",
+    "components/floating-stop-reading.tsx",
+    "features/chat-background/mount.tsx",
+    "features/onboarding/onboarding-mount.tsx",
+    "features/scheduled-tasks/run-notifier.tsx",
+  ]) {
+    const hidden = readSrc(file).split("<Suspense fallback={null}>");
+    assert.ok(hidden.length > 1);
+    for (const before of hidden.slice(0, -1)) {
+      assert.match(before, /<LazyImportBoundary fallback=\{null\}>\s*$/, file);
+    }
+  }
+});

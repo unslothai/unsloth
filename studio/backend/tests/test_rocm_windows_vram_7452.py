@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm aggregate VRAM must survive capacity pairing, since a permuted sum is unchanged."""
-
 from __future__ import annotations
 
 import sys
@@ -33,7 +31,6 @@ IDLE_ADAPTERS = [
 
 
 def test_system_tab_reports_aggregate_when_pairing_is_ambiguous(win_rocm, monkeypatch):
-    """On 45/7.98 GiB, per-device stays Unknown but the 0.36 GiB total still shows (#7452)."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(REPORTER_DEVICES, free_equals_total = True))
     monkeypatch.setattr(
         hw.subprocess, "run", _subprocess_run(adapter_output = _adapter_output(IDLE_ADAPTERS))
@@ -48,7 +45,6 @@ def test_system_tab_reports_aggregate_when_pairing_is_ambiguous(win_rocm, monkey
 
 
 def test_gpu_utilization_payload_carries_the_aggregate(win_rocm, monkeypatch):
-    """The floating monitor reads get_gpu_utilization(), so the aggregate must be in it too."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(REPORTER_DEVICES, free_equals_total = True))
     monkeypatch.setattr(
         hw.subprocess, "run", _subprocess_run(adapter_output = _adapter_output(IDLE_ADAPTERS))
@@ -61,7 +57,6 @@ def test_gpu_utilization_payload_carries_the_aggregate(win_rocm, monkeypatch):
 
 
 def test_loaded_card_agrees_with_the_per_device_figures(win_rocm, monkeypatch):
-    """On W7900 (#7072), 40 GiB exceeds the smaller card: both rows get values that must sum."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(REPORTER_DEVICES, free_equals_total = True))
     loaded = [
         ("luid_0x00000000_0x0000d1e2_phys_0", 40.0 * GB),
@@ -82,7 +77,6 @@ def test_loaded_card_agrees_with_the_per_device_figures(win_rocm, monkeypatch):
 
 
 def test_no_aggregate_when_the_counter_is_unavailable(win_rocm, monkeypatch):
-    """A localized or missing counter set must stay Unknown, not 0 (the #7072 symptom)."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(REPORTER_DEVICES, free_equals_total = True))
     monkeypatch.setattr(hw.subprocess, "run", _subprocess_run(adapter_output = "__NONE__\n"))
 
@@ -102,7 +96,7 @@ def test_aggregate_requires_a_counter_per_visible_device():
 
 
 def test_aggregate_rejects_a_usage_larger_than_any_visible_card():
-    """Usage above all visible capacities means a hidden GPU is counted; the sum is refused."""
+    """Usage above all visible capacities means a hidden GPU is counted."""
     agg = hw._rocm_windows_aggregate_used_bytes
     assert agg([40 * GB, 10 * MiB], [8 * GB]) is None
     assert agg([40 * GB, 6 * GB], [45 * GB, 4 * GB]) is None
@@ -110,7 +104,7 @@ def test_aggregate_rejects_a_usage_larger_than_any_visible_card():
 
 
 def test_aggregate_never_sums_bytes_that_are_not_on_a_visible_card():
-    """Counters cannot be tied to a visible card, so an unexplained instance is refused, not filtered."""
+    """Counters can't be tied to a visible card, so unexplained instances are refused, not filtered."""
     agg = hw._rocm_windows_aggregate_used_bytes
     pair = [45 * GB, 8 * GB]
     assert agg([30 * GB, 5 * GB, 30 * MiB], pair) is None
@@ -122,7 +116,6 @@ def test_aggregate_never_sums_bytes_that_are_not_on_a_visible_card():
 
 
 def test_aggregate_is_stable_across_a_changing_instance_list(win_rocm, monkeypatch):
-    """Each poll is judged on its own counter list, so the tile shows one figure or Unknown."""
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(REPORTER_DEVICES, free_equals_total = True))
     polls = [
         (IDLE_ADAPTERS, pytest.approx(0.36, abs = 0.01)),
@@ -139,15 +132,14 @@ def test_aggregate_is_stable_across_a_changing_instance_list(win_rocm, monkeypat
 
 
 def test_aggregate_tolerates_a_wddm_spill_over_the_smaller_card(win_rocm, monkeypatch):
-    """WDDM spills overruns into RAM; usage over the largest capacity is refused, else summed."""
+    """WDDM spills overruns into RAM."""
     agg = hw._rocm_windows_aggregate_used_bytes
     assert agg([9 * GB, 0.3 * GB], [45 * GB, 8 * GB]) == pytest.approx(9.3 * GB)
     assert agg([46 * GB, 2 * GB], [45 * GB, 8 * GB]) is None
 
 
 def _merged_gpu_info(monkeypatch, visibility, utilization):
-    """Main's payload merge over stubbed probes, with the cache cleared so no neighbour's payload
-    returns."""
+    """The cache is cleared so no neighbouring test's payload returns."""
     import main
     import utils.hardware as uh
 
@@ -176,7 +168,6 @@ def _probe_pair(visible_indices, util_indices, aggregate):
 
 
 def test_aggregate_is_dropped_when_the_probes_enumerate_different_cards(monkeypatch):
-    """The tile divides by the summed totals of shown rows, so the probes must enumerate the same cards."""
     visibility, utilization = _probe_pair([0], [0, 1], 46.0)
     gpu_info = _merged_gpu_info(monkeypatch, visibility, utilization)
     shown_total = sum(d["memory_total_gb"] for d in gpu_info["devices"])
@@ -185,14 +176,12 @@ def test_aggregate_is_dropped_when_the_probes_enumerate_different_cards(monkeypa
 
 
 def test_aggregate_survives_when_both_probes_name_the_same_cards(monkeypatch):
-    """Identical index sets make the aggregate a total over exactly the rows on screen."""
     visibility, utilization = _probe_pair([0, 1], [0, 1], 0.36)
     gpu_info = _merged_gpu_info(monkeypatch, visibility, utilization)
     assert gpu_info["vram_used_gb_aggregate"] == 0.36
 
 
 def test_aggregate_is_dropped_when_the_sets_merely_overlap(monkeypatch):
-    """Equal counts are not enough: index sets that only overlap must drop the aggregate."""
     visibility, utilization = _probe_pair([0, 1], [0, 2], 46.0)
     gpu_info = _merged_gpu_info(monkeypatch, visibility, utilization)
     assert gpu_info["vram_used_gb_aggregate"] is None

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pp over an MoE whose aux loss it does not carry (gpt-oss, Mixtral) trains with that loss off (gloo pp2 vs
-one-process gradient accumulation) and is refused with it on: at split, Trainer init and every stage forward."""
-
 import multiprocessing
 import os
 
@@ -24,7 +21,7 @@ from test_pp_moe_aux_gloo import REPO, _load, _reference, batch  # noqa: E402
 
 transformers = pytest.importorskip("transformers")
 ppn = _load("pp_native")
-assert os.path.realpath(ppn.__file__).startswith(os.path.realpath(REPO))  # this checkout's tree
+assert os.path.realpath(ppn.__file__).startswith(os.path.realpath(REPO))
 
 VOCAB = 128
 
@@ -60,7 +57,7 @@ def build(
             **common,
         )
     elif family == "phimoe":
-        # Not carried: PhiMoE's sparsemixer routing samples in training, so no exact one-process aux reference.
+        # PhiMoE routing samples in training, so there is no exact aux reference: not carried.
         config = transformers.PhimoeConfig(
             intermediate_size = 96,
             num_local_experts = 8,
@@ -83,7 +80,6 @@ def build(
             if name.endswith(("mlp.router.weight", "mlp.gate.weight")):
                 p.normal_(0.0, 0.5)  # uneven routing: an auxiliary loss would be far from zero
     if gc is not None:
-        # HF gradient checkpointing (reentrant or not): with the auxiliary loss off nothing is captured across it.
         model.gradient_checkpointing_enable(
             gradient_checkpointing_kwargs = {"use_reentrant": gc == "reentrant"}
         )
@@ -154,8 +150,7 @@ def _case_parity(
         opt.step()
         opt.zero_grad(set_to_none = True)
         losses.append(float(loss))
-    # Turned on after the split (as TRL >= 1.x does): checked per rank's own context, since a raising stage
-    # would leave its peer waiting in the schedule.
+    # Check each rank's own context: a raising stage would leave its peer waiting in the schedule.
     refused = None
     guarded = pp.ctx.uncarried_moe is not None
     if build_kw.get("coef", 0.9):
@@ -216,6 +211,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     try:
         res = CASES[case](rank, world, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a refused case never talks: a rank that leaves first can cut off a joining peer
     finally:
         dist.destroy_process_group()
 
@@ -301,7 +297,7 @@ def _sft_trainer_class():
             None,
             False,
             True,
-        ),  # TRL >= 1.x: None = the architecture's 0.9, set on inside SFTTrainer.__init__
+        ),  # TRL >= 1.x: None means 0.9, set inside SFTTrainer.__init__
         (0.0, False, False),
         (0.0, True, False),  # TRL turns it off again
         (0.5, False, True),
@@ -332,7 +328,6 @@ def test_trainer_init_plain_trainer_follows_the_config(logits, refused):
 
 
 def test_split_time_rule():
-    # Flip: before, every mixture-of-experts family outside the carried set was refused, aux loss on or off.
     for kw, allowed in (
         (dict(), True),
         (dict(aux = True), False),
@@ -360,11 +355,11 @@ def test_split_time_rule():
             "Trainer",
             None,
             False,
-        ),  # logits on, zero coefficient: adds nothing
+        ),
         (dict(aux = True), "Trainer", None, True),
         (dict(aux = True), "SFTTrainer", 0.0, False),  # TRL turns it off again
         (dict(aux = True, coef = 0.0), "SFTTrainer", None, False),
-        (dict(), "SFTTrainer", None, True),  # TRL >= 1.x enables the architecture's coefficient
+        (dict(), "SFTTrainer", None, True),
         (dict(), "Trainer", None, False),
     ],
 )

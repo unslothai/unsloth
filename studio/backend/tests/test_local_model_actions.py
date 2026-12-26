@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reveal and delete for LM Studio / custom-folder / ./models rows: only listed paths, never a
-scan root, never a loaded model."""
-
 import asyncio
 import json
 import os

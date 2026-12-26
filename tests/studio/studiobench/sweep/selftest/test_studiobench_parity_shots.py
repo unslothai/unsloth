@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Before/after screenshots for a red parity verdict; both halves must be present, at the same scroll."""
 
 from __future__ import annotations
 
@@ -178,7 +177,7 @@ def test_the_two_halves_are_labelled_in_the_image_not_only_the_filename(tmp_path
         },
     )
     got = Image.open(out).convert("RGB")
-    # Both banner halves must carry ink so the pair is not told apart by filename alone.
+    # Both banners must carry ink so the pair is not told apart by filename alone.
     left = got.crop((0, 0, 320, S.BANNER)).getcolors(maxcolors = 100000)
     right = got.crop((320 + S.GUTTER, 0, 640 + S.GUTTER, S.BANNER)).getcolors(maxcolors = 100000)
     assert len(left) > 1, "the BEFORE banner drew nothing"
@@ -195,7 +194,6 @@ def test_shot_index_reads_the_payload_rather_than_globbing(tmp_path):
 
 
 def test_a_one_repetition_flake_is_not_illustrated_at_the_verdicts_threshold(tmp_path, capsys):
-    # Only the corroborated difference (`settings`) is shown, not the one-rep `thread_reopen`.
     shots = tmp_path / "shots"
     rows = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
@@ -215,7 +213,6 @@ def test_a_one_repetition_flake_is_not_illustrated_at_the_verdicts_threshold(tmp
 
 
 def test_the_workflow_illustrates_at_the_same_threshold_it_scores_at():
-    # The verdict step and the artifact step must use the same --min-reps.
     text = (
         Path(__file__).resolve().parents[5] / ".github/workflows/studiobench-ui-parity.yml"
     ).read_text(encoding = "utf-8")
@@ -226,7 +223,7 @@ def test_the_workflow_illustrates_at_the_same_threshold_it_scores_at():
 
 
 def test_the_cli_forwards_the_threshold_it_was_given(tmp_path, capsys):
-    # Driven through main(): the bug was --min-reps being parsed but not passed to build().
+    # Driven through main() to catch --min-reps being parsed but not passed to build().
     shots = tmp_path / "shots"
     rows = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
@@ -262,7 +259,7 @@ def test_the_cli_forwards_the_threshold_it_was_given(tmp_path, capsys):
 
 
 def test_the_workflow_actually_runs_the_prune_it_documents():
-    # The payload upload is `if: always()`, so the arms must really prune unneeded shots.
+    # The payload upload is `if: always()`, so pruning must happen before it.
     text = (
         Path(__file__).resolve().parents[5] / ".github/workflows/studiobench-ui-parity.yml"
     ).read_text(encoding = "utf-8")
@@ -287,7 +284,7 @@ def _one_sided_rows(action_name: str, reps: tuple[str, ...], shots: Path) -> lis
 
 
 def test_a_control_that_only_one_arm_can_operate_is_illustrated(tmp_path, capsys):
-    # A control that stops opening records `ran: false`, not a differing digest; it must be shown.
+    # A control that stops opening records `ran: false`, not a differing digest.
     shots = tmp_path / "shots"
     result = write(tmp_path, "result", _one_sided_rows("settings", ("rep0", "rep1"), shots))
     null = quiet_null(tmp_path, "null", ["settings"])
@@ -299,7 +296,6 @@ def test_a_control_that_only_one_arm_can_operate_is_illustrated(tmp_path, capsys
 
 
 def test_a_one_arm_miss_in_one_repetition_of_two_is_not_illustrated(tmp_path):
-    # Same corroboration bar as the verdict.
     shots = tmp_path / "shots"
     result = write(tmp_path, "result", _one_sided_rows("settings", ("rep0",), shots))
     null = quiet_null(tmp_path, "null", ["settings"])
@@ -371,7 +367,7 @@ def test_the_workflow_runs_the_gate_on_the_routes_the_measurement_depends_on():
 
 
 def test_the_evidence_uses_the_same_confined_set_the_verdict_scored_with(tmp_path):
-    """Evidence must use the confined exemption set the verdict scored with, not the raw imported set."""
+    """Evidence must use the confined exemption set, not the raw imported set."""
     shots = tmp_path / "shots"
     null_rows = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
@@ -399,7 +395,6 @@ def test_the_evidence_uses_the_same_confined_set_the_verdict_scored_with(tmp_pat
 
 
 def test_a_direction_reversing_pair_is_not_illustrated_either(tmp_path):
-    # Pairs whose reps blame opposite arms do not fail the verdict, so they are not illustrated.
     shots = tmp_path / "shots"
     rows = [{"row_type": "run_meta", "tier": "fast"}]
     for rep in ("rep0", "rep1"):
@@ -464,6 +459,8 @@ def test_two_shards_do_not_share_one_screenshot_identity(tmp_path):
 NOT_GATED: dict[str, str] = {
     "studio/backend/auth/authentication.py": "session plumbing shared by every route in the app; "
     "routes/auth.py already gates the endpoints studiobench actually calls",
+    "studio/backend/core/inference/claude_agent.py": "Claude Agent status probe only; studiobench "
+    "posts a custom provider, which never starts the local claude CLI",
     "studio/backend/core/inference/key_exchange.py": "encrypts stored credentials. studiobench "
     "posts its provider without one, so this code is not on the measured path",
     "studio/backend/core/inference/pricing.py": "cost figures, which the scene never renders",
@@ -484,7 +481,6 @@ NOT_GATED: dict[str, str] = {
 
 
 def test_every_import_of_a_measured_route_is_gated_or_explicitly_waived():
-    """Each direct first-party import of a measured route must be in the path filter or in NOT_GATED."""
     import re
 
     repo = Path(__file__).resolve().parents[5]
@@ -501,7 +497,7 @@ def test_every_import_of_a_measured_route_is_gated_or_explicitly_waived():
             target = backend / (mod.replace(".", "/") + ".py")
             if not target.exists():
                 continue
-            path = f"studio/backend/{target.relative_to(backend)}"
+            path = target.relative_to(repo).as_posix()
             if path in workflow or path in NOT_GATED:
                 continue
             missing.append((rel, path))
@@ -512,7 +508,6 @@ def test_every_import_of_a_measured_route_is_gated_or_explicitly_waived():
 
 
 def test_every_waiver_names_a_file_that_exists_and_gives_a_reason():
-    # A waiver for a moved or deleted file is stale.
     repo = Path(__file__).resolve().parents[5]
     for path, why in NOT_GATED.items():
         assert (repo / path).exists(), path

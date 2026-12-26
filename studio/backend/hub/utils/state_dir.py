@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hub download state beside HF cache; paths read-only unless create=True; None when dir creation
-fails, so callers fall back to on-disk-only behavior."""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,12 +36,11 @@ _MAX_VARIANT_FRAGMENT_LENGTH = 64
 _CACHE_SCOPE_DIGEST_LENGTH = 32
 _HASH_PREFIXES = ("sha256-", "@sha256-")
 _LEGACY_HASH_FRAGMENT = re.compile(r"sha256-[0-9a-f]{32}")
-# Either tag _variant_fragment stamps, so a reader can spot a digest handed to it in place of a variant name.
+# Matches both digest tags that _variant_fragment stamps.
 _HASHED_FRAGMENT = re.compile(r"@?sha256-[0-9a-f]{32}")
 
 
 def state_root(*, create: bool = False) -> Optional[Path]:
-    """Return the Hub state root, optionally creating it. ``None`` on failure."""
     root = cache_root() / _HUB_STATE_DIRNAME
     if not create:
         return root
@@ -78,7 +74,7 @@ def _subdir_uncached(name: str, *, create: bool = False) -> Optional[Path]:
 
 
 def repo_cache_basename(repo_type: RepoType, repo_id: str) -> str:
-    # Reject a bad repo_type at runtime: the Literal only guards statically, and dynamic/JSON-sourced values slip past it into a wrong filename and a misclassified scanner row.
+    # The Literal is static only; dynamic repo_type values would produce wrong filenames.
     if repo_type not in _VALID_REPO_TYPES:
         raise ValueError(f"repo_type must be one of {_VALID_REPO_TYPES}, got {repo_type!r}")
     return f"{repo_type}s--{repo_id.replace('/', '--')}".lower()
@@ -94,12 +90,11 @@ def _state_filename_fits(entry_key: str) -> bool:
 
 
 def variant_is_hashed_fragment(variant: str) -> bool:
-    """Whether *variant* is a digest fragment rather than a variant name. An unreadable state file falls back to its own filename, which for a variant :func:`_variant_fragment` had to hash is this digest; it names nothing, since it cannot be spelled back and re-keying would hash the digest again. Both tags count, the older one carrying no "@"."""
+    """A digest fragment is not a variant name; re-keying it would hash it again."""
     return bool(_HASHED_FRAGMENT.fullmatch(variant.strip().lower()))
 
 
 def state_filename_is_ambiguous(name: str) -> bool:
-    """Whether an unreadable state filename has multiple possible owners."""
     stem, separator = name.removesuffix(_STATE_EXTENSION).lower(), "--variant--"
     boundary = stem.find(separator)
     if boundary >= 0 and stem.find(separator, boundary + 1) >= 0:
@@ -120,7 +115,7 @@ def _state_repo_key(
     legacy_repo_key: bool = False,
     legacy_hash_key: bool = False,
 ) -> str:
-    """An injective write key, or the pre-migration key for reads. Repositories ending in ``variant`` otherwise alias a shorter repository's legacy double-hyphen variant, so both collision sides use hashes for new state."""
+    """Repos ending in "variant" can alias a shorter repo's legacy key, so new state hashes them."""
     base = repo_cache_basename(repo_type, repo_id)
     repo_fragment = base.partition("--")[2]
     variant_prefix = f"{base}--variant--"
@@ -142,7 +137,7 @@ def variant_filename_prefix(
     legacy_repo_key: bool = False,
     legacy_hash_key: bool = False,
 ) -> str:
-    """Lowercased prefix every variant-keyed state file for this repo shares. The single source the download_manifest enumerators match against, so the scheme in :func:`_entry_key` cannot drift from them silently."""
+    """download_manifest enumerators match on this prefix, so it cannot drift from _entry_key."""
     repo_key = _state_repo_key(
         repo_type,
         repo_id,
@@ -159,7 +154,7 @@ def _variant_fragment(
     legacy_hash_key: bool = False,
 ) -> str:
     normalized_variant = variant.strip().lower()
-    # Double-hyphen variants can alias a repository component plus the --variant-- delimiter, so give them an injective hashed fragment.
+    # "--" in a variant can alias a repo component plus the delimiter, so hash it.
     if _SAFE_VARIANT_FRAGMENT.fullmatch(normalized_variant) and (
         legacy_variant_key
         or ("--" not in normalized_variant and not normalized_variant.startswith(_HASH_PREFIXES))
@@ -171,7 +166,6 @@ def _variant_fragment(
 
 
 def variant_key_fragments(variant: str) -> tuple[str, ...]:
-    """Every ``--variant--`` fragment this variant can be stored under. A variant that cannot be spelled literally in a filename is stored hashed, so a reader recovering identity from the filename alone recovers the hash and not the variant; callers holding the variant string need these to match it."""
     fragments: list[str] = []
     for legacy_variant_key in (False, True):
         for legacy_hash_key in (False, True):
@@ -220,7 +214,6 @@ def _entry_key(
 
 
 def normalize_hub_cache(hub_cache: str | Path) -> str:
-    """Resolves, then applies normcase, so manifest writers and readers derive the same state key."""
     return memoized(
         ("normalize_hub_cache", os.fspath(hub_cache)),
         lambda: _normalize_hub_cache_uncached(hub_cache),
@@ -231,7 +224,7 @@ def _normalize_hub_cache_uncached(hub_cache: str | Path) -> str:
     try:
         resolved = str(Path(hub_cache).expanduser().resolve(strict = False))
     except (OSError, RuntimeError, ValueError):
-        # Windows can refuse to resolve a path it can still open (OneDrive placeholders, a locked junction), so degrade to the expanded spelling; it has to be exactly what legacy_cache_scope_name builds or the read side cannot recover this state.
+        # Windows resolve can fail; this fallback must match what legacy_cache_scope_name builds.
         try:
             resolved = str(Path(hub_cache).expanduser())
         except (OSError, RuntimeError, ValueError):
@@ -249,17 +242,17 @@ def cache_scope_name(hub_cache: str | Path) -> str:
 
 
 def legacy_cache_scope_name(hub_cache: str | Path) -> str:
-    """The pre-``resolve`` scope name, for reads only. State written while ``resolve`` was unavailable (or by an older build) sits under this digest, and readers probe it after the canonical one so a digest change never orphans a manifest or cancel marker; writers only ever use :func:`cache_scope_name`. Must be given the caller's own spelling of the path: handed an already canonicalized one it returns the canonical digest and recovers nothing."""
+    """Pre-resolve scope name, reads only; pass the caller's own path spelling, not a canonical one."""
     try:
         normalized = os.path.normcase(str(Path(hub_cache).expanduser()))
     except (OSError, RuntimeError, ValueError):
-        # Guarded like normalize_hub_cache: this is fed the caller's raw spelling, so a homeless "~" that expanduser refuses would otherwise escape a plain read as a RuntimeError.
+        # A homeless "~" makes expanduser raise RuntimeError on this raw spelling.
         normalized = os.path.normcase(str(hub_cache))
     return _cache_scope_digest(normalized)
 
 
 def cache_scope_names(hub_cache: str | Path) -> tuple[str, ...]:
-    """Every scope dir this cache's state can be filed under, canonical first. A single entry whenever the resolved and unresolved spellings agree, which is every path that resolves to itself, so on POSIX and on Windows for anything that is not a junction, a mapped drive, an 8.3 short name or a OneDrive redirect. The second entry is the read-side recovery for state filed under the unresolved spelling."""
+    """Canonical scope first; a second entry recovers state filed under the unresolved spelling."""
     canonical = cache_scope_name(hub_cache)
     legacy = legacy_cache_scope_name(hub_cache)
     return (canonical,) if legacy == canonical else (canonical, legacy)
@@ -274,7 +267,6 @@ def _cache_scope(
 ) -> Optional[Path]:
     if hub_cache is None:
         return parent
-    # A precomputed scope skips re-deriving the digest, and the resolve inside it, once per probe.
     scoped = parent / (cache_scope or cache_scope_name(hub_cache))
     if not create:
         return scoped
@@ -298,7 +290,6 @@ def manifest_path(
     legacy_hash_key: bool = False,
     cache_scope: Optional[str] = None,
 ) -> Optional[Path]:
-    """Path to the manifest file for this triple. May or may not exist."""
     parent = _subdir(_MANIFESTS_SUBDIR, create = create)
     if parent is None:
         return None
@@ -333,7 +324,6 @@ def marker_path(
     legacy_hash_key: bool = False,
     cache_scope: Optional[str] = None,
 ) -> Optional[Path]:
-    """Path to the cancel-marker file for this triple. May or may not exist."""
     parent = _subdir(_CANCELLED_SUBDIR, create = create)
     if parent is None:
         return None
@@ -357,17 +347,14 @@ def marker_path(
 
 
 def manifests_dir(*, create: bool = False) -> Optional[Path]:
-    """Manifests subdirectory, created on demand. ``None`` on failure. Exposed for iter_variant_manifests, which enumerates the directory to find every variant-keyed manifest for a repo (the path helpers above answer "where would key X go" but not "what keys exist")."""
     return _subdir(_MANIFESTS_SUBDIR, create = create)
 
 
 def cancelled_dir(*, create: bool = False) -> Optional[Path]:
-    """Cancel-marker subdirectory, created on demand. ``None`` on failure. See manifests_dir for why this iteration entry point is needed."""
     return _subdir(_CANCELLED_SUBDIR, create = create)
 
 
 def workers_dir() -> Optional[Path]:
-    """Worker PID-breadcrumb subdirectory, created on demand. ``None`` on failure. Each live download worker drops one breadcrumb here so a backend that restarts after a hard crash can reap workers it can no longer reach through its in-memory registry."""
     return _subdir(_WORKERS_SUBDIR, create = True)
 
 

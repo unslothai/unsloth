@@ -1,5 +1,4 @@
 use crate::diagnostics::{self, DiagnosticsState};
-use crate::preflight::{DesktopPreflightDisposition, DesktopPreflightResult};
 use crate::process::BackendState;
 use log::{info, warn};
 use reqwest::Client;
@@ -160,10 +159,12 @@ fn read_secret_if_exists(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+/// `window_port` is where the window sends its requests, so signing in anywhere else would not help it.
 async fn current_backend_port(
-    state: &tauri::State<'_, BackendState>,
+    state: &BackendState,
+    window_port: Option<u16>,
 ) -> Result<BackendPort, String> {
-    let cached_port = {
+    let (cached_port, known_port) = {
         let proc = state.lock().map_err(|e| e.to_string())?;
         if let Some(port) = proc.owned_backend_port() {
             return Ok(BackendPort {
@@ -172,17 +173,24 @@ async fn current_backend_port(
             });
         }
         if proc.has_owned_backend() {
-            None
+            (None, None)
         } else {
-            proc.port
+            (proc.port, window_port.or(proc.port))
         }
     };
 
-    if let Some(port) = cached_port {
-        return Ok(BackendPort {
-            port,
-            source: PortSource::Cached,
-        });
+    let mut found = None;
+    if let Some(port) = known_port {
+        // That server can be gone and another install's on its port: ask before the secret goes there.
+        if crate::preflight::attachable_backend_on(port, SIGN_IN_TIMEOUT).await {
+            if cached_port == known_port {
+                return Ok(BackendPort {
+                    port,
+                    source: PortSource::Cached,
+                });
+            }
+            found = known_port;
+        }
     }
 
     if state
@@ -193,13 +201,22 @@ async fn current_backend_port(
         return Err("Backend is not ready".to_string());
     }
 
-    let port = discover_compatible_backend_port()
-        .await
-        .ok_or_else(|| "Backend is not ready".to_string())?;
+    if found.is_none() {
+        found = discover_compatible_backend_port().await;
+    }
+    let port = match (found, known_port) {
+        (Some(port), _) if window_port.is_none_or(|window| window == port) => port,
+        (found, Some(gone)) if found.or(cached_port).is_some() => {
+            return Err(format!(
+                "Port {gone} no longer serves the Unsloth server this app was connected to. Retry to connect again."
+            ))
+        }
+        _ => return Err("Backend is not ready".to_string()),
+    };
 
     {
         let mut proc = state.lock().map_err(|e| e.to_string())?;
-        if proc.port.is_none() {
+        if proc.port == cached_port {
             proc.port = Some(port);
         }
     }
@@ -210,16 +227,8 @@ async fn current_backend_port(
     })
 }
 
-fn attached_ready_port(preflight: DesktopPreflightResult) -> Option<u16> {
-    if preflight.disposition == DesktopPreflightDisposition::AttachedReady {
-        preflight.port
-    } else {
-        None
-    }
-}
-
 async fn discover_compatible_backend_port() -> Option<u16> {
-    attached_ready_port(crate::preflight::desktop_preflight_result().await)
+    crate::preflight::attached_backend_port().await
 }
 
 fn update_backend_port(state: &tauri::State<'_, BackendState>, port: u16) -> Result<(), String> {
@@ -238,8 +247,10 @@ fn classify_auth_send_error(error: reqwest::Error) -> AuthError {
 }
 
 // Long enough for a backend still importing its ML stack at startup.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn desktop_auth_client() -> Result<Client, reqwest::Error> {
-    crate::loopback_http::client(Duration::from_secs(30))
+    crate::loopback_http::client(SIGN_IN_TIMEOUT)
 }
 
 fn should_retry_with_discovered_port(source: PortSource, error: &AuthError) -> bool {
@@ -312,8 +323,7 @@ async fn provision_desktop_auth() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     crate::process::scrub_appimage_python_env_tokio(&mut cmd);
 
-    // Inherited roots are dropped and the desktop's own root passed, so provisioning writes
-    // match what the Rust auth code reads.
+    // Drop inherited roots so provisioning writes where the Rust auth code reads.
     cmd.env_remove("UNSLOTH_STUDIO_HOME");
     cmd.env_remove("STUDIO_HOME");
     if let Some(root) = crate::studio_home::chosen_root() {
@@ -325,8 +335,6 @@ async fn provision_desktop_auth() -> Result<(), String> {
         cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
     }
 
-    // Right after a repair or update another spawn can hold the gate for a moment; failing then
-    // showed "Something went wrong" until the user pressed Retry.
     let child = crate::process::retry_while_runtime_gate_busy(PROVISION_GATE_WAIT, || {
         crate::process::with_studio_runtime_launch_guard(|| {
             cmd.spawn().map_err(|error| error.to_string())
@@ -401,8 +409,9 @@ async fn authenticate_with_stale_port_retry(
 pub async fn desktop_auth(
     state: tauri::State<'_, BackendState>,
     diagnostics: tauri::State<'_, DiagnosticsState>,
+    port: Option<u16>,
 ) -> Result<DesktopAuthResponse, String> {
-    let result = desktop_auth_inner(&state, diagnostics.inner()).await;
+    let result = desktop_auth_inner(&state, diagnostics.inner(), port).await;
     if let Err(message) = &result {
         let port = state.lock().ok().and_then(|proc| proc.port);
         diagnostics::record_auth_failure(&diagnostics, "desktop_auth", port, message);
@@ -413,12 +422,13 @@ pub async fn desktop_auth(
 async fn desktop_auth_inner(
     state: &tauri::State<'_, BackendState>,
     diagnostics: &DiagnosticsState,
+    window_port: Option<u16>,
 ) -> Result<DesktopAuthResponse, String> {
     let _auth_guard = DESKTOP_AUTH_LOCK.lock().await;
     if let Some(signed_out) = signed_out_response(&signed_out_marker_path()?) {
         return Ok(signed_out);
     }
-    let mut backend = current_backend_port(state).await?;
+    let mut backend = current_backend_port(state.inner(), window_port).await?;
     if backend.source == PortSource::Discovered {
         diagnostics::record_attached_external_backend(diagnostics, backend.port);
     }
@@ -486,6 +496,170 @@ mod tests {
         });
 
         port
+    }
+
+    const ROOT_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    #[cfg(unix)]
+    const OTHER_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// Runs `body` in a child process whose HOME holds a ROOT_ID install, isolating HOME and port from other tests.
+    #[cfg(unix)]
+    fn with_install_home(test_name: &str, body: impl FnOnce(&Path)) {
+        const CHILD_ENV: &str = "UNSLOTH_TEST_ATTACH_CHILD";
+        if let Some(home) = std::env::var_os(CHILD_ENV).map(PathBuf::from) {
+            let id = install_id_path(&home);
+            std::fs::create_dir_all(id.parent().unwrap()).unwrap();
+            std::fs::write(id, ROOT_ID).unwrap();
+            body(&home);
+            println!("{CHILD_ENV} ran");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD_ENV, home.path())
+            .env("HOME", home.path())
+            .env_remove(crate::desktop_port::PORT_ENV)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("UNSLOTH_TEST_ATTACH_CHILD ran"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    fn install_id_path(home: &Path) -> PathBuf {
+        home.join(".unsloth/studio/share/studio_install_id")
+    }
+
+    /// An Unsloth server of install `root_id`; the count is of the requests its login route got.
+    #[cfg(unix)]
+    async fn unsloth_server(
+        root_id: &'static str,
+        login: &'static str,
+    ) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let (listener, port) = loop {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            if crate::desktop_port::is_allowed(port) {
+                break (listener, port);
+            }
+        };
+        let logins = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = logins.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 2048];
+                let n = stream.read(&mut buffer).await.unwrap();
+                let (status, body) = if buffer[..n].starts_with(b"GET /api/health ") {
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"status":"healthy","service":"Unsloth UI Backend","desktop_protocol_version":1,"desktop_manageability_version":2,"supports_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_root_id":"{root_id}"}}"#
+                        ),
+                    )
+                } else {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (login, String::new())
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (port, logins)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attaching_to_a_terminal_server_never_starts_the_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::Ordering;
+
+        const NAME: &str =
+            "desktop_auth::tests::attaching_to_a_terminal_server_never_starts_the_cli";
+        with_install_home(NAME, |home| {
+            let bin = home.join(".unsloth/studio/unsloth_studio/bin/unsloth");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::write(
+                &bin,
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\nexit 1\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cli_calls =
+                || std::fs::read_to_string(bin.with_extension("calls")).unwrap_or_default();
+
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let (port, logins) = unsloth_server(ROOT_ID, "401 Unauthorized").await;
+                std::env::set_var(crate::desktop_port::PORT_ENV, port.to_string());
+
+                assert_eq!(discover_compatible_backend_port().await, Some(port));
+                assert_eq!(cli_calls(), "", "attaching started the managed CLI");
+                // Asked again each time: neither the login route nor the install id is remembered.
+                assert_eq!(discover_compatible_backend_port().await, Some(port));
+                assert_eq!(logins.load(Ordering::SeqCst), 2);
+                std::fs::write(install_id_path(home), OTHER_ID).unwrap();
+                assert_eq!(discover_compatible_backend_port().await, None);
+                assert_eq!(logins.load(Ordering::SeqCst), 2);
+                assert_eq!(cli_calls(), "");
+            });
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_remembered_port_that_another_install_took_never_gets_the_secret() {
+        use std::sync::atomic::Ordering;
+
+        const NAME: &str =
+            "desktop_auth::tests::a_remembered_port_that_another_install_took_never_gets_the_secret";
+        with_install_home(NAME, |home| {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let (own, _) = unsloth_server(ROOT_ID, "401 Unauthorized").await;
+                let (foreign, foreign_logins) = unsloth_server(OTHER_ID, "200 OK").await;
+                std::env::set_var(crate::desktop_port::PORT_ENV, own.to_string());
+                let state = crate::process::new_backend_state();
+
+                state.lock().unwrap().port = Some(foreign);
+                let found = current_backend_port(&state, None).await.unwrap();
+                assert_eq!((found.port, found.source), (own, PortSource::Discovered));
+                assert_eq!(state.lock().unwrap().port, Some(own));
+
+                let kept = current_backend_port(&state, None).await.unwrap();
+                assert_eq!((kept.port, kept.source), (own, PortSource::Cached));
+
+                // The window still talks to the lost port: signing in on the new one would leave it there.
+                state.lock().unwrap().port = Some(foreign);
+                let error = current_backend_port(&state, Some(foreign))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.contains(&format!("Port {foreign} no longer serves")),
+                    "{error}"
+                );
+                // Retry moves the window first, and the port remembered from before does not matter.
+                let moved = current_backend_port(&state, Some(own)).await.unwrap();
+                assert_eq!((moved.port, moved.source), (own, PortSource::Discovered));
+                assert_eq!(state.lock().unwrap().port, Some(own));
+
+                // No server of this install left: an error the window shows, not a silent wait.
+                state.lock().unwrap().port = Some(foreign);
+                std::fs::write(install_id_path(home), "c".repeat(64)).unwrap();
+                let error = current_backend_port(&state, None).await.unwrap_err();
+                assert!(
+                    error.contains(&format!("Port {foreign} no longer serves")),
+                    "{error}"
+                );
+                assert_eq!(foreign_logins.load(Ordering::SeqCst), 0);
+            });
+        });
     }
 
     #[tokio::test]
@@ -561,7 +735,6 @@ mod tests {
 
     #[test]
     fn owned_handle_disables_discovered_auth_retry() {
-        const ROOT_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const TOKEN: &str = "desktop-owner-token";
 
         let state = crate::process::new_backend_state();

@@ -1,34 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Version-independent loader for the released DeepSeek-V4.1 checkpoint layout.
-
-transformers 4.57 has no ``core_model_loading`` (renames / expert merges at load), and the FP8 quantizer of 4.57 and
-early 5.x rejects the release's ue8m0 32x32 blocks with fp4 experts. For those versions the released files are
-converted once, streamed one layer at a time, into this implementation's own layout:
-
-* DeepSeek key names -> module names (the same table ``register_deepseek_v41`` gives transformers 5);
-* per-expert ``w1`` / ``w3`` / ``w2`` -> stacked ``gate_up_proj`` [E, 2I, H] / ``down_proj`` [E, H, I];
-* fp8 e4m3 32x32-block (or 128x128) linears dequantized to bf16 exactly as inference/convert.py reads them (fp32
-  product, one rounding);
-* int8-packed fp4 experts (e2m1, low nibble first, one e8m0 scale per 32: inference/convert.py:28-36) kept packed.
-  That is the MXFP4 layout, so they are stored as ``gate_up_blocks`` [E, 2I, H/32, 16] / ``gate_up_scales``
-  [E, 2I, H/32] (uint8 biased exponents) and ``down_blocks`` / ``down_scales``, which the native experts load as
-  unsloth_zoo ``Mxfp4ExpertParam`` stacks (``"unsloth_experts_format": "mxfp4"`` in config.json), a quarter of
-  their bf16 size. ``UNSLOTH_DSV41_FP4_EXPERTS=bf16`` dequantizes them to bf16 instead (full finetuning);
-* the engram tables kept as fp8 rows (their e8m0 scales widened to fp32, exact), for the frozen table store to bind;
-* ``mtp.*``, ``vision.*``, ``aligner.*``, ``image_*`` dropped; ``quantization_config`` removed from config.json.
-"""
+"""Converts the released DeepSeek-V4.1 checkpoint for transformers versions that cannot load it directly."""
 
 import contextlib
 import hashlib
@@ -85,8 +58,7 @@ _FP4 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 0.0, -0.5, -1.0, -1.5, -2.0, -3.
 
 
 def native_key(name):
-    """Released tensor name -> this implementation's state-dict name (with the ``model.`` / ``lm_head`` split);
-    None for tensors the text model does not hold. Routed experts are handled by the converter (stacked)."""
+    """Released tensor name to state-dict name; None for tensors the text model does not hold."""
     if _DROPPED.match(name):
         return None
     if name == "head.weight":
@@ -152,7 +124,7 @@ def _pack_fp4(
     scale,
     block = 32,
 ):
-    """int8 [out, in / 2] + scale [out, in / 32] -> MXFP4 blocks [out, in / 32, 16] and uint8 scales [out, in / 32]."""
+    """int8 [out, in / 2] and scale [out, in / 32] -> blocks [out, in / 32, 16], uint8 scales [out, in / 32]"""
     u = packed.view(torch.uint8)
     rows = u.shape[0]
     return u.reshape(rows, -1, block // 2).contiguous(), _e8m0_bytes(scale).reshape(
@@ -199,8 +171,7 @@ def _read_index(src):
 
 
 def released_needs_conversion():
-    """True when transformers itself cannot load the released layout (no core_model_loading, or an FP8 quantizer
-    without fp4 experts / ue8m0 scales). UNSLOTH_DSV41_CONVERT=1 / 0 forces it."""
+    """True when transformers itself cannot load the release; UNSLOTH_DSV41_CONVERT=1 / 0 forces it."""
     forced = os.environ.get("UNSLOTH_DSV41_CONVERT")
     if forced in ("0", "1"):
         return forced == "1"
@@ -221,7 +192,7 @@ def released_needs_conversion():
 
 
 def _looks_local(path):
-    """True for strings that cannot be a Hub repo id: absolute, ~ / . prefixed, a backslash, more than one "/"."""
+    """True for strings that cannot be a Hub repo id."""
     if os.path.isabs(path) or path.startswith((".", "~")):
         return True
     return "\\" in path or path.count("/") > 1
@@ -232,7 +203,6 @@ def _source_dir(
     subfolder = None,
     **hub_kwargs,
 ):
-    """<local dir or Hub snapshot>/<subfolder> holding the released files."""
     sub = str(subfolder or "").replace("\\", "/").strip("/")
     if sub:
         _checked_shard(sub)
@@ -257,6 +227,17 @@ def _source_dir(
             patterns = [sub + "/" + p for p in patterns]
         base = snapshot_download(str(path), allow_patterns = patterns, **allowed)
     return os.path.join(base, *sub.split("/")) if sub else base
+
+
+def _has_nvfp4_experts(weight_map):
+    return any(name.endswith(".weight_scale_2") for name in weight_map)
+
+
+def _usable_copy(src, done):
+    """An empty marker on NVFP4 files came from a version that copied packed bytes as weights; it is not usable."""
+    return os.path.isfile(done) and (
+        os.path.getsize(done) > 0 or not _has_nvfp4_experts(_read_index(src))
+    )
 
 
 def _target_dir(src):
@@ -317,7 +298,6 @@ def _drop_lock_file(dst):
 
 
 def convert_released_checkpoint(path, **hub_kwargs):
-    """Convert (once, cached) and return the directory of the native-layout checkpoint."""
     src = _source_dir(path, **hub_kwargs)
     dst = _target_dir(src)
     if _transformers_major() < 5:
@@ -329,7 +309,7 @@ def convert_released_checkpoint(path, **hub_kwargs):
     os.makedirs(parent, exist_ok = True)
     done = os.path.join(dst, ".unsloth_converted")
     with _dst_lock(dst):
-        if os.path.isfile(done) and not os.path.islink(dst):
+        if not os.path.islink(dst) and _usable_copy(src, done):
             _drop_lock_file(dst)
             return dst
         # Private unpredictable staging dir, published by one atomic rename under the lock.
@@ -367,6 +347,21 @@ def _convert_into(src, tmp, dst):
         if f not in handles:
             handles[f] = safe_open(os.path.join(src, _checked_shard(f)), "pt")
         return handles[f].get_tensor(name)
+
+    nvfp4 = _has_nvfp4_experts(weight_map)
+    if nvfp4:
+        from ..nvfp4_experts_as_mxfp4 import _View, as_mxfp4_experts
+
+        for f in set(weight_map.values()) - set(handles):
+            handles[f] = safe_open(os.path.join(src, _checked_shard(f)), "pt")
+        stored, read = (
+            as_mxfp4_experts({n: handles[f].get_slice(n) for n, f in weight_map.items()}),
+            get,
+        )
+        weight_map = dict.fromkeys(stored) | {n: f for n, f in weight_map.items() if n in stored}
+
+        def get(name):
+            return stored[name][...] if isinstance(stored[name], _View) else read(name)
 
     pack_fp4 = keep_fp4_experts_packed()
     has_fp4 = any(
@@ -472,4 +467,5 @@ def _convert_into(src, tmp, dst):
             or f in ("generation_config.json", "special_tokens_map.json")
         ):
             shutil.copy(os.path.join(src, f), os.path.join(tmp, f))
-    open(os.path.join(tmp, ".unsloth_converted"), "w", encoding = "utf-8").close()
+    with open(os.path.join(tmp, ".unsloth_converted"), "w", encoding = "utf-8") as f:
+        f.write("nvfp4" if nvfp4 else "")

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton 3.2 / 3.3 (torch 2.6 / 2.7) look a JIT kernel's names up in its module globals only: every kernel a Studio
-factory builds must find ``tl``, its helper JIT functions and its constants there, not only in the factory closure
-(CPU, nothing compiles)."""
+"""Triton 3.2 and 3.3 resolve a JIT kernel's names in module globals only, not closures."""
 
 import importlib
 
@@ -34,7 +32,7 @@ FACTORIES = [
 
 
 def _kernels(obj, seen):
-    # every JITFunction reachable from a factory's result (namespaces, containers, launchers, called JIT helpers)
+    # Finds every JITFunction reachable from a factory result, including called helpers.
     if obj is None or id(obj) in seen:
         return []
     seen.add(id(obj))
@@ -103,8 +101,7 @@ def test_publish_reaches_helpers_and_launchers_and_keeps_existing_globals(tmp_pa
     mod = importlib.import_module("fake_triton_kernels")
     assert not hasattr(mod, "tl") and not hasattr(mod, "helper")
     G.publishes_closure_globals(mod.factory)()
-    # found through the plain launcher's closure: the kernel's names, including the JIT helper it calls
     assert mod.tl.__name__ == "triton.language" and mod.helper.fn.__name__ == "helper"
     other = importlib.import_module("fake_triton_kernels_tl")
     G.publishes_closure_globals(other.factory)()
-    assert other.tl == "a module-level tl"  # an existing global is never overwritten
+    assert other.tl == "a module-level tl"

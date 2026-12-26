@@ -4,7 +4,6 @@
 import { authFetch } from "@/features/auth";
 import { consumeNativePathToken } from "@/features/native-intents/api";
 
-/** Lives in the import-free memory-fit module so the node test runner can reach it. */
 export { formatMemoryGb } from "../model-config/memory-fit";
 
 export type MemoryEstimateReason =
@@ -25,24 +24,20 @@ export interface MemoryEstimate {
   available: boolean;
   reason: MemoryEstimateReason | null;
   weightsBytes: number;
-  /** Meaningless unless `kvEstimable`. */
+  /** Meaningless unless kvEstimable. */
   kvBytes: number;
   kvCheckpointBytes: number;
   computeBytes: number;
   drafterRuntimeBytes: number;
-  /** Under MTP the target and draft halves can be placed differently. */
   drafterRuntimeGpuBytes: number;
-  /** About 0.4x the projector file on top of it. */
   projectorRuntimeBytes: number;
-  /** `--spec-draft-hf` names a remote repo, so its cache is unsized; the total is a floor. */
   drafterKvUnsized: boolean;
-  /** The total is a floor. */
   adaptersUnsized: boolean;
   totalBytes: number;
   gpuBytes: number;
   perGpu: GpuMemoryEstimate[];
   perGpuBasis: "free_memory" | "tensor_split" | null;
-  /** False when the GGUF header lacks attention dims; the numbers are then a lower bound. */
+  /** False without GGUF attention dims; the numbers are then a lower bound. */
   kvEstimable: boolean;
   kvOnGpu: boolean;
   nCtx: number;
@@ -54,12 +49,12 @@ export interface MemoryEstimate {
   nParallel: number;
   layerCount: number | null;
   gpuLayers: number | null;
-  /** `--n-cpu-moe` is set, so the GPU figure ignores it and reads high. */
+  /** Set when the GPU figure ignores `--n-cpu-moe`, so it reads high. */
   moeOffloadUnmodelled: boolean;
   lookupTableBytes?: number;
-  /** Tables streamed from disk, so excluded from `weightsBytes` and `totalBytes`. */
+  /** Streamed from disk, so not in weightsBytes or totalBytes. */
   lookupTableOnDisk?: boolean;
-  /** MLX: share of the PLE tables / routed experts read from disk, priced in `weightsBytes`. */
+  /** MLX share read from disk, priced in weightsBytes. */
   mlxPleOffload: number | null;
   mlxExpertOffload: number | null;
   mlxOffloadable: MlxOffloadablePart[];
@@ -67,7 +62,6 @@ export interface MemoryEstimate {
 
 export type MlxOffloadablePart = "ple" | "experts";
 
-/** The load settings that move the estimate. Mirrors the fields /load takes. */
 export interface MemoryEstimateRequest {
   modelPath: string;
   ggufVariant?: string | null;
@@ -85,7 +79,6 @@ export interface MemoryEstimateRequest {
   nBatch?: number | null;
   nUbatch?: number | null;
   ctxCheckpoints?: number | null;
-  /** MLX's prompt cache comes out of the memory the context fits in. */
   cacheRam?: number | null;
   speculativeType?: string | null;
   specDraftNMax?: number | null;
@@ -99,6 +92,7 @@ export interface MemoryEstimateRequest {
   selectedGpuIds?: number[] | null;
   tensorSplit?: number[] | null;
   llamaExtraArgs?: string[] | null;
+  loadMode?: string | null;
 }
 
 const UNAVAILABLE: MemoryEstimate = {
@@ -201,10 +195,10 @@ function estimateRequestBody(
     selected_gpu_ids: payload.selectedGpuIds ?? null,
     tensor_split: payload.tensorSplit ?? null,
     llama_extra_args: payload.llamaExtraArgs ?? null,
+    load_mode: payload.loadMode ?? null,
   });
 }
 
-/** Guards Infinity, stringified and negative values; absent falls back, explicit 0 is real. */
 function finiteBytes(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
@@ -282,7 +276,6 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
   const kvBytes = finiteBytes(body.kv_bytes, 0);
   return {
     available: flag(body.available, false),
-    // An unknown reason would render nothing.
     reason: ESTIMATE_REASONS.includes(body.reason as MemoryEstimateReason)
       ? (body.reason as MemoryEstimateReason)
       : null,
@@ -294,7 +287,7 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
     ),
     computeBytes: finiteBytes(body.compute_bytes, 0),
     drafterRuntimeBytes,
-    // Absent on an older backend: charge the whole term to the GPU rather than inventing a zero.
+    // An older backend omits it: charge the whole term to the GPU.
     drafterRuntimeGpuBytes: finiteBytes(
       body.drafter_runtime_gpu_bytes,
       drafterRuntimeBytes,
@@ -308,7 +301,7 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
     perGpuBasis: body.per_gpu_basis === "free_memory" || body.per_gpu_basis === "tensor_split"
       ? body.per_gpu_basis
       : null,
-    // Absent on an older backend: treat KV as unverified, the safe direction.
+    // Absent on an older backend: treat KV as unverified.
     kvEstimable: flag(body.kv_estimable, false),
     kvOnGpu: flag(body.kv_on_gpu, true),
     nCtx: finiteCount(body.n_ctx, 0),
@@ -330,13 +323,11 @@ function toMemoryEstimate(body: ApiEstimateResponse): MemoryEstimate {
   };
 }
 
-/** 404/405/501 mean the route is absent; anything else is about this request. */
 function routeAbsentStatus(status: number): boolean {
   return status === 404 || status === 405 || status === 501;
 }
 
-/** POSTed after every settings change; a TTL avoids a 404 per slider release yet re-probes
-    after Studio replaces its backend in place. */
+/** The TTL re-probes after Studio replaces its backend. */
 const ROUTE_ABSENT_TTL_MS = 5 * 60 * 1000;
 let routeAbsentAt: number | null = null;
 
@@ -371,7 +362,7 @@ export async function fetchMemoryEstimate(
     body: estimateRequestBody(payload, nativePathLease),
   });
   if (!response.ok) {
-    // Only a structural miss latches; a transient 500 clears the memo.
+    // Only a missing route latches; other errors clear the memo.
     routeAbsentAt = routeAbsentStatus(response.status) ? Date.now() : null;
     return UNAVAILABLE;
   }
@@ -380,7 +371,6 @@ export async function fetchMemoryEstimate(
   try {
     body = await response.json();
   } catch {
-    // A non-JSON 200 (captive portal, proxy HTML, truncated body) measured nothing.
     return UNAVAILABLE;
   }
   if (typeof body !== "object" || body === null) {

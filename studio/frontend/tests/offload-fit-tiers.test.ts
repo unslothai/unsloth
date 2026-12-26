@@ -25,7 +25,7 @@ test("normalises /api/system.diffusers_offload_tiers and drops malformed tiers",
     {
       "minimaxai/minimax-h3": [
         { gpuGb: 11, systemRamGb: 60, requiresQuantisedStreaming: true },
-        // Missing flag reads as "requires streaming", the conservative side.
+        // A missing flag reads as "requires streaming", the safe side.
         { gpuGb: 30, systemRamGb: 60, requiresQuantisedStreaming: true },
         { gpuGb: 24, systemRamGb: 40, requiresQuantisedStreaming: false },
       ],

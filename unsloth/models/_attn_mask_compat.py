@@ -1,27 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
-"""
-Attention-mask helpers, verified equivalent across Transformers 4.51.3 - 5.14.1.
-
-`transformers.modeling_attn_mask_utils` warns on every call from 5.5.0 and
-announces removal in v5.10. It still ships in 5.14.1, but Transformers itself no
-longer imports it (135 internal references at 4.51.3, none from 5.5.0), so it can
-be dropped at any release. Keeping a local copy of the surface we use means
-imports survive that, and forward passes stop emitting deprecation warnings.
-
-Adapted from HuggingFace Transformers `modeling_attn_mask_utils.py`
-(Copyright 2023 The HuggingFace Team, Apache License 2.0).
-See: https://github.com/unslothai/unsloth/issues/6860
-"""
+"""Adapted from HuggingFace Transformers modeling_attn_mask_utils.py (Copyright 2023 The HuggingFace Team, Apache License 2.0)."""
+# Local copy because transformers will drop the module: https://github.com/unslothai/unsloth/issues/6860
 
 from __future__ import annotations
 
@@ -33,16 +14,11 @@ import torch
 from transformers.utils.import_utils import is_torchdynamo_compiling
 
 try:
-    # `is_tracing` exists only from Transformers 5.0.0, so the fallback below is the live path for all
-    # of 4.x, not just the 4.51.3 floor. It mirrors what 4.x modeling_attn_mask_utils computes inline
-    # (torch.jit.is_tracing() or isinstance(x, torch.fx.Proxy) or is_torchdynamo_compiling()), so the
-    # data-dependent torch.all(...) branches stay skipped under JIT / FX / Dynamo and SDPA path
-    # selection is unchanged.
+    # `is_tracing` exists only from Transformers 5.0.0; the fallback mirrors the 4.x inline checks.
     from transformers.utils.import_utils import is_tracing  # type: ignore[attr-defined]
 except ImportError:
 
     def is_tracing(tensor = None) -> bool:  # type: ignore[no-redef]
-        """Fallback for transformers < 5.0: true under jit trace, fx symbolic trace or Dynamo."""
         if torch.jit.is_tracing():
             return True
         if tensor is not None and isinstance(tensor, torch.fx.Proxy):
@@ -178,8 +154,7 @@ class AttentionMaskConverter:
 
         expanded_mask = mask[:, None, None, :].expand(bsz, 1, tgt_len, src_len).to(dtype)
 
-        # 0-dim tensor, not a float: a float literal lowers to fp32 and breaks ExecuTorch export on
-        # fp16/bf16 masks; matches transformers 4.53.0 upstream (issue 38637)
+        # A float literal lowers to fp32 and breaks ExecuTorch export on fp16/bf16 masks (transformers issue 38637).
         inverted_mask = torch.tensor(1.0, dtype = dtype) - expanded_mask
 
         return inverted_mask.masked_fill(inverted_mask.to(torch.bool), torch.finfo(dtype).min)
@@ -266,10 +241,7 @@ def _prepare_4d_causal_attention_mask_for_sdpa(
                 key_value_length = key_value_length,
             )
 
-        # Attend to all tokens in masked rows (the first rows under left padding), required by
-        # F.scaled_dot_product_attention's memory-efficient path (pytorch/pytorch#110213). Scoped to this
-        # branch to match upstream: at function scope it also runs on the attention_mask is None path,
-        # where it materialises to_causal_4d's stride-0 view into a dense [bsz, 1, q, kv] tensor.
+        # SDPA's memory-efficient path needs fully masked rows to attend to all tokens (pytorch/pytorch#110213).
         if not is_tracing_ and expanded_4d_mask.device.type in ["cuda", "xpu"]:
             expanded_4d_mask = AttentionMaskConverter._unmask_unattended(
                 expanded_4d_mask, min_dtype = torch.finfo(inputs_embeds.dtype).min

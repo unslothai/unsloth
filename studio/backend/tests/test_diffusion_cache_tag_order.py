@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FP8 + NVFP4 cache tags compose to one string whatever order they were set in (torch keys its caches on it)."""
-
 from __future__ import annotations
 
 import pytest

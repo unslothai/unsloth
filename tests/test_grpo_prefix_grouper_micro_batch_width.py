@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO micro-batch scoring forces the batch's max_left_pad on every micro-batch, so each part has the
-batch's window. The PrefixGrouper forward sized its window from the micro-batch's own left pad, so a
-micro-batch without the batch's longest-pad row came back narrower and merging the parts raised a
-shape mismatch. Runs the real generated GRPO trainer on CPU in a subprocess (PatchFastRL is global);
-only the CUDA / flex capability gate of the PrefixGrouper is stubbed on."""
+"""Every micro-batch must keep the batch's max_left_pad window, or merging the parts fails on shape."""
 
 import os
 import subprocess
@@ -131,8 +127,7 @@ def test_micro_batches_keep_the_batch_window_under_prefix_grouper(tmp_path, veri
         UNSLOTH_GRPO_PREFIX_GROUPER_VERIFY = verify,
         NARROW_FIRST = narrow_first,
     )
-    # Verify on: the micro-batch holding the batch's widest pad verifies the signature, so the
-    # narrower one is trusted from then on; mark it verified up front to hit that in one call.
+    # Pre-marking the signature verified makes the narrower micro-batch trusted within one call.
     script = SCRIPT
     if verify == "1":
         script = script.replace(

@@ -1,21 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The win_amd64 half of .github/workflows/prebuilt-cuda-wheels.yml.
-
-Nobody publishes flash-attn, causal-conv1d or mamba-ssm for Windows: not one Windows asset exists
-across every Dao-AILab and state-spaces release. These pin the parts of the Windows legs that can
-be checked without a Windows runner:
-
-* the Linux cells are byte-for-byte what they were, only gaining keys;
-* Windows names follow each upstream setup.py's own naming (`cxx11abiTRUE`, as torch reports, and `win_amd64`);
-* the shard selector understands Windows ninja targets, and can never run a targetless ninja;
-* the deadline wrapper ends the whole process tree;
-* SHA256SUMS is rebuilt over every wheel on the release, so a one-platform publish keeps the other;
-* the workflow's Windows steps exist in warm and build alike, are gated on the OS, and keep the
-  supply-chain checks (Authenticode on the CUDA installer, a pinned sha256 on ccache).
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -118,8 +103,6 @@ class TestMatrix:
             assert cell["pytorch_nvcc"] == "C:/ccache/ccache.exe C:/cuda/bin/nvcc.exe"
 
     def test_windows_flash_attn_names_the_abi_torch_reports(self):
-        """The Windows cu130 torch reports _GLIBCXX_USE_CXX11_ABI=True (measured on windows-2022),
-        and FORCE_CXX11_ABI follows the platform's `abi`, so the name and the assert agree."""
         (cell,) = prebuilt_wheels.build_matrix(
             packages = "flash-attn", torches = "2.14.0", platforms = "win_amd64"
         )
@@ -142,8 +125,6 @@ class TestMatrix:
                 assert cell["smoke_extra"] == cell["smoke_exclude"] == ""
 
     def test_every_torch_minor_has_a_triton_windows_pin(self):
-        """torch 2.10 / 2.11 pin triton 3.6.0, 2.12 3.7.0, 2.13 3.7.1, 2.14 3.8.x, 2.15 3.9.x;
-        triton-windows follows."""
         minors = {
             prebuilt_wheels.torch_minor(v)
             for platform, target in prebuilt_wheels.PLATFORMS.items()
@@ -250,8 +231,6 @@ class TestMatrix:
 
 class TestNames:
     def test_windows_names_are_what_upstream_setup_py_would_write(self):
-        """flash-attn, causal-conv1d and mamba's get_wheel_url() all format
-        `+cu{cuda}torch{mm}cxx11abi{torch._C._GLIBCXX_USE_CXX11_ABI}` and `win_amd64`."""
         assert (
             prebuilt_wheels.wheel_name("flash-attn", "2.13.0", "3.13", "win_amd64")
             == "flash_attn-2.8.4+cu13torch2.13cxx11abiTRUE-cp313-cp313-win_amd64.whl"
@@ -385,7 +364,6 @@ class TestNotes:
         )
 
     def test_packages_with_different_coverage_are_described_apart(self):
-        """Linux torch 2.10 to 2.12 carries causal-conv1d and mamba-ssm but no flash-attn."""
         entries = [
             (f"{index:064x}", prebuilt_wheels.wheel_name(package, torch, "3.13", "linux_x86_64"))
             for index, (package, torch) in enumerate(
@@ -516,8 +494,7 @@ class TestShards:
         assert raised.value.code != 0
 
     def test_an_empty_slice_never_runs_ninja(self, tmp_path, monkeypatch):
-        """Two objects across eight shards leaves six empty slices. `ninja -v -j 1` with no
-        target would build the default target, the whole extension, in every one of them."""
+        """`ninja` without a target would build the whole extension in every empty slice."""
         calls = []
 
         def fake_run(command, **kwargs):
@@ -704,6 +681,22 @@ class TestWorkflow:
             run = _step(workflow, job, name)["run"]
             assert "prebuilt_wheels_timeout.py" in run
             assert 'timeout --signal=INT --kill-after=120 "$BUILD_TIMEOUT"' in run
+
+    def test_the_deadline_runner_starts_the_program_path_finds(self, monkeypatch):
+        started = []
+
+        class Process:
+            def __init__(self, command, **kwargs):
+                started.append(command)
+
+            def wait(self, timeout = None):
+                return 0
+
+        monkeypatch.setattr(deadline.subprocess, "Popen", Process)
+        monkeypatch.setattr(deadline.shutil, "which", {"python": "C:/buildenv/python.exe"}.get)
+        assert deadline.run(5, ["python", "setup.py"]) == 0
+        assert deadline.run(5, ["other"]) == 0
+        assert started == [["C:/buildenv/python.exe", "setup.py"], ["other"]]
 
     def test_the_rename_expects_the_cells_platform(self, workflow):
         step = _step(workflow, "build", "Name the wheel the way upstream names it")

@@ -10,6 +10,9 @@ import re
 import pytest
 
 torch = pytest.importorskip("torch")
+
+# torch 2.16 dropped the public torch.jit.trace.
+_jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
 F = torch.nn.functional
 f2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
 q21 = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
@@ -18,6 +21,10 @@ try:
 except ImportError:
     f3 = None
 needs_f3 = pytest.mark.skipif(f3 is None, reason = "diffusers without FLUX.3")
+try:
+    from diffusers.models.transformers import transformer_z_image as zi
+except ImportError:
+    zi = None
 
 from core.inference import diffusion_mps_glue as G  # noqa: E402
 from core.inference.diffusion_autoopt import patches as ap  # noqa: E402
@@ -251,7 +258,7 @@ def test_metal_source_instantiates_every_kernel_the_host_calls():
 def test_audited_sources_match_the_installed_diffusers():
     for key in G._FINGERPRINTS:
         family, _, name = key.partition(".")
-        obj = {"flux2": f2, "q21": q21, "flux3": f3}[family]
+        obj = {"flux2": f2, "q21": q21, "flux3": f3, "zimage": zi}[family]
         if obj is None:
             continue
         for part in name.split("."):
@@ -655,9 +662,7 @@ def test_q21_declines_under_jit_trace(engaged):
         assert G.STATS["qk_norm_rope"] == 2
         G.reset_stats()
         # a raw shader write is invisible to the tracer: the traced graph must hold the stock ops
-        torch.jit.trace(
-            lambda h, m: block(h, m, rotary_emb = freqs), (hs, modulation), check_trace = False
-        )
+        _jit_trace(lambda h, m: block(h, m, rotary_emb = freqs), (hs, modulation), check_trace = False)
     assert G.STATS["qk_norm_rope"] == 0 and G.STATS["adaln"] == 0
 
 

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VmmArena.map() against a fake CUDA driver: cuMemSetAccess returning CUDA_ERROR_NOT_READY is retried with a bounded
-backoff on Windows only, and any persistent or other error still unmaps and releases the new allocation."""
-
 from __future__ import annotations
 
 import contextlib
@@ -16,7 +13,7 @@ torch = pytest.importorskip("torch")
 
 import core.inference.diffusion_stable_arena as sa  # noqa: E402
 
-_DEV = 97  # an ordinal no real test maps, so the mapped-bytes counter it touches is private to this file
+_DEV = 97  # No real test maps this ordinal, so its mapped-bytes counter is private to this file.
 
 
 class _FakeDriver:
@@ -135,7 +132,7 @@ def test_success_first_time_makes_one_call(monkeypatch):
 
 
 def test_budget_is_elapsed_time_not_the_sum_of_requested_sleeps(monkeypatch):
-    # Every sleep overshoots to 25 ms and every driver call takes 5 ms: the 2 s budget must bound the elapsed time.
+    # Sleeps overshoot and driver calls take time: the 2 s budget must bound elapsed time.
     arena, drv, sleeps = _arena(monkeypatch, [600], "win32")
     clock = drv.clock
 
@@ -185,7 +182,6 @@ def test_exception_during_retry_sleep_unmaps_and_releases(monkeypatch, exc):
         arena.map()
     assert drv.calls == ["create", "map", "access", "unmap", "release"]
     assert not live["mapped"] and not arena.mapped and arena.maps == 0
-    # the range is free again, so a later map() succeeds
     monkeypatch.setattr(time, "sleep", lambda s: None)
     assert arena.map() == "base" and arena.mapped
     arena._handle = None

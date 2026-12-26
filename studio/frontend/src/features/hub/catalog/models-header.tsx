@@ -3,14 +3,14 @@
 
 import { useSettingsDialogStore } from "@/features/settings";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { useId, useState } from "react";
 import { ChipIcon } from "@/lib/hugeicons-derived";
 import {
+  CloudDownloadIcon,
   CpuIcon,
   Database02Icon,
-  PackageIcon,
   RamMemoryIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -82,13 +82,13 @@ export function ModelsHeader({
           aria-expanded={deviceOpen}
           aria-controls={deviceId}
           onClick={() => setDeviceOpen((open) => !open)}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-1.5 text-ui-13 font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="-my-1 inline-flex min-h-11 items-center gap-1.5 rounded-md px-1.5 text-ui-13 font-medium text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <HugeiconsIcon icon={CpuIcon} className="size-4" />
           Device
           <HugeiconsIcon
-            icon={ChevronDownStandardIcon}
-            className={cn("size-3.5", deviceOpen && "rotate-180")}
+            icon={ChevronRightStandardIcon}
+            className={cn("size-3.5 transition-transform", deviceOpen && "rotate-90")}
           />
         </button>
       )}
@@ -105,7 +105,7 @@ export function ModelsHeader({
         <TransportToggle />
         {isDataset ? null : <DownloadLocationPicker />}
         <StatPill
-          icon={PackageIcon}
+          icon={CloudDownloadIcon}
           label="Cache"
           value={String(cachedCount)}
         />

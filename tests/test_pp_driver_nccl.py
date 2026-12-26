@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pp_gloo_train import MOE, checkpoint, same_training, train, two_cards  # noqa: E402
+
+needs_two_gpus = pytest.mark.skipif(
+    two_cards() is None,
+    reason = "two pipeline stages over NCCL need two CUDA GPUs",
+)
+GRPO = dict(
+    num_generations = 4, max_completion_length = 12, max_prompt_length = 64, beta = 0.1, learning_rate = 1e-2
+)
+# Cutting batches alone drifts one GPU's gradients this much after 0, 1, 2 updates.
+CUT_DRIFT = (5e-3, 2e-2, 3.5e-2)
+CASES = {
+    "sft_padding_free": (
+        "sft",
+        dict(padding_free = True, packing = False, per_device_train_batch_size = 12),
+    ),
+    "sft_packing": ("sft", dict(packing = True, per_device_train_batch_size = 2, max_length = 48)),
+    "sft_label_smoothing": ("sft", dict(label_smoothing_factor = 0.1)),
+    "dpo": ("dpo", dict(gradient_accumulation_steps = 2)),
+    "kto": ("kto", {}),
+    "orpo": ("orpo", {}),
+    "grpo": ("grpo", GRPO),
+}
+
+
+@needs_two_gpus
+@pytest.mark.parametrize("family", ["qwen3", "gemma3_text", "qwen3_moe"])
+@pytest.mark.parametrize("case", list(CASES))
+def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
+    pytest.importorskip("trl")
+    trainer, args = CASES[case]
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    # TRL refuses a router loss for a model without routers.
+    args = dict(args, router_aux_loss_coef = 0.001 if family in MOE and trainer != "grpo" else 0.0)
+    kw = dict(trainer = trainer, args = args, rows = 80, gc = "default", max_seq_length = 1024)
+    [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
+    for rank, res in enumerate(two):
+        assert f"stage {rank}" in res["stage"], res["stage"]
+    if trainer == "sft" and "padding_free" in args or "packing" in args:
+        assert two[0]["fold"].get("packed", 0) >= 1, two[0]["fold"]
+    else:
+        assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"], two[1]["driver"]
+    if trainer == "grpo" and family == "qwen3":
+        stats = two[1]["driver"]
+        assert stats["fast_decode_steps"] == stats["decode_steps"] > 0, stats
+    if trainer != "sft" and family not in MOE:
+        [cut] = train(str(tmp_path), "cut", path, gpus = "0", cut = True, **kw)
+        assert cut["cut_forwards"] > 0
+        if case == "orpo" and family == "gemma3_text":
+            # The batch cut alone moves one GPU by more than this limit.
+            same_training(two, cut, limit = (5e-3, 1.2e-2), loss = 5e-4)
+        else:
+            same_training(two, cut, limit = 1e-3, loss = 1e-5)
+    same_training(two, one, limit = CUT_DRIFT if trainer == "grpo" else 3e-2, loss = 5e-3)
+
+
+@needs_two_gpus
+@pytest.mark.parametrize("family", ["qwen3_5", "gemma4_e2b"])
+@pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
+def test_pp2_multimodal_checkpoint_on_text_matches_one_gpu(trainer, family, tmp_path):
+    pytest.importorskip("trl")
+    pytest.importorskip("transformers.models." + family.replace("_e2b", ""))
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = trainer, args = GRPO if trainer == "grpo" else {}, rows = 40, gc = "default")
+    [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
+    same_training(two, one, limit = CUT_DRIFT if trainer == "grpo" else 3e-2, loss = 5e-3)

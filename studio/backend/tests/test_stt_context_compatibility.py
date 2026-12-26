@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The public transcription API remains usable with supported pre-counting runtimes."""
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,7 +14,7 @@ from .test_stt_mtmd_context import MODEL, runtime  # noqa: F401 - shared protoco
 def test_public_transcription_without_native_count_keeps_legacy_capacity(
     runtime, monkeypatch, preloaded_manual
 ):
-    # b9415 predates /v1/chat/completions/input_tokens; public clients cannot send UI settings.
+    # b9415 predates /v1/chat/completions/input_tokens.
     runtime.wire.count_status = 404
     if preloaded_manual:
         runtime.sidecar.load(MODEL, context_length = 4096)

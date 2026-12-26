@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CLI URLs must show the LAN host, not the public IP; command bodies are checked from source."""
+"""CLI URLs must show the LAN host, not the public IP."""
 
 from __future__ import annotations
 
@@ -21,8 +21,6 @@ LAN_IP = "192.168.1.50"
 
 
 class _RunModule:
-    """Current backend resolver surface."""
-
     @staticmethod
     def _display_host_for_bind(host):
         return PUBLIC_IP if host in ("0.0.0.0", "::") else host
@@ -33,8 +31,6 @@ class _RunModule:
 
 
 class _OlderRunModule:
-    """Compatibility surface for older backends."""
-
     @staticmethod
     def _display_host_for_bind(host):
         return PUBLIC_IP if host in ("0.0.0.0", "::") else host
@@ -91,7 +87,6 @@ def test_openable_host_leaves_a_specific_bind_alone():
 
 
 def test_openable_host_falls_back_to_loopback_with_no_lan_address():
-    """A URL to open is never the wildcard: no browser can reach it."""
     assert _openable_host_for_bind(_NoLanRunModule, "0.0.0.0") == "127.0.0.1"
     assert _openable_host_for_bind(_NoLanRunModule, "::") == "::1"
 

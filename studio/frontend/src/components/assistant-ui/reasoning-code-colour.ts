@@ -42,7 +42,7 @@ export function rememberSettledColour(
   }
 }
 
-/** The tokens of `line` covering `text` from `column`; null unless they spell it exactly. */
+/** Null unless the tokens spell `text` exactly. */
 export function clipLineTokens(
   line: TokenLine | undefined,
   column: number,
@@ -116,7 +116,7 @@ export function keepUnchangedLines(
 const plainLine = (content: string): TokenLine =>
   [{ content, offset: 0 }] as unknown as TokenLine;
 
-/** Colours from an earlier, shorter source where they still spell the line; plain otherwise. */
+/** Reuses colours from an earlier, shorter source only where they still spell the line. */
 export function spellLines(
   result: HighlightResult,
   lines: readonly string[],

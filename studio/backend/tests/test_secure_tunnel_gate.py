@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cloudflare tunnel start gate, incl. --secure on loopback. Imports run.py
-directly, so run under the Unsloth venv."""
-
 from __future__ import annotations
 
 import sys
@@ -389,8 +386,7 @@ def test_run_server_exports_secure_env_for_cors():
 
 
 def test_run_server_emit_tauri_port_defaults_on():
-    # Default on keeps the desktop app's stdout contract; the headless
-    # `run --api-only` path opts out explicitly.
+    # Default on keeps the desktop app's stdout contract.
     import inspect
 
     import run

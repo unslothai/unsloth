@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The Ulysses chunked masked attention and the vocab-parallel cross entropy checkpoint their chunks with
-torch's own non-reentrant checkpoint, also while Unsloth's smart gradient checkpointing has replaced
-torch.utils.checkpoint.checkpoint with its forced-reentrant, CPU-offloading version: no chunk goes
-through UnslothCheckpointFunction, torch.autograd.grad works (reentrant checkpoint refuses it), and the
-grads, closed-over gpt-oss sinks included, match the unpatched run."""
-
 import pytest
 import torch
 import torch.utils.checkpoint as torch_checkpoint
@@ -49,12 +43,11 @@ def _eager_with_sinks(calls):
 
 @pytest.fixture
 def smart_gc(monkeypatch):
-    """Unsloth's smart gradient checkpointing installed, as after FastModel / get_peft_model."""
     original = torch_checkpoint.checkpoint
     if torch.cuda.is_available():
         gc.patch_unsloth_smart_gradient_checkpointing(dtype = torch.float32)
     else:
-        # The pinned offload buffers need an accelerator; install only the checkpoint replacement.
+        # Pinned offload buffers need an accelerator; install only the checkpoint replacement.
         gc._capture_pristine_checkpoint_once()
         monkeypatch.setattr(torch_checkpoint, "checkpoint", gc.unsloth_checkpoint)
     assert torch_checkpoint.checkpoint is not original
@@ -66,7 +59,6 @@ def smart_gc(monkeypatch):
 
 @pytest.fixture
 def offload_calls(monkeypatch):
-    """Calls into the reentrant, CPU-offloading UnslothCheckpointFunction."""
     calls = []
     apply = gc.UnslothCheckpointFunction.apply
 
@@ -138,9 +130,9 @@ def test_chunked_attention_grads_under_smart_gc(smart_gc):
     q, k, v, sinks, grad = _inputs()
     calls = []
     out = _chunked(q, k, v, sinks, calls)
-    assert len(calls) == 4  # one forward per chunk
+    assert len(calls) == 4
     got = torch.autograd.grad(out, (q, k, v, sinks), grad)
-    assert len(calls) == 8  # one recompute per chunk
+    assert len(calls) == 8
     torch.testing.assert_close(out, want_out, rtol = 0, atol = 0)
     for name, a, b in zip(("dq", "dk", "dv", "dsinks"), got, want):
         torch.testing.assert_close(a, b, rtol = 1e-6, atol = 1e-6, msg = name)
@@ -148,7 +140,7 @@ def test_chunked_attention_grads_under_smart_gc(smart_gc):
 
 @needs_accelerator
 def test_chunked_attention_inside_layer_recompute(smart_gc):
-    """The decoder layer is itself checkpointed (reentrant, by smart GC); the chunks run inside it."""
+    """Smart GC checkpoints the decoder layer reentrantly, and the chunks run inside it."""
     want_out, want = _reference_unpatched()
     q, k, v, sinks, grad = _inputs()
     calls = []
@@ -161,7 +153,7 @@ def test_chunked_attention_inside_layer_recompute(smart_gc):
     torch.testing.assert_close(out, want_out, rtol = 0, atol = 0)
     for name, a, b in zip(("dq", "dk", "dv", "dsinks"), (q.grad, k.grad, v.grad, sinks.grad), want):
         torch.testing.assert_close(a, b, rtol = 1e-6, atol = 1e-6, msg = name)
-    # forward 4, layer recompute 4, one chunk recompute each 4 (main gives the same count and grads here)
+    # Forward 4, layer recompute 4, then one recompute per chunk 4.
     assert len(calls) == 12, len(calls)
 
 
@@ -182,7 +174,6 @@ def _reference_unpatched():
 
 
 def test_vocab_parallel_ce_skips_the_offloading_checkpoint(smart_gc, offload_calls, monkeypatch):
-    """vocab_parallel_cross_entropy's chunk loop, single rank: torch's own checkpoint, same grads."""
     from unsloth.models import tp_native as tpn
 
     g = torch.Generator().manual_seed(1)

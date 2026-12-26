@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""All UV_* switch readers must follow uv's boolish rule: off, no, n and f are false, not true."""
-
 from __future__ import annotations
 
 import ast
@@ -32,7 +30,7 @@ from woa_ps_harness import (
 PACKAGE_ROOT = pathlib.Path(__file__).resolve().parents[3]
 SETUP_SH = PACKAGE_ROOT / "studio" / "setup.sh"
 
-# uv's set from crates/uv-static/src/lib.rs at 0.10.7, spelled out so it cannot follow the code.
+# uv's set from uv-static/src/lib.rs at 0.10.7, spelled out so it cannot follow the code.
 UV_TRUE = ("1", "t", "true", "y", "yes", "on")
 UV_FALSE = ("0", "f", "false", "n", "no", "off")
 
@@ -41,7 +39,6 @@ BOOLISH_TABLE = (
     ("true", True),
     ("yes", True),
     ("on", True),
-    # The single letters. uv takes them, so a table that stopped at `true` would be wrong.
     ("t", True),
     ("y", True),
     ("TRUE", True),
@@ -50,7 +47,6 @@ BOOLISH_TABLE = (
     ("ON", True),
     ("T", True),
     ("Y", True),
-    # The four the old `-notin @("", "0", "false")` spelling got backwards.
     ("off", False),
     ("OFF", False),
     ("OfF", False),
@@ -65,7 +61,7 @@ BOOLISH_TABLE = (
     ("FALSE", False),
     ("", False),
     ("   ", False),
-    # uv exits on non-boolish values, so answer 'not set'; the old spelling read `2` as TRUE.
+    # uv exits on non-boolish values, so they answer 'not set'.
     ("2", False),
     ("01", False),
     ("maybe", False),
@@ -73,7 +69,7 @@ BOOLISH_TABLE = (
     ("truee", False),
     ("offline", False),
     ("nope", False),
-    # uv itself does not trim and aborts on these; every implementation must trim alike.
+    # uv itself aborts on untrimmed values; every implementation must trim alike.
     ("  1  ", True),
     ("  true  ", True),
     ("\ttrue\t", True),
@@ -85,7 +81,6 @@ TABLE_IDS = [repr(value) for value, _ in BOOLISH_TABLE]
 
 
 def _env(name: str, value: str | None) -> dict:
-    """Set by subtraction: quotes, backticks or tabs in a value would not survive PowerShell source."""
     base = {"PATH": "/usr/bin:/bin"}
     for leaked in UV_POLICY_ENV:
         base.pop(leaked, None)
@@ -95,7 +90,6 @@ def _env(name: str, value: str | None) -> dict:
 
 
 def _sh_offline(value: str | None, tmp_path: pathlib.Path) -> bool:
-    """setup.sh's answer, from the real function body."""
     text = SETUP_SH.read_text(encoding = "utf-8")
     start = text.index("_uv_offline_requested() {")
     probe = tmp_path / "probe.sh"
@@ -103,7 +97,7 @@ def _sh_offline(value: str | None, tmp_path: pathlib.Path) -> bool:
         text[start : text.index("\n}\n", start) + 3]
         + "\nif _uv_offline_requested; then echo yes; else echo no; fi\n"
     )
-    # `sh` with a pinned PATH: on Windows `bash` is the WSL stub, which runs nothing.
+    # On Windows `bash` is the WSL stub, which runs nothing.
     done = subprocess.run(
         ["sh", str(probe)],
         capture_output = True,
@@ -115,7 +109,7 @@ def _sh_offline(value: str | None, tmp_path: pathlib.Path) -> bool:
 
 
 def _py_flag(function: str, name: str, value: str | None, monkeypatch) -> bool:
-    """Lifts the function by AST, not import, since importing install_python_stack.py runs an installer."""
+    """Lifted by AST because importing install_python_stack.py runs an installer."""
     node = next(
         (
             n
@@ -129,7 +123,6 @@ def _py_flag(function: str, name: str, value: str | None, monkeypatch) -> bool:
 
     namespace: dict = {"os": os}
     exec(compile(ast.Module(body = [node], type_ignores = []), "<stack>", "exec"), namespace)
-    # A bare os.environ write outlives the test.
     monkeypatch.delenv(name, raising = False)
     if value is not None:
         monkeypatch.setenv(name, value)
@@ -137,12 +130,10 @@ def _py_flag(function: str, name: str, value: str | None, monkeypatch) -> bool:
 
 
 def _others(name: str) -> tuple:
-    """Every resolver variable except the one under test; clearing them all would delete the input."""
     return tuple(other for other in UV_POLICY_ENV if other != name)
 
 
 def _ps_flag(script: pathlib.Path, function: str, name: str, value: str | None) -> bool:
-    """One PowerShell script's answer, from the real function body."""
     src = INSTALL_SRC if script == INSTALL_PS1 else SETUP_SRC
     snippet = _script(
         clear_env(_others(name)),
@@ -170,7 +161,6 @@ def test_powershell_reads_a_uv_flag_from_uvs_table(script, value, expected):
 
 
 def test_an_unset_variable_is_not_a_request(tmp_path, monkeypatch):
-    """The default, and the one row the table above cannot express."""
     assert _sh_offline(None, tmp_path) is False
     assert _py_flag("_uv_env_flag", "UV_OFFLINE", None, monkeypatch) is False
 
@@ -185,19 +175,6 @@ def test_an_unset_variable_is_not_a_request_in_powershell(script):
 @pytest.mark.parametrize("script", [INSTALL_PS1, SETUP_PS1], ids = ["install.ps1", "setup.ps1"])
 @pytest.mark.parametrize("function", ["Test-UvEnvFlag", "Test-PipEnvFlag"])
 def test_an_unset_variable_answers_rather_than_aborts_under_a_callers_strict_mode(script, function):
-    """The same row as above, in the session setup.ps1 actually runs in.
-
-    `(Get-Item "Env:$Name").Value` on an unset variable reads a property off `$null`, and
-    under `Set-StrictMode -Version 2` or `Latest` that is a TERMINATING
-    PropertyNotFoundException rather than an empty string. setup.ps1 never turns strict
-    mode off -- four of its comments say they are written for a caller's Set-StrictMode --
-    and unset is the ordinary state of UV_OFFLINE, so an operator whose profile sets strict
-    mode had setup abort before installing anything. `[Environment]::GetEnvironmentVariable`
-    returns `$null` for a missing variable instead, which the `[string]` cast makes "".
-
-    Strict mode is set in the snippet, not asked of the runner, so this states the
-    requirement on every host rather than only on one configured to reproduce it.
-    """
     snippet = _script(
         "Set-StrictMode -Version Latest",
         clear_env(_others("UV_OFFLINE")),
@@ -211,7 +188,6 @@ def test_an_unset_variable_answers_rather_than_aborts_under_a_callers_strict_mod
 @pytest.mark.parametrize("variable", ["UV_OFFLINE", "UV_NO_CONFIG", "UV_NO_INDEX"])
 @pytest.mark.parametrize(("value", "expected"), BOOLISH_TABLE, ids = TABLE_IDS)
 def test_every_uv_variable_gets_the_same_table(variable, value, expected):
-    """Shared helper: the variable cannot change the answer; three inline copies could drift."""
     assert _ps_flag(SETUP_PS1, "Test-UvEnvFlag", variable, value) is expected
 
 
@@ -228,11 +204,6 @@ def test_powershell_reads_pip_no_index_from_pips_table(script, value, expected):
 
 
 def test_pips_rule_is_checked_against_pip_itself():
-    """pip's own parser, on pip's own literals, so the table is not just our reading of it.
-
-    Skipped rather than approximated where pip is not importable: an approximation here is
-    the failure mode this test exists to rule out.
-    """
     strtobool = pytest.importorskip("pip._internal.utils.misc").strtobool
     for value in UV_TRUE:
         assert strtobool(value) == 1, value
@@ -240,21 +211,19 @@ def test_pips_rule_is_checked_against_pip_itself():
     for value in UV_FALSE:
         assert strtobool(value) == 0, value
         assert strtobool(value.upper()) == 0, value
-    # Everything else is an error to pip, so the installers answer 'not set'.
     for value in ("", "   ", "2", "01", "maybe", "tr", "offline"):
         with pytest.raises(ValueError):
             strtobool(value)
 
 
 def test_the_pip_reader_is_a_separate_function_from_the_uv_one():
-    """PIP_NO_INDEX is pip's, uv never reads it; a shared reader would let uv fixes change pip."""
+    """uv never reads PIP_NO_INDEX; a shared reader would let uv fixes change pip."""
     for source, uv_name, pip_name in (
         (INSTALL_SRC, "Test-UvEnvFlag", "Test-PipEnvFlag"),
         (SETUP_SRC, "Test-UvEnvFlag", "Test-PipEnvFlag"),
         (STACK_SRC, "_uv_env_flag", "_pip_env_flag"),
     ):
         assert uv_name in source and pip_name in source, (uv_name, pip_name)
-    # And the pip one does not simply call the uv one.
     for source, uv_name, pip_name in (
         (INSTALL_SRC, "Test-UvEnvFlag", "Test-PipEnvFlag"),
         (SETUP_SRC, "Test-UvEnvFlag", "Test-PipEnvFlag"),
@@ -268,10 +237,9 @@ PS1_FILES = sorted(
     if ".git" not in path.parts and "tests" not in path.parts
 )
 
-# Matched as text so a new site written the old way fails.
 OLD_IDIOM = '-notin @("", "0", "false")'
 
-# (Get-Item Env:X).Value throws under Set-StrictMode 2+ if unset; -ErrorAction does not help.
+# (Get-Item Env:X).Value throws under Set-StrictMode 2+ if unset.
 _STRICT_UNSAFE_ENV_READ = re.compile(r"\(\s*Get-Item\s+[\"']?Env:[^)]*\)\s*\.Value")
 
 
@@ -289,7 +257,6 @@ def test_no_shipped_powershell_decides_a_resolver_flag_the_old_way(path):
 
 @pytest.mark.parametrize("path", PS1_FILES, ids = lambda p: p.name)
 def test_no_shipped_powershell_reads_an_environment_variable_unsafely(path):
-    """Env reads in shipped PowerShell must be strict-mode safe: an unset variable aborts the install."""
     text = path.read_text(encoding = "utf-8-sig")
     offending = [
         line.strip()
@@ -306,7 +273,6 @@ def test_no_shipped_powershell_reads_an_environment_variable_unsafely(path):
 
 @pytest.mark.parametrize("path", PS1_FILES, ids = lambda p: p.name)
 def test_every_resolver_variable_in_shipped_powershell_goes_through_a_reader(path):
-    """Every UV_*/PIP_* switch read in shipped PowerShell must go through the one reader function."""
     text = path.read_text(encoding = "utf-8-sig")
     lines = text.splitlines()
     for number, line in enumerate(lines, start = 1):
@@ -325,13 +291,11 @@ def test_every_resolver_variable_in_shipped_powershell_goes_through_a_reader(pat
 @requires_pwsh
 @pytest.mark.parametrize("name", ["Test-UvEnvFlag", "Test-PipEnvFlag", "Test-NoIndexRequested"])
 def test_the_two_powershell_copies_are_identical(name):
-    """install.ps1 and setup.ps1 cannot share code, so the parity is the assertion."""
     install, setup = _ps_copies(name)
     assert install == setup
 
 
 def test_uv_no_index_is_not_a_uv_environment_variable():
-    """UV_NO_INDEX is our convention, not a uv variable; uv only has the --no-index flag."""
     for source, reader, marker in (
         (INSTALL_SRC, "Test-NoIndexRequested", "function Test-NoIndexRequested"),
         (SETUP_SRC, "Test-NoIndexRequested", "function Test-NoIndexRequested"),
@@ -341,7 +305,6 @@ def test_uv_no_index_is_not_a_uv_environment_variable():
         # PowerShell documents above the function, Python below the def: take both.
         at = source.index(marker)
         window = source[max(0, at - 1800) : at + 1800]
-        # Strip markers and collapse whitespace so a reflow cannot break the assertion.
         prose = " ".join(line.lstrip().lstrip("#").strip() for line in window.splitlines())
         prose = " ".join(prose.split())
         assert "defines no such environment variable" in prose, reader
@@ -349,7 +312,6 @@ def test_uv_no_index_is_not_a_uv_environment_variable():
             "--no-index" in prose
         ), f"{reader} must say that uv's --no-index is a command-line flag only"
 
-    # And no OTHER site reads the raw variable for its truth: one convention, one place.
     for source, reader in ((INSTALL_SRC, "Test-UvEnvFlag"), (SETUP_SRC, "Test-UvEnvFlag")):
         hits = [
             line
@@ -363,7 +325,6 @@ def test_uv_no_index_is_not_a_uv_environment_variable():
 @pytest.mark.parametrize("script", [INSTALL_PS1, SETUP_PS1], ids = ["install.ps1", "setup.ps1"])
 @pytest.mark.parametrize(("value", "expected"), BOOLISH_TABLE, ids = TABLE_IDS)
 def test_our_no_index_convention_uses_uvs_spelling_by_choice(script, value, expected):
-    """uv ignores UV_NO_INDEX, so the table is a decision, as with UV_OFFLINE and UV_NO_CONFIG."""
     src = INSTALL_SRC if script == INSTALL_PS1 else SETUP_SRC
     snippet = _script(
         clear_env(_others("UV_NO_INDEX")),
@@ -374,7 +335,7 @@ def test_our_no_index_convention_uses_uvs_spelling_by_choice(script, value, expe
 
 
 def test_we_do_not_silently_translate_our_convention_into_a_uv_flag():
-    """We shape our own arguments; passing --no-index to uv would strip the index from working resolves."""
+    """Passing --no-index to uv would strip the index from working resolves."""
     for source in (INSTALL_SRC, SETUP_SRC):
         for line in source.splitlines():
             if line.strip().startswith("#"):
@@ -386,14 +347,6 @@ def test_we_do_not_silently_translate_our_convention_into_a_uv_flag():
 @pytest.mark.parametrize("script", [INSTALL_PS1, SETUP_PS1], ids = ["install.ps1", "setup.ps1"])
 @pytest.mark.parametrize("value", ["off", "no", "n", "f", "0", "false"])
 def test_uv_no_config_set_to_a_false_value_does_not_suppress_the_uv_config(script, value, tmp_path):
-    """The unsafe direction, and the reason this is worth changing at all.
-
-    Reading UV_NO_CONFIG=off as "true" makes Get-WoaUvConfigIndexPolicy return its empty
-    default, which is indistinguishable from "no configuration exists". uv, meanwhile,
-    reads `off` as false and goes on to honour the file. So the installer resolved against
-    public PyPI while uv resolved against the caller's corporate mirror: a wrong index, not
-    a conservative one.
-    """
     src = INSTALL_SRC if script == INSTALL_PS1 else SETUP_SRC
     project = tmp_path / "proj"
     project.mkdir()
@@ -424,13 +377,6 @@ def test_uv_no_config_set_to_a_false_value_does_not_suppress_the_uv_config(scrip
 @requires_pwsh
 @pytest.mark.parametrize("value", ["off", "no", "n", "f"])
 def test_uv_offline_set_to_a_false_value_leaves_the_resolve_reaching_pypi(value):
-    """The conservative direction, stated so the two are not confused.
-
-    Misreading UV_OFFLINE=off as offline made Test-WoaResolveReachesPyPI answer "PyPI is
-    unreachable", which KEEPS the bundled wheelhouse copy rather than deleting it. Nothing
-    breaks; the user who asked to go online is quietly given the stale local wheel and no
-    message says so. Still wrong, just not dangerous.
-    """
     snippet = _script(
         clear_env(_others("UV_OFFLINE")),
         functions(
@@ -454,9 +400,6 @@ def test_uv_offline_set_to_a_false_value_leaves_the_resolve_reaching_pypi(value)
 @pytest.mark.parametrize(("variable", "resolver"), [("UV_NO_INDEX", "uv"), ("PIP_NO_INDEX", "pip")])
 @pytest.mark.parametrize("value", ["off", "no", "n", "f"])
 def test_a_no_index_set_to_a_false_value_still_names_an_index(script, variable, resolver, value):
-    """Get-WoaDependencyIndexArgs returning @() means "name no index at all", which under
-    a `--default-index` pin leaves the CUDA index as the only source for every shared
-    dependency. A caller who wrote NO_INDEX=off asked for the opposite."""
     src = INSTALL_SRC if script == INSTALL_PS1 else SETUP_SRC
     snippet = _script(
         clear_env(_others(variable)),
@@ -481,9 +424,6 @@ def test_a_no_index_set_to_a_false_value_still_names_an_index(script, variable, 
 
 
 def test_setup_defines_the_uv_reader_before_its_first_mirror_probe():
-    """A PowerShell function exists only once its definition has run. setup.ps1 probes mirrors
-    (Test-MirrorConfigured reads UV_NO_CONFIG) from `Invoke-MirrorFallback -SpareOnly` early on,
-    so a reader defined later is undefined there, which is what pushed a copy of it inline."""
     define = re.search(r"(?m)^function Test-UvEnvFlag\b", SETUP_SRC)
     first_call = re.search(r"(?m)^Invoke-MirrorFallback\b", SETUP_SRC)
     assert define and first_call

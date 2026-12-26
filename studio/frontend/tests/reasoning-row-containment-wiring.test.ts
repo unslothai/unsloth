@@ -195,5 +195,5 @@ test("startup arms the attribute after the code-block one", () => {
   assert.ok(code >= 0 && apply > code && watch > apply && watch < MAIN.indexOf("function renderApp()"));
   assert.ok(CONTAINMENT.includes('import { engineFindsSkippedContent } from "./math-block-containment";'));
   assert.ok(CONTAINMENT.includes("import.meta.env.VITE_UNSLOTH_REASONING_ROW_CONTAINMENT"));
-  assert.ok(CONTAINMENT.includes("root.removeAttribute(REASONING_ROW_CONTAINMENT.attribute)"));
+  assert.ok(CONTAINMENT.includes("bindContainmentFlag(\n  REASONING_ROW_CONTAINMENT,"));
 });

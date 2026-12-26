@@ -20,7 +20,7 @@ import { Folder02Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { setDownloadDir, useDownloadDir } from "../download-manager";
-import { useScanFolders } from "../inventory/scan-folders-store";
+import { useScanFolderList } from "../inventory/scan-folders-store";
 
 const MODELS_FOLDER = "";
 const PATH_SEPARATORS = /[\\/]+/;
@@ -34,7 +34,7 @@ export function DownloadLocationPicker() {
   const isOwner = useIsAccountOwner();
   const dir = useDownloadDir();
   const [menuOpen, setMenuOpen] = useState(false);
-  const { folders } = useScanFolders(menuOpen && isOwner);
+  const folders = useScanFolderList(menuOpen && isOwner);
   const [browserOpen, setBrowserOpen] = useState(false);
 
   if (!isOwner) {

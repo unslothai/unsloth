@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto ctx falls back to 8192 when no GPU subset fits the weights; explicit ctx is never shrunk."""
-
 from __future__ import annotations
 
 import sys
@@ -79,7 +77,6 @@ def _make_backend(
     kv_key_length = 128,
     kv_value_length = 128,
 ):
-    """LlamaCppBackend with GGUF metadata set and decision helpers stubbed."""
     inst = LlamaCppBackend.__new__(LlamaCppBackend)
     inst._context_length = native_ctx
     inst._n_layers = n_layers
@@ -111,7 +108,6 @@ def _drive(
     apple_budget_mib = 0,
     flat_mtp_reserve = 0.0,
 ):
-    """Mirrors load_model's post-metadata fit with stubs, so the built command can be asserted."""
     inst = _make_backend(native_ctx = native_ctx)
     model_size = int(model_gib * GIB)
     cache_type_kv = None
@@ -249,13 +245,10 @@ def _drive_native(
     native_ctx = 131072,
     **kwargs,
 ):
-    """_drive with n_ctx = 0, which is Auto context: the branch that caps to native_ctx."""
     return _drive(*args, n_ctx = n_ctx, native_ctx = native_ctx, **kwargs)
 
 
 class TestAutoModeWeightsExceedVRAM:
-    """``n_ctx == 0`` on a model whose weights don't fit anywhere."""
-
     def test_minimax_like_single_gpu(self):
         plan = _drive_native(model_gib = 131, gpus = [(0, 97_000)], native_ctx = 196608)
         assert plan["c_arg"] == _AUTO_OFFLOAD_CTX
@@ -273,7 +266,6 @@ class TestAutoModeWeightsExceedVRAM:
         assert plan["gpu_indices"] is None
 
     def test_no_kv_metadata_auto(self):
-        """File-size-only fallback path uses the same 8192 default."""
         plan = _drive_native(
             model_gib = 131,
             gpus = [(0, 97_000)],
@@ -285,8 +277,6 @@ class TestAutoModeWeightsExceedVRAM:
 
 
 class TestExplicitCtxRespectsUser:
-    """``n_ctx > 0`` must never be silently shrunk."""
-
     def test_fittable_weights_oversized_kv(self):
         plan = _drive_native(n_ctx = 131072, model_gib = 8, gpus = [(0, 24_000)])
         assert plan["c_arg"] == 131072
@@ -385,8 +375,6 @@ class TestFittableAutoPickRegressions:
 
 
 class TestTightFitPinsToGPU:
-    """Models that fit at 91-95% of free VRAM must use the GPU."""
-
     def test_rtx_4090_qwen_24gb_class(self):
         plan = _drive_native(model_gib = 20.8, gpus = [(0, 22_805)], kv_per_token_bytes = 25_000)
         assert plan["use_fit"] is False
@@ -415,8 +403,6 @@ class TestTightFitPinsToGPU:
 
 @pytest.mark.parametrize("platform_tag", ["linux", "windows", "mac", "rocm"])
 def test_identical_decision_across_platforms(platform_tag):
-    """Decision takes ``[(gpu_idx, free_mib), ...]`` regardless of source;
-    identical inputs must yield identical plans."""
     plan_a = _drive(n_ctx = 0, model_gib = 8, gpus = [(0, 24_000)])
     plan_b = _drive(n_ctx = 0, model_gib = 8, gpus = [(0, 24_000)])
     assert plan_a == plan_b, platform_tag
@@ -525,7 +511,6 @@ class TestClassifyGpuOffload:
         assert inst._classify_gpu_offload(True, [(0, 22805)]) is True
 
     def test_cuda_host_buffer_excluded_returns_false(self):
-        # CUDA_Host is CPU-pinned memory, not a model offload.
         inst = self._backend(
             [
                 "load_tensors:    CUDA_Host model buffer size =   500.0 MiB",
@@ -535,8 +520,7 @@ class TestClassifyGpuOffload:
         assert inst._classify_gpu_offload(True, [(0, 22805)]) is False
 
     def test_device_info_gpu_row_alone_is_inconclusive(self):
-        # device_info lists available devices, not where the model loaded, so a
-        # GPU row alone is not proof of offload.
+        # device_info lists available devices, not where the model loaded.
         inst = self._backend(
             [
                 "print_info: device_info:",
@@ -598,7 +582,7 @@ def test_select_gpus_ranks_by_usable_not_raw_free():
 
 
 def test_select_gpus_reserves_per_device_overhead():
-    # a multi-GPU split pays ~1 GiB per extra GPU, pushing the 2-GPU need past the pool
+    # A multi-GPU split pays ~1 GiB per extra GPU.
     gpus = [(0, 16000), (1, 16000)]
     totals = {0: 16384, 1: 16384}
     gib = 1024 * 1024 * 1024
@@ -640,7 +624,6 @@ def _install_fake_torch_mps(
 
 
 def _install_fake_mlx(monkeypatch, working_set_bytes):
-    """Minimal mlx.core stub exposing metal.is_available() and device_info()."""
     mlx = _types.ModuleType("mlx")
     mlx_core = _types.ModuleType("mlx.core")
     mlx_core.metal = _types.SimpleNamespace(is_available = lambda: True)
@@ -656,8 +639,7 @@ def _install_fake_psutil(
     total,
     available = None,
 ):
-    """psutil stub: the budget reads both total and available, so a test must pin both or available
-    comes from the host running the suite."""
+    """Pin both total and available, or available comes from the host running the suite."""
     fake = _types.ModuleType("psutil")
     vm = _types.SimpleNamespace(total = total)
     if available is not None:
@@ -693,7 +675,6 @@ class TestAppleUnifiedMemoryBudget:
         )
 
     def test_without_mlx_torch_mps_supplies_the_working_set(self, monkeypatch):
-        """macOS 13 has no MLX wheel; budgeting from total RAM exceeds what ggml-metal can use."""
         _force_apple(monkeypatch)
         monkeypatch.setitem(sys.modules, "mlx", None)
         _install_fake_torch_mps(monkeypatch, 10 * GIB)
@@ -721,7 +702,6 @@ class TestAppleUnifiedMemoryBudget:
         )
 
     def test_a_busy_machine_budgets_from_what_is_free(self, monkeypatch):
-        """Metal budget uses free memory: the static working set is the same loaded or idle."""
         _force_apple(monkeypatch)
         _install_fake_mlx(monkeypatch, 10 * GIB)
         _install_fake_psutil(monkeypatch, total = 16 * GIB, available = 6 * GIB)
@@ -730,7 +710,6 @@ class TestAppleUnifiedMemoryBudget:
         )
 
     def test_available_never_raises_the_budget(self, monkeypatch):
-        """Only ever lowers it: the device ceiling still bounds a free machine."""
         _force_apple(monkeypatch)
         _install_fake_mlx(monkeypatch, 10 * GIB)
         _install_fake_psutil(monkeypatch, total = 64 * GIB, available = 60 * GIB)
@@ -739,7 +718,6 @@ class TestAppleUnifiedMemoryBudget:
         )
 
     def test_a_psutil_without_available_keeps_the_old_answer(self, monkeypatch):
-        """Nothing to cap with, so behave exactly as before rather than zero."""
         _force_apple(monkeypatch)
         _install_fake_mlx(monkeypatch, 10 * GIB)
         _install_fake_psutil(monkeypatch, total = 16 * GIB)
@@ -767,7 +745,6 @@ _REAL_WIRED_CEILING = LlamaCppBackend.__dict__["_apple_metal_wired_ceiling_bytes
 
 
 def _install_wired_probes(monkeypatch, *, sysctl_mb, working_set, in_use):
-    """``sysctl_mb`` or ``in_use`` of None is an unreadable probe."""
     from core.inference import llama_cpp as _llama_cpp
     from utils.hardware import hardware as _hardware
 
@@ -852,8 +829,6 @@ class TestAppleWiredCeiling:
 
 
 class TestAppleContextCap:
-    """The real ``_fit_context_to_vram`` against the reporter's M3 Pro case."""
-
     def test_caps_native_context_into_unified_budget(self):
         inst = _make_backend(native_ctx = 262144)
         inst._can_estimate_kv = lambda: True
@@ -877,8 +852,6 @@ class TestAppleContextCap:
 
 
 class TestAppleBranchEndToEnd:
-    """Drive the Apple elif glue (cap / floor / explicit) via _drive, no GPU."""
-
     def test_auto_context_capped_below_native(self):
         plan = _drive_native(
             model_gib = 15.7,
@@ -918,9 +891,6 @@ class TestAppleBranchEndToEnd:
 
 
 class TestAppleMtpFlatReserve:
-    """Apple cap reserves the flat MTP fraction up front (like _pin_fraction) so
-    an unsized MTP draft (Qwen3.6-MTP, #6529) can't over-commit."""
-
     def test_flat_reserve_keeps_draft_within_budget(self):
         kw = dict(
             n_ctx = 0,
@@ -953,8 +923,6 @@ class TestAppleMtpFlatReserve:
 
 
 class TestAppleNoKvMetadataFloor:
-    """Sparse KV metadata keeps Apple's safety floor instead of native context."""
-
     def test_sparse_kv_floors_auto_context(self):
         plan = _drive_native(
             model_gib = 15.7,
@@ -980,8 +948,6 @@ class TestAppleNoKvMetadataFloor:
 
 
 class TestPartialOffloadIsReportable:
-    """The counts behind the boolean."""
-
     def test_a_split_load_keeps_both_numbers(self):
         assert parse_gpu_offload_counts(["load_tensors: offloaded 38/60 layers to GPU"]) == (38, 60)
 

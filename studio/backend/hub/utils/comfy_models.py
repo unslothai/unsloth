@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loose ComfyUI checkpoints; no torch import (runs on every listing); VAE folders never loaded."""
+"""No torch import: this runs on every listing. VAE folders are never loaded."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Iterable, Optional
 
 from utils.paths.path_utils import is_appledouble_metadata
 
-# ``unet`` / ``clip`` are ComfyUI's legacy names, still read.
+# `unet` / `clip` are ComfyUI's legacy names, still read.
 DIT_FOLDERS = ("diffusion_models", "unet", "checkpoints")
 TEXT_ENCODER_FOLDERS = ("text_encoders", "clip")
 VAE_FOLDERS = ("vae",)
@@ -75,8 +75,7 @@ def _split_paths(value) -> list[str]:
 
 
 def read_extra_model_paths(yaml_path: Path) -> dict[str, list[Path]]:
-    """``{role: [paths]}`` from ``extra_model_paths.yaml``, relative paths against ``base_path`` else
-    the yaml's folder (ComfyUI's semantics). Never raises."""
+    """Relative paths resolve against `base_path`, else the yaml's folder, as ComfyUI does. Never raises."""
     out: dict[str, list[Path]] = {}
     try:
         if yaml_path.stat().st_size > _MAX_EXTRA_PATHS_BYTES:
@@ -126,11 +125,15 @@ def _dedupe_dirs(paths: Iterable[Path]) -> tuple[Path, ...]:
     return tuple(out)
 
 
-def _allowed(path: Path) -> bool:
-    """Yaml paths are user input: same system-folder denylist as scan folders."""
+def _allowed(path: Path, install: Path) -> bool:
+    """Yaml paths are user input, so the system-folder denylist applies."""
     try:
-        from hub.storage.scan_folders import is_denied_system_path
-        return not is_denied_system_path(os.path.realpath(path))
+        from hub.storage.scan_folders import is_denied_system_path, is_within_any
+        real, root = os.path.realpath(path), os.path.realpath(install)
+        # An install registered before its location was denied keeps the folders inside it.
+        return not is_denied_system_path(real) or (
+            is_denied_system_path(root) and is_within_any(real, [root])
+        )
     except Exception:  # noqa: BLE001
         return True
 
@@ -159,7 +162,7 @@ def comfy_layout(folder: Path) -> Optional[ComfyLayout]:
 
     def _role(names: tuple[str, ...]) -> tuple[Path, ...]:
         local = [models_dir / name for name in names] if models_dir is not None else []
-        listed = [p for name in names for p in extra.get(name, ()) if _allowed(p)]
+        listed = [p for name in names for p in extra.get(name, ()) if _allowed(p, yaml_path.parent)]
         return _dedupe_dirs([*local, *listed])
 
     layout = ComfyLayout(
@@ -220,7 +223,7 @@ def comfy_lora_scan_roots(folder: Path) -> tuple[Path, ...]:
     return tuple(p for root in layout.lora_dirs for p in (root, *_plain_subdirs(root)))
 
 
-# models/<dit folder>/ plus the scanner's subfolder depth, then the ComfyUI root above models/.
+# Subfolder depth plus models/<dit folder>/ and the ComfyUI root.
 _MAX_LAYOUT_ANCESTORS = _MAX_SUBDIR_DEPTH + 3
 _MAX_COMPONENT_FILES = 64
 
@@ -241,9 +244,7 @@ def _within(path: Path, roots: Iterable[Path]) -> bool:
 
 
 def comfy_text_encoder_files(dit_path: Path, scan_folders: Iterable[Path] = ()) -> tuple[Path, ...]:
-    """The ``.safetensors`` in the text-encoder folders of the ComfyUI layout whose DiT folders hold
-    ``dit_path``: one found above the file, else a registered ``scan_folders`` entry whose layout lists it
-    (``extra_model_paths.yaml`` pointing outside the tree). Empty when the file is in none. Never raises."""
+    """Text encoders of the ComfyUI layout holding dit_path, found above it or in scan_folders. Never raises."""
     try:
         dit_path = Path(dit_path)
         folders = [*list(dit_path.parents)[:_MAX_LAYOUT_ANCESTORS], *map(Path, scan_folders)]
@@ -299,7 +300,6 @@ def is_loose_checkpoint_candidate(path: Path) -> bool:
 
 
 def loose_diffusion_checkpoints(folder: Path, *, entry_limit: Optional[int] = None) -> list[Path]:
-    """Loose .safetensors in folder, sorted; empty when the folder is one model. Never raises."""
     try:
         for marker in (
             "config.json",
@@ -341,8 +341,7 @@ def loose_diffusion_checkpoints(folder: Path, *, entry_limit: Optional[int] = No
 
 
 def _single_file_loadable(image_fam, video_fam, filename: str) -> bool:
-    """Mirrors the loaders' single-file refusals (pipeline-only, dual-expert, unnamed MiniMax-H3, a native-only
-    family's non-safetensors file, a GGUF of a family with no GGUF loader)."""
+    """Mirrors the loaders' single-file refusals; keep in sync."""
     if image_fam is not None:
         if image_fam.pipeline_only or not getattr(image_fam, "single_file_loadable", True):
             return False
@@ -365,7 +364,6 @@ def _single_file_loadable(image_fam, video_fam, filename: str) -> bool:
 
 
 def _offer_loose_checkpoint(path: Path) -> bool:
-    """Header decides (supported-family DiT only); an unclassifiable header falls back to the name."""
     from core.inference import diffusion_content
     from core.inference.diffusion_families import detect_family
     from core.inference.video_families import detect_video_family
@@ -380,13 +378,13 @@ def _offer_loose_checkpoint(path: Path) -> bool:
             from core.inference.video_families import unsupported_video_checkpoint_reason
 
             family = info.family
-            # Same keys, different model: the name picks the variant (wan2.1_t2v_14B reads as an A14B expert by header).
+            # Same keys, different model: the name picks the variant, as headers can misread it.
             named = detect_video_family(path.name)
             if named is not None and named.name in diffusion_content.SAME_ARCH_VARIANTS.get(
                 family, frozenset()
             ):
                 family = named.name
-            # A name the loader refuses (FastWan, Wan2.1 I2V / VACE) is not offered, whatever the header says.
+            # A name the loader refuses is not offered, whatever the header says.
             if unsupported_video_checkpoint_reason(
                 path.name, wan21_checkpoint = path.name if family.startswith("wan2.1") else None
             ):

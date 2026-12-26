@@ -350,7 +350,7 @@ test("host and page wiring for Separate", () => {
     /const handleSendStem = useCallback\([\s\S]*?if \(runBusy\(\)\) return;[\s\S]*?target\.workflow === "transcribe"\) \{\s*if \(!transitionWorkflow\("transcribe"\)\) return;[\s\S]*?useAudioTranscribeStore\.setState\(\{\s*source: \{\s*kind: "clip",\s*id: clip\.id/,
   );
   const generation = readSrc("features/audio/hooks/use-separate-generation.ts");
-  assert.match(generation, /showRunResult\(\{[^}]*workflow: "separate"/);
+  assert.match(generation, /show\(\{[^}]*workflow: "separate"/);
   const page = readSrc("features/audio/pages/separate-page.tsx");
   assert.match(page, /allowSavedVoice=\{false\}/);
   assert.match(page, /expiredMessage=\{SEPARATE_TRACK_EXPIRED_MESSAGE\}/);

@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// The stock squircles read as circles once filled small; these keep a small corner radius.
+// Stock squircles look round when filled small.
 export const StopIcon: IconSvgElement = [
   [
     "path",

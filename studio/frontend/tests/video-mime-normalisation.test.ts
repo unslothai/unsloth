@@ -25,7 +25,6 @@ test("a browser that names the container is believed", () => {
 });
 
 test("an octet-stream is replaced by the container the extension names", () => {
-  // Chromium on Windows with no codec pack registered.
   assert.equal(
     videoMimeForFile(file("clip.mkv", "application/octet-stream")),
     "video/x-matroska",

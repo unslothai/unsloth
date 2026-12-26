@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Request-scoped Hugging Face token helpers."""
-
 from __future__ import annotations
 
 import hashlib
@@ -21,18 +19,13 @@ logger = logging.getLogger(__name__)
 
 HfTokenArg = Optional[Union[str, Literal[False]]]
 
-# Not None, so an ambient-token slot is not served to an API key; not hex, no digest collides.
+# Not None, so API keys miss the ambient slot; not hex, so no digest collides.
 ANONYMOUS_CACHE_IDENTITY = "anon"
-# Prefixes a UI session's cache identity. Kept short because it lands in dict keys.
 UI_CACHE_IDENTITY_PREFIX = "ui:"
 
 
 class AmbientAuthorizedToken(str):
-    """A UI session's own saved token: entitled to ambient, so never behind the probe.
-
-    Only ``allow_ambient_token`` tells it from an API key's token. ``str`` subclass so every
-    consumer sees the string it is; sending your own credential must not buy less than none.
-    """
+    """A UI session's token, allowed ambient access; a str so sending it never grants less."""
 
     __slots__ = ()
 
@@ -44,8 +37,7 @@ def hf_token_arg(hf_token: Optional[str], *, allow_ambient_token: bool) -> HfTok
     return None if allow_ambient_token else False
 
 
-# Mirrors download_lifecycle.py's scrub list. HF_OIDC_RESOURCE: hub >= 1.23 exchanges it in
-# get_token() ahead of HF_TOKEN, so a child left with it still resolves the operator's token.
+# Mirrors download_lifecycle.py; hub >= 1.23 get_token() reads HF_OIDC_RESOURCE before HF_TOKEN.
 _HF_TOKEN_ENV_KEYS = (
     "HF_TOKEN",
     "HF_HUB_TOKEN",
@@ -55,16 +47,15 @@ _HF_TOKEN_ENV_KEYS = (
     "HF_OIDC_RESOURCE",
 )
 
-# auth_check takes no timeout, nor the session under it (0.x: none; 1.30: Timeout(None)).
 _REPO_ACCESS_PROBE_TIMEOUT_S = 10.0
 
 
 def apply_token_to_child_env(env: MutableMapping[str, str], hf_token: HfTokenArg) -> None:
-    """Omitting a token does not deny one: the child inherits env, so only the sentinel scrubs."""
+    """A child inherits env, so omitting a token does not deny one; pass False to scrub it."""
     if isinstance(hf_token, str) and hf_token and saved_token_rejected(hf_token):
         hf_token = False
     if isinstance(hf_token, str) and hf_token:
-        # Scrub first: setting HF_TOKEN alone leaves operator creds in HF_HUB_TOKEN or aliases.
+        # Scrub first, or operator creds remain in HF_HUB_TOKEN or aliases.
         for key in _HF_TOKEN_ENV_KEYS:
             env.pop(key, None)
         env["HF_TOKEN"] = hf_token
@@ -78,23 +69,20 @@ def apply_token_to_child_env(env: MutableMapping[str, str], hf_token: HfTokenArg
 
 
 def normalize_token(hf_token: HfTokenArg) -> HfTokenArg:
-    """Trim an explicit token without laundering ``False`` into ``None`` (= ambient)."""
     if is_anonymous(hf_token):
         return False
     trimmed = (hf_token or "").strip() or None
-    # str.strip returns a plain str, which would demote a UI session to an API key.
+    # str.strip returns plain str, which would demote a UI session to an API key.
     if trimmed is not None and isinstance(hf_token, AmbientAuthorizedToken):
         return AmbientAuthorizedToken(trimmed)
     return trimmed
 
 
 def is_anonymous(hf_token: HfTokenArg) -> bool:
-    """Named because a bare ``is False`` invites a ``not hf_token`` "simplification"."""
     return hf_token is False
 
 
 def qualify_cache_identity(hf_token: HfTokenArg, digest: str) -> str:
-    """Keeps a UI session and an sk-unsloth key apart: the same token authorizes differently per caller."""
     return (
         f"{UI_CACHE_IDENTITY_PREFIX}{digest}"
         if isinstance(hf_token, AmbientAuthorizedToken)
@@ -102,19 +90,17 @@ def qualify_cache_identity(hf_token: HfTokenArg, digest: str) -> str:
     )
 
 
-# Both signs: a revoked token must not keep reading, a flapping Hub must not be re-dialled.
 _REPO_ACCESS_TTL_S = 60.0
-# Says nothing about the credential. MUST exceed the probe timeout or every caller re-stalls.
+# MUST exceed the probe timeout or every caller re-stalls.
 _REPO_ACCESS_UNREACHABLE_TTL_S = 30.0
 _REPO_ACCESS_CACHE_MAX = 1024
-# ``None`` is a THIRD value, not a miss: "the Hub could not be asked", never a denial.
+# A cached None means "Hub could not be asked", not a miss or a denial.
 _repo_access_cache: dict[tuple[str, ...], tuple[float, Optional[bool]]] = {}
 _CACHE_MISS = object()
 _repo_access_lock = threading.Lock()
-# One probe per key, run outside _repo_access_lock; else a cold key opens a connection per caller.
 _repo_access_inflight: dict[tuple[str, ...], threading.Lock] = {}
 
-# An answered NO never expires: 429/5xx are 'unaskable' and must not grant access.
+# A denial never expires: 429/5xx are 'unaskable' and must not grant access.
 _DENIAL_MEMORY_MAX = 8192
 _denied_repo_access: dict[tuple[str, ...], float] = {}
 _denial_memory_is_complete = True
@@ -146,7 +132,6 @@ def _denial_is_remembered(key: tuple[str, ...]) -> bool:
 
 
 def _with_remembered_denial(key: tuple[str, ...], verdict: Optional[bool]) -> Optional[bool]:
-    """Once a refusal is evicted from memory, no key may claim it was never refused."""
     if verdict is None and (_denial_is_remembered(key) or _denial_memory_lost_an_entry()):
         return False
     return verdict
@@ -169,10 +154,10 @@ _UNREACHABLE_EXC_NAMES = frozenset(
         "NameResolutionError",
     }
 )
-_UNREACHABLE_PACKAGES = frozenset({"requests", "httpx", "urllib3"})
+_UNREACHABLE_PACKAGES = frozenset({"requests", "httpx", "httpx2", "urllib3"})
 
 
-# Matched by name, not imported: a version that moves one must not turn a denial into "could not ask".
+# Matched by name, so a moved class cannot turn a denial into "could not ask".
 _DENIAL_EXC_NAMES = frozenset(
     {
         "RepositoryNotFoundError",
@@ -181,15 +166,13 @@ _DENIAL_EXC_NAMES = frozenset(
         "RevisionNotFoundError",
     }
 )
-# Not 404: a bare 401 covers private AND missing; 404 means no /auth-check route.
+# Not 404, which means no /auth-check route; 401 covers private and missing.
 _DENIAL_STATUSES = frozenset({401, 403, 410, 451})
 
 
 def _is_probe_timeout(exc: BaseException) -> bool:
-    """Could not ask, as opposed to asked and told no. Named for its original narrow case."""
     for cls in type(exc).__mro__:
         name = cls.__name__
-        # Builtin ConnectionError is a real transport failure; looser names need a package.
         if name in {"Timeout", "ReadTimeout", "ConnectTimeout", "ConnectionError"}:
             return True
         module = getattr(cls, "__module__", "") or ""
@@ -222,7 +205,7 @@ def cache_reads_authorized(
     """True does not mean the token is valid: /auth-check accepts any string on a public repo."""
     if is_anonymous(hf_token):
         return False
-    # Deny by default: `not isinstance(str)` gave the ambient answer to True, 1, b"...".
+    # Deny by default: non-strings such as True must not get the ambient answer.
     if hf_token is None:
         return True
     if not isinstance(hf_token, str):
@@ -231,13 +214,12 @@ def cache_reads_authorized(
         return True
     repo = (repo_id or "").strip()
     if isinstance(hf_token, AmbientAuthorizedToken):
-        # A managed session reads the shared cache only for a granted or public repo.
         if not _managed_cache_read_ungranted(repo, repo_type, offline = offline):
             return True
     if not repo:
         return False
     if _is_local_path(repo):
-        # Probing would send the caller's path and bearer token on the wire for a certain no.
+        # Probing would send the caller's local path and bearer token over the wire.
         return False
     verdict = _explicit_token_reaches_repo(repo, hf_token, repo_type, offline = offline)
     if verdict is None:
@@ -251,7 +233,6 @@ def public_cache_read_authorized(
     repo_type: str = "model",
     offline: bool = False,
 ) -> bool:
-    """The anonymous sentinel never authorizes itself, which is wrong for public repos."""
     repo = (repo_id or "").strip()
     if not repo or _is_local_path(repo):
         return False
@@ -269,7 +250,6 @@ def cached_read_refused(
     repo_type: str = "model",
     offline: bool = False,
 ) -> bool:
-    """is_cached is asked first, so an uncached repo is never probed; a failed probe must fail closed."""
     if not is_cached():
         return False
     if cache_reads_authorized(hf_token, repo_id = repo_id, repo_type = repo_type, offline = offline):
@@ -281,7 +261,6 @@ def cached_read_refused(
 
 
 def _managed_cache_read_ungranted(repo_id: str, repo_type: str, *, offline: bool) -> bool:
-    """True only for a managed account and a repo it holds no grant for and is not public."""
     from utils.account_context import is_owner_context
 
     if is_owner_context():
@@ -292,12 +271,10 @@ def _managed_cache_read_ungranted(repo_id: str, repo_type: str, *, offline: bool
         from hub.services.models import account_access
         return not account_access.repo_visible(repo_id, repo_type, offline = offline)
     except Exception:
-        # Fail closed: the caller then asks the Hub with the account's own token.
         return True
 
 
 def _is_local_path(repo_id: str) -> bool:
-    """Lazy: hub.utils.paths pulls in the path stack, this module is imported beneath it."""
     try:
         from hub.utils.paths import is_local_path
         return is_local_path(repo_id)
@@ -309,7 +286,6 @@ def _env_hf_token() -> "Optional[str]":
     import os
     for key in _HF_TOKEN_ENV_KEYS:
         if key == "HF_OIDC_RESOURCE":
-            # Names a token rather than holding one, so it cannot be compared to a caller's.
             continue
         value = os.environ.get(key)
         if isinstance(value, str) and value.strip():
@@ -318,7 +294,7 @@ def _env_hf_token() -> "Optional[str]":
 
 
 def _ambient_hf_token() -> "tuple[bool, Optional[str]]":
-    """``(False, None)`` is "could not answer"; reading it as "no credential" is a fail-open."""
+    """(False, None) means "could not answer"; reading it as "no credential" fails open."""
     get_token = None
     try:
         from huggingface_hub import get_token as _get_token
@@ -329,26 +305,21 @@ def _ambient_hf_token() -> "tuple[bool, Optional[str]]":
         try:
             token = get_token()
         except Exception:
-            # If get_token raises, the environment token is still knowledge, not a guess.
             env_token = _env_hf_token()
             return (True, env_token) if env_token else (False, None)
         if isinstance(token, str) and token.strip():
             return (True, token.strip())
-        # get_token ignores HF_HUB_TOKEN and legacy aliases, so empty is not 'no credential'.
         return (True, _env_hf_token())
-    # No reader at all: only the env is left to ask, and silence there means could not answer.
     env_token = _env_hf_token()
     return (True, env_token) if env_token else (False, None)
 
 
 def _saved_studio_hf_token() -> "tuple[bool, Optional[str]]":
-    """Never written to the token file, so ``_ambient_hf_token`` cannot see it; unreadable is
-    not "none"."""
     try:
         from storage import credential_secrets
     except Exception:
         return (False, None)
-    # One read: get_secret returns None for absent AND undecryptable; conflating is fail-open.
+    # get_secret returns None for both absent and undecryptable; conflating them fails open.
     try:
         token, stored = credential_secrets.get_hf_token_with_presence()
     except Exception:
@@ -361,7 +332,6 @@ def _saved_studio_hf_token() -> "tuple[bool, Optional[str]]":
 
 
 def _host_hf_credentials() -> "tuple[bool, tuple]":
-    """``known`` is the AND of both stores, so an unreadable one authorizes nobody."""
     ambient_known, ambient = _ambient_hf_token()
     saved_known, saved = _saved_studio_hf_token()
     if not (ambient_known and saved_known):
@@ -369,13 +339,11 @@ def _host_hf_credentials() -> "tuple[bool, tuple]":
     return (True, tuple(value for value in (ambient, saved) if value))
 
 
-# A one-off `X-Unsloth-HF-Token` is stored nowhere, so its fetches are recorded per repo, else an
-# empty credential set reads as "everything here was public".
+# A one-off X-Unsloth-HF-Token is stored nowhere; without this record its repos would read as public.
 _REQUEST_TOKEN_REPOS_SETTING_KEY = "hub_repos_fetched_with_a_request_token"
 
 
 def _request_token_repo_key(repo_id: str, repo_type: Optional[str]) -> str:
-    """Case-folded: the authorization cache and `iter_repo_cache_dirs` compare ids that way."""
     return f"{(repo_type or 'model').strip().lower()}:{repo_id.strip().lower()}"
 
 
@@ -391,7 +359,7 @@ def note_repo_fetched_with_a_request_token(
     repo_id: str,
     repo_type: Optional[str] = "model",
 ) -> "Optional[dict]":
-    """Over-records on purpose: an extra record withholds bytes, a missing one leaks a private repo."""
+    """Over-records on purpose: a missing record leaks a private repo."""
     if is_anonymous(token) or not repo_id:
         return None
     if token is not None and (not isinstance(token, str) or not token):
@@ -411,12 +379,10 @@ def note_repo_fetched_with_a_request_token(
         key = _request_token_repo_key(repo_id, repo_type)
         recorded = _recorded_request_token_repos()
         if isinstance(recorded, dict) and key not in recorded:
-            # Bounded (caller-supplied repo id); advisory, a slight overshoot is harmless.
             if len(recorded) >= _REQUEST_TOKEN_REPOS_MAX:
                 logger.debug("the request-token provenance map is full; not recording %s", key)
                 return None
-        # The first record stands; a second credential collapses attribution. Decided inside the
-        # write transaction, else concurrent writers both read "absent" and the last one wins.
+        # First record wins; decided inside the write transaction to avoid a concurrent-writer race.
         entry = {"at": time.time(), "by": fetched_by}
         stored = _as_owner(
             upsert_app_setting_map_entry,
@@ -426,12 +392,10 @@ def note_repo_fetched_with_a_request_token(
             keep_first_writer = True,
             ambiguous_field = "by",
         )
-        # Returned for rollback only when the stored entry is ours.
         if isinstance(stored, dict) and stored.get(key) == entry:
             return entry
     except Exception:  # noqa: BLE001 -- a download must never fail on its own bookkeeping
         logger.debug("could not record the credential a download used", exc_info = True)
-        # The read side must not take this missing record for the absence an unfetched repo leaves.
         try:
             _unrecorded_fetches.add(_request_token_repo_key(repo_id, repo_type))
         except Exception:  # noqa: BLE001 -- bookkeeping about bookkeeping, still never raises
@@ -444,7 +408,6 @@ def forget_a_fetch_that_moved_nothing(
     repo_id: str,
     repo_type: Optional[str] = "model",
 ) -> None:
-    """Taken back only if the disk shows nothing moved and the record is still this call's."""
     if not record or not repo_id:
         return
     try:
@@ -471,7 +434,6 @@ def recording_a_request_token_fetch(
     repo_id: str,
     repo_type: Optional[str] = "model",
 ):
-    """Record the fetch; take the record back if the call raises and leaves nothing on disk."""
     record = note_repo_fetched_with_a_request_token(token, repo_id, repo_type)
     try:
         yield
@@ -488,7 +450,6 @@ _unrecorded_fetches: "set[str]" = set()
 
 
 def _provenance_record_is_missing(repo_id: Optional[str], repo_type: Optional[str]) -> bool:
-    """A write FAILED, as opposed to nothing having fetched it. Only one of them authorizes."""
     if not repo_id:
         return False
     if len(_unrecorded_fetches) >= _UNRECORDED_FETCHES_MAX:
@@ -507,21 +468,20 @@ def _recorded_request_token_repos() -> "Optional[dict]":
     return recorded if isinstance(recorded, dict) else None
 
 
-# Digests of every credential ever held, so removal or rotation cannot inherit downloads.
+# Keeps digests of credentials ever held, so rotation or removal cannot inherit downloads.
 _HOST_CREDENTIAL_IDENTITIES_SETTING_KEY = "hub_hf_credential_identities_seen"
 _HOST_CREDENTIAL_IDENTITIES_MAX = 64
 _noted_credential_identities: "set[str]" = set()
 
 
+# One-way: the ledger must never be readable back into a credential.
 def _credential_identity(token: str) -> str:
-    """One-way and domain-separated: the ledger must never be readable back into a credential."""
     return hashlib.sha256(
         b"unsloth-hf-credential-identity:" + token.encode("utf-8", "surrogatepass")
     ).hexdigest()
 
 
 def _host_credential_identities() -> "Optional[dict]":
-    """``{}`` when nothing was recorded, ``None`` when unreadable. Unreadable is not "empty"."""
     try:
         from storage.studio_db import get_app_setting
         seen = _as_owner(get_app_setting, _HOST_CREDENTIAL_IDENTITIES_SETTING_KEY, None)
@@ -533,7 +493,7 @@ def _host_credential_identities() -> "Optional[dict]":
 
 
 def _note_host_credential_identities(tokens: Iterable[str]) -> None:
-    """Only set the memo once the identity is in the ledger; a missing entry authorizes more."""
+    """Memoize only after the ledger write: a missing entry authorizes more."""
     for token in tokens:
         if not isinstance(token, str) or not token:
             continue
@@ -562,14 +522,13 @@ def _note_host_credential_identities(tokens: Iterable[str]) -> None:
             continue
 
 
-# Undecryptable credential maps to an unmatchable identity so the fallback refuses.
 _UNREADABLE_CREDENTIAL_IDENTITY = "a-credential-this-host-could-not-read"
 
 
 def note_host_credential_identity(
     token: Optional[str], *, a_credential_was_held: bool = False
 ) -> None:
-    """Records the held credential from save and delete too, since an upgraded ledger starts empty."""
+    """Call on save and delete too, since an upgraded ledger starts empty."""
     if isinstance(token, str) and token:
         _note_host_credential_identities((token,))
     elif a_credential_was_held:
@@ -577,7 +536,6 @@ def note_host_credential_identity(
 
 
 def _no_other_credential_ever_held(tokens: Iterable[str]) -> Optional[bool]:
-    """``None`` when unreadable; a ledger predating a rotation cannot report what it never saw."""
     seen = _host_credential_identities()
     if seen is None:
         return None
@@ -596,7 +554,6 @@ def _repo_was_fetched_with_a_request_token(
     if _request_token_repo_key(repo_id, repo_type) in recorded:
         return True
     if len(recorded) >= _REQUEST_TOKEN_REPOS_MAX:
-        # Past the cap, "not in it" no longer means "not fetched with one". Cannot say.
         return None
     if _provenance_record_is_missing(repo_id, repo_type):
         return None
@@ -606,7 +563,6 @@ def _repo_was_fetched_with_a_request_token(
 def _repo_fetched_by_this_credential(
     token: str, repo_id: Optional[str], repo_type: Optional[str]
 ) -> bool:
-    """``True`` also when there is NO record, the case a cache older than the record exists for."""
     if not repo_id:
         return False
     recorded = _recorded_request_token_repos()
@@ -631,7 +587,7 @@ def _caller_populated_the_cache(
     repo_id: Optional[str] = None,
     repo_type: Optional[str] = None,
 ) -> bool:
-    """Disk presence belongs to the operator, not the caller, so it must never authorize one."""
+    """Disk presence belongs to the operator, so it must never authorize a caller."""
     known, host_tokens = _host_hf_credentials()
     if not known:
         return False
@@ -639,40 +595,35 @@ def _caller_populated_the_cache(
     if token is None:
         if host_tokens:
             return False
-        # Held none and never has; a credential since given up must not be inherited tokenless.
+        # A credential the host has since given up must not be inherited tokenless.
         if _no_other_credential_ever_held(()) is not True:
             return False
         return _repo_was_fetched_with_a_request_token(repo_id, repo_type) is False
     if not isinstance(token, str) or not token or not host_tokens:
         return False
     if len({held for held in host_tokens}) > 1:
-        # Two DIFFERENT credentials on one host: either could have filled the cache.
         return False
     if _no_other_credential_ever_held(host_tokens) is not True:
-        # Holding it now is not having filled the cache with it; otherwise a rotation inherits.
         return False
     matched = False
     for held in host_tokens:
-        # Encoded: ``compare_digest`` raises TypeError on a non-ASCII str, and both are user text.
+        # Encoded because compare_digest raises TypeError on a non-ASCII str.
         if hmac.compare_digest(
             token.encode("utf-8", "surrogatepass"), held.encode("utf-8", "surrogatepass")
         ):
             matched = True
     if not matched:
         return False
-    # Only the record separates the host credential from a one-off token it does not hold.
     return _repo_fetched_by_this_credential(token, repo_id, repo_type)
 
 
 def _resolve_unaskable(repo_id: str, repo_type: str, *, token: Optional[str]) -> bool:
-    """The local fact decides, but only for a caller it is about; not on disk -> refused."""
     if not _caller_populated_the_cache(token, repo_id = repo_id, repo_type = repo_type):
         return False
     return _repo_present_on_disk(repo_id, repo_type)
 
 
 def _cache_provenance_is_establishable(repo_id: Optional[str], repo_type: Optional[str]) -> bool:
-    """The readers below report not knowing as a plain refusal, misleading a caller weighing one."""
     known, _held = _host_hf_credentials()
     if not known:
         return False
@@ -698,9 +649,7 @@ def _denial_can_be_overturned(repo_id: str, repo_type: str, token: Optional[str]
 
 
 def _repo_present_on_disk(repo_id: str, repo_type: str) -> bool:
-    """Not memoized: a completing download must take effect at once. A dataset also counts when
-    only the ``datasets`` PREPARED cache holds it. Asked only after a readable listing FOUND a
-    cache dir, since ``repo_cache_has_usable_snapshot`` answers True for an unenumerable root."""
+    """Call only after finding a cache dir: the snapshot check returns True for unenumerable roots."""
     try:
         from hub.utils.hf_cache_state import (
             iter_repo_cache_dirs,
@@ -708,7 +657,6 @@ def _repo_present_on_disk(repo_id: str, repo_type: str) -> bool:
         )
     except Exception:
         return False
-    # Independent evidence: a dataset can have a good prepared cache and an unusable hub dir.
     try:
         if any(True for _dir in iter_repo_cache_dirs(repo_type, repo_id)):
             if bool(repo_cache_has_usable_snapshot(repo_type, repo_id)):
@@ -743,7 +691,6 @@ def _hub_offline() -> bool:
 
 
 def _cached_repo_access(key: tuple[str, ...], now: float):
-    """``None`` is a verdict of its own ("could not be asked"), so a miss needs its own sentinel."""
     cached = _repo_access_cache.get(key)
     if cached is not None and cached[0] > now:
         return cached[1]
@@ -756,7 +703,7 @@ def _explicit_token_reaches_repo(
     repo_type: str,
     offline: bool = False,
 ) -> Optional[bool]:
-    # Anonymous gets its own key, or any token could claim a public repo; endpoint keyed too.
+    # Anonymous gets its own key, or any token could claim a public repo.
     key = (
         repo_id.casefold(),
         repo_type,
@@ -767,7 +714,7 @@ def _explicit_token_reaches_repo(
     if cached is not _CACHE_MISS:
         return _with_remembered_denial(key, cached)  # type: ignore[arg-type]
     if offline or _hub_offline():
-        # Not memoized: a memo would outlive the moment the network comes back.
+        # Not memoized: a memo would outlive the network coming back.
         return _with_remembered_denial(key, None)
 
     with _inflight_lock(key):
@@ -779,15 +726,14 @@ def _explicit_token_reaches_repo(
         except _ProbeTimedOut:
             allowed = None
         except Exception:
-            # The gate's own failure is a failure to ASK, not a denial.
             import logging
             logging.getLogger(__name__).debug(
                 "Repo access probe for '%s' raised", repo_id, exc_info = True
             )
             allowed = None
-        # AFTER the probe: `start + TTL` memoizes an expired entry when the Hub stalls.
+        # Timed after the probe, or a stalled Hub memoizes an already expired entry.
         finished = time.monotonic()
-        # No elapsed-time rewrite: the budget covers the cold import, so slow is not denied.
+        # No elapsed-time denial: the budget covers the cold import, so slow is not denied.
         expiry = finished + (
             _REPO_ACCESS_UNREACHABLE_TTL_S if allowed is None else _REPO_ACCESS_TTL_S
         )
@@ -804,7 +750,6 @@ def _explicit_token_reaches_repo(
 
 
 def _evict_repo_access_locked() -> None:
-    """Caller holds ``_repo_access_lock``. Drop what has expired before anything live."""
     now = time.monotonic()
     for expired in [k for k, (deadline, _) in _repo_access_cache.items() if deadline <= now]:
         _repo_access_cache.pop(expired, None)
@@ -824,12 +769,11 @@ def _inflight_lock(key: tuple[str, ...]) -> threading.Lock:
 
 
 def _probe_endpoint() -> str:
-    """Uses hf_endpoint_url, since HfApi().endpoint returns a scheme-less HF_ENDPOINT verbatim."""
     try:
         from utils.hub_settings import MODELSCOPE, active_source, hugging_face_endpoint
     except Exception:
         active_source = None
-    # The cache holds Hugging Face snapshots: ModelScope's same-named repo cannot vouch for them.
+    # ModelScope's same-named repo cannot vouch for cached Hugging Face snapshots.
     if active_source is not None and active_source() == MODELSCOPE:
         try:
             return hugging_face_endpoint()
@@ -844,9 +788,7 @@ def _probe_endpoint() -> str:
 
 
 def _same_probe_target(answered: str, asked: str) -> bool:
-    """Host case and default port are ignored; path and query are not, so ?next=login is another target."""
     from urllib.parse import urlsplit
-
     def _parts(url: str):
         parsed = urlsplit(url)
         scheme = (parsed.scheme or "").lower()
@@ -862,12 +804,10 @@ def _same_probe_target(answered: str, asked: str) -> bool:
     try:
         return _parts(answered) == _parts(asked)
     except ValueError:
-        # An unparseable final URL is not proof that the right repo answered.
         return False
 
 
 def _probe_answer_from_exception(exc: BaseException, response = None) -> Optional[bool]:
-    """A blanket ``except -> False`` cannot tell an outage from a rejected credential."""
     if _is_probe_timeout(exc):
         return None
     for cls in type(exc).__mro__:
@@ -875,13 +815,12 @@ def _probe_answer_from_exception(exc: BaseException, response = None) -> Optiona
             return False
     status = getattr(response, "status_code", None)
     if not isinstance(status, int):
-        # hub attaches the response to HfHubHTTPError; a plain httpx error carries it too.
         status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(status, int):
         if status in _DENIAL_STATUSES:
             return False
         if status == 404 and _has_hf_error_code(response):
-            # HF's own "no such repo for you"; a mirror with no /auth-check route sends a bare 404.
+            # A mirror with no /auth-check route sends a bare 404, which is not a denial.
             return False
     return None
 
@@ -923,17 +862,14 @@ def _probe_repo_access(
             headers = build_hf_headers(token = token if token else False),
             timeout = _REPO_ACCESS_PROBE_TIMEOUT_S,
         )
-        # hf_raise_for_status passes 3xx, so a bare 307 reads as authorized. Not a denial either.
+        # hf_raise_for_status passes 3xx, so a bare 307 would read as authorized.
         if 300 <= (getattr(response, "status_code", 0) or 0) < 400:
             return None
-        # get_session follows redirects; only the repo asked about may answer.
         if getattr(response, "history", None):
             return None
-        # Compare URL parts: httpx canonicalises host case and drops :443.
         final_url = getattr(response, "url", None)
         if final_url is not None and not _same_probe_target(str(final_url), path):
             return None
-        # Last, so the checks above see the response rather than an exception built from it.
         hf_raise_for_status(response)
         return True
     except Exception as exc:
@@ -942,7 +878,6 @@ def _probe_repo_access(
         return _probe_answer_from_exception(exc, response)
 
 
-# Refused credentials 401 everywhere; accepted ones 404 for invisible repos.
 HUB_TOKEN_REJECTED_WARNING = (
     "Hugging Face rejected the saved token (it may be expired or revoked), so this public "
     "model was read without it. Update or clear the token in Settings to keep access to "
@@ -964,12 +899,9 @@ HUB_TOKEN_REJECTED_ERROR = (
 
 
 class HubTokenRejections:
-    """What one request learned about its credential. Shared by the threads it hands off to."""
-
     __slots__ = ("recovered", "refused", "served_from_cache", "_rejected", "_recovered")
 
     def __init__(self) -> None:
-        # Repos the Hub refused that this request loaded from their downloaded copy instead.
         self.served_from_cache: "list[str]" = []
         self.recovered = False
         self.refused = False
@@ -1003,7 +935,6 @@ def collecting_hub_token_rejections():
 
 @contextmanager
 def token_rejection_scope():
-    """A fresh scope, forgotten on exit: one load's verdict must not reach the next."""
     sink = HubTokenRejections()
     reset = _hub_token_rejections.set(sink)
     try:
@@ -1023,15 +954,12 @@ def _sent_credential(hf_token: HfTokenArg) -> Optional[str]:
         return hf_token.strip() or None
     if hf_token is None:
         if _implicit_token_disabled():
-            # huggingface_hub sends no ambient token then, so a 401 is about the repo.
             return None
         return _wire_hf_token()
     return None
 
 
 def _wire_hf_token() -> Optional[str]:
-    """The ambient token huggingface_hub sends on a ``token=None`` read (not ``_ambient_hf_token``,
-    which also counts aliases it never sends)."""
     try:
         from huggingface_hub import get_token
         token = get_token()
@@ -1041,7 +969,7 @@ def _wire_hf_token() -> Optional[str]:
 
 
 def _implicit_token_disabled() -> bool:
-    # huggingface_hub reads its import-time constant, not the env the worker changes later.
+    # huggingface_hub reads its import-time constant, not later env changes.
     try:
         from huggingface_hub import constants
     except Exception:
@@ -1054,12 +982,10 @@ def _implicit_token_disabled() -> bool:
     return bool(getattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", False))
 
 
-# huggingface_hub's own wording (hf_raise_for_status), optionally behind "ClassName: ".
 _HUB_401_TEXT = re.compile(r"^(?:[A-Za-z]\w*: )?401 Client Error\b")
 
 
 def is_token_rejection(exc: BaseException) -> bool:
-    """A 401 anywhere in the chain counts: transports wrap Hub errors and ladders rebuild text."""
     seen: set[int] = set()
     pending: list[Optional[BaseException]] = [exc]
     while pending:
@@ -1093,7 +1019,6 @@ def _credential_rejected_this_request(hf_token: HfTokenArg) -> bool:
 
 
 def note_saved_token_rejected(hf_token: HfTokenArg) -> None:
-    """Record that this request's reads with *hf_token* were refused while anonymous ones worked."""
     sink = _hub_token_rejections.get()
     credential = _sent_credential(hf_token)
     if sink is None or credential is None:
@@ -1105,7 +1030,6 @@ def note_saved_token_rejected(hf_token: HfTokenArg) -> None:
 
 
 def saved_token_rejected(hf_token: HfTokenArg) -> bool:
-    """Whether this request saw the Hub refuse *hf_token* while an anonymous read worked."""
     sink = _hub_token_rejections.get()
     credential = _sent_credential(hf_token)
     if sink is None or credential is None:
@@ -1114,15 +1038,12 @@ def saved_token_rejected(hf_token: HfTokenArg) -> bool:
 
 
 def _is_missing_file(exc: BaseException) -> bool:
-    """The Hub said a file is absent (not ``LocalEntryNotFoundError``, the offline cache miss)."""
     names = {cls.__name__ for cls in type(exc).__mro__}
     return "EntryNotFoundError" in names and "LocalEntryNotFoundError" not in names
 
 
 def call_with_anonymous_retry(read, hf_token: HfTokenArg):
-    """Anonymous retry on a rejected credential; if that fails, the original error is raised."""
     if _credential_rejected_this_request(hf_token):
-        # Refused earlier in this request: anonymous first, the credential only if that fails.
         try:
             result = read(False)
         except Exception as anonymous_exc:
@@ -1154,7 +1075,6 @@ def call_with_anonymous_retry(read, hf_token: HfTokenArg):
             if _is_cancellation(anonymous_exc):
                 raise
             if _is_missing_file(anonymous_exc):
-                # An optional file's absence is the answer callers need, not the 401.
                 note_saved_token_rejected(hf_token)
                 raise
             logger.info(
@@ -1173,20 +1093,16 @@ def call_with_anonymous_retry(read, hf_token: HfTokenArg):
 
 
 def _is_cancellation(exc: BaseException) -> bool:
-    """A cancelled load or download, however the transport layer spelled it."""
     if "Cancel" in type(exc).__name__:
         return True
     return isinstance(exc, RuntimeError) and str(exc).startswith("Cancelled")
 
 
 def call_hub_with_anonymous_retry(fn, hf_token: HfTokenArg, *args, **kwargs):
-    """``call_with_anonymous_retry`` for a huggingface_hub-style ``fn(*args, token = ..., **kwargs)``."""
     return call_with_anonymous_retry(lambda token: fn(*args, token = token, **kwargs), hf_token)
 
 
 def anonymous_retrying(fn):
-    """*fn* (a huggingface_hub read taking ``token=``) with the rejected-token retry built in."""
-
     def read(
         *args,
         token: HfTokenArg = None,
@@ -1198,7 +1114,6 @@ def anonymous_retrying(fn):
 
 
 def hf_token_rejected_hint(exc: BaseException) -> str:
-    """User-facing sentence for a 401 that the anonymous retry could not recover, else ''."""
     if not is_token_rejection(exc):
         return ""
     return (

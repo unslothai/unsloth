@@ -24,7 +24,7 @@ test("a MIG instance pick keeps its CUDA-device namespace through normalization"
   });
   assert.deepEqual(config.selectedGpuIds, [2, 0]);
   assert.equal(config.selectedGpuIndexKind, "cuda_device");
-  // And the saved override carries it, so the server never reads these ids as physical cards.
+  // The override carries it, or ids read as physical.
   assert.equal(toApiOverride(config).gpu_index_kind, "cuda_device");
 });
 

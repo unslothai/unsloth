@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+import sys
 
 import numpy as np
 import pytest
@@ -134,7 +126,29 @@ def _expert_mixes(layers):
     }
 
 
-def test_mixed_expert_types_share_one_compiled_graph(tmp_path):
+@pytest.fixture
+def pinned_cpu_bf16_native():
+    # Never import the zoo CPU runtime here: that leaks state.
+    runtime = sys.modules.get("unsloth_zoo.cpu.runtime")
+    try:
+        from unsloth_zoo import packed_experts as pe
+    except ImportError:
+        pe = None
+    native = getattr(pe, "CPU_BF16_NATIVE", None)
+    if runtime is None or native is None or native[0] is not None:
+        yield
+        return
+    try:
+        native[0] = bool(runtime.cpu_bf16_supported())
+    except Exception:
+        native[0] = False
+    try:
+        yield
+    finally:
+        native[0] = None
+
+
+def test_mixed_expert_types_share_one_compiled_graph(tmp_path, pinned_cpu_bf16_native):
     _supported()
     from torch._dynamo.testing import CompileCounter
 

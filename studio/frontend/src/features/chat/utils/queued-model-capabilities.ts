@@ -10,6 +10,7 @@ export type QueuedModelCapabilities = Pick<
   | "hasAudioInput"
   | "hasVideoInput"
   | "speaks"
+  | "chatAudio"
 >;
 
 export function mergeQueuedModelCapabilities(

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Embedder concurrency tests: the fast tokenizer isn't thread-safe, so encode
-and token counting must be serialized (else threads panic "Already borrowed")."""
+"""The fast tokenizer isn't thread-safe: serialize encode and token counting, or "Already borrowed"."""
 
 import json
 import os
@@ -45,7 +44,7 @@ def _shared_setup_2(
     )
     embeddings._model = None
     embeddings._name = None
-    # _get publishes into globals nothing restores; snapshot after the reset so teardown restores None.
+    # _get publishes globals nothing restores; patch after the reset so teardown restores None.
     monkeypatch.setattr(embeddings, "_model", None)
     monkeypatch.setattr(embeddings, "_name", None)
 
@@ -72,12 +71,12 @@ def _shared_setup_4(monkeypatch):
 _CRASHING_UNLESS_CPU_SCRIPT = (
     "import ctypes, os, sys\n"
     "if sys.argv[1] != 'cpu':\n"
-    # First: every crash arm, abort() included, must follow the PR_SET_DUMPABLE clear.
+    # Every crash arm, abort() included, must follow the PR_SET_DUMPABLE clear.
     "    try:\n"
     "        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0\n"
     "    except Exception:\n"
     "        pass\n"
-    # On Windows ctypes turns the null read into OSError; abort() (CRT exit 3) is the real shape.
+    # On Windows ctypes turns the null read into OSError, so abort() gives the real crash shape.
     "    if sys.platform == 'win32':\n"
     "        os.abort()\n"
     "    ctypes.string_at(0)\n"
@@ -93,8 +92,6 @@ def _pin_st_backend(monkeypatch):
 
 
 class _ConcurrencyProbe:
-    """Records whether two callers were in the guarded body at once."""
-
     def __init__(self):
         self.inside = 0
         self.saw_overlap = False
@@ -147,7 +144,6 @@ def _hammer(fn, n = 8):
 
 
 def test_first_encode_builds_the_selected_backend_once(monkeypatch):
-    """Importing the facade is inert; the first real vector operation owns construction."""
     builds: list[str] = []
 
     class _Backend:
@@ -194,8 +190,7 @@ def _resolve_auto_for(monkeypatch, *, stored = None):
 
 
 def test_auto_asks_the_hardware_once_for_the_backend_it_built(monkeypatch):
-    """Every encode, token count and identity check resolves ``auto``, and the GPU probe
-    behind it starts a subprocess, so asking per call started ~3 per indexed document (#10390)."""
+    """The GPU probe behind "auto" starts a subprocess, so it must not run per call (#10390)."""
     asked = _resolve_auto_for(monkeypatch)
 
     embeddings.encode(["first"], model_name = "org/embedder")
@@ -213,7 +208,6 @@ def test_auto_asks_the_hardware_once_for_the_backend_it_built(monkeypatch):
 
 
 def test_a_saved_backend_still_replaces_a_resident_auto_backend(monkeypatch):
-    """Saving a backend rebuilds even a resident auto pick (issue 9739) instead of keeping it."""
     stored = {"backend": None}
     _resolve_auto_for(monkeypatch, stored = stored)
     _patch_llama_backend(monkeypatch, binary = "/fake/llama-server")
@@ -224,7 +218,6 @@ def test_a_saved_backend_still_replaces_a_resident_auto_backend(monkeypatch):
 
 
 def test_a_replaced_backend_asks_the_hardware_again(monkeypatch):
-    """The kept answer is tied to the object it was kept for, so a rebuild re-asks the hardware."""
     asked = _resolve_auto_for(monkeypatch)
     _patch_llama_backend(monkeypatch, binary = "/fake/llama-server")
 
@@ -258,11 +251,10 @@ def test_picker_plans_embeddinggemma_on_llama_server(monkeypatch):
     assert plan("unsloth/embeddinggemma-2") == "llama-server"
     # Exact ids: a fine-tune need not publish the GGUF the preference relies on.
     assert plan("org/embeddinggemma-300m-finetune") == "sentence-transformers"
-    # Only the plan: the runtime follows the saved record, so an env-configured model keeps its space.
+    # Plan only: the runtime follows the saved record, so an env-configured model keeps its space.
     assert embeddings._resolve_auto_for_model("unsloth/embeddinggemma-300m") == (
         "sentence-transformers"
     )
-    # The model in effect without a record runs on that default, and its Settings status must say so.
     effective["model"] = "unsloth/embeddinggemma-300m"
     assert plan("unsloth/embeddinggemma-300m") == "sentence-transformers"
     effective["model"] = "org/previous-embedder"
@@ -289,7 +281,7 @@ def test_picker_plans_embeddinggemma_on_llama_server(monkeypatch):
 
 
 def test_a_resolution_that_never_asked_the_hardware_keeps_nothing(monkeypatch):
-    """_get_backend clears the per-thread answer first; otherwise a stale earlier answer gets published."""
+    """_get_backend must clear the per-thread answer first, or a stale one gets published."""
     asked = _resolve_auto_for(monkeypatch)
     _patch_llama_backend(monkeypatch, binary = "/fake/llama-server")
 
@@ -429,8 +421,7 @@ def test_st_unload_waits_for_encode_admitted_before_model_lookup(monkeypatch):
     closer.start()
     assert unload_done.wait(timeout = 0.05) is False
     finish_lookup.set()
-    # The release runs gc.collect() and, once a device is detected, a GPU cache clear: late in
-    # a busy xdist worker that took over 2s and the old join returned before "unload" landed.
+    # gc.collect() and GPU cache clear can take over 2s on a busy xdist worker, hence the long join.
     worker.join(timeout = 30)
     closer.join(timeout = 30)
     assert not worker.is_alive(), "the encode never finished"
@@ -461,19 +452,17 @@ def test_sentence_transformer_load_uses_live_cache(monkeypatch, tmp_path):
 
     assert observed["name"] == "Org/Embedder"
     assert observed["cache_folder"] == str(tmp_path / "selected-hub")
-    # fp32: dtype follows the device actually loaded on.
     assert list(observed["model_kwargs"].values()) == ["float32"]
 
 
 def test_device_defaults_to_cpu_on_an_accelerator_host(monkeypatch):
-    """Auto device stays on CPU: a CUDA allocation pins a primary context nothing releases."""
+    """Auto stays on CPU: a CUDA allocation pins a primary context nothing releases."""
     monkeypatch.setattr(embeddings.config, "EMBED_DEVICE", "auto")
     _shared_setup_3(monkeypatch)
     assert embeddings._device() == "cpu"
 
 
 def test_device_opts_in_to_the_accelerator(monkeypatch):
-    """Every accelerator spelling, including xpu and rocm, must opt in and resolve to cuda."""
     _shared_setup_3(monkeypatch)
     for requested in ("gpu", "GPU", " cuda ", "rocm", "hip", "xpu", "mps", "metal"):
         monkeypatch.setattr(embeddings.config, "EMBED_DEVICE", requested)
@@ -487,8 +476,7 @@ def test_device_opt_in_still_yields_cpu_without_an_accelerator(monkeypatch):
 
 
 def test_device_opt_in_on_apple_stays_on_cpu(monkeypatch):
-    """MLX is not a torch device. Asking for a GPU must not produce a device string
-    torch cannot open, which is why this stays a lookup in _TORCH_DEVICE."""
+    """MLX is not a torch device, so a GPU request there must resolve to cpu."""
     monkeypatch.setattr(embeddings.config, "EMBED_DEVICE", "gpu")
     monkeypatch.setattr(embeddings, "get_device", lambda: embeddings.DeviceType.MLX)
     assert embeddings._device() == "cpu"
@@ -576,8 +564,6 @@ class _SentinelLlamaBackend:
 
 
 def _force_st_load_failure(monkeypatch):
-    """Make the ST warm-probe raise."""
-
     def _boom(model_name = None):
         raise RuntimeError("torch is broken on this machine")
 
@@ -627,7 +613,6 @@ def test_loaded_state_belongs_to_the_resident_sentence_transformer(monkeypatch):
 
 
 def test_loaded_state_belongs_to_the_resident_gguf_repo(monkeypatch):
-    # A live process: residency means the subprocess is really there.
     backend = SimpleNamespace(_model_repo = "org/resident-GGUF", _process_alive = lambda: True)
     monkeypatch.setattr(embeddings, "_backend", backend)
     monkeypatch.setattr(embeddings, "_is_llama_backend", lambda value: value is backend)
@@ -763,14 +748,14 @@ def _st_folder(tmp_path, module_type, model_config):
     "module_type, model_config, loadable",
     [
         ("sentence_transformers.models.Transformer", {"model_type": "bert"}, True),
-        # How a repo saved by sentence-transformers 6 names its modules (embeddinggemma-2).
+        # Module naming of repos saved by sentence-transformers 6 (embeddinggemma-2).
         (
             "sentence_transformers.no_such_module.transformer.Transformer",
             {"model_type": "bert"},
             False,
         ),
         ("sentence_transformers.models.Transformer", {"model_type": "no_such_model_type"}, False),
-        # The loader never trusts remote code, so an auto_map does not make an unknown type loadable.
+        # The loader never trusts remote code, so auto_map does not make an unknown type loadable.
         (
             "sentence_transformers.models.Transformer",
             {"model_type": "no_such_model_type", "auto_map": {}},
@@ -863,7 +848,6 @@ def test_model_st_cannot_open_is_planned_on_llama(monkeypatch):
     assert embeddings.resolved_backend_for_model("org/st6-model") == "llama-server"
     assert embeddings.resolved_backend_for_model("org/embedder") == "sentence-transformers"
 
-    # An explicit ST policy makes the runtime ignore a stored llama backend, so the plan must not promise one.
     monkeypatch.setattr(embeddings.config, "EMBED_BACKEND", "sentence-transformers")
     assert embeddings.resolved_backend_for_model("org/st6-model") == "sentence-transformers"
 
@@ -883,8 +867,6 @@ def test_runtime_preflight_catches_a_fatal_torch_device_mismatch(monkeypatch):
 
 
 class _BoomOnEncodeModel:
-    """Loads fine (init probe passes) but raises when encoding."""
-
     tokenizer = None
 
     def encode(self, texts, **_kw):
@@ -918,7 +900,6 @@ def test_st_encode_runtime_failure_switches_to_llama(monkeypatch):
     assert embeddings._name is None
     assert embeddings.config.effective_embedding_model() in embeddings._forced_backends
     assert isinstance(embeddings._get_backend(), _SentinelLlamaBackend)
-    # It outranks the saved model's resolution so ST cannot be re-chosen after failing.
     monkeypatch.setattr(embeddings, "_resolve_auto_for_model", lambda: "sentence-transformers")
     assert isinstance(embeddings._get_backend(), _SentinelLlamaBackend)
     embeddings._reset_backend()
@@ -934,7 +915,6 @@ def test_st_encode_failure_without_llama_binary_reraises(monkeypatch):
 
 
 def _patch_probe(monkeypatch, usable):
-    """Return configured probe results and record the devices checked."""
     from utils import torch_device_probe
 
     asked = []
@@ -948,8 +928,6 @@ def _patch_probe(monkeypatch, usable):
 
 
 class _ImportIsACrash:
-    """Fail if sentence-transformers is reached after both device probes crash."""
-
     def __getattr__(self, name):
         raise AssertionError(f"sentence-transformers was reached ({name}) on a crashing host")
 
@@ -957,8 +935,15 @@ class _ImportIsACrash:
 def test_load_device_keeps_the_accelerator_when_it_is_usable(monkeypatch):
     monkeypatch.setattr(embeddings, "_device", lambda: "cuda")
     asked = _patch_probe(monkeypatch, {"cuda": True})
+    from utils import rocm_blas_env
+
+    # Not every job that runs this file has torch.
+    torch, protected = SimpleNamespace(), []
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(rocm_blas_env, "protect_torch_matmuls", protected.append)
     assert embeddings._load_device() == "cuda"
     assert asked == ["cuda"]
+    assert protected == [torch], "a Radeon needs its safe kernels before the first product"
 
 
 def test_load_device_degrades_to_cpu_when_the_accelerator_crashes(monkeypatch):
@@ -1011,9 +996,6 @@ def test_crashing_torch_falls_back_to_llama_server(monkeypatch):
 
 
 def test_encode_reacquires_a_backend_retired_between_batches(monkeypatch):
-    """`release_backend` promises the next embed rebuilds. Without a reacquire here
-    that promise held only for `token_counter`, and pressing Unload mid-ingestion
-    failed the document being indexed instead of continuing it."""
     from core.rag.embed_llama_server import LlamaServerBackend
 
     retired = LlamaServerBackend()
@@ -1055,7 +1037,6 @@ def test_encode_surfaces_the_unload_when_no_replacement_is_published(monkeypatch
 
 
 def test_the_token_counter_follows_an_unloaded_sentence_transformer(monkeypatch):
-    """Read the tokenizer per call under the compute lock, so an unloaded model stops counting."""
     looked_up = []
 
     class _Tok:
@@ -1089,8 +1070,6 @@ def test_the_token_counter_follows_an_unloaded_sentence_transformer(monkeypatch)
 
 
 def test_a_local_gguf_selects_llama_even_on_a_gpu_box(monkeypatch, tmp_path):
-    """_resolve_auto answers sentence-transformers whenever a GPU is present, so a
-    GPU box pointed at a local .gguf planned an ST load of a GGUF file."""
     gguf = tmp_path / "embed.gguf"
     gguf.write_bytes(b"GGUF")
     monkeypatch.setattr(embeddings.config, "EMBED_BACKEND", "auto")
@@ -1119,7 +1098,6 @@ def test_a_local_gguf_beats_a_stored_sentence_transformers_record(monkeypatch, t
 
 
 def test_an_explicit_backend_is_not_overridden_by_a_local_gguf(monkeypatch, tmp_path):
-    """Only ``auto`` consults the probe; an explicit setting stays verbatim."""
     gguf = tmp_path / "embed.gguf"
     gguf.write_bytes(b"GGUF")
     monkeypatch.setattr(embeddings.config, "EMBED_BACKEND", "sentence-transformers")
@@ -1130,7 +1108,6 @@ def test_an_explicit_backend_is_not_overridden_by_a_local_gguf(monkeypatch, tmp_
 
 
 def test_the_st_probe_warms_the_pinned_model_not_the_live_setting(monkeypatch):
-    """The probe must warm the pinned model, not the live setting, or a job pinned to A probes B."""
     warmed = []
 
     class _Probe:
@@ -1150,7 +1127,6 @@ def test_the_st_probe_warms_the_pinned_model_not_the_live_setting(monkeypatch):
 
 
 def test_the_security_gate_scans_the_snapshot_that_is_actually_loaded(monkeypatch, tmp_path):
-    """The security gate must scan the snapshot that is actually loaded, not the Hub's current commit."""
     snapshot = tmp_path / "snap"
     snapshot.mkdir()
     (snapshot / "model.safetensors").write_bytes(b"ST")
@@ -1195,7 +1171,6 @@ def test_the_security_gate_scans_the_snapshot_that_is_actually_loaded(monkeypatc
 
 
 def test_the_shared_load_setup_does_not_strand_module_weights(tmp_path):
-    """The shared load setup must not strand module weights for later tests in the same xdist worker."""
     with pytest.MonkeyPatch.context() as mp:
         _shared_setup_1(mp)
         mp.setattr(embeddings, "_device", lambda: "cpu")
@@ -1209,11 +1184,10 @@ def test_the_shared_load_setup_does_not_strand_module_weights(tmp_path):
 
 @pytest.mark.parametrize("resident", [False, True])
 def test_the_residency_probe_does_not_wait_on_a_model_load(monkeypatch, resident):
-    """The residency probe must answer under the load locks, not wait on a model load."""
     import threading
 
     embeddings._reset_backend()
-    # backend_is_loaded falls through to module-level weights; set them rather than inherit xdist state.
+    # backend_is_loaded falls through to module weights; set them rather than inherit xdist state.
     monkeypatch.setattr(embeddings, "_model", object() if resident else None)
     monkeypatch.setattr(embeddings, "_name", "org/embedder" if resident else None)
     answered = threading.Event()
@@ -1255,7 +1229,6 @@ def test_a_dead_llama_process_is_not_reported_as_loaded(monkeypatch):
 
 
 def test_two_models_can_each_hold_their_own_llama_fallback_pin(monkeypatch):
-    """Each (key, model) keeps its own llama fallback pin; one model's failure must not erase another's."""
     monkeypatch.setattr(embeddings.config, "EMBED_BACKEND", "auto")
     monkeypatch.setattr(embeddings, "_forced_backends", {})
     monkeypatch.setattr(
@@ -1274,7 +1247,6 @@ def test_two_models_can_each_hold_their_own_llama_fallback_pin(monkeypatch):
 
 
 def test_the_forced_backend_probe_does_not_wait_on_a_model_load(monkeypatch):
-    """_get_backend holds _backend_lock across a model load, so the forced probe must not wait on it."""
     import threading
 
     monkeypatch.setattr(embeddings.config, "EMBED_BACKEND", "auto")
@@ -1296,7 +1268,6 @@ def test_the_forced_backend_probe_does_not_wait_on_a_model_load(monkeypatch):
 
 
 def test_a_model_reloaded_behind_an_unload_is_still_reported_and_freed(monkeypatch):
-    """A model reloaded behind an unload must still be reported and freed, not treated as nothing loaded."""
     monkeypatch.setattr(embeddings, "_backend", None, raising = False)
     monkeypatch.setattr(embeddings, "_backend_key", None, raising = False)
     monkeypatch.setattr(embeddings, "_model", object(), raising = False)

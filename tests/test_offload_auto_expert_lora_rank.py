@@ -272,8 +272,8 @@ dist.destroy_process_group()
 @pytest.mark.parametrize("caps, expect", [((8, 4), "4"), ((0, 8), "8"), ((0, 0), "None")])
 def test_ddp_ranks_agree_on_the_lowest_expert_rank(caps, expect):
     # Each rank plans its own card, but DDP needs the same adapter shapes on every rank.
+    from spawned_exit import rank_command
     import subprocess
-    import sys
 
     from tests._rendezvous_port import free_port
 
@@ -290,7 +290,7 @@ def test_ddp_ranks_agree_on_the_lowest_expert_rank(caps, expect):
         )
         procs.append(
             subprocess.Popen(
-                [sys.executable, "-c", _DDP_RANK, str(cap), source],
+                rank_command("-c", _DDP_RANK, str(cap), source),
                 env = env,
                 stdout = subprocess.PIPE,
                 stderr = subprocess.STDOUT,

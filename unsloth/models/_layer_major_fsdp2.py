@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Layer-major gradient accumulation windows for sharded FSDP2 units: each unit is gathered once per window forward and
-backward and reduce-scattered once per step. Ranks issue the same collectives in order (a rank that stops early drains
-the others' gathers). With UNSLOTH_FSDP2_GA_SYNC=skip gradients are bitwise those of standard accumulation; with "each"
-they differ only by floating-point summation order."""
+"""Every rank must issue the same collectives in the same order."""
 
 import contextlib
 
@@ -396,8 +393,7 @@ class FSDP2LayerMajorProvider:
         saved = self.saved
         self._pin_root(False)
         self._restore_flags(saved, reduce = True)
-        # A unit the window reduced has nothing left to reduce; with reduce_grads on, the end-of-backward
-        # post_backward would zero-fill its (now empty) grads and reduce-scatter them a second time.
+        # Reduced units must not reduce again: post_backward would zero-fill their grads and reduce-scatter twice.
         for g in self.window_reduced:
             g.reduce_grads = False
             g.all_reduce_grads = False

@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 explicit prefetch on a fixed-loop decoder (Inkling-2-Mini: layers [start, end) run
-loop_num_passes times before the layers after them).
-
-Registration-order lists name the wrong unit on one occurrence of a looped layer: with A B C D and B C looped
-twice (execution A B C B C D, backward D C B C B A) the first forward of C prefetched D and the first backward of
-B prefetched A. The plan now follows the execution order: forward lists switch per occurrence, backward keeps the
-prefix every occurrence shares (FSDP2's own reverse post-forward order otherwise). Plain stacks and unverified
-loops keep the registration-order plan. The execution order comes from inkling2.inkling2_stage_layers (the
-looping code Unsloth runs for pipeline stages, matching transformers' Inkling2LoopTextModel.forward) and a real
-autograd backward; the FSDP API is mocked, and two gloo ranks run real fully_shard.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -39,7 +27,7 @@ _spec.loader.exec_module(fsdp2_perf)
 
 
 def _stage_layers():
-    """inkling2.inkling2_stage_layers by source (importing unsloth.models would import unsloth)."""
+    """Taken by source: importing unsloth.models would import unsloth."""
     with open(INKLING2, encoding = "utf-8") as f:
         tree = ast.parse(f.read(), filename = INKLING2)
     fn = next(
@@ -87,8 +75,6 @@ class MessageInput(torch.nn.Module):
 
 
 class LoopDecoder(torch.nn.Module):
-    """Four blocks A B C D; with a loop, B C run `passes` times (Inkling-2-Mini's text model shape)."""
-
     def __init__(
         self,
         loop = (1, 3, 2),
@@ -136,7 +122,6 @@ class Model(torch.nn.Module):
 
 
 def _mock_fully_shard(module, **kwargs):
-    """Stands in for fully_shard: the prefetch setters record their targets on the module."""
     module._fwd = []
     module._bwd = []
     module.set_modules_to_forward_prefetch = lambda mods, m = module: setattr(
@@ -166,8 +151,7 @@ def _trace(
     steps = 1,
     checkpoint = False,
 ):
-    """Real forward / autograd order of the blocks with the prefetch list each held when it ran (forward:
-    appended pre-hook, so after the plan's own hooks; backward: full backward pre-hook)."""
+    """The forward pre-hook is appended so that it runs after the plan's own hooks."""
     fwd, bwd = [], []
     handles = []
     for layer in model.model.layers:
@@ -193,8 +177,7 @@ STEP = "ABCBCD"
 
 
 def _check_against_execution(fwd, bwd, depth):
-    """Every installed list names units that really run next (forward: exactly the next `depth` distinct
-    ones; backward: a prefix of them, empty meaning FSDP2's default)."""
+    """Forward lists name exactly the next `depth` distinct units; backward a prefix, empty = FSDP2 default."""
 
     def next_units(seq, at):
         seen, out = {seq[at][0]}, []
@@ -240,7 +223,7 @@ def test_looped_plan_at_depth_one():
         ("C", ["D"]),
         ("D", []),
     ]
-    # B is followed by C then A in backward: no explicit list (FSDP2's default follows each occurrence).
+    # In backward, B is followed by C then A, so it gets no explicit list (FSDP2's default).
     assert dict(bwd) == {"D": ["C"], "C": ["B"], "B": [], "A": []}
 
 
@@ -260,11 +243,11 @@ def test_gradient_checkpointing_recompute_does_not_count_an_occurrence():
 @pytest.mark.parametrize(
     "kw",
     [
-        dict(loop = None),  # ordinary stack
-        dict(loop = (1, 3, 1)),  # one pass: a plain stack
-        dict(model_type = "llama"),  # not a known looping decoder
+        dict(loop = None),
+        dict(loop = (1, 3, 1)),
+        dict(model_type = "llama"),
         dict(message_input = False),
-        dict(loop = (1, 9, 2)),  # bounds outside the layers
+        dict(loop = (1, 9, 2)),
     ],
 )
 @pytest.mark.parametrize("depth", [1, 2])
@@ -272,7 +255,7 @@ def test_plain_stacks_and_unverified_loops_keep_the_registration_order_plan(kw, 
     torch.manual_seed(0)
     model = Model(**kw)
     units = _plan(model, depth)
-    schedule = getattr(fsdp2_perf, "fixed_loop_schedule", None)  # absent before loop-aware prefetch
+    schedule = getattr(fsdp2_perf, "fixed_loop_schedule", None)
     assert schedule is None or schedule(model, units) is None
     names = [u.name for u in units]
     for i, unit in enumerate(units):
@@ -296,10 +279,6 @@ def test_schedule_with_extra_units_and_three_passes():
     units = [extra, *model.model.layers]
     order, _ = fsdp2_perf.fixed_loop_schedule(model, units)
     assert order == [0, 1, 2, 3, 2, 3, 2, 3, 4]
-
-
-# Two gloo ranks, real fully_shard: loss / gradients match an unsharded copy and every forward prefetch FSDP2
-# issues names the unit that runs next.
 
 
 def _free_port():

@@ -120,8 +120,11 @@ def test_mask_hook_only_on_blind_forwards():
     afmoe = _tiny("afmoe")
     if _blocked(afmoe):
         pytest.skip("afmoe is refused packing here")
-    assert packing_module.install_packed_mask_position_ids(afmoe) == 1
-    assert packing_module.install_packed_mask_position_ids(afmoe) == 1
+    # Later transformers (5.27) pass position_ids to AFMoE's mask builders; older ones need the hook.
+    blind = any(packing_module._blind_mask_builder_calls(type(m)) for m in afmoe.modules())
+    expected = 1 if blind else 0
+    assert packing_module.install_packed_mask_position_ids(afmoe) == expected
+    assert packing_module.install_packed_mask_position_ids(afmoe) == expected
 
 
 def test_hook_leaves_unpacked_and_cached_forwards_unchanged():
@@ -165,6 +168,57 @@ def forward(self, x, position_ids):
     a = create_causal_mask(**kw)
 """
     assert blind(ast.parse(src)) == set()
+
+
+try:
+    from transformers.masking_utils import create_causal_mask
+except ImportError:
+    create_causal_mask = None
+
+
+class _BlindDecoder(torch.nn.Module):
+    # Calls the real mask builder without position_ids, as Bloom / MPT do on 5.27.
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+
+    def forward(
+        self,
+        inputs_embeds,
+        attention_mask = None,
+        position_ids = None,
+    ):
+        return create_causal_mask(self.config, inputs_embeds, attention_mask, None)
+
+
+def test_mask_hook_installs_on_a_blind_forward(monkeypatch):
+    # Real 5.27 decoders pass position_ids to their mask builders, so this keeps the install path covered.
+    import inspect
+
+    if (
+        create_causal_mask is None
+        or "cache_position" in inspect.signature(create_causal_mask).parameters
+    ):
+        pytest.skip("transformers 4.x mask builder signature")
+    # The hook wraps this module's global mask builder: restore it afterwards.
+    monkeypatch.setitem(globals(), "create_causal_mask", create_causal_mask)
+    config = transformers.LlamaConfig(hidden_size = 8, num_attention_heads = 2)
+    config._attn_implementation = "eager"
+    model = torch.nn.Sequential(_BlindDecoder(config))
+    x = torch.zeros(1, 5, 8)
+    position_ids = torch.tensor([[0, 1, 2, 0, 1]])
+
+    def sees(mask, query, key):
+        cell = mask[0, 0, query, key]
+        return bool(cell) if cell.dtype == torch.bool else bool(cell == 0)
+
+    assert sees(model[0](x, position_ids = position_ids), 3, 0)
+    assert packing_module.install_packed_mask_position_ids(model) == 1
+    assert packing_module.install_packed_mask_position_ids(model) == 1
+    mask = model[0](x, position_ids = position_ids)
+    assert not sees(mask, 3, 0) and not sees(mask, 4, 2)
+    assert sees(mask, 4, 3) and sees(mask, 2, 0)
+    assert packing_module._mask_position_stack() == []
 
 
 class _LegacyDecoder(torch.nn.Module):

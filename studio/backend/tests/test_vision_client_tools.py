@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vision-turn client tool repros; calls _generate_vision_response on a fake processor directly."""
-
 import importlib
 import importlib.machinery
 import json
@@ -15,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 
-# With the date setting on, the first message opens with this note; the only allowed rewrite.
+# The date note on the first message is the only allowed rewrite.
 _DATE_NOTE = re.compile(r"\A\[Current date: \d{4}-\d{2}-\d{2}\]\n\n")
 
 
@@ -78,8 +76,7 @@ def _stub_if_missing(
         setattr(sys.modules[parent], child, module)
 
 
-# Fires only where torchao is installed but unusable against the local torch, in which
-# case transformers.quantizers imports it and poisons transformers for every later module.
+# An installed but unusable torchao poisons transformers.quantizers for every later module.
 for _torchao in (
     "torchao",
     "torchao.prototype",
@@ -133,7 +130,6 @@ def _inference_module():
 
 
 def _vision_probe(chat_template = _CHATML_WITH_TOOLS):
-    """A backend wired for a direct ``_generate_vision_response`` call, plus a capture."""
     torch = pytest.importorskip("torch")
     inf = _inference_module()
     seen: dict = {}
@@ -157,7 +153,7 @@ def _vision_probe(chat_template = _CHATML_WITH_TOOLS):
         def __init__(self):
             self.chat_template = chat_template
             self.tokenizer = Tokenizer()
-            # The mirror keys off this to tell a real image render from the text fallback.
+            # The mirror uses this to tell a real image render from the text fallback.
             self.image_processor = object()
 
         def apply_chat_template(self, messages, **kwargs):
@@ -216,8 +212,7 @@ def _drain(backend, **kwargs):
 
 
 def test_vision_tools_turn_keeps_the_system_message():
-    """The client-tools route folds system text into ``messages[0]`` and passes
-    ``system_prompt = ""``, so rebuilding from the argument alone drops the instructions."""
+    """The tools route folds system text into messages[0] and passes an empty system_prompt."""
     backend, seen = _vision_probe()
     _drain(
         backend,
@@ -259,6 +254,7 @@ def test_only_a_screenshot_turn_lifts_a_soft_token_processor_to_the_screenshot_b
     processor.apply_chat_template = lambda turn, **_k: "template"
     type(processor).__call__ = lambda self, **kwargs: count(**kwargs)
     assert backend.image_tokens(1008, 560) == 1120
+    assert backend.image_tokens(1008, 560, screenshot = False) == 280
     processor.image_processor = None
     assert backend.image_tokens(1008, 560) is None
     processor.image_processor = image_processor
@@ -278,7 +274,6 @@ def test_only_a_screenshot_turn_lifts_a_soft_token_processor_to_the_screenshot_b
 
 
 def test_vision_tool_loop_followup_still_renders():
-    """Earlier-image tool turns must not hard-fail; MLX raises only when the render breaks."""
     backend, seen = _vision_probe()
     _drain(
         backend,
@@ -306,7 +301,6 @@ def test_vision_tool_loop_followup_still_renders():
 
 
 def test_vision_tool_history_without_a_catalog_does_not_hard_fail():
-    """The route enters this path on tool history alone, with no catalog at all."""
     backend, seen = _vision_probe()
     _drain(
         backend,
@@ -321,8 +315,7 @@ def test_vision_tool_history_without_a_catalog_does_not_hard_fail():
 
 
 def test_vision_render_neutralizes_the_tool_catalog():
-    """Every other render path sweeps the catalog through
-    ``apply_chat_template_for_generation``; this one must too (#7066)."""
+    """The vision render must neutralize the tool catalog too (#7066)."""
     backend, seen = _vision_probe()
     _drain(
         backend,
@@ -341,7 +334,6 @@ def test_vision_render_neutralizes_the_tool_catalog():
 
 
 def test_renders_tool_schema_is_false_when_the_template_never_reads_tools():
-    """Replaying tool TURNS is not evidence that a render will advertise the catalog."""
     from core.inference.chat_template_helpers import (
         _renders_tool_schema,
         _reads_tools_variable,
@@ -364,8 +356,6 @@ def test_renders_tool_schema_is_false_when_the_template_never_reads_tools():
 
 
 def test_vision_turn_a_template_cannot_advertise_is_served_but_unauthorized():
-    """A template that renders identically with and without a catalog still serves the
-    turn, but the catalog the route hands ``heal_gate`` comes back empty (#7066)."""
     from core.inference.chat_template_helpers import renderable_tool_catalog_for_targets
 
     backend, seen = _vision_probe(chat_template = _TOOL_ROUNDTRIP_ONLY)
@@ -394,14 +384,12 @@ def test_vision_turn_a_template_cannot_advertise_is_served_but_unauthorized():
 
 
 def test_the_stubs_do_not_outlive_this_module():
-    """A leaked stub silently disables coverage in every module collected after this one."""
     for name in _STUBBED:
         assert name not in sys.modules, name
 
 
 def test_tool_choice_none_on_an_image_turn_keeps_the_system_message():
-    """tool_choice="none" reaches the renderer as tools=None, so keying the
-    history-preserving branch on the catalog alone dropped the folded instruction (#10092)."""
+    """tool_choice="none" arrives as tools=None and must not drop the system message (#10092)."""
     backend, seen = _vision_probe()
     _drain(
         backend,
@@ -416,8 +404,7 @@ def test_tool_choice_none_on_an_image_turn_keeps_the_system_message():
 
 
 def test_the_no_tools_probe_does_not_strip_the_system_turn_from_the_real_render():
-    """A processor can reject a system turn on the throwaway no-tools probe and accept it
-    with a catalog. The probe's fallback must not decide what the real render sends."""
+    """The no-tools probe's fallback must not decide what the real render sends."""
     calls: list = []
 
     backend, seen = _vision_probe()
@@ -452,8 +439,7 @@ _PROCESSOR_TEMPLATE_NO_TOOLS = (
 
 
 def test_the_processor_template_is_mirrored_for_the_route_to_profile():
-    """The orchestrator keeps no live processor, so without the mirrored body healing is
-    authorized from a tokenizer template the image render never selects (#10092)."""
+    """The orchestrator keeps no live processor, so the template body must be mirrored (#10092)."""
     backend, _seen = _vision_probe()
     info = backend.models["vision-tools"]
     info["processor"].chat_template = _PROCESSOR_TEMPLATE_NO_TOOLS
@@ -465,8 +451,7 @@ def test_the_processor_template_is_mirrored_for_the_route_to_profile():
 
 
 def test_a_processor_that_cannot_process_images_is_not_mirrored():
-    """FastVisionModel hands back a raw tokenizer for some vision-marked models, whose
-    image is ignored, so mirroring that body would profile a render that never happens."""
+    """FastVisionModel may return a raw tokenizer for vision-marked models, ignoring the image."""
     backend, _seen = _vision_probe()
     info = backend.models["vision-tools"]
     del info["processor"].image_processor
@@ -478,7 +463,6 @@ def test_a_processor_that_cannot_process_images_is_not_mirrored():
 
 
 def test_the_named_template_list_form_survives_the_mirror():
-    """Dropping the named-template list at the mirror loses Hermes image-turn overrides."""
     listed = [
         {"name": "default", "template": _PROCESSOR_TEMPLATE_NO_TOOLS},
         {"name": "tool_use", "template": _CHATML_WITH_TOOLS},
@@ -592,7 +576,6 @@ def test_a_transformers_vision_model_is_served_every_image_its_template_can_mark
 
 
 def test_a_processor_body_that_cannot_advertise_empties_the_healing_catalog():
-    """A processor body with no tool handling must leave the healing catalog empty."""
     from core.inference.chat_template_helpers import renderable_tool_catalog_for_targets
 
     catalog = renderable_tool_catalog_for_targets(
@@ -613,13 +596,10 @@ def test_a_processor_body_that_cannot_advertise_empties_the_healing_catalog():
 
 @pytest.mark.parametrize("key", ["processor_template", "renderer_reasoning", "renderer_tools"])
 def test_the_worker_forwards_template_info_to_the_parent(key):
-    """This whitelist is the ONLY way the body reaches the route; omitting the key
-    profiles image turns from the tokenizer template (#10092), and hides a Python
-    renderer's reasoning and tool controls."""
+    """This whitelist is the only way the body and renderer controls reach the route (#10092)."""
     import ast
     import pathlib
 
-    # Anchored on this file so the read works from any working directory.
     worker = pathlib.Path(__file__).resolve().parents[1] / "core/inference/worker.py"
     source = worker.read_text("utf-8")
     tree = ast.parse(source)
@@ -634,8 +614,6 @@ def test_the_worker_forwards_template_info_to_the_parent(key):
 
 
 def test_a_replay_only_processor_body_is_not_authorized_for_healing():
-    """A mirrored processor body has no live target, so the permissive tokenizer rule
-    would authorize a body that replays tool turns but never advertises them."""
     from core.inference.chat_template_helpers import renderable_tool_catalog_for_targets
 
     catalog = renderable_tool_catalog_for_targets(
@@ -656,8 +634,7 @@ def test_a_replay_only_processor_body_is_not_authorized_for_healing():
 
 
 def test_the_mlx_backend_mirrors_the_processor_template_too():
-    """MLX builds chat_template_info itself, so the field has to be captured on both
-    backends or an MLX image turn is authorized from the tokenizer body (#10092)."""
+    """MLX builds chat_template_info itself, so both backends must capture the field (#10092)."""
     mlx = pytest.importorskip("core.inference.mlx_inference")
 
     class _Proc:
@@ -674,7 +651,6 @@ def test_the_mlx_backend_mirrors_the_processor_template_too():
 
 
 def test_a_processor_body_is_not_rescued_by_the_native_tokenizer_template(monkeypatch):
-    """A processor body has no native fallback, so a native template must not re-enable tools."""
     from core.inference import chat_template_helpers as helpers
 
     monkeypatch.setattr(helpers, "resolve_native_chat_template", lambda *a, **k: _CHATML_WITH_TOOLS)
@@ -729,8 +705,6 @@ def test_the_folded_vision_history_keeps_participant_names():
 
 
 def test_a_nudge_retry_keeps_the_image_on_the_question_turn():
-    """A plain reverse scan hands the image marker to the nudge retry's appended
-    correction, so the question that asked about the picture renders image-less (#10092)."""
     from core.inference.chat_template_helpers import (
         count_structured_images,
         messages_with_attached_image,
@@ -755,7 +729,6 @@ def test_a_nudge_retry_keeps_the_image_on_the_question_turn():
 
 
 def test_a_video_is_attached_the_way_an_image_is():
-    """Every attached medium lands on the newest user turn, media before text, never doubled."""
     from core.inference.chat_template_helpers import messages_with_attached_image
 
     alone = messages_with_attached_image(
@@ -785,7 +758,6 @@ def test_a_video_is_attached_the_way_an_image_is():
 
 
 def test_an_mlx_processor_without_apply_chat_template_is_not_mirrored():
-    """Mirroring a processor template the render skips profiles an unused body (issue 10092)."""
     mlx = pytest.importorskip("core.inference.mlx_inference")
 
     class _Tok:
@@ -829,8 +801,6 @@ def _image_request(**kwargs):
 
 
 def test_image_tool_support_is_classified_from_the_processor_template():
-    """A VLM whose processor template advertises tools its nested tokenizer never does had
-    the catalog disabled and reached generation with no schemas (#10092)."""
     import asyncio
 
     _pytest = _shared_setup_1(__file__)
@@ -866,7 +836,6 @@ def test_image_tool_support_is_classified_from_the_processor_template():
 
 
 def test_video_tool_support_is_classified_from_the_processor_template():
-    """A clip renders through the processor, so tool support is read off the processor template."""
     import asyncio
     import os
     import sys
@@ -918,8 +887,7 @@ def test_video_tool_support_is_classified_from_the_processor_template():
 
 
 def test_mlx_selects_structured_content_for_a_processor_render():
-    """A processor template wants part lists and the nested-tokenizer fallback wants plain
-    strings, so the choice follows whichever body chat_render_target selects (#10092)."""
+    """Processor templates want part lists; the nested-tokenizer fallback wants plain strings (#10092)."""
     mlx = pytest.importorskip("core.inference.mlx_inference")
 
     seen: dict = {}
@@ -958,8 +926,7 @@ def test_mlx_selects_structured_content_for_a_processor_render():
 
 
 def test_a_named_processor_template_is_classified_without_tool_use():
-    """A ProcessorMixin render never implicitly selects the "tool_use" branch, so gating on
-    it advertised a catalog the prompt never shows (#10092)."""
+    """A ProcessorMixin render never implicitly selects the "tool_use" template (#10092)."""
     import asyncio
 
     from fastapi import HTTPException
@@ -1015,8 +982,6 @@ def test_a_named_processor_template_is_classified_without_tool_use():
 
 
 def test_a_historical_image_stays_on_the_turn_that_sent_it():
-    """_extract_content_parts takes the newest image from anywhere in the thread while the
-    renderers attach it to the newest user turn, moving it onto a later question (#10092)."""
     import asyncio
 
     _pytest = _shared_setup_1(__file__)
@@ -1105,8 +1070,6 @@ def _plain_route_messages(chat_template_info):
 
 
 def test_a_historical_image_stays_on_the_turn_that_sent_it_without_tools():
-    """The plain route attached the thread's latest picture to the newest question on
-    every request, so the prompt prefix holding it was never shared between turns."""
     sent = _plain_route_messages({"template": _CHATML_WITH_TOOLS, "renders_image": True})
     earlier, owning, later = [m for m in sent if m.get("role") == "user"]
     assert [p.get("type") for p in owning["content"]] == ["image", "text"]
@@ -1276,8 +1239,7 @@ def test_an_image_turn_penalizes_repeats_in_the_generated_tokens_only():
 
 
 def test_an_image_turn_still_penalizes_on_a_transformers_without_prompt_ignore_length(monkeypatch):
-    """``prompt_ignore_length`` arrived in transformers 4.52; pyproject still allows
-    4.51.3, whose processor takes ``penalty`` alone and raised TypeError here."""
+    """prompt_ignore_length arrived in transformers 4.52; pyproject still allows 4.51.3."""
     torch = pytest.importorskip("torch")
     import transformers
 
@@ -1301,7 +1263,7 @@ def test_an_image_turn_still_penalizes_on_a_transformers_without_prompt_ignore_l
     )
 
     (penalty,) = [p for p in calls[0]["logits_processor"] if isinstance(p, Floor)]
-    # Same slice the 4.52+ processor does: the prompt id is skipped, so only id 2 is penalized.
+    # The prompt id is skipped as in 4.52+, so only id 2 is penalized.
     scores = penalty(torch.tensor([[9, 2]]), torch.ones((1, 4)))
     assert scores.tolist() == [[1.0, 1.0, 0.5, 1.0]]
 
@@ -1327,7 +1289,7 @@ def test_an_image_only_turn_without_a_fallback_is_unchanged(content, structured,
 
 
 def test_no_image_marker_on_the_plain_route_when_renders_image_is_false():
-    """renders_image is the whole gate, read with .get, so a missing key must mean no image marker."""
+    """renders_image is read with .get, so a missing key must mean no image marker."""
     sent = _plain_route_messages(
         {"template": _CHATML_WITH_TOOLS, "processor_template": _CHATML_WITH_TOOLS}
     )
@@ -1345,8 +1307,6 @@ def test_no_image_marker_on_the_plain_route_when_renders_image_is_false():
 
 
 def test_a_tool_loop_replay_is_wrapped_for_a_part_based_processor():
-    """A parts-expecting processor template raises while iterating replayed assistant and
-    role="tool" turns left as bare strings, turning a valid request into a 500 (#10092)."""
     from core.inference.chat_template_helpers import messages_with_attached_image
 
     out = messages_with_attached_image(
@@ -1366,8 +1326,7 @@ def test_a_tool_loop_replay_is_wrapped_for_a_part_based_processor():
 
 
 def test_an_assistant_tool_call_turn_without_content_is_still_parts():
-    """exclude_none drops content entirely from a standard assistant tool-call turn, and an
-    iterating template raises on the missing key just as on a bare string (#10092)."""
+    """exclude_none drops content from assistant tool-call turns; templates need parts (#10092)."""
     from core.inference.chat_template_helpers import messages_with_attached_image
 
     out = messages_with_attached_image(
@@ -1385,8 +1344,6 @@ def test_an_assistant_tool_call_turn_without_content_is_still_parts():
 
 
 def test_image_reasoning_is_classified_from_the_processor_template():
-    """A processor template can carry a reasoning channel the tokenizer never declares, so
-    classifying only supports_tools from it leaked <think> markup into the answer (#10092)."""
     import asyncio
 
     _pytest = _shared_setup_1(__file__)
@@ -1430,8 +1387,6 @@ def test_image_reasoning_is_classified_from_the_processor_template():
 
 
 def test_the_prefill_probe_gets_the_selected_processor_body():
-    """Handed the whole named collection, the prefill probe's <think> guard tests the
-    dict's keys and misses a selected branch that prefills an open block (#10092)."""
     import asyncio
 
     _pytest = _shared_setup_1(__file__)
@@ -1476,8 +1431,6 @@ def test_the_prefill_probe_gets_the_selected_processor_body():
 
 
 def test_no_image_marker_when_the_render_falls_back_to_the_tokenizer():
-    """A vision-marked model whose processor cannot handle images renders the tokenizer
-    text path, so marking the owning turn handed a string-only template part lists (#10092)."""
     import asyncio
 
     _pytest = _shared_setup_1(__file__)
@@ -1495,8 +1448,6 @@ def test_no_image_marker_when_the_render_falls_back_to_the_tokenizer():
 
 
 def test_an_image_capable_processor_without_a_template_still_marks_its_turn():
-    """A processor with no template of its own still places the image, so keying the marker
-    on the template left a historical image on the newest, unrelated question (#10092)."""
     _pytest = _shared_setup_1(__file__)
     import test_sf_client_tools_passthrough as passthrough
     from models.inference import ChatCompletionRequest, ChatMessage
@@ -1534,7 +1485,6 @@ def test_an_image_capable_processor_without_a_template_still_marks_its_turn():
 
 
 def test_a_catalog_render_failure_does_not_drop_the_system_turn():
-    """A failed tools render must not drop the system turn kept by the probe (issue 10092)."""
     calls: list = []
 
     backend, seen = _vision_probe()
@@ -1562,7 +1512,6 @@ def test_a_catalog_render_failure_does_not_drop_the_system_turn():
 
 
 def test_reasoning_is_not_rescued_from_the_tokenizer_body_on_an_image_turn():
-    """Reasoning must not come from the tokenizer body on an image turn; that enables a stray channel."""
     import routes.inference as inf
 
     from core.inference.chat_template_helpers import _GEMMA_TEMPLATE_OPENERS
@@ -1592,8 +1541,6 @@ def test_reasoning_is_not_rescued_from_the_tokenizer_body_on_an_image_turn():
 
 
 def test_the_nudge_retry_skips_the_image_marker_on_a_text_only_fallback():
-    """The nudge retry's image marker must be keyed on renders_image, not on the image
-    alone, or a text-path fallback is handed part lists (#10092)."""
     _pytest = _shared_setup_1(__file__)
     import test_sf_client_tools_passthrough as passthrough
 
@@ -1634,7 +1581,7 @@ _SHOT_CALL = {
 
 
 def test_an_earlier_attachment_keeps_its_own_turn_against_a_newer_replay():
-    """An earlier attachment keeps its own image turn; pre-added markers swapped the pictures."""
+    """Pre-added markers swapped the pictures between turns."""
     from core.inference.mcp_images import placeholder_turn
 
     backend, seen = _vision_probe()

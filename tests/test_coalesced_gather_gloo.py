@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""coalesced_full_tensors is bitwise DTensor.full_tensor() with one all_gather per bucket, and leaves the
-layouts it cannot pack to the per-tensor path. CPU only: gloo torchrun ranks."""
-
 import json
 import os
 import pathlib
@@ -72,6 +69,7 @@ else:
     out, n = gather([d])
     res["outside"] = [rank, n, same(out, [t]) if rank < 2 else tuple(out[0].shape)]
 json.dump(res, open(os.path.join(sys.argv[1], "rank%d.json" % rank), "w"))
+dist.barrier()  # rank 2 has nothing to gather: leaving first can cut off a joining peer
 dist.destroy_process_group()
 """
 

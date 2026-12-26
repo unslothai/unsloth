@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel generate() with the caller's past_key_values or assisted decoding decodes like transformers,
-instead of forcing a static cache transformers refuses next to them."""
+"""Caller caches and assisted decoding must not be forced into a static cache."""
 
 import types
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Live previews do no work unless a visible page polls the render's progress for them (CPU only)."""
-
 from __future__ import annotations
 
 import ast
@@ -27,7 +25,7 @@ class _Clock:
 
 @pytest.fixture
 def previewer(monkeypatch):
-    """A real previewer built on CPU (pinned memory and CUDA events stubbed), its step body counted."""
+    """Built on CPU, with pinned memory and CUDA events stubbed."""
     monkeypatch.setattr(DP, "_last_watch", {})
     real_empty = torch.empty
     monkeypatch.setattr(torch, "empty", lambda *a, pin_memory = False, **k: real_empty(*a, **k))
@@ -152,7 +150,7 @@ def test_every_engine_previewer_is_gated_on_its_progress_poll(rel, kind):
 
 
 def test_headless_paths_still_never_build_a_previewer():
-    """API, chat tool and MCP renders pass live_preview=False, untouched by the watcher gate."""
+    """API, chat tool and MCP renders pass live_preview=False."""
     video_src = (BACKEND / "routes/video.py").read_text(encoding = "utf-8")
     assert "live_preview = False," in video_src
     inference_src = (BACKEND / "routes/inference.py").read_text(encoding = "utf-8")

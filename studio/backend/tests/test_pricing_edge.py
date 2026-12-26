@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Adversarial edge cases for ``calculate_cost`` / ``_lookup``: prefix
-boundary, negative tokens, chat vs raw parity, long-context crossover
-on billable count, and malformed sub-objects."""
-
 import math
 
 from core.inference.pricing import (
@@ -27,7 +23,7 @@ def _isclose(
 
 
 def test_prefix_match_requires_dash_boundary_opus_variant():
-    # `claude-opus-4-15` must not inherit `claude-opus-4-1`: next char must be `-` or end.
+    # The next char after a matched prefix must be `-` or end.
     assert _lookup("anthropic", "claude-opus-4-15") is None
     out = calculate_cost(
         "anthropic",
@@ -50,7 +46,6 @@ def test_prefix_match_requires_dash_boundary_gpt_variant():
 
 
 def test_prefix_match_requires_dash_boundary_pro_lookalike():
-    # `gpt-5.5-prod` must not match `gpt-5.5-pro`; it lands on `gpt-5.5`.
     prices = _lookup("openai", "gpt-5.5-prod")
     assert prices is not None
     assert (
@@ -204,7 +199,7 @@ def test_openai_long_context_triggers_on_cache_creation_inflated_billable():
 
 
 def test_openai_long_context_threshold_boundary_exclusive():
-    # Threshold is exclusive: exactly 272,000 stays on the standard rate.
+    # The long-context threshold is exclusive.
     out = calculate_cost(
         "openai",
         "gpt-5.5",
@@ -236,8 +231,7 @@ def test_openai_chat_envelope_long_context_parity_with_raw():
 
 
 def test_cache_creation_as_int_does_not_crash():
-    # Proxies sometimes fold cache_creation to an int; tolerate it and fall back
-    # to the 5m default.
+    # Proxies sometimes fold cache_creation to an int; fall back to the 5m default.
     base = ANTHROPIC_PRICING["claude-opus-4-7"]["input_per_mtok"]
     out = calculate_cost(
         "anthropic",
@@ -314,9 +308,6 @@ def test_empty_usage_dict_zero_bill():
 
 
 def test_anthropic_prompt_tokens_details_fallback_when_native_key_missing():
-    """Chat-style envelope without `cache_read_input_tokens` but with mirrored
-    `prompt_tokens_details.cached_tokens` should still apply the cache_read
-    discount."""
     r = calculate_cost(
         provider = "anthropic",
         model = "claude-opus-4-7",
@@ -333,7 +324,6 @@ def test_anthropic_prompt_tokens_details_fallback_when_native_key_missing():
 
 
 def test_anthropic_native_key_takes_precedence_over_mirrored():
-    """The native cache-read key wins over the mirrored one, which is only a fallback."""
     r = calculate_cost(
         provider = "anthropic",
         model = "claude-opus-4-7",
@@ -349,8 +339,7 @@ def test_anthropic_native_key_takes_precedence_over_mirrored():
 
 
 def test_anthropic_native_zero_takes_precedence_over_mirrored():
-    """Explicit `cache_read_input_tokens: 0` is authoritative; a stale mirrored
-    block from a proxy must not inflate cache_read past it."""
+    """An explicit native 0 beats a stale mirrored block from a proxy."""
     r = calculate_cost(
         provider = "anthropic",
         model = "claude-opus-4-7",
@@ -368,7 +357,6 @@ def test_anthropic_native_zero_takes_precedence_over_mirrored():
 
 
 def test_build_usage_chunk_forwards_anthropic_cache_creation_breakdown():
-    """Chat envelope must carry the 5m/1h cache-write breakdown so the 2x 1h premium applies."""
     import json
     from core.inference.external_provider import _build_usage_chunk
 
@@ -394,7 +382,6 @@ def test_build_usage_chunk_forwards_anthropic_cache_creation_breakdown():
 
 
 def test_calculate_cost_uses_forwarded_cache_creation_for_1h_premium():
-    """Re-emitted chat envelope must price 1h cache writes at 2x base."""
     r = calculate_cost(
         provider = "anthropic",
         model = "claude-opus-4-7",

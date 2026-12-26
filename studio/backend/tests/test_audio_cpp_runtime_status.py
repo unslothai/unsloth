@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The ``audio_cpp_runtime`` block of /audio/stt/status the Audio page reads before a load."""
-
 import asyncio
 import json
 import time
@@ -26,7 +24,7 @@ def _patch(
     monkeypatch.setattr(audio_cpp_server, "find_audio_cpp_server_binary", lambda: binary)
     monkeypatch.setattr(audio_cpp_server, "read_install_record", lambda _binary: record or {})
     monkeypatch.setattr(audio_cpp_server, "binary_has_espeak", lambda _binary: espeak)
-    # The launch backend must not depend on this host's GPUs or a CPU-only build's --version probe.
+    # The launch backend must not depend on this host's GPUs or the build's --version probe.
     monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
     monkeypatch.setattr(audio_cpp_server, "_gpu_vendors", lambda: vendors)
     monkeypatch.setattr(audio_cpp_server, "compiled_backends", lambda _binary: frozenset({"cpu"}))
@@ -77,7 +75,6 @@ def test_runtime_missing(monkeypatch):
 
 
 def test_cuda_build_with_no_visible_gpu_launches_on_cpu(monkeypatch):
-    # CUDA_VISIBLE_DEVICES="" hides every GPU: the build still says cuda, the launch goes to the CPU.
     _patch(
         monkeypatch,
         binary = "/opt/audio.cpp/audiocpp_server",
@@ -133,7 +130,6 @@ def _managed(
     pin = None,
     cached = _LATEST,
 ):
-    """an Unsloth Studio-managed install of ``record``, the configured target, and the newest release already cached."""
     for name in (*_SETUP_SKIPS, "UNSLOTH_DISABLE_UPDATE_CHECK"):
         monkeypatch.delenv(name, raising = False)
     tmp_path.mkdir(parents = True, exist_ok = True)
@@ -172,7 +168,7 @@ def test_managed_install_newer_than_the_cached_latest_is_current(monkeypatch, tm
 
 
 def test_managed_upstream_install_is_outdated(monkeypatch, tmp_path):
-    # The removed 0xShug0 fallback rung could leave such a record; an update installs the fork's newest.
+    # Installs recorded from the 0xShug0 repo are outdated; an update takes the fork's newest.
     _managed(
         monkeypatch, tmp_path, {"published_repo": "0xShug0/audio.cpp", "release_tag": "v0.9.0"}
     )
@@ -247,7 +243,6 @@ def test_disabled_update_checks_are_not_outdated(monkeypatch, tmp_path):
 
 
 def test_a_pinned_release_is_expected_without_a_lookup(monkeypatch, tmp_path):
-    # UNSLOTH_AUDIO_CPP_TAG names the release setup installs, newer or older.
     _managed(
         monkeypatch,
         tmp_path,
@@ -291,7 +286,7 @@ def test_managed_path_without_ownership_marker_is_not_flagged(monkeypatch, tmp_p
 
 
 def test_user_configured_binary_is_never_outdated(monkeypatch, tmp_path):
-    # AUDIOCPP_SERVER_PATH, UNSLOTH_AUDIO_CPP_PATH or PATH: setup skips it, so updating cannot help.
+    # Setup leaves a user-configured binary alone, so updating cannot help.
     _managed(
         monkeypatch,
         tmp_path / "managed",
@@ -307,7 +302,6 @@ def test_user_configured_binary_is_never_outdated(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     "name, value",
     [
-        # A stale path makes discovery fall back to the managed tree.
         ("AUDIOCPP_SERVER_PATH", "/gone/audiocpp_server"),
         ("UNSLOTH_AUDIO_CPP_PATH", "<managed>"),
         ("UNSLOTH_SKIP_AUDIO_CPP_INSTALL", "1"),
@@ -365,7 +359,7 @@ def test_stt_status_payload_includes_runtime_block(monkeypatch):
 def test_stt_status_reads_the_runtime_off_the_event_loop(monkeypatch):
     import threading
 
-    # A custom build's backend probe runs its --version, which must not stall other requests.
+    # A custom build's --version probe must not stall other requests.
     seen = []
 
     def runtime_status():
@@ -377,6 +371,33 @@ def test_stt_status_reads_the_runtime_off_the_event_loop(monkeypatch):
     response = asyncio.run(inference.stt_status(model = None, current_subject = "owner"))
     assert json.loads(response.body)["audio_cpp_runtime"] == {"available": False}
     assert seen == [False]
+
+
+def test_stt_status_probes_the_other_engines_off_the_event_loop(monkeypatch):
+    import threading
+
+    from core.inference import stt_audiocpp_sidecar, stt_ggml_sidecar, stt_mtmd_sidecar
+
+    seen = []
+
+    def probe(name, answer):
+        def run():
+            seen.append((name, threading.current_thread() is threading.main_thread()))
+            return answer
+
+        return run
+
+    monkeypatch.setattr(stt_ggml_sidecar, "unavailable_reason", probe("gguf", "incomplete"))
+    monkeypatch.setattr(stt_mtmd_sidecar, "is_available", probe("mtmd", True))
+    monkeypatch.setattr(stt_audiocpp_sidecar, "is_available", probe("audiocpp", False))
+    monkeypatch.setattr(inference, "_audio_cpp_runtime_status", lambda: {"available": False})
+    monkeypatch.setattr(inference.account_access, "managed_account", lambda: False)
+    response = asyncio.run(inference.stt_status(check_transformers = False, current_subject = "owner"))
+    body = json.loads(response.body)
+    assert body["gguf"]["available"] is False
+    assert body["gguf"]["unavailable_reason"] == "incomplete"
+    assert body["mtmd"]["available"] is True and body["audiocpp"]["available"] is False
+    assert sorted(seen) == [("audiocpp", False), ("gguf", False), ("mtmd", False)]
 
 
 def test_stt_status_probes_transformers_off_the_event_loop(monkeypatch):

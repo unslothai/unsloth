@@ -179,7 +179,6 @@ function Clear-EfiOwnership {
 }
 
 # $null when CiTool could not list the policies.
-# -lp also lists inactive policies, which carry IsEnforced=false.
 function Test-PolicyActive([string] $Guid) {
     $bare = $Guid.Trim('{', '}').ToLowerInvariant()
     $policies = (Get-SacState).Policies
@@ -992,8 +991,6 @@ function Get-SignatureInventory([string] $root) {
             }
         }
     if ($enumErrors.Count -gt 0) {
-        # An unreadable subtree is where a blocked module would sit, and the caller only
-        # rejects an empty result.
         $script:InventoryErrors += @($enumErrors | ForEach-Object { "${root}: $_" })
         Write-Warning "$($enumErrors.Count) path(s) under $root could not be enumerated; this inventory is PARTIAL. See inventory-enumeration-errors.txt."
     }
@@ -1623,7 +1620,7 @@ function Invoke-Revert {
     else { Write-Host 'no probe-started Unsloth Studio left running; start Unsloth Studio normally (unelevated) to use it' }
 
     Write-Section 'Restore Unsloth Studio tree access'
-    # Every stage is elevated, so a Studio that prepare installs is installed as administrator, and the trees the installer creates (llama.cpp, whisper.cpp, node, .cache) come out owned by BUILTIN\Administrators.
+    # Elevated stages leave installer-created trees owned by Administrators.
     $user = "$env:USERDOMAIN\$env:USERNAME"
     $override = Get-StudioHomeOverride
     $allowedRoots = @(

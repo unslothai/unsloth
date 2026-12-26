@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO with vLLM rollouts scores LoRA in the base-then-LoRA order vLLM samples with, only while it trains.
-
-vLLM rounds the base output to bf16 before adding the LoRA term, so it drops LoRA updates below half a bf16
-step. The fused order adds the LoRA term inside the GEMM, which keeps them wherever the GEMM accumulates onto
-it in fp32 (CPU, and cuBLAS on A100 / L4). Then the trainer's policy runs ahead of the sampler's."""
+"""vLLM adds LoRA to a bf16-rounded base output, dropping small updates."""
 
 from __future__ import annotations
 
@@ -18,13 +14,12 @@ from unsloth.models.rl import _wrap_grpo_vllm_lora_rounding
 
 
 def _kept(y, base, delta):
-    # Share of the exact LoRA output delta that survives in y.
     got = y.double() - base.double()
     return float((got * delta).sum() / (delta * delta).sum())
 
 
 def _small_update_layer():
-    # A LoRA update well below half a bf16 step of the base output, as in early RL training.
+    # A LoRA update well below half a bf16 step of the base output.
     torch.manual_seed(3407)
     X = torch.randn(64, 256).bfloat16()
     W = (torch.randn(384, 256) * 0.03).bfloat16()
@@ -33,7 +28,7 @@ def _small_update_layer():
     s = 2.0
     delta = X.double() @ (s * (B.double() @ A.double())).T
     base = X @ W.T
-    # vLLM LoRA: fp32 shrink, then the expand accumulates onto the bf16 base output.
+    # vLLM's order: LoRA accumulates onto the bf16 base.
     rollout = (base.float() + (X.float() @ A.float().T) @ (B.float() * s).T).to(torch.bfloat16)
     return X, W, A, B, s, delta, base, rollout
 
@@ -48,8 +43,7 @@ def fused_state(monkeypatch):
 def test_trainer_keeps_what_the_rollout_keeps(fused_state):
     X, W, A, B, s, delta, base, rollout = _small_update_layer()
     kept_rollout = _kept(rollout, base, delta)
-    assert kept_rollout < 0.5  # the rollout really drops part of the update
-    # The mismatch: on CPU the fused order keeps the whole update.
+    assert kept_rollout < 0.5
     assert _kept(fused_state.matmul_lora(X, W, None, A, B, s), base, delta) > 0.9
     with fused_state.vllm_lora_rounding() as off:
         assert off is True and fused_state.LORA_FUSED_PASSES is False
@@ -101,11 +95,10 @@ class _Trainer:
 def test_grpo_train_scopes_the_order(fused_state, use_vllm):
     cls = type("T", (_Trainer,), {})
     _wrap_grpo_vllm_lora_rounding(cls)
-    _wrap_grpo_vllm_lora_rounding(cls)  # idempotent
+    _wrap_grpo_vllm_lora_rounding(cls)
     trainer = cls(use_vllm)
     assert trainer.train() == "trained"
     assert trainer.seen == [("train", not use_vllm), ("evaluate", not use_vllm)]
-    # A later SFT in the same process keeps the fused order.
     assert fused_state.LORA_FUSED_PASSES is True
     trainer.seen.clear()
     trainer.evaluate()
@@ -118,4 +111,47 @@ def test_grpo_train_restores_after_failure(fused_state):
     _wrap_grpo_vllm_lora_rounding(cls)
     with pytest.raises(ValueError):
         cls(True, fail = True).train()
+    assert fused_state.LORA_FUSED_PASSES is True
+
+
+@pytest.mark.parametrize("keeps", [True, False])
+def test_grpo_train_follows_the_rollout(fused_state, monkeypatch, keeps):
+    asked = []
+
+    def keeps_lora(model):
+        asked.append(model)
+        return keeps
+
+    vllm_utils = pytest.importorskip("unsloth_zoo.vllm_utils")
+    monkeypatch.setattr(vllm_utils, "merged_rollout_keeps_lora", keeps_lora, raising = False)
+
+    class T(_Trainer):
+        def evaluate(self, *args, **kwargs):
+            super().evaluate()
+            link = getattr(self.model, "_unsloth_rollout_trainer", None)
+            self.linked.append(link is not None and link() is self)
+
+        def train(self, *args, **kwargs):
+            out = super().train()
+            link = getattr(self.model, "_unsloth_rollout_trainer", None)
+            self.linked.append(link is not None and link() is self)
+            return out
+
+    cls = T
+    _wrap_grpo_vllm_lora_rounding(cls)
+    trainer = cls(True)
+    trainer.linked = []
+    trainer.model = type("Model", (), {"vllm_engine": object()})()
+    trainer.train()
+    assert trainer.seen == [("train", keeps), ("evaluate", keeps)] and asked[0] is trainer.model
+    assert trainer.linked == [True, True] and not hasattr(trainer.model, "_unsloth_rollout_trainer")
+    trainer.fail = True
+    with pytest.raises(ValueError):
+        trainer.train()
+    assert not hasattr(trainer.model, "_unsloth_rollout_trainer")
+    trainer.fail = False
+    del type(trainer.model).vllm_engine
+    trainer.seen.clear()
+    trainer.train()
+    assert trainer.seen[0] == ("train", False)
     assert fused_state.LORA_FUSED_PASSES is True

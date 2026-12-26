@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept out of api.ts so startup chunks skip them; only the lazy-loaded Images page uses them.
+// Kept out of api.ts so startup chunks skip upsampler calls.
 
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
@@ -32,7 +32,6 @@ export async function getPromptUpsamplerStatus(
   );
 }
 
-/** Start the background download of the prompt upsampler. Progress is read back from the status route. */
 export async function startPromptUpsamplerDownload(
   hfToken?: string,
   family?: string | null,
@@ -46,14 +45,12 @@ export async function startPromptUpsamplerDownload(
   );
 }
 
-/** Stop the download. Partial files stay cached, so a later download resumes. */
 export async function cancelPromptUpsamplerDownload(family?: string | null): Promise<void> {
   await parseJson<unknown>(
     await authFetch(upsamplerRouteFor(PROMPT_UPSAMPLER_ROUTES.cancel, family), { method: "POST" }),
   );
 }
 
-/** Rewrite a prompt without generating, so the caption can be read or edited first. */
 export async function previewEnhancedPrompt(
   body: PromptUpsamplerPreviewRequest,
 ): Promise<{ enhanced_prompt: string }> {
@@ -66,9 +63,8 @@ export async function previewEnhancedPrompt(
   );
 }
 
-/** Best-effort background start so the first run skips it; returns the backend's outcome. */
 export async function warmPromptUpsampler(signal?: AbortSignal): Promise<string> {
-  // A release sent before this (Enhance off, then quickly on) is answered first, so it cannot stop what this starts.
+  // Await a pending release first, so it cannot stop what this starts.
   await pendingRelease;
   signal?.throwIfAborted();
   const body = await parseJson<{ warm?: unknown }>(
@@ -79,7 +75,6 @@ export async function warmPromptUpsampler(signal?: AbortSignal): Promise<string>
 
 let pendingRelease: Promise<void> = Promise.resolve();
 
-/** Enhance prompt turned off: cancel a warm start still launching and stop an idle server. Best effort. */
 export function releasePromptUpsampler(): Promise<void> {
   const release = (async () => {
     await parseJson<unknown>(await authFetch(PROMPT_UPSAMPLER_ROUTES.release, { method: "POST" }));

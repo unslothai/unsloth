@@ -137,15 +137,59 @@ def _shared_setup_6(entry, monkeypatch, tmp_path):
     )
 
 
-def _shared_setup_7(monkeypatch, tmp_path, written):
+# Model downloads are pinned to an immutable 40-hex revision (#16047, #16422).
+_COMMIT = "c" * 40
+
+
+def _pinned_hub(
+    monkeypatch,
+    tmp_path,
+    files,
+    *,
+    calls = None,
+    ref = None,
+):
+    """Only the network transfer is faked; ref seeds refs/main, the commit a metadata-less retry resumes."""
+    import huggingface_hub
+    from fnmatch import fnmatch
+    from huggingface_hub import constants
+    from hub.utils.snapshot_reuse import repo_cache_dir
+
+    hub = tmp_path / "hub"
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(hub))
+
+    def _transfer(**kwargs):
+        if calls is not None:
+            calls.append(kwargs)
+        repo_dir = repo_cache_dir(kwargs.get("repo_type") or "model", kwargs["repo_id"], hub)
+        snapshot = repo_dir / "snapshots" / kwargs["revision"]
+        snapshot.mkdir(parents = True, exist_ok = True)
+        allow = kwargs.get("allow_patterns")
+        for name, size in files.items():
+            if allow is None or any(fnmatch(name, pattern) for pattern in allow):
+                (snapshot / name).write_bytes(b"x" * size)
+        return str(snapshot)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _transfer)
+    if ref is not None:
+        refs = repo_cache_dir("model", "Org/Model", hub) / "refs"
+        refs.mkdir(parents = True, exist_ok = True)
+        (refs / "main").write_text(ref)
+    return repo_cache_dir("model", "Org/Model", hub) / "snapshots" / _COMMIT
+
+
+def _shared_setup_7(
+    monkeypatch,
+    tmp_path,
+    written,
+    files,
+    *,
+    ref = None,
+):
     monkeypatch.setattr(
-        download_manifest, "write_manifest", lambda *args: written.append(args) or True
+        download_manifest, "write_manifest", lambda *args, **_kwargs: written.append(args) or True
     )
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(snapshot_download = lambda **_kwargs: str(tmp_path)),
-    )
+    return _pinned_hub(monkeypatch, tmp_path, files, ref = ref)
 
 
 def _shared_setup_8(monkeypatch, snapshot_calls, tmp_path):
@@ -360,6 +404,7 @@ def _download_body(**over) -> SimpleNamespace:
         "use_xet": False,
         "scope_id": None,
         "files": None,
+        "engram_precision": None,
     }
     body.update(over)
     return SimpleNamespace(**body)
@@ -441,8 +486,6 @@ class TestExtractQuantToken:
     "repo", ["leejet/MiniMax-H3-GGUF", "unsloth/MiniMax-H3-GGUF", "UNSLOTH/minimax-h3-gguf"]
 )
 def test_minimax_h3_variant_filter_keeps_both_denoiser_partitions(repo):
-    """Both H3 bundle repos get the case-insensitive filter, and both denoiser partitions stay
-    selectable."""
     selectable = gguf._is_selectable_repo_gguf
     assert selectable(repo, "minimax_h3_fl2va-Q4_K_M.gguf")
     assert selectable(repo, "minimax_h3_fl2va_pruned-Q4_K_M.gguf")
@@ -506,8 +549,7 @@ def test_pick_best_gguf_prefers_an_unlisted_quant_only_over_full_precision():
 
 
 def test_pick_best_gguf_skips_fork_only_packs_when_a_loadable_quant_exists():
-    # prism-ml/Ternary-Bonsai-27B-gguf, largest first as the variant listing orders it: the
-    # bundled llama.cpp rejects PQ2_0 (ggml type 142) and reads the group-64 Q2_g64 (#11259).
+    # The bundled llama.cpp rejects PQ2_0 (ggml type 142) and reads the group-64 Q2_g64 (#11259).
     assert (
         gguf.pick_best_gguf(
             [
@@ -616,8 +658,6 @@ def test_custom_inventory_filters_dspark_companions_at_registered_root(tmp_path)
 
 
 def test_custom_inventory_groups_nested_gguf_files_once(tmp_path):
-    """A model folder is one picker row; the LM Studio pass must not republish its nested GGUFs as
-    models."""
     root = tmp_path / "hub"
     model_dir = root / "qwen38-27b-qat"
     model_dir.mkdir(parents = True)
@@ -2563,14 +2603,7 @@ def _diffusion_scan(
     expect_task_classification: bool = True,
     download_partial: bool = False,
 ):
-    """One cached diffusion repo through _scan_cached_models, with the download-partial signal
-    forced to *download_partial* (off by default) so only the pipeline-shape checks can flag the row.
-
-    The snapshot is materialised on disk, not just described: the pipeline-shape checks read the
-    directory the row resolves to, so a revision without a real ``snapshot_path`` would report no
-    manifest and no denoiser for every repo alike and the assertions below would all pass on
-    nothing.
-    """
+    """The snapshot must be on disk: pipeline-shape checks read it, or every assertion passes vacuously."""
     repo_path = tmp_path / f"hub/models--{repo_id.replace('/', '--')}"
     snapshot = repo_path / "snapshots" / _SNAPSHOT_SHA
     snapshot.mkdir(parents = True)
@@ -2648,9 +2681,6 @@ _TORN_DENOISER_FILES = [
 
 
 def test_cached_models_scan_keeps_a_torn_denoiser_out_of_companion_prefetch(monkeypatch, tmp_path):
-    """Shard 1 of 2 with no download manifest: unloadable, so partial, but a stopped denoiser
-    download rather than a GGUF's borrowed companions, so it must not be flagged companion_prefetch
-    (that flag hides the row from the pickers and drops the Hub's Continue)."""
     row = _diffusion_scan(
         monkeypatch,
         tmp_path,
@@ -2749,8 +2779,6 @@ def test_cached_models_scan_flags_a_single_file_diffusion_checkpoint(monkeypatch
 
 
 def test_a_companion_mirror_carries_the_flag_on_the_hub_row(monkeypatch, tmp_path):
-    """Chat picker reads /api/hub/cached-models, not legacy /api/models, so a flag set only on the
-    legacy route arrives undefined; a mirror reaching this scan must carry it"""
     import core.inference.diffusion_families as families
 
     real = families.sd_cpp_companion_only_repo_ids
@@ -2835,8 +2863,6 @@ def test_the_real_companion_shape_never_reaches_a_row_at_all(monkeypatch, tmp_pa
 
 
 def test_cached_models_scan_leaves_chat_repos_unflagged(monkeypatch, tmp_path):
-    """The flag is a diffusion-picker concern: a chat repo (no task) never carries it, so a plain
-    safetensors model is not mistaken for a single-file checkpoint."""
     row = _diffusion_scan(
         monkeypatch,
         tmp_path,
@@ -3254,11 +3280,12 @@ def test_download_gguf_variant_purges_only_main_quant_hashes(monkeypatch, tmp_pa
         hf_download,
         "_model_info_with_retry",
         lambda *_args, **_kwargs: SimpleNamespace(
+            sha = _COMMIT,
             siblings = [
                 _sibling("model-Q4_K_M.gguf", 10, "q4-main"),
                 _sibling("model-Q8_0.gguf", 20, "q8-main"),
                 _sibling("mmproj-F16.gguf", 5, "shared-mmproj"),
-            ]
+            ],
         ),
     )
     monkeypatch.setattr(
@@ -3271,9 +3298,16 @@ def test_download_gguf_variant_purges_only_main_quant_hashes(monkeypatch, tmp_pa
     )
     monkeypatch.setattr(download_manifest, "clear_cancel_marker", lambda *_args: None)
     monkeypatch.setattr(
-        download_manifest, "write_manifest", lambda *args: written.append(args) or True
+        download_manifest, "write_manifest", lambda *args, **_kwargs: written.append(args) or True
     )
-    _shared_setup_8(monkeypatch, snapshot_calls, tmp_path)
+    _pinned_hub(
+        monkeypatch,
+        tmp_path,
+        {"model-Q4_K_M.gguf": 10, "model-Q8_0.gguf": 20, "mmproj-F16.gguf": 5},
+        calls = snapshot_calls,
+    )
+    # The real metadata fetch records the commit the GGUF plan resolved against.
+    monkeypatch.setitem(hf_download._RESOLVED_COMMITS, "Org/Vision", _COMMIT)
 
     hf_download._download_gguf_variant("Org/Vision", "Q4_K_M", None, "http")
 
@@ -3289,7 +3323,11 @@ def test_download_gguf_variant_purges_only_main_quant_hashes(monkeypatch, tmp_pa
     ]
     assert [file.path for file in written[0][3]] == ["model-Q4_K_M.gguf", "mmproj-F16.gguf"]
     assert snapshot_calls[0]["allow_patterns"] == ["model-Q4_K_M.gguf", "mmproj-F16.gguf"]
-    assert verified == [("model", "Org/Vision", "Q4_K_M", str(tmp_path))]
+    assert snapshot_calls[0]["revision"] == _COMMIT
+    snapshot = Path(verified[0][3])
+    assert verified == [("model", "Org/Vision", "Q4_K_M", str(snapshot))]
+    assert snapshot.name == _COMMIT
+    assert sorted(p.name for p in snapshot.iterdir()) == ["mmproj-F16.gguf", "model-Q4_K_M.gguf"]
 
 
 def test_download_gguf_variant_manifest_resume_purges_only_main_quant_hashes(monkeypatch, tmp_path):
@@ -3317,6 +3355,9 @@ def test_download_gguf_variant_manifest_resume_purges_only_main_quant_hashes(mon
             ),
         ),
         transport = "http",
+        # The resume pins the revision the original attempt planned from.
+        commit_hash = _COMMIT,
+        metadata_derived = True,
     )
     monkeypatch.setattr(
         hf_download,
@@ -3331,7 +3372,13 @@ def test_download_gguf_variant_manifest_resume_purges_only_main_quant_hashes(mon
         lambda *args, **kwargs: prepare_calls.append((args, kwargs)) or 0,
     )
     monkeypatch.setattr(hf_download, "_verify_completed_download", lambda *_args, **_kwargs: None)
-    _shared_setup_8(monkeypatch, snapshot_calls, tmp_path)
+    monkeypatch.setattr(download_manifest, "write_manifest", lambda *_args, **_kwargs: True)
+    _pinned_hub(
+        monkeypatch,
+        tmp_path,
+        {"model-Q4_K_M.gguf": 10, "model-Q8_0.gguf": 20, "mmproj-F16.gguf": 5},
+        calls = snapshot_calls,
+    )
 
     hf_download._download_gguf_variant("Org/Vision", "Q4_K_M", None, "http")
 
@@ -3346,6 +3393,7 @@ def test_download_gguf_variant_manifest_resume_purges_only_main_quant_hashes(mon
         )
     ]
     assert snapshot_calls[0]["allow_patterns"] == ["model-Q4_K_M.gguf", "mmproj-F16.gguf"]
+    assert snapshot_calls[0]["revision"] == _COMMIT
 
 
 def test_download_snapshot_recovers_manifest_after_metadata_fallback(monkeypatch, tmp_path):
@@ -3365,7 +3413,8 @@ def test_download_snapshot_recovers_manifest_after_metadata_fallback(monkeypatch
     monkeypatch.setattr(
         download_manifest, "clear_cancel_marker", lambda *args: cleared.append(args)
     )
-    _shared_setup_7(monkeypatch, tmp_path, written)
+    # Without metadata the worker resumes the revision refs/main already names.
+    snapshot = _shared_setup_7(monkeypatch, tmp_path, written, {"config.json": 12}, ref = _COMMIT)
 
     hf_download._download_snapshot("Org/Model", None, "http")
 
@@ -3373,7 +3422,7 @@ def test_download_snapshot_recovers_manifest_after_metadata_fallback(monkeypatch
     assert cleared == [("model", "Org/Model", None)]
     assert written[0][0:3] == ("model", "Org/Model", None)
     assert written[0][3][0].path == "config.json"
-    assert verified == [("model", "Org/Model", None, str(tmp_path))]
+    assert verified == [("model", "Org/Model", None, str(snapshot))]
 
 
 def test_download_dataset_continues_without_metadata_manifest(monkeypatch, tmp_path):
@@ -3410,7 +3459,8 @@ def test_download_dataset_continues_without_metadata_manifest(monkeypatch, tmp_p
             "repo_id": "Org/Data",
             "token": False,
             "repo_type": "dataset",
-            "max_workers": 1,
+            # HTTP fans out only where a killed partial resumes (#15781).
+            "max_workers": hf_download._file_workers("http"),
             "tqdm_class": None,
         }
     ]
@@ -3605,11 +3655,8 @@ def test_download_snapshot_fails_when_metadata_unavailable_and_partial_remains(
     monkeypatch.setattr(
         hf_cache_state, "has_active_incomplete_blobs", lambda *_args, **_kwargs: True
     )
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        SimpleNamespace(snapshot_download = lambda **_kwargs: str(tmp_path)),
-    )
+    # refs/main names the revision to resume, so the transfer runs and the post-download check decides.
+    _pinned_hub(monkeypatch, tmp_path, {"config.json": 12}, ref = _COMMIT)
 
     with pytest.raises(SystemExit) as excinfo:
         hf_download._download_snapshot("Org/Model", None, "http")
@@ -3974,8 +4021,6 @@ def test_gguf_progress_unknown_hashes_prefers_the_manifest_file_set(monkeypatch,
 
 
 def test_gguf_progress_unknown_hashes_stays_zero_without_variant_files(monkeypatch, tmp_path):
-    """The unknown-hash fallback reads only this variant's snapshot files, so a cached sibling reads
-    zero."""
     entry, snap, blobs = _gguf_cache_dirs(tmp_path)
     (snap / "model-Q2_K.gguf").write_bytes(b"z" * 900)
     (blobs / "siblinghash").write_bytes(b"z" * 900)
@@ -3995,8 +4040,6 @@ def test_gguf_progress_unknown_hashes_stays_zero_without_variant_files(monkeypat
 
 
 def test_gguf_progress_settles_complete_from_disk_without_a_manifest(monkeypatch, tmp_path):
-    """A materialised snapshot whose manifest is missing must settle complete from disk, not stay
-    partial."""
     entry, snap, blobs = _gguf_cache_dirs(tmp_path)
     (snap / "model-Q4_K_M.gguf").write_bytes(b"x" * 100)
     (blobs / "mainhash").write_bytes(b"x" * 100)
@@ -4459,8 +4502,6 @@ def test_hf_cache_scan_flags_a_companion_only_pipeline(
 
 
 def test_unet_index_staged_by_the_config_prefetch_is_not_weight_evidence(tmp_path):
-    """A whole-pipeline single file's config prefetch stages unet/*.index.json beside the configs; only a
-    transformer/ index proves a user-started denoiser download."""
     snapshot = tmp_path / "snap"
     (snapshot / "unet").mkdir(parents = True)
     (snapshot / "unet" / "config.json").write_text("{}", encoding = "utf-8")
@@ -6433,10 +6474,11 @@ def _patch_variant_delete_side_effects(monkeypatch, hub_cache = None):
         lambda *_args, **_kwargs: False,
     )
     if hub_cache is not None:
-        monkeypatch.setattr(
-            "utils.hf_cache_settings.get_hf_cache_paths",
-            lambda: SimpleNamespace(hub_cache = hub_cache),
+        from utils.hf_cache_settings import HuggingFaceCachePaths
+        paths = HuggingFaceCachePaths(
+            hub_cache.parent, hub_cache, hub_cache.parent / "xet", "studio"
         )
+        monkeypatch.setattr("utils.hf_cache_settings.get_hf_cache_paths", lambda: paths)
 
 
 def test_snapshot_progress_filters_stale_blobs(monkeypatch, tmp_path):
@@ -6594,8 +6636,6 @@ def test_a_shared_companion_alone_is_not_evidence_the_quant_is_here(tmp_path):
 
 
 def test_finder_metadata_left_by_a_deleted_quant_is_not_that_quant(tmp_path):
-    """A ._ Finder companion left by a deleted quant is not that quant, but a real GGUF so named
-    still is."""
     snap = tmp_path / "snapshots" / "rev0"
     snap.mkdir(parents = True)
     (snap / "._model-Q4_K_M.gguf").write_bytes(b"\x00\x05\x16\x07" + b"m" * 60)
@@ -6612,9 +6652,6 @@ def test_finder_metadata_left_by_a_deleted_quant_is_not_that_quant(tmp_path):
 
 
 def test_a_root_that_will_not_resolve_is_a_scan_error(monkeypatch, tmp_path):
-    """A root that stats but will not resolve -- an intermittent network mount, a Windows
-    reparse point -- was dropped silently, so the scan answered "measured, no cache" and
-    hydration retired a download whose files may be entirely intact."""
     from hub.utils import hf_cache_state as state
 
     root = tmp_path / "hub"
@@ -6947,19 +6984,19 @@ def test_download_snapshot_writes_manifest_for_xet(monkeypatch, tmp_path):
         hf_download,
         "_model_info_with_retry",
         lambda *_args, **_kwargs: SimpleNamespace(
-            siblings = [SimpleNamespace(rfilename = "config.json", size = 12)]
+            sha = _COMMIT, siblings = [SimpleNamespace(rfilename = "config.json", size = 12)]
         ),
     )
     _shared_setup_3(monkeypatch, verified)
     monkeypatch.setattr(download_manifest, "clear_cancel_marker", lambda *_args: None)
-    _shared_setup_7(monkeypatch, tmp_path, written)
+    snapshot = _shared_setup_7(monkeypatch, tmp_path, written, {"config.json": 12})
 
     hf_download._download_snapshot("Org/Model", None, "xet")
 
     assert written, "XET snapshot download must still record a manifest"
     assert written[0][0:3] == ("model", "Org/Model", None)
     assert written[0][3][0].path == "config.json"
-    assert verified == [("model", "Org/Model", None, str(tmp_path))]
+    assert verified == [("model", "Org/Model", None, str(snapshot))]
 
 
 def test_download_gguf_variant_writes_manifest_for_xet(monkeypatch, tmp_path):
@@ -6970,19 +7007,20 @@ def test_download_gguf_variant_writes_manifest_for_xet(monkeypatch, tmp_path):
         hf_download,
         "_model_info_with_retry",
         lambda *_args, **_kwargs: SimpleNamespace(
-            siblings = [_sibling("model-Q4_K_M.gguf", 10, "main")]
+            sha = _COMMIT, siblings = [_sibling("model-Q4_K_M.gguf", 10, "main")]
         ),
     )
     _shared_setup_3(monkeypatch, verified)
     monkeypatch.setattr(download_manifest, "clear_cancel_marker", lambda *_args: None)
-    _shared_setup_7(monkeypatch, tmp_path, written)
+    snapshot = _shared_setup_7(monkeypatch, tmp_path, written, {"model-Q4_K_M.gguf": 10})
+    monkeypatch.setitem(hf_download._RESOLVED_COMMITS, "Org/Model", _COMMIT)
 
     hf_download._download_gguf_variant("Org/Model", "Q4_K_M", None, "xet")
 
     assert written, "XET GGUF variant download must still record a manifest"
     assert written[0][0:3] == ("model", "Org/Model", "Q4_K_M")
     assert written[0][3][0].path == "model-Q4_K_M.gguf"
-    assert verified == [("model", "Org/Model", "Q4_K_M", str(tmp_path))]
+    assert verified == [("model", "Org/Model", "Q4_K_M", str(snapshot))]
 
 
 def test_download_dataset_writes_manifest_for_xet(monkeypatch, tmp_path):
@@ -7118,10 +7156,6 @@ def test_local_embedding_model_is_not_chat_capable(tmp_path):
 
 
 def test_a_snapshot_whose_only_weight_is_finder_metadata_is_not_a_safetensors_row(tmp_path):
-    """Every non-GGUF classification here reads the file list by suffix, and a "._" companion
-    carries the suffix of the file it describes -- so a directory left holding only those was
-    given a ready safetensors row. A real weight named that way still gets one."""
-
     def _formats(name, weight = None):
         d = tmp_path / name
         d.mkdir()
@@ -7224,9 +7258,7 @@ def test_bare_vision_and_audio_backbones_are_not_chat_capable(tmp_path, config):
 
 
 def test_unreadable_config_never_fails_the_scan(tmp_path):
-    """One bad config.json must classify as unknown, not take the inventory
-    request down. Deep nesting raises RecursionError, which is neither
-    JSONDecodeError nor OSError."""
+    """Deep nesting raises RecursionError, which is neither JSONDecodeError nor OSError."""
     cases = {
         "deep": "[" * 60000 + "]" * 60000,
         "truncated": '{"architectures": ["Llam',
@@ -7404,9 +7436,6 @@ def test_custom_promotion_keeps_the_classifier_verdict(tmp_path, config, expecte
 
 # ── local diffusers pipelines reach the Images / Video pickers ───────────────
 def _write_pipeline(root: Path, *, components = ("transformer", "vae", "text_encoder")) -> Path:
-    """A diffusers PIPELINE directory: a root model_index.json, no root config.json, and the
-    weights inside component subdirs. Every image and video model downloaded as a pipeline
-    (MiniMax-H3, HunyuanVideo, Qwen-Image, HiDream) has exactly this shape."""
     root.mkdir(parents = True, exist_ok = True)
     (root / "model_index.json").write_text(
         json.dumps({"_class_name": "MiniMaxH3Pipeline", "transformer": ["diffusers", "Model"]}),
@@ -7439,9 +7468,6 @@ def test_a_scan_folder_pointed_straight_at_a_pipeline_is_that_model(tmp_path):
 
 
 def test_the_lmstudio_walk_does_not_descend_into_a_pipeline(tmp_path):
-    """LM Studio stores models as publisher/model, so an unrecognised directory is walked one
-    level down. A pipeline root looked like a publisher, and its components (vae, transformer,
-    text_encoder) were published as separate models -- none of which any loader can start."""
     root = tmp_path / "scan"
     _write_pipeline(root / "MiniMax-H3-local")
 
@@ -7482,8 +7508,6 @@ def test_a_custom_folder_offers_the_pipeline_and_not_its_components(tmp_path):
 
 
 def test_a_directory_that_is_not_a_pipeline_is_still_rejected(tmp_path):
-    """The new signal is a ROOT model_index.json. A folder that only holds one in a subdir is
-    not loadable from its root, and a bare folder is not a model at all."""
     root = tmp_path / "scan"
     (root / "not-a-model").mkdir(parents = True)
     (root / "not-a-model" / "notes.txt").write_text("hello", encoding = "utf-8")
@@ -7587,8 +7611,6 @@ def test_gguf_progress_target_presence_is_aggregated_across_caches(monkeypatch, 
 
 
 def test_a_running_job_does_not_borrow_another_caches_manifest(monkeypatch, tmp_path):
-    """A running job's hashes come from the active root's manifest only, so other caches must not
-    veto it."""
     active = tmp_path / "active" / "models--Org--Model-GGUF"
     (active / "blobs").mkdir(parents = True)
     remembered = tmp_path / "old" / "models--Org--Model-GGUF"
@@ -7635,9 +7657,6 @@ def test_a_running_job_does_not_borrow_another_caches_manifest(monkeypatch, tmp_
 
 
 def test_an_unreadable_blobs_dir_is_not_evidence_of_absence(monkeypatch, tmp_path):
-    """EACCES on blobs/ is not an empty blobs/. Swallowing it produced a MEASURED zero -- bytes
-    0, target_present false, cache_measured true -- and idle hydration retires a persisted job
-    on exactly that shape, though the cache was never actually read."""
     entry = tmp_path / "models--Org--Model-GGUF"
     (entry / "snapshots" / "rev0").mkdir(parents = True)
     (entry / "blobs").mkdir(parents = True)
@@ -7881,8 +7900,6 @@ def test_a_variant_complete_in_an_older_snapshot_settles(monkeypatch, tmp_path):
 
 
 def test_a_deleted_snapshot_link_is_absent_even_with_its_blob_left_behind(monkeypatch, tmp_path):
-    """Presence is judged from snapshot links, not blob counters, since a deleted quant's blob can
-    remain."""
     entry, snap, blobs = _gguf_cache_dirs(tmp_path)
     (blobs / "mainhash").write_bytes(b"x" * 100)
     (snap / "model-Q2_K.gguf").write_bytes(b"z" * 900)
@@ -8175,8 +8192,7 @@ def test_local_inventory_classifies_off_the_event_loop(monkeypatch):
 
 
 def test_local_inventory_derives_speech_task_from_filesystem_codec(monkeypatch):
-    """A renamed non-GGUF TTS checkpoint has no family hint, so its tokenizer
-    decoder is the only evidence that can place it in the Audio picker."""
+    """A renamed checkpoint has no family hint, so only its tokenizer decoder can place it in Audio."""
     from hub.services.models import local_inventory
 
     model = SimpleNamespace(id = "renamed-checkpoint")
@@ -8722,9 +8738,7 @@ def test_every_row_key_the_scanner_emits_survives_the_response_schema():
 
 
 def test_a_gguf_repo_holding_its_bases_companions_is_not_listed_twice(monkeypatch, tmp_path):
-    """unsloth/Z-Image-GGUF is also Tongyi-MAI/Z-Image's mirror, so a GGUF load caches the official companions inside
-    it. Those companions belong to the GGUF row; a second, companion-only pipeline row with the same id would offer a
-    whole-repo delete that also removes the quants."""
+    """The repo also mirrors the base model, so a GGUF load caches its companion files here too."""
     repo_id = "unsloth/Z-Image-GGUF"
     files = [
         _file("z-image-Q4_K_M.gguf", 5_000_000_000),
@@ -8753,3 +8767,29 @@ def test_a_gguf_repo_holding_its_bases_companions_is_not_listed_twice(monkeypatc
     monkeypatch.setattr(cache_inventory, "_cached_row_task", lambda *_a, **_k: "text-to-image")
     rows = cache_inventory._scan_cached_models(active_hub_cache = tmp_path / "hub")
     assert [r for r in rows if (r.get("repo_id") or r.get("id")) == repo_id] == []
+
+
+@pytest.mark.parametrize("family", ["lfm3_audio", "lfm3_omni", "gemma3n"])
+def test_lfm3_speak_is_secondary_to_chat_and_requires_a_local_codec(tmp_path, family):
+    from hub.schemas.inventory import LocalModelInfo
+
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": family}))
+    row = LocalModelInfo(
+        id = "renamed", display_name = "renamed", path = str(tmp_path), source = "models_dir"
+    )
+    codec = tmp_path / "audio_tokenizer"
+    codec.mkdir()
+    (codec / "config.json").write_text("{}")
+    for complete in (False, True):
+        if complete:
+            (codec / "model.safetensors").write_bytes(b"weights")
+        expected = complete and family != "gemma3n"
+        metadata = cache_inventory._cached_model_local_metadata(tmp_path, tmp_path)
+        assert metadata.get("audio_workflows") == (["speak"] if expected else None)
+        assert "_tts_audio_type" not in metadata
+        task, audio_type = catalog_classification._local_model_classification(row)
+        assert task is None
+        assert audio_type == ("audio_vlm" if expected else None)
+        assert catalog_classification.local_audio_workflows(row, audio_type) == metadata.get(
+            "audio_workflows"
+        )

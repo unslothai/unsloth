@@ -1,22 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Inkling 2 routed experts kept packed as released (NVFP4 / MXFP8), opt-in: ``UNSLOTH_INKLING2_PACKED_EXPERTS=1``.
-
-The released checkpoints store each layer's experts as stacks: ``mlp.experts.w13_weight`` (gate / up rows
-interleaved) and ``mlp.experts.w2_weight``, with ``_weight_scale`` block scales and, for NVFP4, a per-expert
-``_weight_amax`` and a scalar ``_weight_outer_scale_denominator``:
-
-- NVFP4: U8 codes ``(E, N, K / 2)`` (even element in the low nibble), F8_E4M3 scales ``(E, N, K / 16)``,
-  value = e2m1 * scale * (amax / outer_scale_denominator).
-- MXFP8: F8_E4M3 values ``(E, N, K)``, U8 e8m0 scales ``(E, N, K / 32)``, value = e4m3 * 2 ** (scale - 127).
-
-transformers dequantizes them while loading (``Inkling2LoopDequantizeExperts``); by default Unsloth keeps that, and
-bitsandbytes then rounds them again to 4 bit. With the flag the experts become unsloth_zoo's frozen
-``Nvfp4ExpertParam`` (multiply mode, global = amax / denominator per expert) and ``Mxfp8ExpertParam`` holding the
-exact checkpoint bytes (only the w13 rows are de-interleaved, a row permutation applied to codes and scales alike),
-and LoRA trains on the released weights. Under expert parallel loading each rank reads only its own experts
-[lo, hi) of every stack from the checkpoint.
-"""
+"""Inkling 2 routed experts kept packed as released (NVFP4 / MXFP8): UNSLOTH_INKLING2_PACKED_EXPERTS=1."""
 
 import contextlib
 import contextvars
@@ -54,7 +38,7 @@ def _env_opted_out() -> bool:
 
 
 def inkling2_packed_experts_enabled() -> bool:
-    """Opt-in; full finetuning trains the experts, so they load dequantized as before."""
+    """Full finetuning trains the experts, so they load dequantized."""
     if os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
         return False
     if _VLLM_TRAINING_COPY.get():
@@ -102,9 +86,7 @@ def warn_if_inkling2_packed_experts_inert(
     model_name = None,
     load_in_4bit = False,
 ) -> bool:
-    """Say once that the flag does nothing for an Inkling 2 checkpoint without the released packed experts, e.g. the
-    bitsandbytes 4bit copy ``load_in_4bit = True`` resolves to (its experts are already NF4). Returns True if it
-    printed. Not called for the released checkpoint, where the flag engages."""
+    """Say once that the flag does nothing for a checkpoint without the released packed experts."""
     global _INERT_WARNED
     if _INERT_WARNED or not inkling2_packed_experts_enabled():
         return False
@@ -140,7 +122,7 @@ def _zoo():
 
 
 def inkling2_expert_format(parts) -> Optional[str]:
-    """ "nvfp4", "mxfp8" or None for one stack's checkpoint entries ``{suffix: (shape, dtype)}``."""
+    """ "nvfp4", "mxfp8" or None for one stack's checkpoint entries {suffix: (shape, dtype)}."""
     weight, scale = parts.get("weight"), parts.get("weight_scale")
     if weight is None or scale is None or len(weight[0]) != 3 or len(scale[0]) != 3:
         return None
@@ -163,7 +145,7 @@ def inkling2_expert_format(parts) -> Optional[str]:
 
 
 def _scan(checkpoint_files):
-    """{checkpoint experts prefix: {proj: {suffix: ((shape), dtype, file, key)}}} from the shard headers."""
+    """{checkpoint experts prefix: {proj: {suffix: (shape, dtype, file, key)}}} from the shard headers."""
     from safetensors import safe_open
 
     found = {}
@@ -187,13 +169,13 @@ def _scan(checkpoint_files):
 
 
 def _layer_tail(name):
-    """``...layers.7.mlp.experts`` -> ``layers.7.mlp.experts`` (checkpoint ``model.llm`` vs model ``language_model``)."""
+    """The checkpoint prefix is model.llm, the model's is language_model, so match on the layer tail."""
     m = re.search(r"(layers\.\d+\.mlp\.experts)$", name)
     return m.group(1) if m else None
 
 
 def _plan(model, checkpoint_files):
-    """All or nothing: every Inkling 2 experts module maps to a complete packed w13 / w2 set of one format each."""
+    """All or nothing: every experts module maps to a complete packed w13 / w2 set of one format each."""
     if _zoo() is None:
         return None
     experts = [
@@ -257,7 +239,7 @@ def _read(parts, suffix, lo, hi, files):
 
 
 def _read_stack(item, stack, cut, files):
-    """Host tensors of one packed stack (codes, scales and, for NVFP4, the global scale), still interleaved."""
+    """Host tensors of one packed stack (codes, scales, NVFP4's global scale), still interleaved."""
     proj, fmt, parts = item["stacks"][stack]
     E = parts["weight"][0][0]
     lo, hi = (cut[0], cut[1]) if cut is not None else (None, None)
@@ -283,8 +265,7 @@ _DEINTERLEAVE_CHUNK_BYTES = 256 * 1024**2
 
 
 def _to_device_deinterleaved(t, device):
-    """`_deinterleave_rows(t)` on `device`, copied over a few experts at a time: the device holds the result plus one
-    chunk, not the interleaved stack and its reordered copy at once (648 MiB each for Inkling-2-Mini's MXFP8 w13)."""
+    """Copied in chunks so the device never holds the interleaved stack and its reordered copy at once."""
     if torch.device(device).type == "cpu":
         return _deinterleave_rows(t)
     per_expert = max(1, t[0].numel() * t.element_size())
@@ -339,7 +320,7 @@ def _ep_cut(model, module):
 
 
 def _device_of(model, name, device_map):
-    """Where the device map puts the experts module `name` (its own stacks are already taken out of the model)."""
+    """The module's own stacks are already taken out of the model, so its device comes from the map."""
     if isinstance(device_map, dict) and device_map:
         try:
             from transformers.integrations.accelerate import get_device
@@ -421,8 +402,7 @@ _INSTALLED = False
 
 
 def install_inkling2_packed_expert_loading() -> bool:
-    """Patch transformers' checkpoint load (5.x weight converters) for Inkling 2 models; idempotent. Inert unless
-    UNSLOTH_INKLING2_PACKED_EXPERTS=1 and every experts module maps to a complete packed set."""
+    """Patch transformers' 5.x checkpoint load; inert unless the flag is on and every experts module is fully packed."""
     global _INSTALLED
     if _INSTALLED:
         return True
@@ -444,7 +424,7 @@ def install_inkling2_packed_expert_loading() -> bool:
             inkling2_packed_experts_enabled()
             and state_dict is None
             and checkpoint_files
-            # disk offload dispatches before the fill could place the stacks; transformers' path is kept there
+            # disk offload dispatches before the fill could place the stacks
             and not _offloads_to_disk(getattr(load_config, "device_map", None))
         ):
             try:
@@ -488,8 +468,7 @@ def install_inkling2_packed_expert_loading() -> bool:
                 nf4_converted, nf4_left = _fill(
                     model, plan, getattr(load_config, "device_map", None)
                 )
-            # transformers records the converters it used for save_pretrained's reverse mapping: the dropped
-            # expert converters still describe this checkpoint's layout, so a save writes w13 / w2 as before.
+            # save_pretrained reverses these converters, so keep the dropped expert ones to write w13 / w2.
             used = {id(c) for c in getattr(model, "_weight_conversions", None) or ()}
             dropped = {id(c) for c in full_mapping} - {id(c) for c in kept}
             model._weight_conversions = [
@@ -517,9 +496,7 @@ def install_inkling2_packed_expert_loading() -> bool:
 
 @contextlib.contextmanager
 def inkling2_vllm_training_copy_packed(config):
-    """fast_inference's training copy of Inkling 2 loads its experts packed: vLLM keeps them NVFP4 / MXFP8, so 16-bit
-    copies cannot share its storage (~49 GB for Inkling-2-Mini, OOM on a 40 GB A100). Only attention LoRA reaches
-    vLLM, so the frozen experts lose nothing. Yields whether it engaged."""
+    """vLLM keeps the experts packed, so a 16-bit training copy could not share its storage."""
     from .inkling2 import is_inkling2_config
 
     if (
@@ -553,7 +530,7 @@ def _module_packed_to_nf4(
     nf4,
     dtype = None,
 ):
-    """(converted, kept packed) for one experts module; stacks stay packed unless its 4-bit forward is routed."""
+    """(converted, kept packed) for one module; stacks stay packed unless its 4-bit forward is routed."""
     pe = _zoo()
     is_handled, make_params4bit = nf4
     stacks = [(name, module._parameters.get(name)) for name in ("gate_up_proj", "down_proj")]
@@ -595,13 +572,11 @@ def _module_packed_to_nf4(
 
 
 def is_inkling2_nf4_experts(module) -> bool:
-    """An Inkling 2 experts module whose stacks the experts-only NF4 load converted."""
     return bool(getattr(module, "__dict__", {}).get("_unsloth_inkling2_nf4_experts", False))
 
 
 def inkling2_nf4_expert_dense(param, device = "cpu"):
-    """The 16-bit stack an experts-only NF4 `Params4bit` decodes to in the forward, in its logical (E, rows, cols)
-    shape, on `device`. Full saves and merged exports write this instead of the NF4 bytes."""
+    """Full saves and merged exports write this 16-bit (E, rows, cols) stack instead of the NF4 bytes."""
     quant_state = param.quant_state
     dtype = getattr(quant_state, "dtype", None) or torch.bfloat16
     dense = None
@@ -622,7 +597,6 @@ def inkling2_nf4_expert_dense(param, device = "cpu"):
 
 
 def inkling2_nf4_expert_stacks(model) -> dict:
-    """{parameter name: Params4bit} for every expert stack an experts-only NF4 load converted."""
     out = {}
     for name, module in model.named_modules():
         if not is_inkling2_nf4_experts(module):
@@ -642,7 +616,7 @@ def _print_nf4_conversion(converted, kept):
 
 
 def convert_inkling2_packed_experts_to_nf4(model, dtype = None) -> int:
-    """After an experts-only NF4 load, convert the expert stacks still packed; returns how many were converted."""
+    """After an experts-only NF4 load, convert the stacks still packed; returns how many were converted."""
     nf4 = _nf4_converter()
     if nf4 is None:
         return 0

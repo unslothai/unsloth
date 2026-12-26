@@ -1,27 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
-"""GRPO trainer side of unsloth_zoo's MoE routing replay (UNSLOTH_GRPO_ROUTING_REPLAY=1).
-
-Only used when routing replay is requested. Two things the zoo hooks need from the trainer:
-- their routing weight formula is picked from the first replayed router call, which reads tensor
-  values; done inside a compiled region that is a graph break (fullgraph fails), so it is picked
-  here once, eagerly, right after the hooks are installed;
-- PEFT reference scoring (`disable_adapter()`, or a named reference adapter made active with
-  `set_adapter()`) must see the reference's own routing, as a separate reference model does, so the
-  hooks are detached while it scores.
-"""
+"""GRPO trainer side of unsloth_zoo's MoE routing replay (UNSLOTH_GRPO_ROUTING_REPLAY=1)."""
 
 import contextlib
 import inspect
@@ -163,7 +143,7 @@ def _prime_formula(
     layers,
     parent = None,
 ):
-    """Eagerly primes module._unsloth_replay_formula on a synthetic natural-routing call; None if primed."""
+    """Eagerly picks the router's weight formula; returns None when primed, else why not."""
     weight = getattr(module, "weight", None)
     if weight is None:
         # Gemma 4's router projects through a child Linear (router.proj).
@@ -213,17 +193,14 @@ _CHECK_LOGIT_STDS = (1.0, 4.0)
 
 
 def _check_formula(rr, module, x, extra):
-    """None when the cached zoo formula reproduces this router's own top-k weights, else why not.
-    The zoo stores False when it found none (routers it has no formula for; older zoo: also sigmoid /
-    correction bias routers): replay would silently keep natural routing there, so it counts as a failure too."""
+    """None when the cached zoo formula reproduces this router's own top-k weights, else why not."""
     formula = getattr(module, "_unsloth_replay_formula", None)
     if formula is False or formula is None:
         return "routing replay has no weight formula for this router"
     fn = rr._formulas().get(formula) if hasattr(rr, "_formulas") else None
     if fn is None:
         return f"unknown routing replay weight formula {formula!r}"
-    # Sigmoid routers (DeepSeek-V3, GLM-4 MoE) scale their top-k weights by routed_scaling_factor; the zoo
-    # records the factor it matched (older zoo: none, so 1.0).
+    # Sigmoid routers scale top-k weights by routed_scaling_factor; an older zoo records none, so 1.0.
     weight_scale = float(getattr(module, "_unsloth_replay_scale", 1.0))
     with torch.no_grad():
         output = module.forward(x, **extra)
@@ -260,7 +237,7 @@ def _check_formula(rr, module, x, extra):
 
 @contextlib.contextmanager
 def _full_router_params(module):
-    """Gathered router params for priming only; full_tensor() is a collective, so ranks must prime in the same order."""
+    """full_tensor() is a collective, so ranks must prime in the same order."""
     try:
         from torch.distributed.tensor import DTensor
     except Exception:
@@ -287,8 +264,7 @@ def _remove_hook(module, name, extras, hook_id):
 
 
 def prepare_routing_replay(model, before):
-    """Primes router formulas outside compilation; detaches replay hooks in disable_adapter and
-    non-policy set_adapter (PEFT ref scoring); unprimable routers warn, keep natural routing."""
+    """Primes router formulas outside compilation, where reading tensor values would be a graph break."""
     hooks = _new_hooks(model, before)
     if not hooks:
         return 0

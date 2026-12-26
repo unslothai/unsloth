@@ -4,6 +4,7 @@
 """Computer use: call dialects, picture-to-desktop mapping, whole calls on the drawn desktop."""
 
 import asyncio
+import dataclasses
 import inspect
 import math
 import sys
@@ -390,6 +391,24 @@ def test_a_worker_engine_counts_a_screenshot_once_per_load_and_never_waits(monke
     orch.load_generation = 2
     assert orch.image_tokens(64, 64) == 900
     assert [(c["width"], c["height"]) for c in sent] == [(64, 64), (32, 32), (32, 32), (64, 64)]
+
+
+def test_a_photo_is_counted_apart_from_a_screenshot_of_its_size():
+    from core.inference.orchestrator import InferenceOrchestrator
+
+    orch = InferenceOrchestrator.__new__(InferenceOrchestrator)
+    orch.models, orch.active_model_name = {"m": {}}, "m"
+    orch._gen_lock, orch._mailbox_lock, orch._mailboxes = threading.Lock(), threading.Lock(), {}
+    orch._worker_released, orch._worker_reserved_for = threading.Condition(), None
+    sent = []
+    orch._direct_reader = lambda _id: (None, None, lambda: None)
+    orch._send_cmd = sent.append
+    orch._await_reply = lambda *_a: {"tokens": 1120 if sent[-1]["screenshot"] else 280}
+
+    for _ in range(2):
+        assert orch.image_tokens(64, 64) == 1120
+        assert orch.image_tokens(64, 64, screenshot = False) == 280
+    assert len(sent) == 2
 
 
 def test_a_screenshot_count_holds_the_worker_against_dispatched_chats():
@@ -2031,3 +2050,218 @@ def test_the_real_desktop_reports_seconds_since_input():
         from core.inference.computer_use.backends.windows import WindowsBackend as Real
     idle = Real()._seconds_since_any_input()
     assert isinstance(idle, float) and 0.0 <= idle < 10 * 365 * 86400
+
+
+@pytest.mark.parametrize(
+    "arguments, expected",
+    [
+        ({"action": "left_click_drag", "coordinate": [30, 40]}, {"op": "drag", "to_x": 30.0, "to_y": 40.0}),
+        ({"action": "left_click", "coordinate": [1, 2], "text": "ctrl"}, {"op": "click", "mods": ("ctrl",)}),
+        ({"action": "left_click", "coordinate": [1, 2], "text": "Submit"}, {"op": "click", "mods": ()}),
+        ({"action": "key", "keys": '["ctrl", "c"]'}, {"chords": [(("ctrl",), "c")]}),
+        ({"action": "hotkey", "key": "ctrl shift t"}, {"chords": [(("ctrl", "shift"), "t")]}),
+        ({"action": "key", "keys": "tab tab"}, {"chords": [((), "tab"), ((), "tab")]}),
+        ({"action": "scroll-down", "x": 1, "y": 2}, {"op": "scroll", "dx": 0, "dy": 3}),
+        ({"action": "hscroll", "pixels": 300}, {"op": "scroll", "dx": 3, "dy": 0}),
+        ({"type": "scroll", "x": 1, "y": 1, "delta_x": 0, "delta_y": 200}, {"op": "scroll", "dy": 2}),
+        ({"type": "wait", "ms": 1500}, {"op": "wait", "seconds": 1.5}),
+        ({"action": "click_at", "x": 3, "y": 4}, {"op": "click", "x": 3.0, "y": 4.0}),
+    ],
+)  # fmt: skip
+def test_spellings_models_were_trained_on_are_understood(arguments, expected):
+    action = actions_mod.parse_actions(arguments)[0]
+    assert {name: action[name] for name in expected} == expected
+
+
+def test_an_ending_action_is_told_to_answer_instead():
+    with pytest.raises(ValueError, match = "answer in text"):
+        actions_mod.parse_actions({"action": "terminate", "status": "success"})
+
+
+def test_a_drag_naming_only_its_end_starts_at_the_pointer(desktop):
+    look()
+    run({"action": "move", **at(*BUTTON)})
+    assert run({"action": "left_click_drag", "coordinate": list(at(*FIELD).values())}).startswith(
+        "Done:"
+    )
+    _kind, start, end = desktop.events[-1]
+    assert (round(start[0]), round(start[1])) == (
+        round(desktop.events[-2][1]),
+        round(desktop.events[-2][2]),
+    )
+    assert start != end
+
+
+@pytest.mark.parametrize(
+    "model, mode",
+    [
+        ("qwen/qwen4-35b-a3b", "grid"),
+        ("Qwen4-VL-Max", "grid"),
+        ("qwen2.5-vl-72b-instruct", "pixels"),
+        ("z-ai/glm-4.6v", "grid"),
+        ("z-ai/glm-4.6", "pixels"),
+        ("OpenGVLab/InternVL3-78B", "grid"),
+        ("doubao-seed-1.8", "grid"),
+        ("nvidia/nemotron-3.5-bolt", "grid"),
+        ("moonshotai/kimi-k2.5", "pixels"),
+        ("gpt-5.4", "pixels"),
+    ],
+)
+def test_a_connected_models_family_decides_how_it_points(desktop, model, mode):
+    assert policy.coordinate_mode(model) == mode
+
+
+@pytest.mark.parametrize(
+    "opened, before, after, its_own",
+    [
+        ("Calculator", "Mail", "Mail", False),
+        ("Calculator", "Mail", "Slack", False),
+        ("Sticky Notes", "Notes", "Notes", False),
+        ("Notes", "Sticky Notes", "Sticky Notes", False),
+        ("Firefox", "Mail", "Mozilla Firefox", True),
+        ("Mail", "Mail", "Mail", True),
+    ],
+)
+def test_only_the_app_that_was_opened_gets_what_follows(
+    desktop, monkeypatch, opened, before, after, its_own
+):
+    monkeypatch.setattr(computer_use.tool, "_OPEN_APP_MAX_S", 0.0)
+    look()
+    state.session(state.session_key(SESSION)).apps.clear()
+
+    def show(app):
+        return dataclasses.replace(desktop.front, app = app, app_id = f"virtual.{app}")
+
+    desktop.front = show(before)
+    monkeypatch.setattr(
+        desktop, "open_app", lambda name: (setattr(desktop, "front", show(after)), name)[1]
+    )
+    said = run(
+        {"action": "open_app", "name": opened, "then": [{"action": "type", "text": "secret"}]},
+        approved = True,
+    )
+    apps = state.session(state.session_key(SESSION)).apps
+    assert (("type", "secret") in desktop.events) == its_own
+    assert (after.casefold() in apps) == its_own
+    if not its_own:
+        assert "Not run: the 1 action after it" in said and after in said
+        assert run({"action": "open_app", "name": opened}, approved = True).startswith("Done:")
+        assert after.casefold() not in apps
+
+
+def test_a_label_on_a_click_holds_no_key():
+    for label in ("Windows", "Shift", "Option"):
+        assert (
+            actions_mod.parse_actions({"action": "click", "x": 1, "y": 2, "text": label})[0]["mods"]
+            == ()
+        )
+
+
+def test_the_corner_that_stopped_one_chat_stops_the_next(desktop, monkeypatch):
+    monkeypatch.setattr(state, "_CONTROL_HOLD_S", 0.0)
+    look()
+    run({"action": "key", "keys": "tab"})
+    desktop.pointer = (0.0, 0.0)
+    assert "corner" in run({"action": "key", "keys": "tab"})
+    assert "corner" in run({"action": "key", "keys": "tab"}, session_id = "chat-2", full_access = True)
+
+
+def test_a_resting_corner_left_during_a_look_is_a_stop_when_reached_again(desktop):
+    desktop.pointer = (0.0, 0.0)
+    look()
+    desktop.pointer = (640.0, 400.0)
+    look()
+    desktop.pointer = (0.0, 0.0)
+    assert "corner" in run({"action": "key", "keys": "tab"})
+
+
+def test_a_drag_from_the_pointer_needs_it_where_the_last_action_left_it(desktop):
+    look()
+    run({"action": "move", **at(*BUTTON)})
+    desktop.pointer = (900.0, 200.0)
+    refused = run(
+        {"action": "left_click_drag", "coordinate": list(at(*FIELD).values())}, approved = True
+    )
+    assert "pointer has moved" in refused and desktop.events[-1][0] != "drag"
+
+
+def test_a_changed_display_is_noticed_after_an_earlier_refusal_too(desktop, monkeypatch):
+    look()
+    state.session(state.session_key(SESSION)).frame.lenient = True
+    smaller = [
+        dataclasses.replace(d, width = d.width / 2, height = d.height / 2) for d in desktop.displays()
+    ]
+    monkeypatch.setattr(desktop, "displays", lambda: smaller)
+    assert "changed after the screenshot" in run({"action": "click", **at(*BUTTON)})
+
+
+def test_a_stop_is_seen_only_by_the_run_it_ends(desktop, monkeypatch):
+    stop, seen = threading.Event(), {}
+    displays = desktop.displays
+
+    def asking():
+        stop.set()
+        seen["run"] = desktop._cancelled()
+        other = threading.Thread(target = lambda: seen.update(other = desktop._cancelled()))
+        other.start()
+        other.join()
+        return displays()
+
+    look()
+    monkeypatch.setattr(desktop, "displays", asking)
+    run({"action": "screenshot"}, cancel_event = stop)
+    assert seen == {"run": True, "other": False}
+
+
+def test_a_pointer_resting_in_a_corner_is_no_stop_until_it_comes_back_there(desktop):
+    desktop.pointer = (0.0, 0.0)
+    look()
+    assert run({"action": "key", "keys": "tab"}).startswith("Done:")
+    desktop.pointer = (640.0, 400.0)
+    assert run({"action": "key", "keys": "tab"}).startswith("Done:")
+    desktop.pointer = (0.0, 0.0)
+    assert "corner" in run({"action": "key", "keys": "tab"})
+
+
+def test_another_chats_corner_click_is_no_stop(desktop):
+    look()
+    run({"action": "key", "keys": "tab"})
+    state.place(state.session_key("another chat"), 0.0, 0.0)
+    desktop.pointer = (0.0, 0.0)
+    assert run({"action": "key", "keys": "tab"}).startswith("Done:")
+
+
+def test_a_screenshot_of_another_resolution_is_not_clicked_on(desktop, monkeypatch):
+    look()
+    smaller = [
+        dataclasses.replace(d, width = d.width / 2, height = d.height / 2) for d in desktop.displays()
+    ]
+    monkeypatch.setattr(desktop, "displays", lambda: smaller)
+    assert "changed after the screenshot" in run({"action": "click", **at(*BUTTON)})
+    assert desktop.presses == 0
+
+
+def test_clicks_that_keep_missing_one_spot_are_told_to_look_closer(desktop):
+    look()
+    spot = at(*OUTSIDE)
+    first = run({"action": "click", **spot})
+    assert "Nothing changed" in first and "zoom in" not in first
+    assert "zoom in" in run({"action": "click", "x": spot["x"] + 4, "y": spot["y"]})
+    far = run({"action": "click", "x": spot["x"] - 300, "y": spot["y"]})
+    assert "Nothing changed" in far and "zoom in" not in far
+
+
+def test_a_run_lets_long_waits_see_the_stop(desktop, monkeypatch):
+    stop, seen = threading.Event(), []
+    displays = desktop.displays
+
+    def asking():
+        seen.append(desktop.cancelled())
+        stop.set()
+        seen.append(desktop.cancelled())
+        return displays()
+
+    look()
+    monkeypatch.setattr(desktop, "displays", asking)
+    run({"action": "screenshot"}, cancel_event = stop)
+    assert seen == [False, True] and desktop.cancelled is None

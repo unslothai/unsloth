@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Opt-in (UNSLOTH_NF4_EMBEDDING=1) NF4 storage for frozen, untied extra token tables (Gemma
-per-layer tables; never the vocab input table) under 4-bit LoRA. Lookups dequantize only the gathered
-rows; value reads of `weight` see the dequantized table; writes restore a plain 16-bit embedding."""
+"""Opt-in (UNSLOTH_NF4_EMBEDDING=1) NF4 storage for frozen, untied extra token tables, never the vocab table."""
 
 import copy
 import os
@@ -20,14 +18,14 @@ __all__ = [
 ]
 
 NF4_BLOCKSIZE = 64
-# The bitsandbytes NF4 code book (normal-float quantiles), so the values match a Linear4bit's NF4.
+# The bitsandbytes NF4 code book, so the values match a Linear4bit's NF4.
 _NF4_CODE = (
     -1.0, -0.6961928009986877, -0.5250730514526367, -0.39491748809814453,
     -0.28444138169288635, -0.18477343022823334, -0.09105003625154495, 0.0,
     0.07958029955625534, 0.16093020141124725, 0.24611230194568634, 0.33791524171829224,
     0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
 )  # fmt: skip
-# byte -> (high nibble value, low nibble value), built once: a nested-tuple torch.tensor costs ~250 us per call.
+# byte -> (high nibble value, low nibble value)
 _NF4_PAIRS = torch.tensor(
     [(_NF4_CODE[b >> 4], _NF4_CODE[b & 15]) for b in range(256)], dtype = torch.float32
 )
@@ -49,7 +47,7 @@ def _code(device):
 
 
 def quantize_rows_nf4(rows):
-    """[R, H] float -> (packed uint8 [R, H // 2], absmax fp32 [R, H // 64]). First value in the high nibble."""
+    """[R, H] float -> (uint8 [R, H // 2], absmax fp32 [R, H // 64]); first value in the high nibble."""
     R, H = rows.shape
     x = rows.float().reshape(R, H // NF4_BLOCKSIZE, NF4_BLOCKSIZE)
     absmax = x.abs().amax(dim = -1)
@@ -64,7 +62,6 @@ def quantize_rows_nf4(rows):
 
 def dequantize_rows_nf4(packed, absmax, dtype):
     """Inverse of quantize_rows_nf4 for any leading shape: [..., H // 2] uint8 -> [..., H] dtype."""
-    # One gather per byte, no stack, scaled in place.
     pairs = _NF4_PAIRS.to(packed.device)
     blocks = packed.shape[-1] * 2 // NF4_BLOCKSIZE
     x = pairs.index_select(0, packed.reshape(-1).int())
@@ -215,7 +212,7 @@ def _nf4_setattr(self, name, value):
 
 
 def _nf4_dequantize_weight(self, device = None):
-    """The full table in its original dtype (chunked, on `device`, default the packed buffer's)."""
+    """The full table in its original dtype, on `device` (default: the packed buffer's)."""
     device = self.nf4_packed.device if device is None else torch.device(device)
     V = self.nf4_packed.shape[0]
     out = torch.empty(V, self.nf4_packed.shape[1] * 2, dtype = self._nf4_dtype, device = device)
@@ -337,8 +334,7 @@ def is_nf4_embedding(module):
 
 
 def _supported(module):
-    """nn.Embedding itself, or a Gemma-style scaled embedding (lookup * embed_scale); nothing whose
-    forward does more, and no max_norm (it renormalizes the stored rows)."""
+    """Only plain or Gemma-style scaled embeddings; no max_norm, as it renormalizes the stored rows."""
     if not isinstance(module, nn.Embedding) or is_nf4_embedding(module):
         return False
     if module.max_norm is not None or module.sparse:
@@ -403,7 +399,7 @@ def _restore_plain(module, weight = None):
 
 
 def dequantize_nf4_embeddings(model):
-    """Turn every NF4 embedding of `model` back into a plain 16-bit nn.Embedding (lossy: NF4 values)."""
+    """Restore every NF4 embedding of `model` to a plain 16-bit one; the values stay NF4-rounded."""
     n = 0
     for module in model.modules():
         if is_nf4_embedding(module):
@@ -449,8 +445,7 @@ def quantize_frozen_embeddings_nf4(
             torch.distributed.is_available() and torch.distributed.is_initialized()
         ):
             return 0
-    # The vocab table stays 16-bit: tokenizer fixes, pad zeroing and resizes edit it, and merged
-    # exports read its live rows. Extra tables (Gemma per-layer) are only ever read from disk.
+    # The vocab table stays 16-bit: tokenizer fixes, pad zeroing and resizes edit it.
     try:
         input_embeddings = model.get_input_embeddings()
     except Exception:

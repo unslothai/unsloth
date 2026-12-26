@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""lora_dropout > 0 and lora_bias = True run inside the fused LoRA kernels with PEFT's semantics.
-
-PEFT computes base(X) + lora_B(lora_A(dropout(X))) * scaling: only the LoRA branch sees the dropped
-out input, every projection draws its own mask, and lora_B may carry a bias. The fused kernels used to
-hand these configs back to PEFT. They now draw the same masks from the same RNG stream in the same
-order, so outputs and gradients match PEFT run from the same seed, and RNG state afterwards is equal.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -135,8 +127,7 @@ def _fp64_oracle(model, path, X0, seed, device, masks, p):
 
 
 class _Recorder(torch.nn.Module):
-    # nn.Dropout under autograd is native_dropout on CUDA and bernoulli_ noise on CPU; recording the mask
-    # as `output != 0` would also catch inputs that are exactly zero.
+    # On CUDA take native_dropout's mask: `output != 0` would also catch inputs that are zero.
     def __init__(self, dropout, masks, name):
         super().__init__()
         self.dropout, self.masks, self.name = dropout, masks, name
@@ -172,7 +163,6 @@ def _rel_err(x, ref):
 @pytest.mark.parametrize("path", list(PATHS))
 @pytest.mark.parametrize("dropout,lora_bias", [(0.3, False), (0.0, True), (0.3, True)])
 def test_fused_matches_peft(monkeypatch, device, dtype, path, dropout, lora_bias):
-    """Fused vs PEFT from the same seed, each scored against an fp64 PEFT run on PEFT's masks."""
     _skip_triton_on_cpu(device, path)
     if dtype == torch.float16 and device == "cpu":
         pytest.skip("fp16 matmuls on CPU")
@@ -196,8 +186,7 @@ def test_fused_matches_peft(monkeypatch, device, dtype, path, dropout, lora_bias
         assert any(n.endswith("lora_B.default.bias") for n in f_grads)
     pairs = list(zip(f_out, r_out, o_out)) + [(f_dX, r_dX, o_dX)]
     pairs += [(f_grads[n], r_grads[n], o_grads[n]) for n in r_grads]
-    # Same masks, so fused is within a few roundings of PEFT, and no further from fp64 than PEFT is
-    # (with one dtype step of slack: the two paths round in a different order).
+    # One dtype step of slack: the fused and PEFT paths round in a different order.
     eps = torch.finfo(dtype).eps
     for f, r, o in pairs:
         e_fused, e_peft = _rel_err(f, o), _rel_err(r, o)
@@ -231,7 +220,7 @@ def test_eval_mode_skips_dropout_like_peft(monkeypatch, device):
     for g, e in zip(got, expected):
         torch.testing.assert_close(g, e)
     name, args = spy.calls[0]
-    # p = 0 in eval, but the dropout route is kept so the plain path's global dequant scratch is not.
+    # p = 0 in eval keeps the dropout route, avoiding the plain path's global dequant scratch.
     assert name == "LoRA_QKV" and args[-4:] == ((0.0, 0.0, 0.0), None, None, None)
 
 
@@ -282,7 +271,6 @@ def test_unknown_dropout_module_falls_back(monkeypatch):
 
 
 def test_zero_dropout_no_bias_call_is_unchanged(monkeypatch):
-    # The pre-existing fused call shape: no dropout / bias arguments reach LoRA_W.
     model, block = _peft_block("cpu", torch.float32, 0.0)
     spy = _Spy(monkeypatch)
     fast_lora.apply_lora_o(block, torch.randn(2, 5, H))
@@ -291,7 +279,6 @@ def test_zero_dropout_no_bias_call_is_unchanged(monkeypatch):
 
 @pytest.mark.parametrize("dropout,lora_bias", [(0.0, False), (0.3, False), (0.0, True)])
 def test_active_adapter_absent_from_projection_falls_back(monkeypatch, dropout, lora_bias):
-    # Adapters with different target modules: PEFT runs the base layer where the active one is missing.
     from peft import LoraConfig
 
     model, block = _peft_block("cpu", torch.float32, dropout, lora_bias)
@@ -312,9 +299,6 @@ def test_active_adapter_absent_from_projection_falls_back(monkeypatch, dropout, 
 
 @pytest.mark.parametrize("lora_bias", [False, True])
 def test_routing_resolves_each_active_adapter_once(monkeypatch, lora_bias):
-    # The routing runs on every fused LoRA call: the default config (no dropout, no bias) never reaches the
-    # general adapter resolution, the rest resolve each projection's adapter once, and the lora_bias scan
-    # is skipped unless UNSLOTH_FUSED_LORA_BIAS=0.
     model, block = _peft_block("cpu", torch.float32, 0.0, lora_bias)
     projs = (block.q_proj, block.k_proj, block.v_proj)
     real = fast_lora._active_lora_adapter
@@ -337,7 +321,6 @@ def test_routing_resolves_each_active_adapter_once(monkeypatch, lora_bias):
     "state", ["train", "eval", "disabled", "merged", "absent", "list_adapter", "dropout", "bias"]
 )
 def test_plain_lora_shortcut_matches_general_routing(monkeypatch, state):
-    # The default-config shortcut must give the general routing's answer in every adapter state.
     from peft import LoraConfig
 
     model, block = _peft_block(

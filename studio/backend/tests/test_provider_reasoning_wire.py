@@ -138,11 +138,11 @@ def test_local_servers_get_template_toggle_and_effort(provider_type):
         provider_type, "openai/gpt-oss-20b", reasoning_effort = "xhigh", enable_thinking = True
     )
     assert body["chat_template_kwargs"] == {"enable_thinking": True}
-    # A vLLM whose version cannot be read leaves a wider level to the template's own default.
+    # A vLLM of unreadable version leaves wider levels to the template's default.
     assert body.get("reasoning_effort") == ("high" if provider_type == "llama_cpp" else None)
     body = _body(provider_type, "Qwen/Qwen3-14B", enable_thinking = False)
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
-    # vLLM through 0.16 types reasoning_effort as low | medium | high, so off never goes top-level.
+    # vLLM through 0.16 types reasoning_effort as low|medium|high, so off isn't top-level.
     assert "reasoning_effort" not in body
     body = _body(provider_type, "Qwen/Qwen3-14B", reasoning_effort = "none")
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
@@ -291,29 +291,26 @@ def test_claude_models_without_extended_thinking_stream_without_a_thinking_field
 
 @pytest.mark.parametrize("model", ["claude-opus-4-10-20260901", "claude-opus-4-15-20260901"])
 def test_a_two_digit_claude_minor_is_not_read_as_the_4_1_spec(model):
-    """`claude-opus-4-1` is a prefix of `claude-opus-4-15`, so an unbounded match sent a model
-    numbered after 4.6 the manual budget shape and dropped xhigh/max."""
+    """`claude-opus-4-1` prefixes `claude-opus-4-15`, so version match must be bounded."""
     body = _body("anthropic", model, reasoning_effort = "xhigh", max_tokens = 8192)
     assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
     assert body["output_config"] == {"effort": "xhigh"}
 
 
 def test_a_capitalized_claude_id_keeps_its_thinking_spec():
-    """Model ids reach us as typed in a custom model field; the version helpers lowercase, so the
-    spec lookup must too or the id silently loses extended thinking."""
+    """Custom model ids arrive as typed, so the spec lookup must lowercase them."""
     body = _body("anthropic", "Claude-Opus-4-1-20250805", reasoning_effort = "low", max_tokens = 8192)
     assert body["thinking"] == {"type": "enabled", "budget_tokens": 1024}
 
 
 @pytest.mark.parametrize("model", ["claude-opus-4-6", "Claude-Opus-4-6", "CLAUDE-SONNET-4-6"])
 def test_the_4_6_xhigh_remap_reads_the_id_the_same_way_the_spec_lookup_does(model):
-    """4.6 spells the top adaptive tier `max`; the spec lookup lowercases, so a capitalized id was
-    allowed `xhigh` and then missed the remap that turns it into `max`."""
+    """4.6 spells the top adaptive tier `max`."""
     body = _body("anthropic", model, reasoning_effort = "xhigh", max_tokens = 8192)
     assert body["output_config"] == {"effort": "max"}
 
 
-# mistral-large, codestral and older mistral-medium reject it, so no caller effort may reach them.
+# mistral-large, codestral and older mistral-medium reject reasoning effort.
 @pytest.mark.parametrize(
     "model", ["mistral-large-latest", "codestral-latest", "mistral-medium-2505"]
 )
@@ -335,7 +332,6 @@ def test_a_mistral_model_outside_the_reasoning_docs_gets_no_effort_whatever_the_
 
 
 def _snapshot_reasoning_models(provider_type: str) -> dict[str, list[str]]:
-    """Reasoning-capable ids and effort lists are read from the TypeScript snapshot, so drift is caught."""
     path = (
         Path(__file__).resolve().parents[2] / "frontend/src/features/chat/model-catalog-snapshot.ts"
     )
@@ -351,8 +347,6 @@ def _snapshot_reasoning_models(provider_type: str) -> dict[str, list[str]]:
 
 
 def test_every_mistral_model_the_snapshot_gives_an_effort_ladder_is_on_the_wire_allowlist():
-    """The composer offers a Thinking control whenever the catalog says the model reasons, so an id
-    the catalog lists but the wire drops renders a control that silently does nothing."""
     snapshot = _snapshot_reasoning_models("mistral")
     assert (
         snapshot
@@ -360,6 +354,6 @@ def test_every_mistral_model_the_snapshot_gives_an_effort_ladder_is_on_the_wire_
     for model, efforts in sorted(snapshot.items()):
         spec = ep_mod._mistral_thinking_spec(model)
         assert spec.style == "reasoning_effort", f"{model} is offered a ladder but sends nothing"
-        # Only the overlap with CATALOG_REASONING_WIRE.mistral is selectable; those values must arrive.
+        # Only the overlap with CATALOG_REASONING_WIRE.mistral is selectable.
         for effort in set(efforts) & set(spec.efforts):
             assert _body("mistral", model, reasoning_effort = effort)["reasoning_effort"] == effort

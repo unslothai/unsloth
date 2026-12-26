@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""AdamW4bit optimizer_dcp checkpoints resumed into torch AdamW when a weight changes between sharded and
-replicated (FSDP2 ignored_params) across the resume, for 4-bit and 8-bit state, and into AMSGrad. Each rank's
-restored exp_avg / exp_avg_sq must equal AdamW4bit's own decode of the saved state, and the next step runs."""
 
 from __future__ import annotations
 

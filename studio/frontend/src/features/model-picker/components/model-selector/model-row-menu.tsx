@@ -16,6 +16,9 @@ import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
   UpdateConfirmDialog,
+  deleteConfirmGate,
+  listedDependents,
+  type CachedCopyInfo,
   ggufVariantsMatch,
   subscribeJobListeners,
   useDeleteImpact,
@@ -82,7 +85,8 @@ interface ModelRowMenuDelete {
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
   successMessage: string;
   disabled?: boolean;
-  onConfirm: () => Promise<void> | void;
+  /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
+  onConfirm: (together: CachedCopyInfo[]) => Promise<void> | void;
   onDeleted?: () => void;
 }
 
@@ -158,7 +162,7 @@ export function ModelRowMenu({
     if (!onDeleteConfirm) return;
     setDeleting(true);
     try {
-      await onDeleteConfirm();
+      await onDeleteConfirm(listedDependents(deleteImpact));
       if (deleteSuccessMessage) toast.success(deleteSuccessMessage);
       onDeleted?.();
       setDeleteOpen(false);
@@ -169,7 +173,7 @@ export function ModelRowMenu({
     } finally {
       setDeleting(false);
     }
-  }, [onDeleteConfirm, onDeleted, deleteSuccessMessage, t]);
+  }, [deleteImpact, onDeleteConfirm, onDeleted, deleteSuccessMessage, t]);
 
   const onUpdateConfirm = update?.onConfirm;
   const handleUpdateConfirm = useCallback(() => {
@@ -397,7 +401,7 @@ export function ModelRowMenu({
             </>
           }
           deleting={deleting}
-          blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+          {...deleteConfirmGate(deleteImpact)}
           onConfirm={() => void handleDeleteConfirm()}
         />
       )}

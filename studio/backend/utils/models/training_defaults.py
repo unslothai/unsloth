@@ -3,23 +3,76 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Optional
+
+# From 7B up 1e-3 overshoots on narrow data; the floor sits below Llama 2 7B's 6.7B.
+ADAPTER_LEARNING_RATE = 1e-3
+LARGE_MODEL_ADAPTER_LEARNING_RATE = 5e-4
+LARGE_MODEL_MIN_PARAMS = 6_500_000_000
+
+
+def language_model_params(model_config: Optional[dict]) -> Optional[int]:
+    """Excludes Gemma's per-layer embedding tables."""
+
+    def namespace(value):
+        if isinstance(value, dict):
+            return SimpleNamespace(**{k: namespace(v) for k, v in value.items()})
+        return value
+
+    try:
+        from utils.hardware.vram_estimation import compute_total_params, extract_arch_config
+
+        config = namespace(model_config)
+        text = getattr(config, "text_config", None) or config
+        # Google's Gemma 3 configs omit vocab_size.
+        if getattr(text, "vocab_size", None) is None:
+            text.vocab_size = 0
+        arch = extract_arch_config(config)
+        tables = (
+            arch.vocab_size_per_layer_input
+            * arch.hidden_size_per_layer_input
+            * arch.num_hidden_layers
+        )
+        return int(compute_total_params(arch) - tables)
+    except Exception:
+        return None
+
+
+def _takes_large_model_rate(training: dict, num_params: Optional[int]) -> bool:
+    try:
+        return (
+            num_params is not None
+            and num_params >= LARGE_MODEL_MIN_PARAMS
+            and float(training["learning_rate"]) == ADAPTER_LEARNING_RATE
+            and str(training.get("optim", "")).startswith("adamw")
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
 
 def model_training_recommendations(
-    config: dict, *, is_vision: bool, is_audio: bool, is_embedding: bool, is_decision: bool
+    config: dict,
+    *,
+    is_vision: bool,
+    is_audio: bool,
+    is_embedding: bool,
+    is_decision: bool,
+    num_params: Optional[int] = None,
 ) -> dict:
-    # Model-picker recommendations, not user opt-outs; data/objective restrictions apply later.
+    # Picker recommendations, not user opt-outs.
     chat = not (is_embedding or is_decision or (is_audio and not is_vision))
-    return {
-        **config,
-        "training": {
-            **(config.get("training") or {}),
-            "packing": chat,
-            "train_on_completions": chat,
-        },
+    training = {
+        **(config.get("training") or {}),
+        "packing": chat,
+        "train_on_completions": chat,
     }
+    if chat and _takes_large_model_rate(training, num_params):
+        training["learning_rate"] = LARGE_MODEL_ADAPTER_LEARNING_RATE
+    return {**config, "training": training}
 
 
-# default.yaml's 1e-3 was only measured on text: non-text models with no recipe, or no readable config.json, keep 2e-4.
+# default.yaml's 1e-3 was only measured on text.
 NON_TEXT_FALLBACK_TRAINING = {"optim": "adamw_8bit", "learning_rate": 2e-4}
 
 

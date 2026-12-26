@@ -32,12 +32,14 @@ class ChatThreadWriteError extends Error {
   }
 }
 
+class ChatThreadDeletedError extends Error {}
+
 type Module = {
   importConversationsFromSource: (
     source: ImportSource,
     projectId?: string | null,
     options?: ImportOptions,
-  ) => Promise<{ imported: number; failed: number }>;
+  ) => Promise<{ imported: number; failed: number; updated?: number; unchanged?: number }>;
 };
 
 function harness(
@@ -52,11 +54,13 @@ function harness(
   const savedHeads = new Map<string, string>();
   const uploads: File[] = [];
   const uploadsAtSave: number[] = [];
+  const tombstones = new Set<string>();
   const module = loadWithStubs<Module>(
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
       "./branch-head": {
+        readBranchHead: (threadId: string) => savedHeads.get(threadId) ?? null,
         writeBranchHead: (threadId: string, messageId: string) =>
           savedHeads.set(threadId, messageId),
       },
@@ -68,6 +72,7 @@ function harness(
           return project;
         },
         ChatThreadWriteError,
+        ChatThreadDeletedError,
       },
       ...originalsStubs({
         uploadChatAttachmentOriginal: async (file: File) => {
@@ -77,7 +82,10 @@ function harness(
         },
       }),
       "./chat-history-storage": {
+        getStoredChatThread: async (id: string) => threads.find((thread) => thread.id === id),
+        listStoredChatMessages: async (id: string) => messages.get(id) ?? [],
         saveStoredChatThread: async (thread: ThreadRecord) => {
+          if (tombstones.has(thread.id)) throw new ChatThreadDeletedError(thread.id);
           if (rejectAt === "thread" && thread.title === "Rejected") {
             throw new ChatThreadWriteError("Request failed (500)", 500);
           }
@@ -95,7 +103,8 @@ function harness(
             throw new Error("Message sync failed");
           }
           uploadsAtSave.push(uploads.length);
-          messages.set(threadId, records);
+          const merged = new Map([...(messages.get(threadId) ?? []), ...records].map((row) => [row.id, row]));
+          messages.set(threadId, [...merged.values()]);
           return records;
         },
         deleteStoredChatThreads: async (ids: string[]) => {
@@ -111,7 +120,7 @@ function harness(
     },
     { relativePassthrough: true },
   );
-  return { module, threads, messages, projects, events, deleted, savedHeads, uploads, uploadsAtSave };
+  return { module, threads, messages, projects, events, deleted, savedHeads, uploads, uploadsAtSave, tombstones };
 }
 
 function originalsStubs(chatApi: Record<string, unknown>) {
@@ -122,6 +131,7 @@ function originalsStubs(chatApi: Record<string, unknown>) {
         "./api/chat-api": chatApi,
         "@/lib/audio-utils": loadWithStubs(new URL("../src/lib/audio-utils.ts", import.meta.url), {}),
         "@/lib/base64-bytes": loadWithStubs(new URL("../src/lib/base64-bytes.ts", import.meta.url), {}),
+        "./utils/project-files": {},
       },
     ),
   };
@@ -181,6 +191,155 @@ for (const rejectAt of ["thread", "messages"] as const) {
   });
 }
 
+const texts = (records: MessageRecord[] = []) =>
+  records.map(({ content }) => (content as ReadonlyArray<{ text?: string }>)[0]?.text);
+
+type Step = { id: string; parent: string | null; role: string; text: string; at: number };
+
+const EXPORTS: Record<string, (steps: Step[]) => unknown> = {
+  "llama.cpp": (steps) => ({
+    conv: { id: "llama-00000001", name: "Chat", currNode: steps.at(-1)?.id },
+    messages: steps.map(({ text, at, ...step }) => ({ ...step, content: text, type: "text", timestamp: at * 1000 })),
+  }),
+  ChatGPT: (steps) => ({
+    title: "Chat",
+    conversation_id: "gpt-00000001",
+    current_node: steps.at(-1)?.id,
+    mapping: Object.fromEntries(
+      steps.map(({ id, parent, role, text, at }) => [
+        id,
+        {
+          id,
+          parent,
+          message: {
+            id,
+            author: { role },
+            recipient: "all",
+            create_time: at,
+            content: { content_type: "text", parts: [text] },
+          },
+        },
+      ]),
+    ),
+  }),
+  Claude: (steps) => ({
+    uuid: "claude-00000001",
+    name: "Chat",
+    chat_messages: steps.map(({ id, role, text, at }) => ({
+      uuid: id,
+      sender: role === "user" ? "human" : role,
+      text,
+      created_at: new Date(at * 1000).toISOString(),
+    })),
+  }),
+  "Open WebUI": (steps) => ({
+    id: "owui-00000001",
+    chat: {
+      title: "Chat",
+      history: {
+        currentId: steps.at(-1)?.id,
+        messages: Object.fromEntries(
+          steps.map(({ id, parent, role, text, at }) => [
+            id,
+            { id, parentId: parent, role, content: text, timestamp: at },
+          ]),
+        ),
+      },
+    },
+  }),
+};
+
+const exported = (app: string, count: number) =>
+  sourceOf("conversations.json", [
+    EXPORTS[app](
+      Array.from({ length: count }, (_, n) => ({
+        id: `n${n}`,
+        parent: n ? `n${n - 1}` : null,
+        role: n % 2 ? "assistant" : "user",
+        text: `m${n}`,
+        at: 1_760_000_000 + n,
+      })),
+    ),
+  ]);
+
+for (const app of Object.keys(EXPORTS)) {
+  test(`a newer ${app} export adds only what is new`, async () => {
+    const { module, threads, messages } = harness();
+    const read = (count: number) => module.importConversationsFromSource(exported(app, count));
+    assert.deepEqual(await read(2), { imported: 1, failed: 0 });
+    assert.deepEqual(await read(2), { imported: 0, failed: 0, unchanged: 1 });
+    const id = threads[0].id;
+    messages.set(id, (messages.get(id) ?? []).slice(1));
+    assert.deepEqual(await read(4), { imported: 0, failed: 0, updated: 1 });
+    const records = messages.get(id) ?? [];
+    assert.deepEqual(texts(records), ["m1", "m2", "m3"]);
+    assert.equal(records[1].parentId, records[0].id);
+  });
+}
+
+for (const app of ["llama.cpp", "Open WebUI"]) {
+  test(`a branch added to a newer ${app} export comes in while another stays open`, async () => {
+    const { module, threads, messages, savedHeads } = harness();
+    const u = { id: "u", parent: null, role: "user", text: "Hi", at: 1_760_000_000 };
+    const open = { id: "a", parent: "u", role: "assistant", text: "First", at: 1_760_000_001 };
+    const added = { id: "b", parent: "u", role: "assistant", text: "Second", at: 1_760_000_002 };
+    const read = (steps: Step[]) =>
+      module.importConversationsFromSource(sourceOf("conversations.json", [EXPORTS[app](steps)]));
+    await read([u, open]);
+    assert.deepEqual(await read([u, added, open]), { imported: 0, failed: 0, updated: 1 });
+    const records = messages.get(threads[0].id) ?? [];
+    assert.deepEqual(texts(records), ["Hi", "First", "Second"]);
+    assert.equal(records[2].parentId, records[0].id);
+    assert.equal(savedHeads.get(threads[0].id), records[1].id);
+    savedHeads.set(threads[0].id, "picked here");
+    await read([u, added, { ...open, id: "c", text: "Third", at: 1_760_000_003 }, open]);
+    assert.equal(savedHeads.get(threads[0].id), "picked here");
+  });
+}
+
+test("a ChatGPT chat whose first prompt was edited comes in as its own chat, once", async () => {
+  const { module, threads, messages } = harness();
+  const read = (id: string) => {
+    const step = { id, parent: null, role: "user", text: id, at: 1_760_000_000 };
+    return module.importConversationsFromSource(sourceOf("conversations.json", [EXPORTS.ChatGPT([step])]));
+  };
+  await read("old");
+  assert.deepEqual(await read("new"), { imported: 1, failed: 0 });
+  assert.deepEqual(await read("new"), { imported: 0, failed: 0, unchanged: 1 });
+  assert.deepEqual(threads.map(({ id }) => texts(messages.get(id))), [["old"], ["new"]]);
+  messages.set(threads[0].id, []);
+  assert.deepEqual(await read("old"), { imported: 0, failed: 0, unchanged: 1 });
+});
+
+test("a tool call that finished since the last export gets its result", async () => {
+  const { module, threads, messages } = harness();
+  const read = (done: boolean) => {
+    const call = { id: "t1", type: "function", function: { name: "read", arguments: "{}" } };
+    const rows = [
+      { id: "u", parent: null, role: "user", content: "Hi" },
+      { id: "a", parent: "u", role: "assistant", content: "", toolCalls: [call] },
+      ...(done ? [{ id: "t", parent: "a", role: "tool", content: "ok", toolCallId: "t1" }] : []),
+    ].map((row, at) => ({ ...row, type: "text", timestamp: 1_760_000_000_000 + at }));
+    const conv = { id: "llama-00000002", name: "Chat", currNode: rows.at(-1)?.id };
+    return module.importConversationsFromSource(sourceOf("chats.json", [{ conv, messages: rows }]));
+  };
+  await read(false);
+  assert.deepEqual(await read(true), { imported: 0, failed: 0, updated: 1 });
+  assert.deepEqual(await read(true), { imported: 0, failed: 0, unchanged: 1 });
+  const records = messages.get(threads[0].id) ?? [];
+  assert.equal(records.length, 2);
+  assert.equal((records[1].content as ReadonlyArray<{ result?: string }>)[0].result, "ok");
+});
+
+test("a chat deleted here comes back when its file is picked again, and only once", async () => {
+  const { module, threads, tombstones } = harness();
+  const read = () => module.importConversationsFromSource(exported("llama.cpp", 2));
+  await read();
+  tombstones.add(threads.splice(0)[0].id);
+  assert.deepEqual(await read(), { imported: 1, failed: 0 });
+  assert.deepEqual(await read(), { imported: 0, failed: 0, unchanged: 1 });
+});
+
 function message(
   id: string,
   threadId: string,
@@ -207,11 +366,19 @@ function backup() {
       instructions: "Be brief",
       rootPath: "/old/machine/Research-p1",
       sandboxPath: "/old/machine/Research-p1/sandbox",
+      memoryMode: "off",
       archived: false,
       createdAt: 900,
       updatedAt: 950,
     },
-    { id: "p2", name: "Unused", archived: false, createdAt: 1, updatedAt: 1 },
+    {
+      id: "p2",
+      name: "Unused",
+      memoryMode: "project_only",
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    },
   ];
   const threads: ThreadRecord[] = [
     {
@@ -277,10 +444,16 @@ test("a Studio backup restores one chat per thread, with titles, branches, archi
   assert.equal(recipe.projectId, null);
 
   assert.deepEqual(
-    projects.map(({ id, name, instructions, rootPath }) => ({ id, name, instructions, rootPath })),
+    projects.map(({ id, name, instructions, rootPath, memoryMode }) => ({
+      id,
+      name,
+      instructions,
+      rootPath,
+      memoryMode,
+    })),
     [
-      { id: "p1", name: "Research", instructions: "", rootPath: undefined },
-      { id: "p2", name: "Unused", instructions: "", rootPath: undefined },
+      { id: "p1", name: "Research", instructions: "", rootPath: undefined, memoryMode: "off" },
+      { id: "p2", name: "Unused", instructions: "", rootPath: undefined, memoryMode: "project_only" },
     ],
   );
 
@@ -372,6 +545,28 @@ test("an existing project is left as it is, and importing into a project overrid
   await into.module.importConversationsFromSource(sourceOf("backup.json", backup()), "target");
   assert.deepEqual(into.projects, []);
   assert.deepEqual(into.threads.map(({ projectId }) => projectId), ["target", "target"]);
+});
+
+test("a Qwen Chat account export opens every chat it wraps", async () => {
+  const chat = (title: string) => ({
+    title,
+    chat: {
+      history: {
+        currentId: "a",
+        messages: {
+          u: { id: "u", parentId: null, role: "user", content: "Which shop?", timestamp: 1 },
+          a: { id: "a", parentId: "u", role: "assistant", content: "", content_list: [{ phase: "answer", content: title }], timestamp: 2 },
+        },
+      },
+    },
+  });
+  const { module, threads, messages } = harness();
+  const wrapped = { success: true, request_id: "r", data: [chat("One"), chat("Two")] };
+
+  assert.deepEqual(await module.importConversationsFromSource(sourceOf("qwen.json", wrapped)), { imported: 2, failed: 0 });
+  assert.deepEqual(threads.map(({ title }) => title), ["One", "Two"]);
+  assert.deepEqual(threads.map(({ id }) => messages.get(id)?.at(-1)?.content), [[{ type: "text", text: "One" }], [{ type: "text", text: "Two" }]]);
+  assert.deepEqual(await module.importConversationsFromSource(sourceOf("other.json", { data: [{ a: 1 }] })), { imported: 0, failed: 0 });
 });
 
 test("the archived-only export imports just its archived chats", async () => {
@@ -483,6 +678,29 @@ test("restored messages carry no link to the server run that produced them", asy
   assert.deepEqual(assistant?.content, [{ type: "text", text: "hello" }]);
 });
 
+test("a restored Deep research plan that was stopped is still marked as stopped", async () => {
+  const run = { researchRunId: "r-1", researchStatus: "cancelled", serverManaged: true };
+  const data = {
+    version: 1,
+    threadCount: 1,
+    projects: [],
+    threads: [{ id: "t1", title: "Run", modelType: "base", archived: false, createdAt: 1 }],
+    messages: [
+      message("u1", "t1", null, "user", "May my rent go up?", 1),
+      { ...message("a1", "t1", "u1", "assistant", "", 2), content: [], metadata: run },
+      message("u2", "t1", "a1", "user", "And by how much?", 3),
+      { ...message("a2", "t1", "u2", "assistant", "Research cancelled.", 4), metadata: run },
+    ],
+  };
+  const { module, messages } = harness();
+  await module.importConversationsFromSource(sourceOf("b.json", data));
+  const [records] = [...messages.values()];
+  assert.deepEqual(
+    records.filter(({ role }) => role === "assistant").map(({ metadata }) => metadata),
+    [{ incomplete: { reason: "cancelled" } }, {}],
+  );
+});
+
 test("a chat whose last message was deleted comes back, and so does a project with no chats", async () => {
   const data = backup();
   data.threads.push({
@@ -531,8 +749,7 @@ test("a fork keeps its badge when only the branch-point message is gone", async 
 });
 
 test("a settings snapshot this build rejects costs the settings, not the chat", async () => {
-  // The backend bounds settings with ge/le, so a newer backup's value can 422 this build;
-  // retry without settings rather than drop the chat.
+  // A newer backup's settings can 422 this build.
   const saved: ThreadRecord[] = [];
   const attempts: (ThreadRecord["settings"] | undefined)[] = [];
   const module = loadWithStubs<Module>(
@@ -934,6 +1151,7 @@ test("a backup embeds only as many originals as the importer can read back as on
     },
     "@/lib/audio-utils": { fileToBase64: async () => "data" },
     "@/lib/base64-bytes": {},
+    "./utils/project-files": {},
   });
   const sizes = [50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 1024];
   const messages = [{

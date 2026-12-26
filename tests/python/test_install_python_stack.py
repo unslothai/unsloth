@@ -1,4 +1,4 @@
-"""Tests for install_python_stack._build_uv_cmd torch-backend handling."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ def _hermetic_pinned_pip_config(request):
 
 
 class TestUvOnlyBinaryOnPinnedCommands:
-    """uv ignores PIP_ONLY_BINARY, so pinned uv installs must pass --only-binary to enforce it."""
+    """uv ignores PIP_ONLY_BINARY, so pinned uv installs must pass --only-binary."""
 
     PINNED = ("torch", "--index-url", "https://pin.example/whl")
     AMD = ("torch", "--index-url", "https://repo.amd.com/rocm/whl/gfx1151/")
@@ -106,13 +106,13 @@ class TestUvOnlyBinaryOnPinnedCommands:
         assert cmd[-2:] == ["--only-binary", ":all:"]
 
     def test_each_entry_becomes_its_own_flag(self):
-        """uv takes the option repeatably, not comma joined the way pip spells it."""
+        """uv takes --only-binary repeatedly, not comma joined as pip does."""
         with mock.patch.dict(os.environ, {"PIP_ONLY_BINARY": ":none:,numpy"}):
             cmd = self._uv_cmd(self.PINNED)
         assert cmd[-4:] == ["--only-binary", ":none:", "--only-binary", "numpy"]
 
     def test_an_amd_arch_pin_exempts_rocm_on_the_uv_leg(self):
-        """Every torch on a gfx* index requires rocm[libraries], published as an sdist alone."""
+        """Every torch on a gfx* index requires rocm[libraries], published only as an sdist."""
         with mock.patch.dict(os.environ, {"PIP_ONLY_BINARY": ":all:"}):
             cmd = self._uv_cmd(self.AMD)
         assert cmd[-4:] == ["--only-binary", ":all:", "--no-binary", "rocm"]
@@ -138,7 +138,6 @@ class TestUvOnlyBinaryOnPinnedCommands:
     )
     @pytest.mark.parametrize("leg", ("uv", "pip"))
     def test_no_other_pin_is_exempted(self, index, leg):
-        """Anywhere else the name would only let an index get a build past the policy."""
         with mock.patch.dict(os.environ, {"PIP_ONLY_BINARY": ":all:"}):
             args = ("torch", "--index-url", index)
             cmd = self._uv_cmd(args) if leg == "uv" else self._pip_cmd(args)
@@ -168,9 +167,7 @@ class TestUvOnlyBinaryOnPinnedCommands:
     @pytest.mark.reads_real_pip_config
     @pytest.mark.parametrize("installer", ("pip_install", "pip_install_try"))
     def test_the_flag_and_the_environment_can_never_disagree(self, monkeypatch, installer):
-        """Both come from one read. A failed read is not memoised, so asking twice let a
-        transient miss leave the flag off the argv while the retry put the policy in the
-        environment, which uv never reads."""
+        """A failed config read is not memoised, so argv and env must come from one read."""
         answers = iter(({}, {"PIP_ONLY_BINARY": ":all:"}))
         monkeypatch.setattr(ips, "_pinned_pip_config_overrides", lambda *a, **k: next(answers, {}))
         monkeypatch.delenv("PIP_ONLY_BINARY", raising = False)
@@ -189,8 +186,7 @@ class TestUvOnlyBinaryOnPinnedCommands:
 
     @pytest.mark.reads_real_pip_config
     def test_the_pip_fallback_runs_with_the_env_its_exemption_came_from(self, monkeypatch):
-        """uv fails, so pip_install falls back. Had run() read the config again, a policy that
-        appeared on that read would refuse rocm with no exemption on the argv."""
+        """run() must not re-read config, or a late policy refuses rocm with no exemption on argv."""
         answers = iter(({}, {}, {"PIP_ONLY_BINARY": ":all:"}))
         monkeypatch.setattr(ips, "_pinned_pip_config_overrides", lambda *a, **k: next(answers, {}))
         monkeypatch.delenv("PIP_ONLY_BINARY", raising = False)
@@ -208,13 +204,11 @@ class TestUvOnlyBinaryOnPinnedCommands:
         assert ("--no-binary" in pip_cmd) == bool((pip_env or {}).get("PIP_ONLY_BINARY"))
 
     def test_a_non_pinned_command_is_left_alone(self):
-        """It keeps its config file, so uv applies the operator's policy itself."""
         with mock.patch.dict(os.environ, {"PIP_ONLY_BINARY": ":all:"}):
             assert self._uv_cmd(("torch",)) == ips._build_uv_cmd(("torch",))
             assert self._pip_cmd(("torch",)) == ips._build_pip_cmd(("torch",))
 
     def test_no_policy_leaves_the_argv_untouched(self):
-        """An unconfigured host must run exactly the command main ran, AMD indexes included."""
         env = {k: v for k, v in os.environ.items() if k != "PIP_ONLY_BINARY"}
         with mock.patch.dict(os.environ, env, clear = True):
             for args in (self.PINNED, self.AMD):
@@ -223,13 +217,10 @@ class TestUvOnlyBinaryOnPinnedCommands:
 
 
 class TestBuildUvCmdTorchBackend:
-    """Verify _build_uv_cmd only adds --torch-backend when UV_TORCH_BACKEND is set."""
-
     def _call(self, args: tuple[str, ...] = ()) -> list[str]:
         return ips._build_uv_cmd(args)
 
     def test_default_no_torch_backend(self):
-        """Without UV_TORCH_BACKEND env var, no --torch-backend flag."""
         env = os.environ.copy()
         env.pop("UV_TORCH_BACKEND", None)
         with mock.patch.dict(os.environ, env, clear = True):
@@ -252,7 +243,6 @@ class TestBuildUvCmdTorchBackend:
         assert expected_flag in cmd
 
     def test_uv_torch_backend_empty(self):
-        """UV_TORCH_BACKEND="" (empty string) should NOT add --torch-backend."""
         with mock.patch.dict(os.environ, {"UV_TORCH_BACKEND": ""}):
             cmd = self._call(("somepackage",))
         assert not any(
@@ -260,7 +250,7 @@ class TestBuildUvCmdTorchBackend:
         ), f"Empty UV_TORCH_BACKEND should not add flag, got: {cmd}"
 
     def test_uv_torch_backend_skipped_for_pinned_index(self):
-        """A pinned-index command must not get --torch-backend, which redirects torch to uv's own index."""
+        """--torch-backend would redirect a pinned torch to uv's own index."""
         for pin_flag in ("--index-url", "--default-index"):
             with mock.patch.dict(os.environ, {"UV_TORCH_BACKEND": "cpu"}):
                 cmd = self._call(("torch", pin_flag, "https://download.pytorch.org/whl/cu128"))
@@ -270,10 +260,9 @@ class TestBuildUvCmdTorchBackend:
 
 
 class TestUvSafePath:
-    """_uv_safe_path hands uv a space-free `-c`/`-r` path (issue #6503)."""
+    """uv needs a space-free `-c`/`-r` path (issue #6503)."""
 
     def test_passthrough_when_no_space(self):
-        """A path without a space is returned unchanged on every platform."""
         p = "/tmp/plain/constraints.txt"
         assert ips._uv_safe_path(p) == p
 
@@ -293,17 +282,13 @@ class TestUvSafePath:
 
     @pytest.mark.skipif(ips.IS_WINDOWS, reason = "POSIX temp-copy fallback")
     def test_posix_missing_file_falls_back_to_original(self):
-        """No file to copy -> return the original path rather than raise."""
         p = "/nonexistent dir/constraints.txt"
         assert ips._uv_safe_path(p) == p
 
 
 class TestUvSafePathHardening:
-    """Edge cases for uv_safe_path + the UV_OVERRIDE channel (issue #6503)."""
-
     @pytest.mark.skipif(ips.IS_WINDOWS, reason = "POSIX temp-copy fallback")
     def test_tmpdir_with_space_falls_back(self, tmp_path, monkeypatch):
-        """A space in the temp root itself -> fall back to the original path."""
         from backend.utils import uv_path_safety as uvps
 
         spaced = tmp_path / "tmp dir with space"
@@ -316,7 +301,6 @@ class TestUvSafePathHardening:
 
     @pytest.mark.skipif(ips.IS_WINDOWS, reason = "POSIX temp-copy fallback")
     def test_alias_failure_falls_back_to_a_copy(self, tmp_path, monkeypatch):
-        """A symlink failure must still hand uv a space-free path, and not orphan the dir."""
         from backend.utils import uv_path_safety as uvps
 
         src = tmp_path / "Open Source" / "constraints.txt"
@@ -335,7 +319,6 @@ class TestUvSafePathHardening:
 
     @pytest.mark.skipif(ips.IS_WINDOWS, reason = "POSIX temp-copy fallback")
     def test_cleanup_removes_and_clears_registry(self, tmp_path):
-        """The atexit-registered cleanup removes the copies and empties the list."""
         from backend.utils import uv_path_safety as uvps
 
         src = tmp_path / "Open Source" / "constraints.txt"
@@ -352,7 +335,6 @@ class TestUvSafePathHardening:
 
     @pytest.mark.skipif(ips.IS_WINDOWS, reason = "POSIX temp-copy fallback")
     def test_uv_override_value_is_space_safe(self, tmp_path):
-        """The value stored for UV_OVERRIDE must be space-free."""
         from backend.utils import uv_path_safety as uvps
 
         overrides = tmp_path / "Open Source" / "overrides-darwin-arm64.txt"
@@ -366,7 +348,7 @@ class TestUvSafePathHardening:
 
 
 class TestUvSafePathWindowsNo8dot3:
-    """Windows volumes without 8.3 names (#14487: D:\\Program Files) must still get a space-free path."""
+    """Windows volumes without 8.3 names (#14487) must still get a space-free path."""
 
     def _spaced_constraints(self, tmp_path):
         src = tmp_path / "Program Files" / "constraints.txt"
@@ -410,7 +392,7 @@ class TestUvSafePathWindowsNo8dot3:
         assert uvps.uv_safe_path(str(src)) == str(src)
 
     def test_uv_accepts_the_returned_constraint_path(self, tmp_path, monkeypatch):
-        """End to end against the real uv. uv < 0.13 cuts a spaced -c path at the space; 0.13 reads it."""
+        """uv < 0.13 cuts a spaced -c path at the space; 0.13 reads it."""
         import shutil
         import subprocess
         import sys
@@ -454,7 +436,6 @@ class TestUvSafePathWindowsNo8dot3:
 
     @pytest.mark.skipif(not ips.IS_WINDOWS, reason = "real NTFS 8.3 names")
     def test_real_directory_without_a_short_name(self, tmp_path):
-        """A real spaced directory whose 8.3 alias was stripped, as on a D: with 8.3 creation off."""
         import subprocess
 
         from backend.utils import uv_path_safety as uvps
@@ -475,8 +456,6 @@ class TestUvSafePathWindowsNo8dot3:
 
 
 class TestPinnedIndexClearsUvEnv:
-    """Pinned installs must clear inherited UV_INDEX and UV_EXTRA_INDEX_URL, so the pinned index wins."""
-
     UV_VARS = ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
 
     def test_pinned_index_url_strips_uv_index_vars(self):
@@ -506,7 +485,6 @@ class TestPinnedIndexClearsUvEnv:
             assert var not in env, f"{var} must be cleared for a pinned-index install"
 
     def test_pinned_default_index_strips_uv_index_vars(self):
-        # default-index must be gated too, like install.sh and install.ps1 do.
         cmd = ["uv", "pip", "install", "torch", "--default-index", "https://x/cu126"]
         with mock.patch.dict(os.environ, {"UV_INDEX": "https://mirror.corp/simple"}):
             env = ips._install_env_for_cmd(cmd)
@@ -530,8 +508,6 @@ class TestPinnedIndexClearsUvEnv:
         assert env.get("PATH_SENTINEL_XYZ") == "keepme", "only uv index vars are removed"
 
     def test_pinned_cmd_strips_pip_extra_index_url(self):
-        """PIP_EXTRA_INDEX_URL is stripped for pinned commands so the pip
-        fallback cannot satisfy torch from an inherited extra index."""
         with mock.patch.dict(os.environ, {"PIP_EXTRA_INDEX_URL": "https://mirror/simple"}):
             env = ips._install_env_for_cmd(
                 ["pip", "install", "torch", "--index-url", "https://x/cu128"]
@@ -539,8 +515,6 @@ class TestPinnedIndexClearsUvEnv:
         assert env is not None and "PIP_EXTRA_INDEX_URL" not in env
 
     def test_pinned_cmd_strips_uv_torch_backend(self):
-        """UV_TORCH_BACKEND is stripped for pinned commands so uv cannot read it
-        from the environment and reroute torch off the pinned index."""
         with mock.patch.dict(os.environ, {"UV_TORCH_BACKEND": "cpu"}):
             env = ips._install_env_for_cmd(
                 ["uv", "pip", "install", "torch", "--index-url", "https://x/cu128"]
@@ -548,7 +522,7 @@ class TestPinnedIndexClearsUvEnv:
         assert env is not None and "UV_TORCH_BACKEND" not in env
 
     def test_pinned_cmd_disables_uv_config_discovery(self):
-        """Found uv.toml/pyproject config outranks the CLI index pin; pinned commands set UV_NO_CONFIG=1."""
+        """A discovered uv.toml/pyproject config outranks the CLI index pin."""
         with mock.patch.dict(os.environ, {"UV_CONFIG_FILE": "/etc/uv/uv.toml"}):
             env = ips._install_env_for_cmd(
                 ["uv", "pip", "install", "torch", "--index-url", "https://x/cu128"]
@@ -558,8 +532,7 @@ class TestPinnedIndexClearsUvEnv:
         assert "UV_CONFIG_FILE" not in env
 
     def test_pinned_cmd_disables_pip_config_files(self):
-        """Only devnull reaches a SITE or GLOBAL pip.conf; measured on pip 26.2, naming a real file
-        suppresses only the per-user file, so a venv-level no-index still killed the pin."""
+        """Only devnull disables SITE and GLOBAL pip.conf; naming a real file does not."""
         env = ips._install_env_for_cmd(
             ["uv", "pip", "install", "torch", "--index-url", "https://x/cu128"]
         )
@@ -567,15 +540,11 @@ class TestPinnedIndexClearsUvEnv:
         assert env.get("PIP_CONFIG_FILE") == os.devnull
 
     def test_non_pinned_cmd_keeps_uv_config_discovery(self):
-        """Non-pinned installs inherit the caller env unchanged, so a user's uv
-        configuration still applies to base packages."""
         env = ips._install_env_for_cmd(["uv", "pip", "install", "unsloth"])
         assert env is None
 
 
 class TestSdistOnlyBuildArgs:
-    """Hardened configs must not fail extras; a package-scoped --no-binary exempts only those names."""
-
     def test_emits_no_binary_for_every_sdist_only_package(self):
         args = ips._sdist_only_build_args(*ips.SDIST_ONLY_PACKAGES)
         for name in ips.SDIST_ONLY_PACKAGES:
@@ -585,20 +554,26 @@ class TestSdistOnlyBuildArgs:
         assert len(args) == 2 * len(ips.SDIST_ONLY_PACKAGES)
 
     def test_openai_whisper_is_covered(self):
-        """The package named in the issue, and the transitive one behind omegaconf."""
         assert "openai-whisper" in ips.SDIST_ONLY_PACKAGES
         # omegaconf pins antlr4 below the 4.13.2 wheel, so it arrives as an sdist and fails no-build.
         assert "antlr4-python3-runtime" in ips.SDIST_ONLY_PACKAGES
 
+    def test_claude_agent_sdk_never_installs_its_bundled_cli_wheel(self):
+        assert "claude-agent-sdk" in ips.SDIST_ONLY_PACKAGES
+        assert "claude-agent-sdk" in ips._extras_sdist_only_packages()
+        extras = (ips.REQ_ROOT / "extras.txt").read_text(encoding = "utf-8").splitlines()
+        assert any(line.startswith("claude-agent-sdk==") for line in extras)
+        for name in ("studio.txt", "no-torch-runtime.txt", "extras-no-deps.txt"):
+            text = (ips.REQ_ROOT / name).read_text(encoding = "utf-8")
+            assert "claude-agent-sdk" not in text, f"{name} installs without the sdist-only flags"
+
     def test_flags_survive_translation_to_uv(self):
-        """uv is the primary path, so the flags must reach _build_uv_cmd intact."""
         cmd = ips._build_uv_cmd(tuple(ips._sdist_only_build_args(*ips.SDIST_ONLY_PACKAGES)))
         for name in ips.SDIST_ONLY_PACKAGES:
             assert name in cmd
         assert cmd.count("--no-binary") == len(ips.SDIST_ONLY_PACKAGES)
 
     def test_flags_survive_translation_to_pip(self):
-        """And the pip FALLBACK must carry them too, for the uv-less/uv-broken case."""
         cmd = ips._build_pip_cmd(tuple(ips._sdist_only_build_args(*ips.SDIST_ONLY_PACKAGES)))
         for name in ips.SDIST_ONLY_PACKAGES:
             assert name in cmd
@@ -614,8 +589,7 @@ class TestSdistOnlyBuildArgs:
         ],
     )
     def test_mecab_is_exempted_only_where_it_has_no_wheel(self, is_macos, version, expected):
-        """MeCab is exempt only on macOS cp314+, where 0.996.5 has no wheel; elsewhere it must stay
-        a wheel."""
+        """MeCab 0.996.5 has no wheel on macOS cp314+; elsewhere it must stay a wheel."""
         with (
             mock.patch.object(ips, "IS_MACOS", is_macos),
             mock.patch.object(sys, "version_info", version),
@@ -647,7 +621,6 @@ class TestSdistOnlyBuildArgs:
         pytest.fail("no pip_install(req=.../diffusers-pin.txt) call found")
 
     def test_the_extras_step_actually_passes_them(self):
-        """The fix is the extras pip_install call site, which is fatal and must pass the exemptions."""
         tree = ast.parse(Path(ips.__file__).read_text(encoding = "utf-8"))
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "pip_install"):
@@ -668,8 +641,7 @@ class TestSdistOnlyBuildArgs:
         pytest.fail("no pip_install(req=.../extras.txt) call found")
 
     def test_matches_the_ci_nobuild_allowlists(self):
-        """Pin the sdist allowlist to CI's clean-machine-assert.sh, or an unaudited package gets
-        exempted."""
+        """CI's no-build allowlists must cover these sdists, or an unaudited package gets exempted."""
         repo = Path(ips.__file__).resolve().parents[1]
         shell = (repo / ".github/scripts/clean-machine-assert.sh").read_text(encoding = "utf-8")
         allow = shell[shell.index('_allow="$(printf') :]
@@ -684,7 +656,7 @@ class TestSdistOnlyBuildArgs:
 
 
 class TestHardenedPipConfigRelaxation:
-    """Shipped requirements are unhashed, so PIP_REQUIRE_HASHES=0 goes in the env to override pip.conf."""
+    """Requirements are unhashed, so PIP_REQUIRE_HASHES=0 in the env must override pip.conf."""
 
     HOSTILE = {
         "PIP_REQUIRE_HASHES": "1",
@@ -694,9 +666,6 @@ class TestHardenedPipConfigRelaxation:
     }
 
     def test_uv_commands_are_left_alone(self):
-        """uv reads none of the PIP_* vars, and its own no-build is handled by the
-        package-scoped --no-binary, so a uv command must still inherit the env
-        unchanged -- the mirror contract at test_non_pinned_install_keeps_user_mirror."""
         with mock.patch.dict(os.environ, self.HOSTILE):
             assert ips._install_env_for_cmd(["uv", "pip", "install", "-r", "extras.txt"]) is None
 
@@ -707,8 +676,6 @@ class TestHardenedPipConfigRelaxation:
         assert env["PIP_REQUIRE_HASHES"] == "0"
 
     def test_non_pinned_pip_keeps_the_user_mirror_and_binary_policy(self):
-        """Only hash mode is relaxed. The mirror stays, and so does only-binary --
-        the wheel-less packages are exempted per-package on the command line instead."""
         with mock.patch.dict(
             os.environ,
             dict(self.HOSTILE, PIP_INDEX_URL = "https://mirror.corp/simple"),
@@ -726,8 +693,7 @@ class TestHardenedPipConfigRelaxation:
             assert ips._install_env_for_cmd(["python", "-m", "ensurepip", "--upgrade"]) is None
 
     def test_pinned_cmd_clears_hash_mode_only(self):
-        """Only hash enforcement is cleared, since unhashed requirements cannot satisfy it; other
-        hardening such as only-binary stays, or a compromised mirror could run a source build."""
+        """Other hardening stays, or a compromised mirror could run a source build."""
         with mock.patch.dict(os.environ, self.HOSTILE):
             env = ips._install_env_for_cmd(
                 ["uv", "pip", "install", "torch", "--index-url", "https://x/cu128"]
@@ -740,8 +706,7 @@ class TestHardenedPipConfigRelaxation:
         assert env["UV_NO_CONFIG"] == "1"
 
     def test_pinned_cmd_clears_an_upload_cutoff_uv_alone_would_honour(self):
-        """Only uv reads it, and pip_install falls back to pip whenever uv fails, so
-        honouring it on the uv leg alone lets the fallback install past the cutoff."""
+        """Only uv reads the cutoff, so the pip fallback would install past it."""
         with mock.patch.dict(os.environ, self.HOSTILE):
             env = ips._install_env_for_cmd(
                 ["uv", "pip", "install", "torch", "--index-url", "https://x/cu128"]
@@ -749,8 +714,7 @@ class TestHardenedPipConfigRelaxation:
         assert "UV_EXCLUDE_NEWER" not in env
 
     def test_pinned_cmd_clears_forced_source_builds(self):
-        """Dropping it is hardening: it would force torch to be BUILT from an sdist the
-        pinned index does not serve."""
+        """A forced source build would need a torch sdist, which the pinned index does not serve."""
         with mock.patch.dict(os.environ, {"PIP_NO_BINARY": ":all:", "UV_NO_BINARY": ":all:"}):
             env = ips._install_env_for_cmd(
                 ["python", "-m", "pip", "install", "torch", "--index-url", "https://x/cu128"]
@@ -782,8 +746,7 @@ class TestHardenedPipConfigRelaxation:
         )
 
     def test_devnull_gives_the_operators_policy_and_transport_back(self):
-        """only-binary is the security half; cert / proxy / trusted-host are the half
-        that makes a private index reachable, which devnull alone used to drop."""
+        """devnull alone also drops cert, proxy and trusted-host, needed for private indexes."""
         overrides = self._overrides()
         assert overrides["PIP_ONLY_BINARY"] == ":all:"
         assert overrides["PIP_CERT"] == "/etc/ssl/corp.pem"
@@ -791,8 +754,6 @@ class TestHardenedPipConfigRelaxation:
         assert overrides["PIP_TRUSTED_HOST"] == "a.corp b.corp"
 
     def test_the_pin_and_the_unsatisfiable_policy_never_come_back(self):
-        """The pin replaces the source keys, no-binary would force a source build, and
-        require-hashes cannot be met. None may come back."""
         overrides = self._overrides()
         for name in (
             "PIP_INDEX_URL",
@@ -822,8 +783,6 @@ class TestHardenedPipConfigRelaxation:
         ],
     )
     def test_a_pip_that_cannot_answer_changes_nothing(self, outcome):
-        """On the path to every pinned install, so anything but a clean listing has to
-        degrade to no overrides."""
         kwargs = (
             {"side_effect": outcome}
             if isinstance(outcome, Exception)
@@ -834,8 +793,6 @@ class TestHardenedPipConfigRelaxation:
 
     @pytest.mark.reads_real_pip_config
     def test_only_a_successful_read_is_cached(self):
-        """A transient miss must not cost the operator their cert and proxy for the rest
-        of the run."""
         listing = b"global.cert='/etc/ssl/corp.pem'\n"
         with mock.patch.object(ips.subprocess, "run", side_effect = OSError("wedged")):
             assert ips._pinned_pip_config_overrides() == {}
@@ -859,8 +816,6 @@ class TestHardenedPipConfigRelaxation:
             assert ips._parse_pinned_pip_config(listing) == {}
 
     def test_a_command_section_beats_global_for_a_scalar(self):
-        """pip's own precedence for a single-valued option, resolved by position, not by
-        the order the listing prints the two lines in."""
         for listing in (
             b"global.timeout='30'\ninstall.timeout='9'\n",
             b"install.timeout='9'\nglobal.timeout='30'\n",
@@ -868,7 +823,6 @@ class TestHardenedPipConfigRelaxation:
             assert ips._parse_pinned_pip_config(listing)["PIP_TIMEOUT"] == "9"
 
     def test_the_section_read_is_the_one_pip_would_apply(self):
-        """A PIP_ variable is command-wide, so each pip command must read its own [section] of pip.conf."""
         listing = (
             b"global.timeout='30'\ninstall.only-binary=':all:'\n"
             b"install.timeout='9'\ndownload.timeout='5'\ndownload.cert='/etc/dl.pem'\n"
@@ -898,13 +852,7 @@ class TestHardenedPipConfigRelaxation:
 
     @pytest.mark.reads_real_pip_config
     def test_the_xpu_download_gets_the_download_section(self):
-        """_ensure_xpu_triton's pinned fetch is a `pip download`, so a corporate
-        `[download] cert` must reach it rather than an `[install]` one.
-
-        PIP_CERT is cleared first: the caller's environment legitimately wins over the
-        re-assertion, so a host that exports one would otherwise make this assert on the
-        ambient value and pass or fail for reasons that have nothing to do with sections.
-        """
+        """PIP_CERT is cleared because the caller's exported value would win over the config."""
         listing = b"download.cert='/etc/dl.pem'\ninstall.cert='/etc/inst.pem'\n"
         env_without_cert = {k: v for k, v in os.environ.items() if k != "PIP_CERT"}
         with (
@@ -935,16 +883,12 @@ class TestHardenedPipConfigRelaxation:
         assert env["PIP_CERT"] == "/etc/corp.pem"
 
     def test_a_repeatable_option_accumulates_across_sections(self):
-        """pip accumulates [global] and [install] repeatable options; a section value must not drop
-        :all:."""
         listing = b"global.only-binary=':all:'\ninstall.only-binary='numpy'\n"
         assert ips._parse_pinned_pip_config(listing, "install")["PIP_ONLY_BINARY"] == ":all:,numpy"
         certs = b"global.cert='/etc/g.pem'\ninstall.cert='/etc/i.pem'\n"
         assert ips._parse_pinned_pip_config(certs, "install")["PIP_CERT"] == "/etc/i.pem"
 
     def test_a_non_utf8_listing_is_decoded_the_way_the_child_wrote_it(self, monkeypatch):
-        """A piped child writes its locale encoding, the ANSI code page on Windows, so decode it
-        with that."""
         path = "C:\\Soci\u00e9t\u00e9\\ca.pem"
         listing = f"global.cert={path!r}\n".encode("cp1252")
         monkeypatch.setattr(ips.locale, "getpreferredencoding", lambda *a: "cp1252")
@@ -957,8 +901,6 @@ class TestHardenedPipConfigRelaxation:
 
     @pytest.mark.reads_real_pip_config
     def test_a_wedged_pip_costs_the_run_one_budget_not_one_per_command(self, monkeypatch):
-        """Failures are not memoised, so a transient miss cannot cost the operator their cert; a
-        wedged pip must spend one timeout budget for the whole run, not one per pinned command."""
         attempts = []
 
         def always_fails(cmd, **kwargs):
@@ -976,8 +918,6 @@ class TestHardenedPipConfigRelaxation:
 
     @pytest.mark.reads_real_pip_config
     def test_a_cheap_failure_does_not_spend_the_budget(self, monkeypatch):
-        """A fresh venv has no pip at first and that answer is instant, so it must not spend the
-        timeout budget, or the cert is lost once pip appears."""
         calls = []
 
         def missing_then_present(cmd, **kwargs):
@@ -995,7 +935,6 @@ class TestHardenedPipConfigRelaxation:
 
     @pytest.mark.reads_real_pip_config
     def test_the_read_dictates_the_child_encoding(self, monkeypatch):
-        """Sniffing cannot recover an undictated encoding, so the child is told one."""
         seen = {}
 
         def fake_run(cmd, **kwargs):
@@ -1009,8 +948,6 @@ class TestHardenedPipConfigRelaxation:
         assert seen.get("PYTHONIOENCODING") == "utf-8"
 
     def test_trusted_host_takes_section_precedence_instead(self):
-        """trusted-host takes the section value, not an accumulated list, so a dropped host stays
-        untrusted."""
         hosts = b"global.trusted-host='global-a.corp'\ninstall.trusted-host='install-b.corp'\n"
         assert (
             ips._parse_pinned_pip_config(hosts, "install")["PIP_TRUSTED_HOST"] == "install-b.corp"
@@ -1019,7 +956,6 @@ class TestHardenedPipConfigRelaxation:
         assert ips._parse_pinned_pip_config(many, "install")["PIP_TRUSTED_HOST"] == "a.corp b.corp"
 
     def test_a_reset_entry_keeps_its_order(self):
-        """pip applies repeatable options in order, and :none: empties the set, so a re-add must survive."""
         listing = (
             b"global.only-binary='probe-sdist,probe-wheel'\n"
             b"install.only-binary=':none:,probe-sdist'\n"
@@ -1049,7 +985,6 @@ class TestHardenedPipConfigRelaxation:
         assert ips._parse_pinned_pip_config(listing) == expected
 
     def test_the_callers_own_environment_wins(self):
-        """The re-assertion fills gaps; it never overwrites a variable the caller set."""
         with (
             mock.patch.object(
                 ips,
@@ -1074,8 +1009,7 @@ class TestHardenedPipConfigRelaxation:
     def test_only_binary_from_the_environment_adds_to_the_file(
         self, configured, exported, expected
     ):
-        """only-binary accumulates: measured on pip 26.2, the file's entries apply first and the
-        environment's after them. Letting the variable replace the file lost the file's rule."""
+        """Measured on pip 26.2: only-binary applies the file's entries first, then the environment's."""
         with (
             mock.patch.object(
                 ips,
@@ -1092,9 +1026,7 @@ class TestHardenedPipConfigRelaxation:
         assert flags == expected.split(",")
 
     def test_no_uv_env_var_is_invented_for_a_uv_toml_no_build(self):
-        """Measured on uv 0.10.7: UV_NO_BUILD / UV_NO_BINARY / UV_ONLY_BINARY are not uv
-        environment variables, so nothing here may pretend to carry a uv.toml no-build
-        onto a pinned command."""
+        """uv 0.10.7 does not read UV_NO_BUILD, UV_NO_BINARY or UV_ONLY_BINARY from the environment."""
         src = STACK_SOURCE
         assert (
             "_uv_config_build_policy" not in src
@@ -1112,13 +1044,10 @@ class TestHardenedPipConfigRelaxation:
         ],
     )
     def test_only_a_real_pip_install_is_relaxed(self, cmd):
-        """Keyed on the pip SUBCOMMAND, not on the word appearing anywhere in argv."""
         with mock.patch.dict(os.environ, self.HOSTILE):
             assert ips._install_env_for_cmd(cmd) is None
 
     def test_the_parent_environment_is_never_mutated(self):
-        """The relaxation is a child-env override. Leaking it into os.environ would
-        weaken the user's policy for their own later pip commands in this session."""
         with mock.patch.dict(os.environ, self.HOSTILE):
             ips._install_env_for_cmd(["python", "-m", "pip", "install", "x"])
             ips._install_env_for_cmd(["uv", "pip", "install", "x", "--index-url", "https://y"])
@@ -1151,12 +1080,9 @@ class TestHardenedPipConfigRelaxation:
         [[], [""], ["uv"], ["python"], ["python", "-m"], ["python", "-m", "pip"]],
     )
     def test_a_degenerate_command_never_raises(self, cmd):
-        """run() routes EVERY command through this, so a non-command must not IndexError."""
         assert ips._install_env_for_cmd(cmd) is None
 
     def test_the_pip_fallback_receives_the_relaxation(self):
-        """End of the real path: uv fails, pip_install falls back through run(), and
-        that pip command is the one #8530 died on."""
         seen: dict = {}
 
         def _fake_run(label, cmd, *a, **kw):
@@ -1180,8 +1106,6 @@ class TestHardenedPipConfigRelaxation:
 
 
 class TestProgressLineNotes:
-    """_progress() leaves the cursor mid-line; print a newline before any message between steps."""
-
     def _render(
         self,
         emit,
@@ -1267,8 +1191,6 @@ class TestProgressLineNotes:
         assert out == f"{' ' * (ips._INDENT + ips._COL)}standalone\n"
 
     def test_step_still_closes_an_active_bar(self):
-        """_step() handed its inline line-break logic to _end_progress_line(); it
-        must keep breaking out of the bar."""
         out = self._render(
             lambda: (ips._progress("dependency overrides"), ips._step("deps", "installed"))
         )
@@ -1276,9 +1198,6 @@ class TestProgressLineNotes:
         assert len(bar_lines) == 1 and "installed" not in bar_lines[0], out
 
     def test_progress_line_state_is_cleared(self):
-        """A stale _PROGRESS_LINE_ACTIVE blank-lines the next note instead of
-        closing a bar that is no longer open."""
-
         def emit():
             ips._progress("dependency overrides")
             ips._note("first")
@@ -1289,8 +1208,6 @@ class TestProgressLineNotes:
         assert "\n\n" not in out, out
 
     def test_uv_fallback_warning_does_not_glue_onto_the_bar(self):
-        """Uses a real producer, not _note(): pip_install() warns on the uv fallback while its step
-        bar is open; the first fix pass only converted ' message' call sites and missed it."""
         fake = mock.Mock(returncode = 1, stdout = "uv output")
         with (
             mock.patch.object(ips, "USE_UV", True),
@@ -1309,8 +1226,6 @@ class TestProgressLineNotes:
         assert "uv failed" not in bar_lines[0], f"warning glued onto the bar: {bar_lines[0]!r}"
 
     def test_no_bare_print_calls(self):
-        """The line-close lives in _safe_print(), so a direct print() anywhere in
-        the module silently reintroduces the glued-line bug."""
         src = Path(ips.__file__).read_text(encoding = "utf-8")
         tree = ast.parse(src)
         allowed = [
@@ -1332,8 +1247,6 @@ class TestProgressLineNotes:
         )
 
     def test_no_direct_stdout_writes(self):
-        """Copying _progress()'s sys.stdout.write idiom elsewhere would glue onto
-        the bar again while still passing test_no_bare_print_calls."""
         tree = ast.parse(Path(ips.__file__).read_text(encoding = "utf-8"))
         allowed = [
             (n.lineno, n.end_lineno)
@@ -1357,8 +1270,6 @@ class TestProgressLineNotes:
         )
 
     def test_no_message_starts_with_a_newline(self):
-        """_safe_print() closes the bar itself now, so a message literal still
-        opening with \\n emits a second newline and a blank line."""
         tree = ast.parse(Path(ips.__file__).read_text(encoding = "utf-8"))
 
         def leads_with_newline(node) -> bool:
@@ -1383,8 +1294,7 @@ class TestProgressLineNotes:
         )
 
     def test_note_wraps_at_the_value_column_on_a_narrow_terminal(self):
-        """Wrapping is all that separates _note() from _safe_print(), and no other
-        test makes it wrap: every message fits one line at COLUMNS=100."""
+        """The message must wrap, and every message fits one line at COLUMNS=100."""
         msg = (
             "AMD GPU detected but ROCm PyTorch could not be auto-installed. Manual install "
             "may be required. See: https://unsloth.ai/docs/get-started/install/amd"
@@ -1398,22 +1308,16 @@ class TestProgressLineNotes:
         assert any("https://unsloth.ai/docs" in ln for ln in lines), out
 
     def test_note_falls_back_to_the_flat_indent_in_verbose_mode(self):
-        """Verbose prints no bar and no step line, so the value column would indent
-        under nothing while neighbouring messages sit at column 3."""
         out = self._render(lambda: ips._note("hello"), verbose = True)
         assert out == "   hello\n", repr(out)
 
     def test_note_still_aligns_when_colour_is_on(self):
-        """The layout must survive a colour terminal, where every line carries ANSI
-        codes that occupy no columns."""
         out = self._render(lambda: ips._note("hello"), color = True)
         assert "\033[" in out, "expected ANSI codes with _HAS_COLOR on"
         plain = re.sub(r"\033\[[0-9;]*m", "", out)
         assert plain == f"{' ' * (ips._INDENT + ips._COL)}hello\n", repr(plain)
 
     def test_safe_print_to_stderr_survives_a_closed_stdout(self):
-        """_safe_print() touches stdout on every call now, so stderr-bound manifest
-        errors must not die on an unrelated stdout failure."""
         closed = io.StringIO()
         closed.close()
         err = io.StringIO()
@@ -1426,8 +1330,6 @@ class TestProgressLineNotes:
         assert err.getvalue() == "error: boom\n"
 
     def test_install_entry_clears_a_stale_progress_line(self):
-        """_PROGRESS_LINE_ACTIVE outlives an aborted run, and now every _safe_print()
-        reads it, so a stale flag newlines the next run."""
         src = Path(ips.__file__).read_text(encoding = "utf-8")
         fn = next(
             n
@@ -1445,8 +1347,6 @@ class TestProgressLineNotes:
 
 
 class TestBuildPipCmdUpgradeIntent:
-    """pip has no --upgrade-package, so uv's flag must be translated; dropping it made updates no-ops."""
-
     def test_update_path_keeps_the_upgrade_intent(self):
         cmd = ips._build_pip_cmd(
             ("--no-cache-dir", "--upgrade-package", "unsloth", "--upgrade-package", "unsloth-zoo")
@@ -1470,8 +1370,7 @@ class TestBuildPipCmdUpgradeIntent:
 
 
 class TestDamagedCorePayloadRepair:
-    """An upgrade of a distribution already at the wanted version installs nothing: uv audits it and
-    pip calls it satisfied, both reading metadata a payload quarantine leaves intact."""
+    """An upgrade at the wanted version installs nothing, since uv and pip read only the intact metadata."""
 
     def test_the_uv_command_targets_only_the_named_package(self):
         cmd = ips._build_uv_cmd(
@@ -1516,7 +1415,6 @@ class TestDamagedCorePayloadRepair:
         ips._repair_damaged_core_payload(("unsloth", "unsloth-zoo"))
 
     def test_a_local_checkout_is_left_alone(self, monkeypatch):
-        """Its core packages are an editable overlay, not an index install."""
         monkeypatch.setattr(
             ips.install_manifest,
             "damaged_payload_files",
@@ -1535,8 +1433,6 @@ class TestDamagedCorePayloadRepair:
         ips._repair_damaged_core_payload(("unsloth",))
 
     def test_a_repair_that_leaves_the_files_missing_fails(self, monkeypatch, capsys):
-        """Otherwise the pass that follows audits the intact metadata as
-        satisfied and write_manifest records a success nothing rechecks."""
         monkeypatch.setattr(
             ips.install_manifest, "damaged_payload_files", lambda name, **kwargs: ["gone"]
         )
@@ -1545,8 +1441,6 @@ class TestDamagedCorePayloadRepair:
         assert ips._repair_damaged_core_payload(("unsloth",)) is False
 
     def test_a_reinstall_that_restored_the_files_is_a_success(self, monkeypatch):
-        """Judged on the tree, not pip's exit code: uv and pip both exit non-zero
-        for reasons that have nothing to do with the payload."""
         seen = {"n": 0}
 
         def scan(name, **kwargs):
@@ -1561,7 +1455,6 @@ class TestDamagedCorePayloadRepair:
         assert ips._repair_damaged_core_payload(("unsloth",)) is True
 
     def test_an_absent_distribution_is_refused_after_the_core_phase(self, monkeypatch):
-        """SKIP_STUDIO_BASE=1 skips the core phase, so only this check catches unsloth-zoo missing."""
         monkeypatch.setattr(ips.install_manifest, "damaged_payload_files", lambda *a, **k: [])
         monkeypatch.setattr(ips.install_manifest, "installed_versions", lambda name: [])
         monkeypatch.setattr(ips, "_safe_print", lambda *a, **k: None)
@@ -1578,8 +1471,6 @@ class TestDamagedCorePayloadRepair:
         assert ips._core_package_names("unsloth-nightly") == ("unsloth-nightly",)
 
     def test_the_default_is_recognised_however_it_is_spelled(self):
-        """verify_install canonicalizes, and the two disagreeing meant the deep
-        check scanned zoo, forced a pass, and no repair gate would touch it."""
         for spelling in ("Unsloth", "UNSLOTH", "UnSloth"):
             assert ips._core_package_names(spelling)[1:] == ("unsloth-zoo",), spelling
         assert ips._core_package_names("uns_loth") == ("uns_loth",)
@@ -1599,9 +1490,6 @@ class TestDamagedCorePayloadRepair:
         assert gate < source.index("install_manifest.write_manifest(")
 
     def test_a_reinstall_that_removed_the_distribution_fails(self, monkeypatch):
-        """--force-reinstall uninstalls before it installs, and a failure in
-        between leaves nothing: an absent distribution has no RECORD, so the
-        payload scan alone would call the repair a success."""
         scans = {"n": 0}
 
         def scan(name, **kwargs):
@@ -1620,7 +1508,6 @@ class TestDamagedCorePayloadRepair:
         assert "if not _repair_damaged_core_payload(" in source
 
     def test_the_repair_runs_before_the_core_phase(self):
-        """After it, the upgrade would already have audited the damage as fine."""
         source = inspect.getsource(ips)
         repair = source.index("_repair_damaged_core_payload(_core_package_names")
         core = source.index("# 3. Core packages")
@@ -1631,8 +1518,6 @@ class TestDuplicateCoreMetadataRepair:
     def test_an_unrewritable_record_stops_the_repair_before_pip_runs(
         self, tmp_path, monkeypatch, capsys
     ):
-        """An unrewritable record stops the repair before pip runs; quarantine hid it and lost the
-        evidence."""
         malformed = tmp_path / "unsloth-2026.8.12.dist-info"
         malformed.mkdir()
         (malformed / "METADATA").write_bytes(b"\xff\xfe")
@@ -1661,8 +1546,6 @@ class TestDuplicateCoreMetadataRepair:
     def test_an_unrecorded_stale_record_fails_closed_even_beside_a_good_one(
         self, tmp_path, monkeypatch, capsys
     ):
-        """A RECORD-less stale record must fail closed even beside a good one, or its files stay
-        importable."""
         unreadable = tmp_path / "unsloth-2026.8.12.dist-info"
         unreadable.mkdir()
         (unreadable / "METADATA").write_bytes(b"\xff\xfe")
@@ -1684,7 +1567,6 @@ class TestDuplicateCoreMetadataRepair:
         assert unreadable.is_dir()
 
     def test_pips_tilde_backup_is_moved_aside_so_the_loop_can_converge(self, tmp_path, monkeypatch):
-        """pip's ~ backup keeps Name: unsloth; pip uninstall skips it as invalid, so move it aside."""
         backup = _shared_setup_3(tmp_path)
         # Two records; one with the backup aside; none after uninstall; the reinstalled one.
         probes = iter((["2026.8.12", "2026.8.15"], ["2026.8.15"], [], ["2026.8.15"]))
@@ -1708,8 +1590,6 @@ class TestDuplicateCoreMetadataRepair:
         assert not backup.exists()
 
     def test_a_sole_tilde_backup_is_repaired_by_a_fresh_install(self, tmp_path, monkeypatch):
-        """A sole ~ backup from a killed pip gets a fresh install; refusing would abort on a fixable
-        state."""
         backup = _shared_setup_3(tmp_path)
         probes = iter((["2026.8.12"], [], ["2026.8.15"]))
         monkeypatch.setattr(ips.install_manifest, "installed_versions", lambda _name: next(probes))
@@ -1881,8 +1761,6 @@ class TestDuplicateCoreMetadataRepair:
         assert installs[0][2]["constrain"] is False
 
     def test_the_repair_runs_again_before_the_manifest_is_written(self):
-        """The first repair pass runs before core packages install, so a superseded record left by
-        an upgrade would survive it and write_manifest would record a null version."""
         source = inspect.getsource(ips.install_python_stack)
         first = source.index("_repair_duplicate_core_metadata")
         second = source.index("_repair_duplicate_core_metadata", first + 1)
@@ -1893,8 +1771,6 @@ class TestDuplicateCoreMetadataRepair:
         )
 
     def test_staging_relaxes_pip_hash_enforcement(self):
-        """Staging relaxes PIP_REQUIRE_HASHES, since pip wheel refuses unpinned names under require-
-        hashes."""
         env = ips._install_env_for_cmd(
             [sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", "/staged", "unsloth"]
         )
@@ -1955,7 +1831,6 @@ class TestDuplicateCoreMetadataRepair:
         return calls
 
     def test_the_replacement_is_the_release_and_index_uv_resolved(self, monkeypatch):
-        """uv has no wheel subcommand and its index config cannot be rebuilt, so uv's answer is replayed."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", True)
         self._uv_plan(monkeypatch)
@@ -1966,8 +1841,6 @@ class TestDuplicateCoreMetadataRepair:
         assert overrides["PIP_FIND_LINKS"] == "/opt/wheels"
 
     def test_the_plan_asks_uv_about_this_interpreter(self, monkeypatch):
-        """Markers and ABI tags come from the interpreter being repaired, not from
-        whichever one uv would discover on its own."""
         self._uv_only(monkeypatch)
         calls = self._uv_plan(monkeypatch)
         ips._uv_staging_plan("unsloth-zoo")
@@ -1976,8 +1849,6 @@ class TestDuplicateCoreMetadataRepair:
         assert calls[0][1]["input"] == b"unsloth-zoo"
 
     def test_a_falling_index_aborts_the_repair_rather_than_substituting(self, monkeypatch, capsys):
-        """uv fails the compile when a higher-priority index is unreachable, as first-index intends;
-        a public release must not stand in for a private one just because its mirror is down."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", True)
         self._uv_plan(monkeypatch, returncode = 1)
@@ -1985,8 +1856,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "cannot be preserved" in capsys.readouterr().err
 
     def test_offline_uv_leaves_the_install_alone(self, monkeypatch, capsys):
-        """UV_OFFLINE forbids network access and pip has no offline mode, so the
-        repair would have to break the policy to proceed."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", True)
         monkeypatch.setenv("UV_OFFLINE", "1")
@@ -2005,8 +1874,6 @@ class TestDuplicateCoreMetadataRepair:
         assert ips._uv_is_offline() is False
 
     def test_the_plan_is_skipped_when_uv_is_not_the_package_manager(self, monkeypatch):
-        """Plain pip already reads its own configuration, so there is nothing to
-        translate and no uv to ask."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", False)
         calls = self._uv_plan(monkeypatch)
@@ -2022,9 +1889,6 @@ class TestDuplicateCoreMetadataRepair:
         ),
     )
     def test_a_direct_reference_is_staged_as_written(self, monkeypatch, requirement):
-        """Overlay direct references (git URL or checkout) are their own provenance; uv appends the
-        resolved commit, so asking it would never match and abort every local duplicate-zoo
-        repair."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", True)
         calls = self._uv_plan(monkeypatch)
@@ -2037,8 +1901,6 @@ class TestDuplicateCoreMetadataRepair:
         assert ips._is_direct_reference("unsloth-zoo") is False
 
     def test_replaying_uv_replaces_pips_candidate_sources(self, monkeypatch):
-        """Replaying uv's answer replaces pip's sources; inherited PIP_NO_INDEX or extra index can
-        swap them."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", True)
         for var, value in (
@@ -2066,8 +1928,6 @@ class TestDuplicateCoreMetadataRepair:
         assert overrides["PIP_FIND_LINKS"] == ""
 
     def test_pip_transport_settings_survive_the_source_replacement(self, tmp_path, monkeypatch):
-        """Only the four source keys are removed from pip.conf; proxy, cert and trusted-host must
-        survive."""
         listing = (
             b"global.cert='/etc/ssl/corp.pem'\n"
             b"global.proxy='http://proxy.corp:8080'\n"
@@ -2102,8 +1962,6 @@ class TestDuplicateCoreMetadataRepair:
         assert Path(ips._pip_config_without_sources(str(tmp_path))).read_text() == ""
 
     def test_uv_artifact_policy_is_replayed_from_its_configuration(self, monkeypatch):
-        """A no-binary or only-binary rule must be replayed during repair, or the artifact type
-        changes: a wheel downloaded under no-binary, or an sdist built under only-binary."""
         self._uv_only(monkeypatch)
         self._uv_plan(
             monkeypatch,
@@ -2113,8 +1971,6 @@ class TestDuplicateCoreMetadataRepair:
         assert options == ["--only-binary", ":all:"]
 
     def test_the_env_spelling_of_the_artifact_policy_is_translated(self, monkeypatch):
-        """On uv 0.10.7, --emit-build-options surfaces the policy from uv.toml but not the
-        UV_ONLY_BINARY spelling, so that half is translated by hand."""
         self._uv_only(monkeypatch)
         monkeypatch.setenv("UV_ONLY_BINARY", ":all:")
         monkeypatch.delenv("PIP_ONLY_BINARY", raising = False)
@@ -2132,8 +1988,6 @@ class TestDuplicateCoreMetadataRepair:
         assert overrides.get("PIP_ONLY_BINARY") is None
 
     def test_the_keyring_provider_is_translated(self, monkeypatch):
-        """uv's keyring subprocess provider must be passed to pip too, or pip cannot fetch what uv
-        resolved."""
         self._uv_only(monkeypatch)
         monkeypatch.setenv("UV_KEYRING_PROVIDER", "subprocess")
         monkeypatch.delenv("PIP_KEYRING_PROVIDER", raising = False)
@@ -2205,8 +2059,6 @@ class TestDuplicateCoreMetadataRepair:
         assert ips._strip_userinfo(url) == bare
 
     def test_offline_still_stages_a_local_checkout(self, tmp_path, monkeypatch):
-        """A --local checkout needs no network, so UV_OFFLINE does not apply to it; refusing would
-        leave the conflict in place and fail the update for no reason."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", True)
         monkeypatch.setenv("UV_OFFLINE", "1")
@@ -2227,8 +2079,6 @@ class TestDuplicateCoreMetadataRepair:
         assert kwargs["env"]["PIP_NO_INDEX"] == "1"
 
     def test_online_local_staging_keeps_build_isolation(self, tmp_path, monkeypatch):
-        """Isolation is how the pinned build requirements are honoured, so it is only
-        given up when the alternative is breaking the no-network policy."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", True)
         calls = self._uv_plan(monkeypatch)
@@ -2238,7 +2088,6 @@ class TestDuplicateCoreMetadataRepair:
         assert kwargs["env"] is None or kwargs["env"].get("PIP_NO_INDEX") != "1"
 
     def test_offline_still_refuses_a_git_reference(self, monkeypatch, capsys):
-        """A git URL is a network fetch however direct the reference is."""
         self._uv_only(monkeypatch)
         monkeypatch.setattr(ips, "USE_UV", True)
         monkeypatch.setenv("UV_OFFLINE", "1")
@@ -2251,8 +2100,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "UV_OFFLINE" in capsys.readouterr().err
 
     def test_a_find_links_origin_does_not_displace_the_real_index(self, monkeypatch):
-        """A flat-source file:// URL goes in PIP_FIND_LINKS, never PIP_INDEX_URL, which sdist builds
-        need."""
         self._uv_only(monkeypatch)
         self._uv_plan(
             monkeypatch,
@@ -2268,7 +2115,6 @@ class TestDuplicateCoreMetadataRepair:
         assert overrides["PIP_FIND_LINKS"] == "/opt/wheels"
 
     def test_a_sole_unreadable_record_is_made_uninstallable(self, tmp_path):
-        """A sole unreadable record is rewritten, not quarantined, so pip can uninstall it."""
         record = tmp_path / "realpkg-1.2.3.dist-info"
         record.mkdir()
         (record / "METADATA").write_bytes(b"\xff\xfe")
@@ -2281,8 +2127,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "Version: 1.2.3" in written
 
     def test_a_record_without_a_manifest_fails_closed(self, tmp_path):
-        """Without a RECORD, neither pip nor this installer knows which files belong to the package,
-        so a replacement would leave files the new release drops behind."""
         record = tmp_path / "realpkg-1.2.3.dist-info"
         record.mkdir()
         (record / "METADATA").write_bytes(b"\xff\xfe")
@@ -2295,8 +2139,6 @@ class TestDuplicateCoreMetadataRepair:
         assert ips._rewrite_minimal_metadata(str(record), "realpkg") is False
 
     def test_a_path_object_is_accepted(self, tmp_path):
-        """invalid_metadata_paths() returns Path objects; passing str hid an AttributeError on real
-        records."""
         record = tmp_path / "realpkg-1.2.3.dist-info"
         record.mkdir()
         (record / "METADATA").write_bytes(b"\xff\xfe")
@@ -2306,8 +2148,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "Version: 1.2.3" in (record / "METADATA").read_text()
 
     def test_an_absent_metadata_is_synthesized_not_quarantined(self, tmp_path):
-        """A record with no METADATA is synthesized, not quarantined, since quarantine would drop
-        its RECORD."""
         record = tmp_path / "realpkg-1.2.3.dist-info"
         record.mkdir()
         (record / "RECORD").write_text("realpkg/__init__.py,,\n")
@@ -2351,8 +2191,7 @@ class TestDuplicateCoreMetadataRepair:
     )
 
     def test_the_resolved_artifact_is_pinned_by_hash(self, monkeypatch):
-        """Neither PIP_CONFIG_FILE nor --isolated stops pip reading a site pip.conf; hashes pin the
-        artifact."""
+        """Neither PIP_CONFIG_FILE nor --isolated stops pip reading a site pip.conf; hashes pin the artifact."""
         self._uv_only(monkeypatch)
         self._uv_plan(monkeypatch, stdout = self.HASHED_OUT)
         requirement, _overrides, _options = ips._uv_staging_plan("unsloth-zoo")
@@ -2361,7 +2200,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "--hash=sha256:bbbb" in requirement
 
     def test_a_hashed_requirement_reaches_pip_as_a_file(self, tmp_path):
-        """pip only accepts --hash entries from a requirements file."""
         requirement = "unsloth-zoo==1.0 \\\n    --hash=sha256:aaaa"
         args = ips._requirement_args(requirement, str(tmp_path))
         assert args[0] == "-r"
@@ -2373,8 +2211,6 @@ class TestDuplicateCoreMetadataRepair:
         assert list(tmp_path.iterdir()) == []
 
     def test_a_flat_source_with_no_index_forbids_the_index(self, monkeypatch):
-        """Keep PIP_NO_INDEX set when uv emits no index line, or pip falls back to PyPI for the same
-        version."""
         self._uv_only(monkeypatch)
         self._uv_plan(
             monkeypatch,
@@ -2399,8 +2235,6 @@ class TestDuplicateCoreMetadataRepair:
     def test_every_unreadable_record_with_a_manifest_is_made_uninstallable(
         self, tmp_path, monkeypatch
     ):
-        """An unreadable record beside a readable one must be made uninstallable or its files stay
-        importable."""
         stale = tmp_path / "unsloth-2026.8.12.dist-info"
         stale.mkdir()
         (stale / "METADATA").write_bytes(b"\xff\xfe")
@@ -2426,8 +2260,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "Name: unsloth" in (stale / "METADATA").read_text()
 
     def test_a_repaired_package_is_not_rolled_back_by_a_later_failure(self, monkeypatch):
-        """Give each package its own quarantine, or a later failure restores a stale record over the
-        repair."""
         probes = {
             "unsloth": iter((["", "2026.8.15"], ["2026.8.15"], [], ["2026.8.15"])),
             "unsloth-zoo": iter((["", "2026.8.15"],)),
@@ -2456,8 +2288,6 @@ class TestDuplicateCoreMetadataRepair:
         assert events[-1] == "restore"
 
     def test_a_direct_reference_pin_is_recognised(self, monkeypatch):
-        """uv emits name @ reference for direct overrides, so the name must be split out, not the
-        whole line."""
         self._uv_only(monkeypatch)
         self._uv_plan(
             monkeypatch,
@@ -2482,8 +2312,6 @@ class TestDuplicateCoreMetadataRepair:
         assert ips._requirement_name(line) == name
 
     def test_the_original_metadata_comes_back_when_the_repair_fails(self, tmp_path):
-        """Back up METADATA before rewriting; if staging fails, one readable record would hide the
-        repair."""
         record = _shared_setup_5(tmp_path)
         quarantine = ips._QuarantinedMetadata()
 
@@ -2507,7 +2335,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "Name: unsloth" in (record / "METADATA").read_text()
 
     def test_an_unbackable_metadata_stops_the_repair(self, tmp_path, monkeypatch, capsys):
-        """An unbackable METADATA must stop the repair, which otherwise deletes the stale dist-info."""
         record = _shared_setup_5(tmp_path)
 
         monkeypatch.setattr(
@@ -2540,8 +2367,6 @@ class TestDuplicateCoreMetadataRepair:
         assert ips._uv_staging_plan("unsloth-zoo") is None
 
     def test_the_uv_upload_cutoff_reaches_pip(self, monkeypatch):
-        """UV_EXCLUDE_NEWER must reach pip as --uploaded-prior-to, or staging can pick an excluded
-        release."""
         self._uv_only(monkeypatch)
         monkeypatch.setenv("UV_EXCLUDE_NEWER", "2026-01-01")
         monkeypatch.setattr(ips, "USE_UV", False)
@@ -2558,9 +2383,6 @@ class TestDuplicateCoreMetadataRepair:
         assert captured["cmd"][captured["cmd"].index("--uploaded-prior-to") + 1] == "2026-01-01"
 
     def test_an_unhonourable_cutoff_leaves_the_install_alone(self, monkeypatch, capsys):
-        """--uploaded-prior-to only exists from pip 25.3. Staging a newer wheel
-        anyway would silently break the policy, so the repair aborts instead, with
-        the duplicate still in place and the package still installed."""
         self._uv_only(monkeypatch)
         monkeypatch.setenv("UV_EXCLUDE_NEWER", "2026-01-01")
         monkeypatch.setattr(ips, "USE_UV", False)
@@ -2579,9 +2401,6 @@ class TestDuplicateCoreMetadataRepair:
 
     @pytest.mark.parametrize("label", ("_restore_from_staged", "the repair fallback"))
     def test_the_staged_wheel_is_reinstalled_with_pip_not_uv(self, monkeypatch, label):
-        """UV_REQUIRE_HASHES would reject the unpinned name after the uninstall
-        loop has already removed every record, leaving the package uninstalled.
-        The wheel is already built, so pip is both safe and sufficient."""
         installs = []
         monkeypatch.setattr(ips, "_step", lambda *a, **k: None)
         monkeypatch.setattr(
@@ -2609,8 +2428,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "ci_source_overlay=ci_source_overlay" in source
 
     def test_the_replacement_is_staged_before_any_record_is_removed(self, monkeypatch):
-        """The uninstall loop deletes every record, so the replacement must be staged first;
-        otherwise an unreachable index leaves the venv with no unsloth to reinstall."""
         probes = iter((["2026.8.12", "2026.8.15"], ["2026.8.15"], [], ["2026.8.15"]))
         order = []
 
@@ -2671,8 +2488,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "could not uninstall" in capsys.readouterr().err
 
     def test_a_rollback_reinstall_keeps_its_own_metadata(self, monkeypatch, tmp_path, capsys):
-        """After restoring from the staged wheel, the finally block must not run
-        quarantine.restore() over it."""
         record = tmp_path / "unsloth-2026.8.15.dist-info"
         record.mkdir()
         (record / "METADATA").write_bytes(b"\xff\xfe")
@@ -2712,8 +2527,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "Name: unsloth" in (record / "METADATA").read_text()
 
     def test_a_quarantined_backup_is_restored_when_staging_fails(self, monkeypatch, tmp_path):
-        """A ~ backup moved aside must go back if staging fails, or the venv ends worse than it was
-        found."""
         backup = _shared_setup_3(tmp_path)
         probes = iter((["2026.8.12", "2026.8.15"], ["2026.8.15"]))
 
@@ -2729,8 +2542,6 @@ class TestDuplicateCoreMetadataRepair:
         assert "Name: unsloth" in (backup / "METADATA").read_text()
 
     def test_staging_builds_a_wheel_so_the_offline_install_can_work(self):
-        """pip download leaves an sdist for a source-only index, and the following --no-index
-        install cannot fetch setuptools for its isolated build, so staging must build a wheel."""
         source = inspect.getsource(ips._stage_replacement).replace(" ", "")
         assert '"wheel",\n"--no-deps",' in source
         assert '"--wheel-dir",\nstaging,' in source
@@ -2738,8 +2549,6 @@ class TestDuplicateCoreMetadataRepair:
         assert 'glob.glob(os.path.join(staging,"*.whl"))' in source
 
     def test_a_git_overlay_is_staged_before_the_uninstall_loop(self, monkeypatch):
-        """A --local overlay pulls unsloth-zoo from git, a network fetch too; skipping its staging
-        meant an unreachable GitHub left the package uninstalled."""
         probes = {"unsloth-zoo": iter((["old", "new"], ["new"], [], ["new"]))}
         order = []
 
@@ -2786,8 +2595,6 @@ class TestDuplicateCoreMetadataRepair:
         assert installs and "--find-links" in installs[0]
 
     def test_a_partial_uninstall_restores_the_payload(self, monkeypatch, capsys):
-        """The first uninstall deletes the package tree, so a failure on a later one must restore
-        the payload rather than leave a dist-info claiming files that are gone."""
         probes = iter((["a", "b", "c"], ["b", "c"]))
         uninstalls = iter([True, False])
         installs = []
@@ -2859,17 +2666,13 @@ class TestDuplicateCoreMetadataRepair:
 
 
 class TestDesktopBackendVersionConstraint:
-    """UNSLOTH_DESKTOP_BACKEND_VERSION floors the unsloth upgrade, lowered only for a lagging index (#14031)."""
-
     @staticmethod
     def _fake_uv(
         have,
         zoo = None,
         floors = None,
     ):
-        """uv pip compile over a fake index (unsloth 2026.10.2..have, unsloth-zoo 2026.10.2..zoo);
-        each unsloth requires its own zoo unless floors says otherwise; the zoo floor is enforced
-        only when the probe resolves dependencies."""
+        """The fake uv enforces the zoo floor only when the probe resolves dependencies."""
         from packaging.requirements import Requirement
 
         def releases(top):
@@ -2967,7 +2770,6 @@ class TestDesktopBackendVersionConstraint:
         marker = json.loads((tmp_path / ips.FEED_CEILING_MARKER).read_text(encoding = "utf-8"))
         assert marker == {"requested": "2026.10.6", "available": "2026.10.3"}
 
-        # Once the index has the release, the floor stays and the marker goes.
         spec, _ = self._spec(tmp_path, env, have = "2026.10.6")
         assert spec == "unsloth>=2026.10.6"
         assert not (tmp_path / ips.FEED_CEILING_MARKER).exists()
@@ -2980,8 +2782,6 @@ class TestDesktopBackendVersionConstraint:
         )
 
     def test_zoo_behind_requested_unsloth_lowers_to_resolvable_pair(self, tmp_path):
-        # unsloth 2026.10.6 is on the index but its zoo floor is not: the requested floor
-        # cannot resolve, the 2026.10.3 pair can.
         env = {"UNSLOTH_DESKTOP_BACKEND_VERSION": "2026.10.6"}
         spec, _ = self._spec(tmp_path, env, have = "2026.10.6", zoo = "2026.10.3", full = True)
         assert spec == ("unsloth==2026.10.3", "unsloth-zoo==2026.10.3")
@@ -3049,8 +2849,6 @@ class TestDesktopBackendVersionConstraint:
 
 
 class TestRecordlessDistributionRecovery:
-    """pip can't uninstall a .dist-info with no RECORD, and nothing clears that state from a reused venv."""
-
     _PIP_OUTPUT = (
         b"Attempting uninstall: pydantic-core\n"
         b"  Found existing installation: pydantic-core None\n"
@@ -3114,7 +2912,6 @@ class TestRecordlessDistributionRecovery:
         assert not stub.exists()
 
     def test_the_fallback_retries_once_after_clearing(self, tmp_path, monkeypatch):
-        """The recovery is only worth anything if pip_install actually re-runs."""
         root = self._site_packages(tmp_path, monkeypatch)
         self._write_dist_info(root, "pydantic_core-2.46.5.dist-info", record = False)
         monkeypatch.setattr(ips, "USE_UV", False)
@@ -3169,8 +2966,6 @@ class TestRecordlessDistributionRecovery:
 
 
 class TestExpectedTorchFlavorResolution:
-    """Pins the resolution order of the torch flavor inputs, which decides whether a repair fires."""
-
     _KEYS = (
         "UNSLOTH_EXPECTED_TORCH_TAG",
         "UNSLOTH_TORCH_INSTALL_INDEX_URL",
@@ -3180,8 +2975,6 @@ class TestExpectedTorchFlavorResolution:
 
     @contextlib.contextmanager
     def _env(self, **values):
-        """Set the named vars and REMOVE every other one this resolution reads, so an
-        ambient pin on the developer's box cannot change the answer."""
         with mock.patch.dict(os.environ, {k: v for k, v in values.items() if v is not None}):
             for key in self._KEYS:
                 if values.get(key) is None:
@@ -3203,7 +2996,6 @@ class TestExpectedTorchFlavorResolution:
                 assert ips._expected_torch_flavor_tag() == "cu128"
 
     def test_a_resolved_cuda_backend_outranks_a_stale_cpu_record(self):
-        """A resolved cuda backend outranks a stale CPU record; the wheel's own tag names its index."""
         with self._env():
             with (
                 mock.patch.object(ips, "_TORCH_BACKEND", "cuda"),
@@ -3229,7 +3021,6 @@ class TestExpectedTorchFlavorResolution:
                 assert ips._expected_torch_flavor_tag() == "cu124"
 
     def test_a_gpuless_host_with_nothing_recorded_says_nothing(self):
-        # Inventing CUDA expectations from an absent GPU reinstalls CUDA torch on CPU boxes every update.
         with self._env():
             with (
                 mock.patch.object(ips, "_RECORDED_TORCH_TAG", None),
@@ -3259,7 +3050,6 @@ class TestExpectedTorchFlavorResolution:
             assert ips._expected_torch_index_url("cu124") == f"{ips._PYTORCH_WHL_BASE}/cu124"
 
     def test_a_credentialed_index_survives_intact(self):
-        # Forward the URL as-is: userinfo and token queries cannot be rebuilt from a leaf.
         url = "https://user:tok@mirror.local/whl/cu128?token=abc"
         with self._env(UNSLOTH_TORCH_INSTALL_INDEX_URL = url):
             assert ips._expected_torch_index_url("cu128") == url
@@ -3299,8 +3089,6 @@ PIP_RESET_NAMES_NO_HOST = (
 
 
 class TestMirrorRetry:
-    """A transport failure on a default the installer's probe left alone reruns once through its mirror."""
-
     @pytest.fixture(autouse = True)
     def _spared(self, monkeypatch):
         monkeypatch.setattr(ips, "_PYTORCH_WHL_BASE", TORCH_WHL)

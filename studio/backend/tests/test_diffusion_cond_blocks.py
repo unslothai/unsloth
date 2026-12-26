@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 base conditioning blocks once per render (diffusion_cond_blocks). The parity tests run a tiny random
-``Flux3Transformer2DModel`` on CPU (skipped without a FLUX.3 diffusers build); the rest use fakes."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -83,7 +80,7 @@ def test_cached_steps_match_stock_bitwise(refs, monkeypatch):
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
     model = _tiny(cls)
-    # text-only renders keep the stock forward by default; the flag exercises the cached text path anyway
+    # The flag turns on the cached text path, which text-only renders skip by default.
     model.__dict__["_unsloth_cond_text_only"] = not refs
     cond = _inputs(refs, seed = 1)
     uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
@@ -107,7 +104,7 @@ def test_cached_steps_match_stock_bitwise(refs, monkeypatch):
 @pytest.mark.parametrize("armed", [False, True])
 @pytest.mark.parametrize("fullgraph", [False, True])
 def test_whole_transformer_compile_traces_once(refs, armed, fullgraph, monkeypatch):
-    """Studio compiles blocks, but a caller may compile the whole denoiser: no counter may become a guard."""
+    """A caller may compile the whole denoiser, so no render counter may become a guard."""
     from torch._dynamo.testing import CompileCounter
 
     cls = _flux3()
@@ -121,9 +118,7 @@ def test_whole_transformer_compile_traces_once(refs, armed, fullgraph, monkeypat
         assert cb.prepare(model)
         if armed:
             assert cb.begin_render(model)
-        model(
-            **kw
-        )  # an eager render first, as before Studio's deferred compile: the counters are already set
+        model(**kw)  # Eager render first: the counters must already be set when Dynamo traces.
         torch._dynamo.reset()
         cc = CompileCounter()
         fn = torch.compile(model, backend = cc, fullgraph = fullgraph)
@@ -146,7 +141,6 @@ def test_new_conditioning_tensor_recomputes(monkeypatch):
     with torch.no_grad():
         assert cb.prepare(model) and cb.begin_render(model)
         first = model(**kw)[0]
-        # an equal-shaped but different prompt in a new tensor must not hit the old entry
         other = dict(kw, encoder_hidden_states = kw["encoder_hidden_states"] + 1)
         got = model(**other)[0]
         cb.end_render(model)
@@ -156,7 +150,7 @@ def test_new_conditioning_tensor_recomputes(monkeypatch):
 
 
 def test_in_place_edit_of_cached_source_is_not_a_hit(monkeypatch):
-    """Same object and data_ptr still hits within a render; a fresh render after end_render recomputes."""
+    """Within a render the same object and data_ptr hit; a new render recomputes."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     model = _tiny(cls)
@@ -175,7 +169,6 @@ def test_in_place_edit_of_cached_source_is_not_a_hit(monkeypatch):
 
 
 def test_text_only_render_caches_text_stream_by_default(monkeypatch):
-    """Text-to-image on a resident denoiser: the text stream runs once per branch, bit-identical to stock."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FLUX3_TEXT_COND_CACHE", raising = False)
@@ -199,7 +192,6 @@ def test_text_only_render_caches_text_stream_by_default(monkeypatch):
 
 @pytest.mark.parametrize("why", ["switch", "offloaded"])
 def test_text_only_render_keeps_stock_when_off(why, monkeypatch):
-    """The text kill switch, or an offloaded denoiser with the offload cache switched off, keeps the stock forward."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
@@ -289,7 +281,6 @@ def _count_calls(blocks):
 
 
 def test_offloaded_conditioning_runs_once_inside_the_forward(monkeypatch):
-    """Group offloaded: computed once per branch inside the forward, bitwise equal to the uncached forward."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.delenv(cb.OFFLOAD_COND_ENV, raising = False)
@@ -321,16 +312,12 @@ def test_offloaded_conditioning_runs_once_inside_the_forward(monkeypatch):
 
 @pytest.mark.parametrize("compact", [False, True])
 def test_offloaded_text_only_render_caches_the_text_stream(compact, monkeypatch):
-    """Group offloaded text-to-image (FLUX.3 Base on a small card): the text blocks run once per branch inside the
-    forward, then every later step skips them (and their streamed groups), bitwise equal to the uncached forward."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.delenv(cb.OFFLOAD_COND_ENV, raising = False)
     monkeypatch.delenv(cb.TEXT_COND_ENV, raising = False)
     monkeypatch.setenv(cb.COMPACT_MOD_ENV, "1" if compact else "0")
-    monkeypatch.setattr(
-        cb, "_offload_device_ok", lambda t: True
-    )  # the CUDA gate, opened for this CPU proxy
+    monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
     model = _group_offloaded(cls)
     txt_calls = _count_calls(model.txt_mode_blocks)
     cond = _inputs(False, seed = 1)
@@ -354,7 +341,6 @@ def test_offloaded_text_only_render_caches_the_text_stream(compact, monkeypatch)
 
 
 def _packed_offloaded(cls, flow_map = False):
-    """Block offload as Studio applies it: FLUX.3's per-mode block dicts become their own groups."""
     from diffusers.hooks import apply_group_offloading
 
     from core.inference import diffusion_memory as dm
@@ -381,8 +367,7 @@ def _owner(model, group):
 
 
 def test_streamed_placement_keeps_the_conditioning_blocks_resident_last(monkeypatch):
-    """The cached text (and reference) blocks run once per render: a budget that fits only part of the denoiser keeps
-    the per-step joint blocks resident first and streams the conditioning blocks."""
+    """Conditioning blocks run once per render, so they are the first to stream when budget is short."""
     from core.inference import diffusion_memory as dm
 
     cls = _flux3()
@@ -533,7 +518,7 @@ def test_offloaded_cache_declines_a_fixed_diffusers_prefetch_chain(monkeypatch):
 
 
 def test_offloaded_miss_is_claimed_only_by_its_own_call(monkeypatch):
-    """The miss travels as ``Pending``: a call with other sources (a merged CFG batch) computes stock, caches nothing."""
+    """The miss travels as Pending; a merged CFG batch computes stock and caches nothing."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
@@ -599,7 +584,6 @@ def _mod_rows(model):
     "flow_map,refs", [(False, False), (False, True), (True, False), (True, True)]
 )
 def test_compact_modulation_matches_stock_in_float64(flow_map, refs, monkeypatch):
-    """One modulation row per sample equals the stock per-token rows up to float64 rounding."""
     cls = _flux3()
     monkeypatch.delenv(cb.COMPACT_MOD_ENV, raising = False)
     model = _tiny(cls, flow_map = flow_map).double()
@@ -657,7 +641,7 @@ def test_compact_kill_switch_grad_and_lora_scale_keep_stock(monkeypatch):
 
 
 def test_pre_hook_stays_last(monkeypatch):
-    """A hook added after the cache must run first, so conditioning blocks run inside its scope."""
+    """A hook added after the cache must run first, so conditioning blocks run in its scope."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     model = _tiny(cls)
@@ -742,7 +726,7 @@ def _joint_mod_shapes(model):
         span = kwargs.get(cb.SPAN_KWARG)
         if span is not None:
             assert tuple(span.shape[1:2]) == (1,) and kwargs[cb.SPAN_LEN_KWARG].numel() == 0
-            # a block graph copies every input into a static buffer of the same strides: none may overlap itself
+            # A block graph copies inputs into same-stride static buffers: none may overlap itself.
             from core.inference.diffusion_block_graph import _static_like
             for t in (kwargs["temb_mod"], span, kwargs[cb.SPAN_LEN_KWARG]):
                 _static_like(t).copy_(t)
@@ -758,7 +742,6 @@ def _joint_mod_shapes(model):
 @pytest.mark.parametrize("batch", [1, 2])
 @pytest.mark.parametrize("refs", [0, 1, 8])
 def test_span_modulation_matches_per_token_rows_bitwise(dtype, batch, refs, monkeypatch):
-    """One modulation row per span matches per-token rows bitwise; no per-token copy is made."""
     cls = _flux3()
     monkeypatch.delenv(cb.COMPACT_MOD_ENV, raising = False)
     monkeypatch.delenv(cb.SPAN_MOD_ENV, raising = False)
@@ -819,8 +802,6 @@ def test_span_block_without_the_kwarg_is_stock():
 
 @pytest.mark.parametrize("refs", [1, 3])
 def test_span_blocks_compile_without_breaks_and_match_compiled_per_token_rows(refs, monkeypatch):
-    """Studio compiles each block: the span forward traces whole (no graph break), once across two reference counts
-    under dynamic shapes, and matches the per-token rows compiled the same way."""
     from torch._dynamo.testing import CompileCounterWithBackend
 
     cls = _flux3()
@@ -1000,7 +981,7 @@ def test_facade_probe_reads_the_guider_conditions():
 
 @pytest.mark.parametrize("start, stop", [(0.0, 0.5), (0.25, 1.0)])
 def test_facade_probe_is_off_for_a_guidance_interval(start, stop):
-    """Fast CFG: the guided steps would carry the prefix and the single-branch steps not (two graph keys)."""
+    """Under Fast CFG, guided steps would carry the prefix and single-branch steps not: two graph keys."""
     from types import SimpleNamespace as NS
 
     from core.inference import diffusion_flux3 as f3
@@ -1011,7 +992,6 @@ def test_facade_probe_is_off_for_a_guidance_interval(start, stop):
 
 @pytest.mark.parametrize("stop", [1.0, 0.5])
 def test_fast_cfg_keeps_whole_forward_graph_replay(stop):
-    """Real tiny FLUX.3 + guider + graph dispatcher (stubbed on CPU): no call goes eager after a Fast CFG cutoff."""
     from types import SimpleNamespace as NS
 
     diffusers = pytest.importorskip("diffusers")
@@ -1061,7 +1041,7 @@ def test_fast_cfg_keeps_whole_forward_graph_replay(stop):
 
 
 def test_image_prefix_under_inference_mode(monkeypatch):
-    """Studio renders under inference_mode, whose tensors have no version counter: still shared, still bitwise."""
+    """Studio renders under inference_mode, whose tensors have no version counter to lean on."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.delenv(cb.IMAGE_PREFIX_ENV, raising = False)
@@ -1085,8 +1065,7 @@ def test_image_prefix_under_inference_mode(monkeypatch):
 
 
 def _block_offloaded_resident(cls, keep_all = True):
-    """Block offload whose groups the placement then kept resident (a VRAM budget that fits the whole denoiser).
-    Prepared before offload, as in production: Diffusers' hooks capture the forward they wrap."""
+    """Prepare before offload, as in production: Diffusers' hooks capture the forward they wrap."""
     from diffusers.hooks import apply_group_offloading
 
     from core.inference import diffusion_memory as dm
@@ -1114,16 +1093,13 @@ def _block_offloaded_resident(cls, keep_all = True):
 
 @pytest.mark.parametrize("keep_all", [True, False])
 def test_block_offloaded_but_fully_resident_shares_the_image_prefix(keep_all, monkeypatch):
-    """Every offload group resident: the image prefix is shared across the guidance branches as on a resident denoiser,
-    bitwise equal to the per-call path. One group still streaming keeps the prefix inside each call."""
+    """One group still streaming keeps the image prefix inside each call."""
     cls = _flux3()
     monkeypatch.delenv(cb.COND_BLOCKS_ENV, raising = False)
     monkeypatch.delenv(cb.OFFLOAD_COND_ENV, raising = False)
     monkeypatch.delenv(cb.IMAGE_PREFIX_ENV, raising = False)
     monkeypatch.setenv(cb.COMPACT_MOD_ENV, "0")
-    monkeypatch.setattr(
-        cb, "_offload_device_ok", lambda t: True
-    )  # the CUDA gate, opened for this CPU proxy
+    monkeypatch.setattr(cb, "_offload_device_ok", lambda t: True)
     model, _ = _block_offloaded_resident(cls, keep_all = keep_all)
     cond = _inputs(False, seed = 5)
     uncond = dict(cond, encoder_hidden_states = torch.randn(1, 7, 24), txt_ids = torch.zeros(7, 4))
@@ -1145,8 +1121,7 @@ def test_block_offloaded_but_fully_resident_shares_the_image_prefix(keep_all, mo
 
 
 def test_residency_is_read_per_call_not_per_render(monkeypatch):
-    """The prompt encode streams denoiser groups out and pins them back before step 0, after begin_render: the
-    prefix follows the placement at each call, and a group released mid-render turns it off at the next call."""
+    """Residency is read at each call: a group released mid-render turns the prefix off next call."""
     from core.inference import diffusion_memory as dm
 
     cls = _flux3()
@@ -1163,7 +1138,7 @@ def test_residency_is_read_per_call_not_per_render(monkeypatch):
         assert cb.prepare(model)
         assert cb.begin_render(model, guided = lambda: True)
         try:
-            dm._keep_groups_resident(model, 1 << 20, "cpu")  # pinned again before step 0
+            dm._keep_groups_resident(model, 1 << 20, "cpu")
             first = _guided_steps(model, cond, uncond, steps = 1)
             hits = cb.status(model).get("prefix_hits", 0)
             dm._release_group(groups[-1])

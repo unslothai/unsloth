@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lookup-only embedding tables (per-layer embeddings, the DeepSeek-V4.1 Engram table) in the launch fit, the offload layout and the planner."""
-
 from __future__ import annotations
 
 import os
@@ -121,7 +119,6 @@ def _flash_next_on_two_cards(
     extra_args = (),
     **kwargs,
 ):
-    """Flash-Next (73.45 GiB, 26.82 GiB table) on 2x32 GiB."""
     return _cache_launch(
         tmp_path,
         moe = False,
@@ -149,7 +146,6 @@ def _gemma3n_launch(tmp_path, *, memory, ram_gib, **kwargs):
 
 
 def _spy(monkeypatch, name, record):
-    """Wrap a LlamaCppBackend method; ``record(answer, args, kwargs)`` appends what it saw."""
     seen = []
     real = getattr(LlamaCppBackend, name)
 
@@ -241,7 +237,6 @@ def test_the_deepseek41_engram_table_is_read_lazily(extra_args, auto_off, expect
 
 
 def test_the_dsv41_host_preflight_no_longer_charges_the_engram_table(monkeypatch):
-    """DSV4.1 UD-IQ1_S on a 24 GiB card with 64 GiB of RAM."""
     backend = _scan_backend("deepseek41", {PLE: DSV41_ENGRAM})
     backend._get_gguf_size_bytes = lambda _path: DSV41_TOTAL
     backend.probe_server_capabilities = lambda _binary = None: dict(_CAPS)
@@ -279,7 +274,6 @@ def test_the_per_layer_table_is_not_token_embd():
 
 
 def test_a_tied_file_duplicates_token_embd_but_not_the_per_layer_table():
-    """gemma-3n is tied."""
     assert _gemma3n_layout().other_resident_bytes == GEMMA3N_TOKEN_EMBD + 4096
     untied = _gemma3n_layout(with_output = True)
     assert untied.other_resident_bytes == 4096
@@ -287,7 +281,6 @@ def test_a_tied_file_duplicates_token_embd_but_not_the_per_layer_table():
 
 
 def test_a_lazy_table_does_not_deny_load_mode_none_to_spilled_experts():
-    """Flash-Next on 24 GiB + a 64 GB box with 48 GiB available."""
     layout = ModelLayout(
         arch = "qwen4exp",
         n_layers = 40,
@@ -335,15 +328,13 @@ def test_an_override_onto_a_device_keeps_a_resident_table_charged():
     assert not on_device(PLE, ["-ot", "exps=CPU"])
     assert on_device(PLE, [], {"LLAMA_ARG_OVERRIDE_TENSOR": "embd=CUDA0"})
     assert pinned(("qwen4exp", {PLE: FLASH_NEXT_PLE}, 0), OT_TABLE, {}) == 0
-    # Upstream b11870 gathers the Engram rows in the graph, so -ot places it like any other table;
-    # a build that keeps it on the host whatever -ot says still discounts it.
+    # Upstream b11870 places the Engram table per -ot; a build keeping it on the host still discounts it.
     engram = ("deepseek41", {PLE: DSV41_ENGRAM}, 0)
     assert pinned(engram, OT_TABLE, {}) == 0
     assert pinned(engram, OT_TABLE, {}, host_forced = {"deepseek41"}) == DSV41_ENGRAM
 
 
 def test_gemma3n_fits_a_small_card_once_its_tables_leave_the_vram_charge(tmp_path, _moe_cache_host):
-    """gemma-3n-E4B Q4_K_M (4.23 GiB)."""
     _backend, cmd = _gemma3n_launch(tmp_path, memory = [(0, 9_000, 10_240)], ram_gib = 16)
     assert (_arg(cmd, "--fit"), _arg(cmd, "-ngl")) == ("off", "-1"), cmd
     assert _lazy_values(cmd) == [], cmd
@@ -360,7 +351,6 @@ def test_an_override_moving_the_table_to_the_gpu_keeps_it_charged(tmp_path, _moe
 def test_resident_input_tables_are_host_ram_in_the_load_mode_fit(
     tmp_path, _moe_cache_host, ram_gib, none_ok
 ):
-    """gemma3n's table is resident (never lazily read) and host-pinned."""
     _backend, cmd = _gemma3n_launch(tmp_path, memory = [(0, 23_000, 24_576)], ram_gib = ram_gib)
     assert ("--load-mode" in cmd and _arg(cmd, "--load-mode") == "none") is none_ok, cmd
 
@@ -376,7 +366,7 @@ def test_resident_input_tables_are_host_ram_in_the_load_mode_fit(
 def test_flash_next_keeps_its_table_resident_where_ram_holds_it(
     tmp_path, _moe_cache_host, ram_gib, lazy
 ):
-    """24 GiB card; 58 GiB of RAM is a 64 GB box."""
+    """58 GiB of RAM is a 64 GB box."""
     backend, cmd = _flash_next_launch(tmp_path, ram_gib = ram_gib)
     assert _lazy_values(cmd) == lazy, cmd
     assert backend._lazy_mode_flags == (["--lazy-mode", "off"] if lazy else [])
@@ -393,8 +383,7 @@ def test_a_stale_spelling_from_another_build_is_not_the_users_choice(
 def test_the_resident_table_is_charged_once_in_the_load_mode_fit(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """After the resident verdict the table moves from the pooled weights to host-only RAM."""
-    # Without the MoE cache: with it the table is read lazily so RAM can pin the experts.
+    # MoE cache off: with it, the table is read lazily so RAM can pin the experts.
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "off")
     _backend, cmd = _flash_next_launch(tmp_path, ram_gib = 72)
     assert _lazy_values(cmd) == ["off"], cmd
@@ -402,7 +391,6 @@ def test_the_resident_table_is_charged_once_in_the_load_mode_fit(
 
 
 def test_the_moe_cache_reads_the_table_lazily_to_pin_the_experts(tmp_path, _moe_cache_host):
-    """About a third of the experts stay resident here: the cache is admitted and the table is read lazily."""
     _backend, cmd = _flash_next_launch(tmp_path, ram_gib = 72)
     assert _arg(cmd, "--moe-cache-mib") == "auto", cmd
     assert _lazy_values(cmd) == [], cmd
@@ -431,7 +419,6 @@ def test_a_device_override_keeps_the_table_streamed(tmp_path, _moe_cache_host):
 
 
 def test_the_in_place_fit_on_retry_hands_the_table_back(tmp_path, _moe_cache_host, monkeypatch):
-    """A full offload launches with --fit off; its failed first spawn retries without the flag."""
     cmds = []
 
     def launch(
@@ -549,7 +536,6 @@ def test_an_unpriced_fit_keeps_llama_cpp_default():
     ],
 )
 def test_a_failed_metal_probe_still_leaves_the_engram_table_out(probe, want):
-    """DSV4.1 UD-IQ1_S on a 128 GB Mac."""
     backend = _apple_backend("deepseek41", {PLE: DSV41_ENGRAM}, avail_gib = 119)
     got = _apple_discount(backend, probe, model_size_fit = DSV41_TOTAL)
     assert got == want
@@ -591,7 +577,6 @@ def test_a_users_lazy_off_on_a_mac_takes_the_table_back_out_of_the_probe_discoun
 
 
 def test_gemma3n_gets_no_metal_table_discount():
-    """Not TENSOR_READ_LAZY upstream and under 4 GiB: only the probe can discount it."""
     backend = _apple_backend("gemma3n", _GEMMA3N_NAMED, avail_gib = 12)
     assert _apple_discount(backend, model_size_fit = GEMMA3N_TOTAL, budget_gib = 10) == 0
     assert backend._apple_lazy_flags == []
@@ -618,7 +603,7 @@ def test_module_table_names_deepseek41():
 
 @pytest.mark.parametrize("name", ["LLAMA_ARG_MMPROJ", "LLAMA_ARG_MMPROJ_URL"])
 def test_an_inherited_projector_on_a_mac_keeps_the_table_streamed(name):
-    """The env's projector is unpriced in the Metal footprint, so a Mac that would read the table resident leaves it to auto."""
+    """The env's projector is unpriced in the Metal footprint, so the table is left to auto."""
     backend = _apple_backend("qwen4exp", {PLE: FLASH_NEXT_PLE}, avail_gib = 119)
     assert _apple_discount(backend, caps = _CAPS, env = {name: "/p/mmproj.gguf"}) == FLASH_NEXT_PLE
     assert backend._apple_lazy_flags == []
@@ -774,7 +759,6 @@ def test_the_lazy_mode_choices_probe_the_launch_binary(monkeypatch):
 def test_a_pass_through_that_reprices_the_cache_keeps_the_table_streamed(
     tmp_path, _moe_cache_host, extra_args, resident
 ):
-    """-c 0 or a larger --parallel wins over the cache the resident verdict priced."""
     _backend, cmd = _flash_next_launch(tmp_path, extra_args = extra_args)
     assert (_lazy_values(cmd) == ["off"]) is resident, cmd
 
@@ -800,7 +784,6 @@ def test_the_metal_resident_verdict_abstains_on_the_same_overrides(
 def test_a_cpu_child_keeps_llama_cpps_lazy_default(
     tmp_path, _moe_cache_host, monkeypatch, cpu_build
 ):
-    """The resident verdict credits the cards; a CPU-only build or --device none has none."""
     monkeypatch.setattr(
         LlamaCppBackend, "_binary_ships_no_gpu_backend", staticmethod(lambda *a, **k: cpu_build)
     )
@@ -811,7 +794,6 @@ def test_a_cpu_child_keeps_llama_cpps_lazy_default(
 
 
 def _metal_launched(tmp_path, monkeypatch, **kw):
-    """A Metal load_model (16 GiB budget, 12 GiB weights); returns argv."""
     import test_metal_explicit_context_guard as metal
     return metal._launch(
         tmp_path,
@@ -839,7 +821,6 @@ def _metal_launched(tmp_path, monkeypatch, **kw):
 def test_a_streamed_table_alone_never_pins_a_placement_the_user_owns(
     tmp_path, monkeypatch, extra_args, pinned
 ):
-    """The table discount sizes the Metal fit; only Studio's own placement may be pinned on it."""
     from test_metal_explicit_context_guard import TestInputEmbeddingsLeftInTheFileMapping as T
 
     monkeypatch.setattr(
@@ -902,7 +883,6 @@ def test_a_cpu_child_on_a_mac_keeps_the_table_streamed(extra_args, cpu_forced):
 
 
 def test_the_metal_resident_verdict_abstains_on_an_unsized_mtp_draft(tmp_path, monkeypatch):
-    """A flat MTP reserve prices no draft KV, so no resident verdict (as the discrete one)."""
     seen = _spy_resident_inputs(monkeypatch)
     _metal_launched(tmp_path, monkeypatch)
     assert seen[-1]["need_at_ctx"] is not None
@@ -911,7 +891,6 @@ def test_the_metal_resident_verdict_abstains_on_an_unsized_mtp_draft(tmp_path, m
 
 
 def test_a_rocm_arch_gated_cpu_launch_is_a_cpu_child(tmp_path, monkeypatch, probe_env):
-    """No installed kernel covers either card, so the child runs on the CPU."""
     import test_gpu_arch_gate_os_matrix_7624 as gate
 
     forced = _spy(monkeypatch, "_child_runs_on_cpu", lambda _ans, _a, k: bool(k.get("cpu_forced")))
@@ -939,7 +918,7 @@ def test_a_rocm_arch_gated_cpu_launch_is_a_cpu_child(tmp_path, monkeypatch, prob
 def test_an_empty_inventory_beside_a_gpu_prices_the_table_resident_at_launch(
     tmp_path, _moe_cache_host, monkeypatch, node
 ):
-    """A failed probe may hide an iGPU, where lazy auto is off (as the listing prices it)."""
+    """A failed probe may hide an iGPU, where lazy auto is off."""
     seen = _spy_fit_load_mode(monkeypatch)
     monkeypatch.setattr(lc, "_gpu_device_node_present", lambda: node)
     _flash_next_launch(tmp_path, ram_gib = 58, memory = [])
@@ -971,7 +950,7 @@ def test_split_mode_none_with_a_negative_main_gpu_is_a_cpu_child(extra_args, env
         (["-sm", "none", "-mg", "0"], {}, True),
         (["--split-mode", "none", "--main-gpu", "-1"], {}, False),
         (["--split-mode", "none"], {"LLAMA_ARG_MAIN_GPU": "-1"}, False),
-        # load_model drops an inherited non-layer split mode on a layer launch: layer split on CUDA0.
+        # load_model drops an inherited non-layer split mode on a layer launch.
         ([], _INHERITED_CPU_SPLIT, True),
         (["--main-gpu", "-1"], {"LLAMA_ARG_SPLIT_MODE": "none"}, True),
     ],
@@ -985,7 +964,6 @@ def test_a_main_gpu_of_minus_one_keeps_llama_cpps_lazy_default(
 
 
 def _spy_placement_previews(monkeypatch):
-    """(helper, caller, env split mode, tensor_parallel) for every placement preview."""
     seen = []
     for name in ("_lazy_auto_resolves_off", "_child_runs_on_cpu", "_apple_lookup_table_discount"):
         real = getattr(LlamaCppBackend, name)
@@ -1014,7 +992,7 @@ def _spy_placement_previews(monkeypatch):
 def test_every_launch_preview_sees_the_split_mode_the_child_gets(
     tmp_path, _moe_cache_host, monkeypatch, cards
 ):
-    """load_model drops an inherited non-layer split mode before spawn; every preview must price that child."""
+    """load_model drops an inherited non-layer split mode, so every preview must price that child."""
     _setenv(monkeypatch, _INHERITED_CPU_SPLIT)
     seen = _spy_placement_previews(monkeypatch)
     launch = _flash_next_launch if cards == 1 else _flash_next_on_two_cards
@@ -1029,7 +1007,6 @@ def test_every_launch_preview_sees_the_split_mode_the_child_gets(
 def test_a_tensor_launch_is_not_a_cpu_child_under_an_inherited_split_mode(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """Studio emits --split-mode tensor (argv beats env), so the inherited CPU split does not apply."""
     _setenv(monkeypatch, _INHERITED_CPU_SPLIT)
     seen = _spy_placement_previews(monkeypatch)
     _backend, cmd = _flash_next_on_two_cards(tmp_path, tensor_parallel = True)
@@ -1060,7 +1037,6 @@ def _apu_flash_next(tmp_path, monkeypatch, apu_ids):
 
 
 def test_a_failed_probe_apu_guard_ignores_a_split_mode_the_launch_drops(tmp_path, monkeypatch):
-    """The HIP child runs layer split on the APU once load_model drops split mode none, so the guard charges its table."""
     _setenv(monkeypatch, _INHERITED_CPU_SPLIT)
     backend, gguf = _apu_flash_next(tmp_path, monkeypatch, {0})
     backend._get_gpu_memory = lambda *_a, **_kw: []
@@ -1070,7 +1046,8 @@ def test_a_failed_probe_apu_guard_ignores_a_split_mode_the_launch_drops(tmp_path
 
     assert res["env"].get("LLAMA_ARG_SPLIT_MODE") is None
     assert "unified-memory APU" in (backend.last_load_warning or "")
-    assert not placement._unmapped_tokens(res["cmd"]), res["cmd"]
+    assert placement._unmapped_tokens(res["cmd"]) == ["--load-mode", "none"], res["cmd"]
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 def test_the_metal_discount_sees_the_split_mode_the_child_gets(tmp_path, monkeypatch):
@@ -1089,7 +1066,7 @@ def test_the_metal_discount_sees_the_split_mode_the_child_gets(tmp_path, monkeyp
 def test_a_compact_device_names_the_card_the_child_mask_puts_first(
     tmp_path, monkeypatch, extra_args
 ):
-    """Auto pins a ROCm APU at physical 1 beside a discrete card at 0, so the child's ROCm0 is the APU, not the parent's."""
+    """Auto pins the APU at physical 1, so the child's ROCm0 is the APU, not the parent's ROCm0."""
     for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         monkeypatch.delenv(name, raising = False)
     backend, gguf = _apu_flash_next(tmp_path, monkeypatch, {1})
@@ -1114,7 +1091,9 @@ def test_a_compact_device_names_the_card_the_child_mask_puts_first(
     previews = [s for s in seen if s[0] in ("load_model", "_fitter_vram_shortfall")]
     assert previews and all(answer for _c, answer in previews), seen
     assert "unified-memory APU" in (backend.last_load_warning or "")
-    assert not placement._unmapped_tokens(res["cmd"]), res["cmd"]
+    asked = extra_args[-2:] if "--load-mode" in extra_args else []
+    assert placement._unmapped_tokens(res["cmd"]) == asked, res["cmd"]
+    assert ("kept the load mode you chose" in (backend.last_load_warning or "")) is bool(asked)
 
 
 @pytest.mark.parametrize("ram_gib", [58, 256])
@@ -1122,7 +1101,7 @@ def test_a_compact_device_names_the_card_the_child_mask_puts_first(
 def test_split_mode_none_reads_the_main_device_in_picker_order(
     tmp_path, _moe_cache_host, layout, ram_gib
 ):
-    """gpu_ids [1, 0] emits --device Vulkan1,Vulkan0, so --split-mode none puts every weight on Vulkan1, not Vulkan0."""
+    """gpu_ids [1, 0] emits --device Vulkan1,Vulkan0, so --split-mode none puts every weight on Vulkan1."""
     dgpu, igpu = (0, 1) if layout == "dgpu0_igpu1" else (1, 0)
     rows = sorted([(dgpu, 35 * 1024, 36 * 1024), (igpu, 55 * 1024, 0)])
     backend, gguf = placement._moe_backend(tmp_path, size_gib = 73.45, memory = rows, moe = False)
@@ -1139,8 +1118,7 @@ def test_split_mode_none_reads_the_main_device_in_picker_order(
 
     assert _arg(cmd, "--device") == "Vulkan1,Vulkan0", cmd
     main_is_igpu = igpu == 1
-    # An iGPU main device keeps the table resident (auto is off there): 73.45 GiB does
-    # not fit 58 GiB of RAM unmapped, so the load stays mmap'd.
+    # An iGPU main device keeps the table resident; too big for 58 GiB unmapped, the load stays mmap'd.
     if main_is_igpu and ram_gib == 58:
         assert placement._load_mode(cmd) is None, cmd
     # A discrete main device streams it unless RAM holds it, where Studio pins it resident.
@@ -1213,14 +1191,14 @@ def test_a_compact_device_maps_through_the_planned_mask(monkeypatch):
     assert backend._lazy_auto_resolves_off(**common, child_gpu_order = [1]) is True
 
 
-# Qwen4-35B-A3B UD-Q4_K_XL, read from the GGUF header: 33.75 GiB with a 10.73 GiB per-layer table.
+# Qwen4-35B-A3B UD-Q4_K_XL sizes, read from the GGUF header.
 QWEN4_35B_TOTAL = 36_239_364_384
 QWEN4_35B_NAMED = {
     PLE: 11_520_258_048,
     "token_embd.weight": 286_064_640,
     "output.weight": 417_177_600,
 }
-# Two 32 GiB R9700s and a Ryzen APU, as ROCm reports them on Windows (APU total published as 0).
+# Two 32 GiB R9700s and a Ryzen APU as ROCm reports them on Windows (APU total is 0).
 _TWO_DGPUS_AND_AN_APU = [(0, 32_473, 32_624), (1, 32_473, 32_624), (2, 35_926, 0)]
 
 
@@ -1257,7 +1235,6 @@ def _qwen4_beside_an_apu(
 
 @pytest.mark.parametrize("n_ctx", [65_536, 104_192])
 def test_auto_keeps_qwen4_on_one_card_beside_an_apu(tmp_path, _moe_cache_host, monkeypatch, n_ctx):
-    """The tables stay in host RAM on a dGPU-only pick, so 23 GiB of weights fit one 32 GiB card."""
     backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, n_ctx = n_ctx)
     assert _arg(cmd, "--fit") == "off", cmd
     assert backend._child_gpu_physical_ids == (0,)
@@ -1267,7 +1244,6 @@ def test_auto_keeps_qwen4_on_one_card_beside_an_apu(tmp_path, _moe_cache_host, m
 def test_a_picked_card_beside_an_apu_does_not_pay_for_the_tables(
     tmp_path, _moe_cache_host, monkeypatch, card
 ):
-    """An APU the pick leaves out does not put the lookup tables in VRAM."""
     backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, gpu_ids = [card], n_ctx = 104_192)
     assert _arg(cmd, "--fit") == "off", cmd
     assert _arg(cmd, "-ngl") == "-1", cmd
@@ -1277,7 +1253,6 @@ def test_a_picked_card_beside_an_apu_does_not_pay_for_the_tables(
 def test_a_model_too_big_for_one_card_still_splits_over_the_dgpus(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    """12 GiB more weights than one card holds once the tables are off: two dGPUs, still no APU."""
     backend, cmd = _qwen4_beside_an_apu(tmp_path, monkeypatch, size = QWEN4_35B_TOTAL + 12 * GIB)
     assert _arg(cmd, "--fit") == "off", cmd
     assert backend._child_gpu_physical_ids == (0, 1)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 int8 LoRA trains eager: its torchao weight-only base cannot trace, unlike the DiT W8A8 base."""
+"""H3 int8 LoRA trains eager: its torchao weight-only base cannot trace."""
 
 import random
 import sys
@@ -32,7 +32,6 @@ def _cfg(**kw):
 
 @pytest.fixture
 def cuda_compile(monkeypatch):
-    """A Linux CUDA host with a supported nf4 compile stack, so only the precision decides."""
     from core.training import diffusion_dit_trainer as dit
 
     monkeypatch.setattr(dit, "_compile_toolchain_missing", lambda: None)
@@ -41,7 +40,7 @@ def cuda_compile(monkeypatch):
 
 
 def test_the_shared_gate_still_says_compile_for_int8(cuda_compile):
-    """The premise: the DiT gate answers for its W8A8 base, so the H3 trainer must not ask it for int8."""
+    """The DiT gate answers for its W8A8 base, so the H3 trainer must not ask it for int8."""
     from core.training.diffusion_dit_trainer import _int8_w8a8, _should_compile
     assert _should_compile(_cfg(), False, "cuda", "int8") == _int8_w8a8(_cfg())
 
@@ -92,9 +91,6 @@ def test_h3_compile_off_and_cpu_stay_eager(cuda_compile):
         blocks = _Blocks()
         assert _compile_h3_transformer(blocks, cfg, device, lambda *_a, **_k: None, "bf16") is False
         assert blocks.calls == []
-
-
-# --- end to end on the tiny release: the model_load_completed event ------------------------------------------------
 
 
 @pytest.fixture(scope = "module")

@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 import functools
 import os
@@ -34,7 +26,7 @@ from unsloth_zoo.loss_utils import (
 )
 
 
-# log1p / expm1 from tl.log / tl.exp only (Kahan's trick), so no libdevice is needed.
+# Kahan's trick from tl.log / tl.exp, so no libdevice is needed.
 @triton.jit
 def _log1p(x):
     # log(1 + x) for x >= 0, keeping x when 1 + x rounds to 1.
@@ -49,8 +41,7 @@ def _softplus(x):
 
 @triton.jit
 def _expm1_neg(x):
-    # exp(-x) - 1 for x >= 0: Kahan's trick only below 1, where u - 1 cancels; past ~87 u is
-    # subnormal and log(u) drifts from -x, so the trick would push the gradient past -1.
+    # Kahan's trick only below 1: past ~87 u is subnormal and would push the gradient past -1.
     u = tl.exp(-x)
     near_zero = tl.where(u == 1.0, -x, (u - 1.0) * (-x / tl.log(u)))
     return tl.where(x < 1.0, near_zero, u - 1.0)
@@ -69,26 +60,7 @@ def _cross_entropy_forward(
     DO_LOGIT_SCALING: tl.constexpr,  # logit scaling on
     LOGIT_SCALE: tl.constexpr,  # logit scale value
 ):
-    """
-    Cross Entropy Loss = 1/n sum [ -yi log(Pi) ]
-    Pi = exp(xi) / sum(exp(xi))
-    CE_i = -y log(p) = -y log[ exp(x) / sum(exp(x)) ]
-         = -y [ x - log[sum(exp(x))] ]
-         = y * (log[sum(exp(x))] - x)
-    If y == 0: CE_i = 0
-    If y == 1: CE_i = logsumexp - x
-
-    logsumexp is also stable
-    Take    y =         log[sum(exp(x))]
-       exp(y) =             sum(exp(x))
-       exp(y) =             sum(exp(x - c)*exp(c)) Since e^(x-c)*e^c = e^x
-       exp(y) =      exp(c)*sum(exp(x - c))
-           y  = log(exp(c)*sum(exp(x - c)))
-           y  = c + log[sum(exp(x - c))]
-    This means we can set c = max(x) to make sure
-    exp(x - c) always is exp(x - max(x)).
-    This ensures exp(x - max(x))'s maximum is 1 as exp(0) = 1.
-    """
+    """CE_i = logsumexp(x) - x[label]; logsumexp = c + log(sum(exp(x - c))) with c = max(x) for stability."""
     row_idx = tl.program_id(0)
     logits_ptr += row_idx * triton_cast(logits_row_stride, tl.int64)
     loss_ptr += row_idx
@@ -104,7 +76,6 @@ def _cross_entropy_forward(
     # Cohere logit scaling t * x; Gemma 2 softcapping t * tanh(1/t * x).
     if DO_LOGIT_SCALING:
         logits = LOGIT_SCALE * logits
-    # Do logit softcapping for Gemma 2: t * tanh(1/t * x)
     if DO_SOFTCAPPING:
         logits = SOFTCAP * triton_tanh(logits / SOFTCAP)
     if DO_LOGIT_SCALING or DO_SOFTCAPPING:
@@ -112,16 +83,14 @@ def _cross_entropy_forward(
         logits = tl.where(mask, logits, -float("inf"))
 
     c = tl.max(logits, 0)
-    # One reduction that skips the label (col_offsets never equals -100); the label is added back below.
+    # The sum skips the label (col_offsets never equals -100), which is added back below.
     sum_others = tl.sum(tl.where(col_offsets == label_idx, 0.0, tl.exp(logits - c)), 0)
     logsumexp = c + tl.log(sum_others)
 
     if label_idx != -100:
         x = tl.load(logits_ptr + label_idx).to(tl.float32)
-        # Go logit scaling for Cohere: t * x
         if DO_LOGIT_SCALING:
             x = LOGIT_SCALE * x
-        # Do logit softcapping for Gemma 2: t * tanh(1/t * x)
         if DO_SOFTCAPPING:
             x = SOFTCAP * triton_tanh(x / SOFTCAP)
         # lse - x rounds to 0 past a ~16.6 nat margin in fp32 (softmax collapse, arXiv 2610.31642).
@@ -157,11 +126,7 @@ def _chunked_evict_policy(device):
     return _chunked_evict_at(device.type, index)
 
 
-# (BLOCK_SIZE, num_warps, max vocab) for the chunked forward, measured faster on T4 / A100 / B200 / sm120.
-# A100 at Gemma 262144 was mixed across torch versions, so larger vocabs keep the default.
-# B200: 8192-wide chunks at 4 warps run 1.5-1.9x faster than one 65536-wide chunk at 32 warps
-# (128256 / 151936 / 262144 vocabs, bf16), since each program then needs a fraction of the registers.
-# sm120 (RTX PRO 6000): the same 8192 / 4 config is 1.09-1.41x faster; 16K and 32K chunks tie with it.
+# {capability: (BLOCK_SIZE, num_warps, max vocab)}; larger vocabs keep the default.
 _CHUNKED_FORWARD_CONFIGS = {
     (7, 5): (16384, 8, None),
     (8, 0): (16384, 8, 163840),
@@ -203,33 +168,7 @@ def _chunked_cross_entropy_forward(
     LOGIT_SCALE: tl.constexpr,  # logit scale value
     EVICT: tl.constexpr,  # logits load eviction policy
 ):
-    """
-    256K vocab divided in 4 chunks
-
-    |-65536-| |-65536-| |-65536-| |-65536-|
-    |-------| |-------| |-------| |-------|
-    |-------| |-------| |-------| |-------|
-
-    If y == 0: CE_i = 0
-    If y == 1: CE_i = logsumexp - x
-
-    Notice we can do logsumexp for each chunk and then
-    logsumexp[chunk_sum(logsumexp)] == logsumexp
-
-    chunk_sum = log[chunk_sum(logsumexp)]
-              = log[exp(logsumexp(a)) + ... + exp(logsumexp(z))]
-              = log[exp(log[sum(exp(a))]) + ... + exp(log[sum(exp(z))])]
-              = log[sum(exp(a)) + ... + sum(exp(z))]
-              = logsumexp(x)
-
-    This means we can perform a logsumexp for each chunk, then do a
-    final logsumexp reduction!
-
-    Ie do: logsumexp(chunked_logsumexp) - x
-
-    The loss itself is softplus(logsumexp(chunked_logsumexp_others) - x), where
-    the others skip the label, so it does not round to 0 for confident labels.
-    """
+    """logsumexp over the chunk logsumexps equals the full one; the loss uses softplus over non-label terms."""
     row_idx = tl.program_id(0)
     chunk_idx = tl.program_id(1)
     logits_ptr += row_idx * triton_cast(logits_row_stride, tl.int64)
@@ -259,7 +198,7 @@ def _chunked_cross_entropy_forward(
     # All -inf chunk (masked vocab range): shift by 0 so logsumexp is -inf, not NaN.
     c = tl.where(c == -float("inf"), 0.0, c)
     exp_logits = tl.exp(logits - c)
-    # One reduction per chunk: the label chunk sums the other terms and adds the label back as a scalar.
+    # The label chunk sums the other terms and adds the label back as a scalar.
     has_label = (label_idx >= chunk_idx * BLOCK_SIZE) & (label_idx < (chunk_idx + 1) * BLOCK_SIZE)
     if has_label:
         exp_logits = tl.where(col_offsets == label_idx, 0.0, exp_logits)
@@ -315,24 +254,8 @@ def _cross_entropy_backward(
     DO_LOGIT_SCALING: tl.constexpr,  # logit scaling on
     LOGIT_SCALE: tl.constexpr,  # logit scale value
 ):
-    """
-    CE_i = -y log(P) = y * (log[sum(exp(x))] - x)
-    dC/dx = d/dx (y * log[sum(exp(x))] - x * y)
-
-    From https://en.wikipedia.org/wiki/LogSumExp
-    d/dx logsumexp = exp(x) / sum(exp(x)) = softmax(x)
-
-    dC/dx = y * exp(x) / sum(exp(x)) - d/dx (x * y)
-    dC/dx = y * exp[ log[exp(x) / sum(exp(x))] ] using x = exp(log(x)) trick
-    dC/dx = y * exp[x - logsumexp] - d/dx (x * y)
-
-    If y == 0: dC/dx = 0
-    If y == 1 and x == label: dC/dlabel = exp[x - logsumexp] - 1
-    If y == 1 and x != label: dC/dx     = exp[x - logsumexp]
-
-    exp[x - logsumexp] - 1 rounds to 0 for confident labels, so the label
-    uses exp[-loss] - 1 = expm1(-loss) with the accurate forward loss.
-    """
+    """dC/dx = exp(x - logsumexp), minus 1 at the label, computed as expm1(-loss) since it would round to 0."""
+    # https://en.wikipedia.org/wiki/LogSumExp
     row_idx = tl.program_id(0)
     block_idx = tl.program_id(1)
 
@@ -350,15 +273,11 @@ def _cross_entropy_backward(
 
     x = tl.load(logits_ptr + col_offsets, mask = mask, other = -float("inf")).to(tl.float32)
 
-    # d/dx [s * x] = s for Cohere scaling; d/dx [t * tanh(1/t * x)] = 1 - tanh^2(1/t * x) for Gemma 2 softcapping.
     if DO_LOGIT_SCALING:
-        # d/dx [s * x] = s
         x = x * LOGIT_SCALE
 
-    # Do logit softcapping for Gemma 2: t * tanh(1/t * x)
     partial = x
     if DO_SOFTCAPPING:
-        # d/dx [t * tanh(1/t * x)] = 1 - tanh^2(1/t * x)
         partial = triton_tanh(x / SOFTCAP)
         x = SOFTCAP * partial
 
@@ -379,7 +298,6 @@ def _cross_entropy_backward(
         # d/dx [t * tanh(1/t * x)] = 1 - tanh^2(1/t * x)
         y = y * (1.0 - partial * partial)
 
-    # If y == 0 then dC/dx = 0, and it is already masked to 0, so dloss = 0.
     tl.store(dlogits_ptr + col_offsets, dloss * y, mask = mask)
 
 
@@ -392,8 +310,7 @@ _cross_entropy_backward = triton.heuristics(
 )(_cross_entropy_backward)
 
 
-# Labels outside [0, vocab) other than -100 make the kernels read another row's logit; F.cross_entropy rejects them.
-# Device-side assert: no host sync. UNSLOTH_CE_CHECK_LABELS=0 skips it.
+# Labels outside [0, vocab) other than -100 would make the kernels read another row's logit.
 _CE_CHECK_LABELS = os.environ.get("UNSLOTH_CE_CHECK_LABELS", "1") != "0"
 _ASSERT_ASYNC_MSG = "msg" in torch.ops.aten._assert_async.overloads()
 
@@ -439,7 +356,6 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
         BLOCK_SIZE: int
         num_warps: int
         if n_chunks == 1:
-            # Small vocabs <= 65336 (Llama, Mistral) versus large vocabs like Gemma 256K below.
             BLOCK_SIZE, num_warps = calculate_settings(vocab_size)
             if is_cdna():
                 num_warps = num_warps // 2
@@ -463,7 +379,6 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
                     enable_fp_fusion = True,
                 )
         else:
-            # For large vocabs > 65336 like Gemma 256K
             BLOCK_SIZE, num_warps = _chunked_forward_config(device, vocab_size)
             n_chunks = (vocab_size + BLOCK_SIZE - 1) // BLOCK_SIZE
             logsumexp = torch.empty(
@@ -500,11 +415,11 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
                     num_warps = num_warps,
                     enable_fp_fusion = True,
                 )
-            # softplus(logsumexp(chunked_logsumexp_others) - x), with the -x done separately.
+            # The chunked kernel left -x in losses.
             logsumexp = torch.logsumexp(logsumexp, dim = 1)
             # Out of place: in-place ops on the returned tensor zero its compiled grads (torch 2.11).
             losses = torch.nn.functional.softplus(torch.logsumexp(logsumexp_others, dim = 1) + losses)
-            losses = losses.masked_fill(labels == -100, 0)  # mask padding out
+            losses = losses.masked_fill(labels == -100, 0)
 
         ctx.save_for_backward(logits, logsumexp, losses, labels)
         ctx.DO_SOFTCAPPING = DO_SOFTCAPPING
@@ -564,13 +479,7 @@ def fast_cross_entropy_loss(
     logit_scaling = 0,
     n_items = None,
 ):
-    """
-    Arguments:
-        logits: (batch, seq_len, vocab_size)
-        labels: (batch, seq_len,)
-    Returns:
-        losses: float
-    """
+    """logits: (batch, seq_len, vocab_size); labels: (batch, seq_len), -100 is ignored."""
     batch, seq_len, d = logits.shape
     assert labels.shape == (batch, seq_len)
 

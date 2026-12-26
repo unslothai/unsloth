@@ -19,7 +19,6 @@ let mutationVersion = 0;
 function publishRecipeList(recipes: RecipeRecord[]): RecipeRecord[] {
   cachedRecipeList = [...recipes].sort((a, b) => b.updatedAt - a.updatedAt);
   recipeListReady = true;
-  // The list is authoritative: a recipe deleted elsewhere must not reopen from the cache.
   recentRecipeCache.clear();
   for (const recipe of cachedRecipeList) {
     recentRecipeCache.set(recipe.id, recipe);
@@ -33,7 +32,6 @@ function publishRecipeList(recipes: RecipeRecord[]): RecipeRecord[] {
 async function fetchRecipeList(): Promise<RecipeRecord[]> {
   await importLegacyRecipes();
   for (;;) {
-    // A save or delete that lands while the GET is in flight makes its answer stale.
     const version = mutationVersion;
     const { recipes } = await recipeRequest<{ recipes: RecipeRecord[] }>("");
     if (version === mutationVersion) return publishRecipeList(recipes);
@@ -77,15 +75,13 @@ export function primeRecipeCache(record: RecipeRecord): void {
 }
 
 const pendingSaves = new Map<string, Set<Promise<unknown>>>();
-// A save lost to the network may have landed: the cached record cannot seed an editor until reread.
-// Maps id to the newest version a lost save may have written.
+// Newest version a lost save may have written.
 const uncertainRecipes = new Map<string, number>();
 
-/** Resolves once no save for `id` is pending; null when none is. */
 export function settleRecipeSaves(id: string): Promise<void> | null {
   if (!pendingSaves.get(id)?.size) return null;
   return (async () => {
-    // A save deferred behind another is sent from that one's callbacks: yield a task and recheck.
+    // A deferred save is sent from the prior one's callbacks: yield and recheck.
     for (let pending = pendingSaves.get(id); pending?.size; pending = pendingSaves.get(id)) {
       await Promise.allSettled([...pending]);
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -111,7 +107,7 @@ export function saveRecipe(input: SaveRecipeInput): Promise<RecipeRecord> {
 async function putRecipe(input: SaveRecipeInput): Promise<RecipeRecord> {
   const now = input.updatedAt ?? Date.now();
   const id = input.id ?? crypto.randomUUID();
-  // `known` lets an unloading page skip this read, which the browser would cancel.
+  // `known` lets an unloading page skip a cancellable read.
   const existing = input.id
     ? (recentRecipeCache.get(input.id) ?? input.known ?? (await getRecipe(input.id)))
     : undefined;
@@ -135,7 +131,7 @@ async function putRecipe(input: SaveRecipeInput): Promise<RecipeRecord> {
       body,
       keepalive: input.keepalive ? release !== null : undefined,
     });
-    // A 200 whose body was cut off still committed: treat it like a lost answer.
+    // A cut-off 200 body still committed: treat as lost.
     if (typeof record?.updatedAt !== "number") {
       throw new TypeError("The recipe save answer could not be read.");
     }
@@ -143,7 +139,6 @@ async function putRecipe(input: SaveRecipeInput): Promise<RecipeRecord> {
     if (!(error instanceof RecipeApiError)) {
       uncertainRecipes.set(id, Math.max(uncertainRecipes.get(id) ?? 0, now));
     }
-    // A late 409 must not evict a save at or past this version that already landed.
     if (
       error instanceof RecipeApiError &&
       error.status === 409 &&
@@ -157,7 +152,7 @@ async function putRecipe(input: SaveRecipeInput): Promise<RecipeRecord> {
   }
   mutationVersion += 1;
   if ((uncertainRecipes.get(id) ?? 0) <= record.updatedAt) uncertainRecipes.delete(id);
-  // Saves can overlap when a closing page sends its last edit; a late reply must not roll back.
+  // A late overlapping reply must not roll back.
   if ((recentRecipeCache.get(id)?.updatedAt ?? -1) > record.updatedAt) {
     return record;
   }

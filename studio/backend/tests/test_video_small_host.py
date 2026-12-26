@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video small-host staging: routing, kill switch, bit-identical staged entry."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,7 @@ from core.inference import diffusion_prequant_cache as C  # noqa: E402
 from core.inference import video_small_host as VS  # noqa: E402
 
 FP16_DEFAULT = {"vae": torch.float32, "default": torch.float16}
-# Wan2.1-T2V-1.3B on a Colab T4: UMT5 13.4 GB loaded (wo kept fp32), DiT 2.8 GB; 12.7 GB host, ~9.9 GB available
+# Wan2.1-T2V-1.3B on a Colab T4, sizes in MiB.
 WAN13 = {"text_encoder": 12748, "transformer": 2709}
 
 
@@ -51,7 +49,7 @@ def test_big_host_is_unchanged():
 def test_small_t4_host_stages_the_encoder_only():
     plan = VS.plan_stage(WAN13, available_mib = 10100, reserve_mib = 3072, device_free_mib = 14600)
     assert plan.engaged
-    # the DiT's dense conversion (2.7 GB) fits once the encoder is off the host
+    # The DiT's dense conversion fits once the encoder is off the host.
     assert plan.stage == ("text_encoder",)
     assert plan.dense_mib == sum(WAN13.values())
 
@@ -64,14 +62,14 @@ def test_stages_largest_first_until_the_rest_fits():
 
 def test_card_too_small_for_the_encoder_stages_it_split():
     plan = VS.plan_stage(WAN13, available_mib = 10100, reserve_mib = 3072, device_free_mib = 11000)
-    # The card takes what fits of the encoder, host RAM the 2.5 GB rest; the DiT converts densely.
+    # The card takes what fits of the encoder, host RAM the rest; the DiT converts densely.
     assert plan.stage == ("text_encoder",)
     assert plan.split == {"text_encoder": 11000 - VS._DEVICE_MARGIN_MIB}
 
 
 def test_a_split_whose_host_share_does_not_fit_keeps_the_dense_load():
     plan = VS.plan_stage(WAN13, available_mib = 10100, reserve_mib = 3072, device_free_mib = 4000)
-    # 9.5 GB of the encoder would stay in host RAM beside the DiT: no split; the DiT alone is staged, logged
+    # Too much of the encoder would stay in host RAM, so only the DiT is staged.
     assert "text_encoder" in plan.skipped
     assert plan.stage == ("transformer",) and plan.split == {}
 
@@ -188,7 +186,7 @@ def test_loaded_mib_keeps_wo_wide(pipe_dir):
     assert cand.parts["keep_in_fp32"] == ["wo"]
     dense = _dense(cand)
     want = sum(t.numel() * t.element_size() for t in dense.state_dict().values())
-    # tied embed_tokens is stored once; the estimate counts stored tensors at their loaded width
+    # Tied embed_tokens is stored once; the estimate counts stored tensors at loaded width.
     got_bytes = 0
     for shard in cand.shards:
         for name, e in CC._shard_header(shard).items():
@@ -276,14 +274,14 @@ def test_non_cuda_device_never_stages(pipe_dir, monkeypatch):
     assert calls == []
 
 
-# HunyuanVideo-1.5 on a T4: pricing the DiT alone let fp16 casts overrun host RAM (rc -9).
+# Pricing the DiT alone let fp16 casts overrun host RAM on a T4.
 HV15_T4 = {"transformer": 18827}
 HV15_TE_MIB = 15600
 
 
 def test_the_encoder_converted_beside_the_dit_is_priced():
     old = VS.plan_stage(HV15_T4, available_mib = 29238, reserve_mib = 3174, device_free_mib = 14600)
-    assert not old.engaged  # the DiT alone "fits"
+    assert not old.engaged
     plan = VS.plan_stage(
         HV15_T4,
         available_mib = 29238,
@@ -292,7 +290,7 @@ def test_the_encoder_converted_beside_the_dit_is_priced():
         others_mib = HV15_TE_MIB,
     )
     assert plan.engaged and plan.stage == ("transformer",)
-    # 15 GB card: split, 13.8 GB on the card and 4.9 GB in host RAM beside the encoder's 15.6
+    # A 15 GB card splits the DiT; its host share sits beside the encoder.
     assert plan.split == {"transformer": 14600 - VS._DEVICE_MARGIN_MIB}
     assert plan.others_mib == HV15_TE_MIB and "other converted components" in plan.reason
 
@@ -345,8 +343,6 @@ def test_device_load_kwargs_put_the_whole_component_on_the_card():
 
 
 def test_a_dit_neither_the_card_nor_a_split_takes_is_cast_from_its_shards(pipe_dir, monkeypatch):
-    """The HunyuanVideo-1.5 T4 case: the fp16 DiT is bigger than the card and its host share does not fit, so its cast
-    is written from the source shards one tensor at a time and the load maps it (no dense conversion in host RAM)."""
     from core.inference import video as V
 
     sizes = {"text_encoder": 100, "transformer": 20000}
@@ -381,8 +377,7 @@ def test_source_cast_respects_the_kill_switch(pipe_dir, monkeypatch):
 
 
 def test_a_split_plan_casts_from_the_source_shards_instead(pipe_dir, monkeypatch):
-    """A DiT a little over the card is split via accelerate cpu offload; it is cast from source
-    shards without touching the card, since the dense load ran out of Kaggle T4 host RAM."""
+    """The split DiT is cast from source shards: the dense load ran out of T4 host RAM."""
     from core.inference import video as V
 
     sizes = {"text_encoder": 100, "transformer": 16000}
@@ -402,9 +397,7 @@ def test_a_split_plan_casts_from_the_source_shards_instead(pipe_dir, monkeypatch
 
 
 def test_a_split_plan_whose_source_cast_fails_is_left_to_the_normal_load(pipe_dir, monkeypatch):
-    """No accelerate card / host split as a fallback (its host share comes back as meta tensors): a split-planned
-    component whose source cast fails is not staged at all. Its dense conversion is re-priced: over host RAM it
-    refuses before the load; with the host RAM check off the pipeline loads it as on main."""
+    """No card/host split fallback: its host share comes back as meta tensors."""
     from core.inference import diffusion_small_host as SH
     from core.inference import video as V
 
@@ -423,8 +416,6 @@ def test_a_split_plan_whose_source_cast_fails_is_left_to_the_normal_load(pipe_di
 
 
 def test_a_lone_dit_too_big_for_the_card_is_still_cast_from_its_shards(pipe_dir, monkeypatch):
-    """Nothing else staged: the plan is not engaged, but a skipped component too big for the card and the host still
-    takes the source cast, so the load maps it instead of converting it densely."""
     from core.inference import video as V
 
     sizes = {"text_encoder": 100, "transformer": 20000}
@@ -444,8 +435,7 @@ def test_a_lone_dit_too_big_for_the_card_is_still_cast_from_its_shards(pipe_dir,
 
 
 def test_a_transformers_encoder_over_the_card_is_not_split_planned():
-    """Its cast cannot be written from the source shards (diffusers components only), so it is skipped and the
-    planner goes on to stage the DiT, as before the split path existed."""
+    """Source-shard casts cover diffusers components only, so this encoder is skipped."""
     plan = VS.plan_stage(
         WAN13,
         available_mib = 16000,
@@ -457,7 +447,7 @@ def test_a_transformers_encoder_over_the_card_is_not_split_planned():
     assert plan.stage == ("transformer",)
 
 
-# Wan2.2-TI2V-5B on a Colab T4 (measured on main 43c450c9ee): its bf16 UMT5 converted 10836 MiB in host RAM; OOM-killed.
+# Wan2.2-TI2V-5B on a Colab T4: converting bf16 UMT5 in host RAM OOM-killed it.
 WAN5B_T4 = {"transformer": 9558}
 WAN5B_TE_MIB = 10836
 WAN5B_TE_LOADED_MIB = 11414
@@ -682,9 +672,7 @@ def test_wan5b_big_host_maps_nothing(bf16_te_dir, monkeypatch):
     assert calls == [] and "text_encoder" not in pipe_kwargs and "transformer" not in pipe_kwargs
 
 
-# W6800 under a 15 GiB cgroup: the cold load had 13602 MiB available and engaged; a later load in the same Studio home
-# (both casts cached) saw a little more available, priced "fits" (0 + 10836 + 3072 <= 14200) and converted the bf16
-# encoder densely in host RAM, then group offload pushed it over the cap (OOM kill, rc 137).
+# A warm load priced "fits" and converted the bf16 encoder densely, causing an OOM kill.
 W6800_COLD = dict(available = 13602, total = 15360)
 W6800_WARM = dict(available = 14200, total = 15360)
 
@@ -719,7 +707,6 @@ def test_wan5b_second_load_maps_the_cached_encoder_even_when_the_plan_fits(
     calls.clear()
     _wire(monkeypatch, **W6800_WARM)
     second = _read(V, bf16_te_dir)
-    # main: the encoder is left to the dense bf16 -> float16 conversion in host RAM
     assert "text_encoder" in second
     _identical(second["text_encoder"], first["text_encoder"])
     _identical(second["text_encoder"], _dense_te(bf16_te_dir))
@@ -742,8 +729,7 @@ def test_cached_encoder_kill_switch_keeps_the_dense_conversion(bf16_te_dir, monk
 
 
 def test_cached_encoder_mapping_drops_it_from_the_host_price(bf16_te_dir, monkeypatch):
-    # Both cached on a host that is short anyway: the cached encoder is mapped, not priced as a host conversion, so
-    # nothing is left to refuse.
+    # The cached encoder is mapped, not priced as a host conversion.
     from core.inference import video as V
 
     _wan5b_sizes(monkeypatch)
@@ -754,8 +740,7 @@ def test_cached_encoder_mapping_drops_it_from_the_host_price(bf16_te_dir, monkey
 
 
 def test_cached_encoder_leaves_the_other_conversions_priced(bf16_te_dir, monkeypatch):
-    # The cached encoder is left out of the others price at its source, so an over-budget component beside it keeps
-    # its full price (subtracting the encoder's loaded size from others under-priced it).
+    # Subtracting the cached encoder's loaded size from others under-priced them.
     from core.inference import video as V
 
     _wan5b_sizes(monkeypatch)

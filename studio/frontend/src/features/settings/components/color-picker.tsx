@@ -6,6 +6,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useTouchRange } from "@/hooks/use-touch-slide";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ColorPickerIcon } from "@hugeicons/core-free-icons";
@@ -96,6 +97,8 @@ export function ColorPickerSwatch({
     setHexDraft(hex);
     onChange(hex);
   };
+
+  const hueRange = useTouchRange((h) => emit({ ...hsv, h }));
 
   const moveFromPointer = (e: React.PointerEvent) => {
     const area = areaRef.current;
@@ -219,8 +222,8 @@ export function ColorPickerSwatch({
             step={1}
             value={Math.round(hsv.h)}
             aria-label={t("settings.appearance.custom.colorPicker.hue")}
-            onChange={(e) => emit({ ...hsv, h: Number(e.target.value) })}
-            className="h-3 w-full cursor-pointer appearance-none rounded-full outline-none [&::-moz-range-thumb]:size-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-transparent [&::-webkit-slider-thumb]:size-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:shadow-[0_0_0_1px_rgba(0,0,0,0.35)]"
+            {...hueRange}
+            className="h-3 w-full cursor-pointer touch-pan-y appearance-none rounded-full outline-none [&::-moz-range-thumb]:size-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-transparent [&::-webkit-slider-thumb]:size-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:shadow-[0_0_0_1px_rgba(0,0,0,0.35)]"
             style={{
               background:
                 "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)",

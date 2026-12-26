@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Unsloth - 2x faster, 60% less VRAM LLM finetuning
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-"""MultiLoraExperts picks its grouped mode only where Zoo's grouped GEMMs run as kernels. Zoo's Triton self-check passes
-on every ROCm arch, but its policy sends LoRA GEMMs there only on Linux gfx1151 (or when forced): elsewhere, with
-torch._grouped_mm failing its probe, the grouped mode looped per group over E * (U + 1) groups, slower than one adapter
-at a time. CPU only: device capability, ROCm detection and the probes are stubbed."""
+"""Zoo's grouped GEMMs are kernels on ROCm only on Linux gfx1151 and gfx12 or when forced; else grouped mode is slower."""
 
 import ast
 from pathlib import Path
@@ -75,7 +72,7 @@ DEV = torch.device("cuda", 0)
 
 @pytest.mark.parametrize(
     "cap, platform",
-    [((9, 4), "linux"), ((11, 0), "linux"), ((12, 0), "linux"), ((11, 5), "win32")],
+    [((9, 4), "linux"), ((11, 0), "linux"), ((11, 5), "win32"), ((12, 0), "win32")],
 )
 def test_rocm_arch_without_triton_lora_route_runs_one_adapter_at_a_time(stubbed, cap, platform):
     stubbed(rocm = True, cap = cap, platform = platform)
@@ -86,6 +83,14 @@ def test_rocm_arch_without_triton_lora_route_runs_one_adapter_at_a_time(stubbed,
 def test_rocm_gfx1151_linux_keeps_grouped_mode(stubbed):
     stubbed(rocm = True, cap = (11, 5))
     assert ml._grouped_supported(DEV, torch.bfloat16) is True
+
+
+@pytest.mark.parametrize("cap", [(12, 0), (12, 1)])
+def test_rocm_gfx12_linux_follows_zoo(stubbed, cap):
+    stubbed(rocm = True, cap = cap)
+    # Zoo routes LoRA products to its kernel on gfx12 since 2026-12-25; an older one has no route there.
+    routed = moe_utils._triton_grouped_mm_max_rows(0, "lora") != 0
+    assert ml._grouped_supported(DEV, torch.bfloat16) is routed
 
 
 def test_forced_triton_keeps_grouped_mode_on_any_rocm_arch(stubbed, monkeypatch):

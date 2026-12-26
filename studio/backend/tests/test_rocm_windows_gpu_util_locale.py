@@ -35,6 +35,7 @@ def _de_de_powershell(samples):
 
 @pytest.fixture
 def windows(monkeypatch):
+    monkeypatch.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw, "_rocm_win_counter_cache", {}, raising = False)
 
@@ -87,6 +88,7 @@ def test_both_scripts_format_utilization_invariant():
 
 def _parse(stdout):
     with pytest.MonkeyPatch.context() as mp:
+        mp.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
         mp.setattr(hw.platform, "system", lambda: "Windows")
         mp.setattr(hw, "_rocm_windows_counter_stdout", lambda key, ps: stdout)
         return hw._rocm_windows_perf_counter_gpu_util_pct()

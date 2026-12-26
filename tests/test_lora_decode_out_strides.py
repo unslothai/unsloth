@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""LoRA decode returns the caller's strided `out` as is, so torch.matmul on it still folds to one mm."""
-
 import pytest
 import torch
 

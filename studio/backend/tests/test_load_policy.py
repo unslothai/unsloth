@@ -38,7 +38,6 @@ def test_the_auth_layer_takes_the_policy_from_the_key(name, internal, policy):
     assert asyncio.run(admit()) == policy
 
 
-# Only the owner's own UI chat loads beside without the switch; an unknown value reads as never.
 @pytest.mark.parametrize(
     "role, value, ui_chat, beside, read",
     [
@@ -54,7 +53,6 @@ def test_owner_chat_loads_beside(role, value, ui_chat, beside, read):
     assert run_as(account, lp.current_load_policy).value == read
 
 
-# A direct media load from a chat's tools key keeps the chat model.
 @pytest.mark.parametrize(
     "value, mode, keeps, outcome",
     [
@@ -91,7 +89,7 @@ def test_routes_and_media_switch_do_not_read_the_mcp_caller():
         ), name
 
 
-# A chat an sk-unsloth key started mints the API-named key, so it never gets the owner's pass.
+# An API-key chat mints the API-named key, so it never gets the owner's pass.
 @pytest.mark.usefixtures("owner_auth")
 def test_a_chat_started_by_an_api_key_needs_the_switch():
     from core.inference import studio_tools_mcp

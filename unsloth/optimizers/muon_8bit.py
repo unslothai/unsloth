@@ -15,6 +15,7 @@ except Exception:
 BLOCK = 256
 _LEVELS = 127.0
 _OK = {}
+_KERNEL_DEVICES = ("cuda", "xpu")
 
 __all__ = [
     "BLOCK",
@@ -35,8 +36,7 @@ def _matrices(t):
 
 
 def q8_row_absmax(codes, absmax):
-    """absmax laid out as q8_state lays it out now: a 2-D weight whose rows are whole blocks keeps one absmax row per
-    weight row. Momentum saved before that layout holds the same blocks in one row; other states pass through."""
+    """Old checkpoints hold a 2-D weight's absmax in one row: reshape to one row per weight row."""
     if (
         type(codes) is torch.Tensor
         and type(absmax) is torch.Tensor
@@ -70,8 +70,7 @@ def q8_row_absmax_state(state_dict):
 def q8_state(like):
     codes = torch.zeros(like.shape, dtype = torch.int8, device = like.device)
     if like.ndim == 2 and like.shape[1] % BLOCK == 0:
-        # Rows of whole blocks: one absmax row per weight row (the same blocks), so FSDP2 row shards tile it and a
-        # sharded checkpoint loads into one process and back.
+        # One absmax row per weight row lets FSDP2 row shards tile it.
         absmax = torch.zeros(
             (like.shape[0], like.shape[1] // BLOCK), dtype = torch.float32, device = like.device
         )
@@ -177,12 +176,13 @@ def _sr_enabled():
 
 
 def _kernel_ok(device):
-    if triton is None or device.type != "cuda":
+    if triton is None or device.type not in _KERNEL_DEVICES:
         return False
     key = str(device)
     if key not in _OK:
         try:
-            with torch.cuda.device(device):
+            backend = getattr(torch, device.type)
+            with backend.device(device):
                 g = torch.ones(2, 3, device = device)
                 q, s = q8_state(g)
                 x = torch.empty(2, 3, dtype = torch.bfloat16, device = device)
@@ -191,7 +191,7 @@ def _kernel_ok(device):
                     NESTEROV = True, WRITE_X = True, SR = False, BLOCK = BLOCK,
                     enable_fp_fusion = True,
                 )  # fmt: skip
-                torch.cuda.synchronize(device)
+                backend.synchronize(device)
             _OK[key] = bool(q.eq(127).all().item()) and abs(float(s[0, 0]) - 0.5) < 1e-6
         except torch.cuda.OutOfMemoryError:
             return False
@@ -214,8 +214,7 @@ _PACK_BLOCKS = 16384
 
 
 def q8_pack_momentum_(codes, absmax, values):
-    """q8_quantize_ (round to nearest) of a dense momentum buffer into its 8-bit state, bitwise equal, in tiles of
-    whole blocks: float32 work stays at one tile instead of several full-size copies."""
+    """Bitwise equal to q8_quantize_, in tiles to bound float32 memory."""
     if (
         absmax.numel() <= _PACK_BLOCKS
         or codes.numel() != absmax.numel() * BLOCK
@@ -304,8 +303,7 @@ def _row(t, k, j):
 
 
 def q8_read(grad, codes, absmax, beta, nesterov, out):
-    """q8_update's output from momentum it already advanced, written into out in bounded passes: the stored value,
-    Nesterov-mixed with the gradient, in the same float32 math as q8_update, so results match it exactly."""
+    """q8_update's output, read from momentum it already advanced; must match q8_update exactly."""
     if grad.ndim == 2 and absmax.shape[0] > 1 and absmax.is_contiguous():
         absmax = absmax.view(1, -1)
     k, nb = absmax.shape
@@ -338,9 +336,15 @@ def q8_update(
     out = None,
     block_offset = 0,
 ):
-    if grad.is_cuda and torch.cuda.is_current_stream_capturing():
-        # The seed is a launch argument: a replayed graph would draw the same rounding every step.
-        raise RuntimeError("Unsloth: Muon 8-bit momentum cannot run inside a CUDA graph capture.")
+    kind = grad.device.type
+    if kind in _KERNEL_DEVICES:
+        backend = getattr(torch, kind)
+        with backend.device(grad.device):
+            if getattr(backend, "is_current_stream_capturing", lambda: False)():
+                # The seed is a launch argument: a replayed graph would draw the same rounding every step.
+                raise RuntimeError(
+                    f"Unsloth: Muon 8-bit momentum cannot run inside {kind.upper()} graph capture."
+                )
     sr = _sr_enabled()
     k = absmax.shape[0]
     n = grad.numel() // k
@@ -354,7 +358,7 @@ def q8_update(
         and absmax.is_contiguous()
         and target.is_contiguous()
     ):
-        with torch.cuda.device(grad.device):
+        with backend.device(grad.device):
             _q8_kernel[(k * absmax.shape[1],)](
                 grad, codes, absmax, target, n, absmax.shape[1], seed & 0x7FFFFFFF, block_offset,
                 float(beta), float(1 - beta),

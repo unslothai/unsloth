@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The CPU backend accepts the GPU loaders' offload_layers (and block_swap_layers) in from_pretrained and
-get_peft_model: every layer is already in host RAM, so it is validated and dropped, never handed to the model
-constructor (which raised TypeError)."""
 
 from __future__ import annotations
 
@@ -121,7 +118,6 @@ def test_cpu_backend_accepts_offload_layers(tmp_path, quant):
     ):
         probe, stdout = _run(model_dir, quant, how)
         assert probe["ok"], (how, probe)
-        # Same model and step as without the argument.
         assert probe["loss"] == pytest.approx(default["loss"], rel = 1e-5), (how, probe, default)
         assert probe["nf4"] == default["nf4"]
         assert ("is ignored" in stdout) == (how == "offload_layers=1"), stdout

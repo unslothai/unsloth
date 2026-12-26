@@ -35,7 +35,6 @@ from .vlm_processing import (
 from .data_collators import (
     DataCollatorSpeechSeq2SeqWithPadding,
     DeepSeekOCRDataCollator,
-    VLMDataCollator,
 )
 
 from .model_mappings import (
@@ -47,7 +46,6 @@ from .model_mappings import (
 
 # Legacy dataset_utils.py imports kept for backward compat
 from .dataset_utils import (
-    check_dataset_format,
     format_and_template_dataset,
     format_dataset,
 )
@@ -72,13 +70,11 @@ __all__ = [
     "generate_smart_vlm_instruction",
     "DataCollatorSpeechSeq2SeqWithPadding",
     "DeepSeekOCRDataCollator",
-    "VLMDataCollator",
     "TEMPLATE_TO_MODEL_MAPPER",
     "MODEL_TO_TEMPLATE_MAPPER",
     "TEMPLATE_TO_RESPONSES_MAPPER",
     "is_gpt_oss_model_name",
     # Main entry points
-    "check_dataset_format",
     "format_and_template_dataset",
     "format_dataset",
 ]

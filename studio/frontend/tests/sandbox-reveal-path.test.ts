@@ -7,7 +7,7 @@ import { register } from "node:module";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-// sandbox-reveal imports the auth barrel, which re-exports login-page.tsx; see auth-stub.mjs.
+// The auth barrel re-exports login-page.tsx; see auth-stub.mjs.
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 
 const { sandboxRevealPath, revealSandbox, sandboxHasFiles } = await import(
@@ -22,7 +22,7 @@ test("a path-safe session id reveals through its own path segment", () => {
 });
 
 test("an id the router cannot carry moves to the query, after the verb", () => {
-  // ASGI decodes %2F before matching; the suffix must land before the query.
+  // ASGI decodes %2F before matching, so the suffix must precede the query.
   assert.equal(
     sandboxRevealPath("thread/with/slashes"),
     "/api/inference/sandbox/_/reveal?session=thread%2Fwith%2Fslashes",
@@ -72,7 +72,7 @@ test("a body that is not JSON leaves the status as the only thing to report", as
 });
 
 test("an old backend with no reveal route rejects rather than resolving silently", async () => {
-  // An updated desktop bundle can meet an older backend, which answers 405 here.
+  // An updated desktop bundle can meet an older backend, which answers 405.
   globalThis.fetch = (async () =>
     respond(
       405,
@@ -118,7 +118,6 @@ const PROJECTS_PAGE = readFileSync(
 );
 
 test("a failed history read is reported, not mistaken for a chat that ran no tools", () => {
-  // A per-pane catch would make a failed read look like "never ran a tool".
   const start = ROW_MENU.indexOf("async function recordedSandboxSessionIds");
   const end = ROW_MENU.indexOf("\n}", start);
   assert.ok(start !== -1 && end > start, "the read block moved");
@@ -134,7 +133,6 @@ test("a failed history read is reported, not mistaken for a chat that ran no too
 });
 
 test("one thread that outlived a move counts as two folders, not one", () => {
-  // A chat can name two sandboxes after moving between projects.
   const start = ROW_MENU.indexOf("async function recordedSandboxSessionIds");
   const end = ROW_MENU.indexOf("\n}", start);
   const block = ROW_MENU.slice(start, end);
@@ -148,7 +146,7 @@ test("one thread that outlived a move counts as two folders, not one", () => {
 });
 
 test("a sandbox holding files is told apart from one that was never written", async () => {
-  // A missing sandbox lists as 200 with an empty array, not an error.
+  // A missing sandbox lists as 200 with an empty array.
   globalThis.fetch = (async () =>
     ({
       ok: true,
@@ -167,7 +165,7 @@ test("a sandbox holding files is told apart from one that was never written", as
 });
 
 test("a probe that could not be answered is reported, not read as an empty folder", async () => {
-  // A non-OK is a storage failure; treating it as "no files" would open another workspace.
+  // Treating a failed probe as "no files" would open another workspace.
   globalThis.fetch = (async () =>
     ({
       ok: false,
@@ -180,7 +178,6 @@ test("a probe that could not be answered is reported, not read as an empty folde
 });
 
 test("the legacy probe runs whichever project the chat sits in now", () => {
-  // The thread folder is probed whatever project the chat is in now; the shared workspace is not.
   const start = ROW_MENU.indexOf("async function sandboxSessionIdsHolding");
   assert.notEqual(start, -1, "the legacy probe moved");
   const block = ROW_MENU.slice(start, ROW_MENU.indexOf("\n}", start));
@@ -192,7 +189,6 @@ test("the legacy probe runs whichever project the chat sits in now", () => {
 test("a recorded session does not hide a legacy folder beside it", () => {
   const start = ROW_MENU.indexOf("async function sandboxSessionIdsHolding");
   const block = ROW_MENU.slice(start, ROW_MENU.indexOf("\n}", start));
-  // A union, so a recorded id cannot short-circuit the probe.
   assert.match(block, /return \[\.\.\.new Set\(\[\.\.\.recorded, \.\.\.held\]\)\];/);
   assert.ok(
     !block.includes("recorded.length > 0"),
@@ -221,7 +217,6 @@ test("both the folder and the session id are answered from the same probe", () =
 });
 
 test("a sandbox tool result is wrapped even when it carries no envelope", () => {
-  // Session id is the only record of where a call ran, and __FILES__ can be missing: always wrap.
   const adapter = readFileSync(
     fileURLToPath(
       new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),

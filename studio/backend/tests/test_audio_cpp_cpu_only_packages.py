@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CPU-only audio.cpp package (KittenTTS2 TQ2_1, which aborts on CUDA) runs on the CPU on Auto."""
-
 from __future__ import annotations
 
 import asyncio
@@ -88,7 +86,6 @@ def test_the_preflight_sizes_no_gpu_for_a_cpu_only_package(monkeypatch):
     request = SimpleNamespace(gpu_ids = None, hf_token = None, max_seq_length = 2048, audio_device = "auto")
     placement = ri._LoadPlacement(None, None, False, False)
     assert ri._native_audio_cpu_load(config, request)
-    # Returned untouched: no GPU chosen and no VRAM estimate, so a full card cannot refuse it.
     assert (
         asyncio.run(ri._preflight_native_audio_placement(config, request, placement)) is placement
     )
@@ -139,11 +136,9 @@ def test_an_orchestrator_load_sends_cpu_to_the_worker_and_records_the_package(
     sub_config = spawn.call_args.args[0]
     resident = orch.models[model.id]
     assert sub_config["audio_device"] == ("cpu" if cpu_only else "auto")
-    # No card is sized or chosen for a load the worker runs on the CPU.
     assert gpu_selection.called is not cpu_only
     assert sub_config["gpu_selection"]["selection_mode"] == ("cpu_audio" if cpu_only else "auto")
     assert resident["audio_cpu_only"] is cpu_only and resident["audio_cpu"] is cpu_only
-    # Auto again: the resident package already sits where Auto would put it.
     assert ri._resident_audio_placement_matches(orch, SimpleNamespace(audio_device = "auto"))
 
 

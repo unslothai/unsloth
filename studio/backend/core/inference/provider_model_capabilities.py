@@ -8,7 +8,9 @@ from typing import Any
 
 REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
-MODEL_CAPABILITY_PROVIDERS = frozenset({"openrouter"})
+MODEL_CAPABILITY_PROVIDERS = frozenset(
+    {"openrouter", "llama_cpp", "custom", "vllm", "unsloth_studio"}
+)
 
 
 def _sorted_efforts(values: Any) -> list[str] | None:
@@ -69,6 +71,28 @@ def openrouter_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def custom_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Reads OpenRouter's reasoning record or Splash's {thinks, efforts, default}."""
+    model_id, record = raw.get("id"), raw.get("reasoning")
+    if not isinstance(model_id, str) or not model_id.strip() or not isinstance(record, dict):
+        return None
+    listed = _sorted_efforts(record.get("supported_efforts") or record.get("efforts")) or []
+    efforts = [level for level in listed if level != "none"]
+    if not efforts:
+        return None
+    default = record.get("default_effort") or record.get("default")
+    mandatory = record.get("mandatory") is True
+    offered = efforts if mandatory else ["none", *efforts]
+    return {
+        "id": model_id.strip(),
+        "reasoning": {
+            "supported_efforts": efforts,
+            "mandatory": mandatory,
+            "default_effort": default if default in offered else None,
+        },
+    }
+
+
 def catalog_lookup_ids(provider_type: str, model: str) -> list[str]:
     """Mirrors lookupCandidates in model-catalog.ts: OpenRouter `~alias` and `:variant` ids name the base model."""
     normalized = model.strip().lower()
@@ -88,9 +112,10 @@ def catalog_lookup_ids(provider_type: str, model: str) -> list[str]:
 def provider_model_capabilities(
     provider_type: str, models: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    if provider_type != "openrouter":
+    if provider_type not in ("openrouter", "custom"):
         return []
-    mapped = (openrouter_model_capabilities(m) for m in models if isinstance(m, dict))
+    read = custom_model_capabilities if provider_type == "custom" else openrouter_model_capabilities
+    mapped = (read(m) for m in models if isinstance(m, dict))
     return [entry for entry in mapped if entry is not None]
 
 

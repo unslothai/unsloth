@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A large int8 GEMM call's unrecorded row bucket is raced at its first call (CPU, fakes only).
-
-Before, only the next load raced a recorded bucket, so a first launch ran a 1024^2 FLUX.3 joint call (4176 rows) on
-the 4096-row winner, which may be a 256-row tile that leaves a 17th row tile 31% full."""
-
 from __future__ import annotations
 
 import pytest
@@ -17,7 +12,7 @@ torch = pytest.importorskip("torch")
 
 
 def _cut_dicts():
-    """Every per-device ``_CUT_*`` dict diffusion_int8_gemm keeps, including ones added after this file was written."""
+    """Includes _CUT_* dicts added after this file was written."""
     return [v for k, v in vars(g8).items() if k.startswith("_CUT_") and isinstance(v, dict)]
 
 
@@ -89,12 +84,9 @@ def test_first_call_at_a_new_bucket_races_it_and_runs_its_winner(monkeypatch):
     g8._run(a, w, xs, ws, None)
     g8._run(a, w, xs, ws, None)
     g8._run(a[:4096], w, xs[:4096], ws, None)
-    assert raced == [
-        (4224, True)
-    ]  # once, at the call's bucket; today = cuBLAS when the Triton path is off
+    assert raced == [(4224, True)]  # today = cuBLAS when the Triton path is off.
     assert calls == [(8, 4176), (8, 4176), (3, 4096)]
     assert g8._CUT_PLAN[None][key][4224] == 8
-    # the next load reads the winner and the recorded bucket back: it races nothing
     assert table["ck"][repr(key)]["4224"] == 8 and 4224 in table["ck|rows"][repr(key)]
     assert g8._CUT_RACES[None][repr(key)][4224]["live"] is True
 
@@ -156,7 +148,7 @@ def test_no_race_under_capture_compile_or_a_capture_elsewhere(monkeypatch):
     monkeypatch.setattr(cg, "hold_off_capture", busy)
     g8._run(a, w, xs, ws, None)
     assert raced == [] and calls == [(3, 4176)] * 3
-    # none of those counted as tried: the first safe call races
+    # None of those calls may count as tried.
     monkeypatch.undo()
     _table, raced, calls = _env(monkeypatch)
     g8._CUT_PLAN[None] = {key: {512: None, 4096: 3}}
@@ -205,7 +197,7 @@ def test_small_huge_and_unplanned_calls_never_race(monkeypatch):
     for m in (300, 9000):
         a, w, xs, ws = _operands(m)
         g8._run(a, w, xs, ws, None)
-    a, w, xs, ws = _operands(4176, n = 128)  # a shape the plan has no entry for
+    a, w, xs, ws = _operands(4176, n = 128)
     g8._run(a, w, xs, ws, None)
     assert raced == []
 
@@ -223,8 +215,6 @@ def test_today_wins_the_live_race(monkeypatch):
 
 
 def test_an_ineligible_call_or_an_untimed_race_records_nothing(monkeypatch):
-    """A call the prebuilt kernel cannot take (here: eligible() refuses it) never races its shape's bucket, and a
-    race that timed nothing leaves the bucket unrecorded: a later eligible call of the shape still races it."""
     table, raced, calls = _env(monkeypatch)
     a, w, xs, ws = _operands(4176)
     key = g8._cut_key(64, 64, xs.dtype, ws.dtype, False)

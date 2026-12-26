@@ -122,7 +122,7 @@ test("a GGUF model never steers away from a detected GGUF-only agent", () => {
 });
 
 test("the pre-PR rule and the current rule differ only where Claude was unrunnable", () => {
-  // The old auto-pick, verbatim from usage-examples.tsx before this change.
+  // The old auto-pick, verbatim from usage-examples.tsx.
   const before = (
     detected: readonly string[],
     agent: string,
@@ -183,7 +183,7 @@ test("a panel offering only GGUF-only agents leaves the pick alone", () => {
   }
 });
 
-// isGguf is tri-state: null until /api/inference/status resolves; null must not read as false.
+// isGguf is null until /api/inference/status resolves; null must not read as false.
 
 function browserSession(ggufAfterHydration: boolean) {
   const detected: string[] = [];
@@ -222,7 +222,7 @@ test("a manual pick is revalidated when the model changes under it", () => {
   assert.equal(manualPick(false, true, "opencode"), "kept");
 });
 
-// An external chat selection freezes the local GGUF fields, so compatibility is unknown there.
+// An external selection freezes local GGUF fields, so compatibility is unknown.
 function ggufState(
   checkpoint: string,
   fields: { variant?: string; ctx?: number },
@@ -252,7 +252,6 @@ test("unknown GGUF-ness leaves both the pick and the stored preference alone", (
 });
 
 test("a route that never mounts the chat runtime still learns the model kind", () => {
-  // The store fields are only populated on chat and hub pages, but Settings opens everywhere.
   assert.equal(resolveGgufCompatibility(null, false), false);
   assert.equal(resolveGgufCompatibility(null, true), true);
   assert.equal(
@@ -262,7 +261,7 @@ test("a route that never mounts the chat runtime still learns the model kind", (
 });
 
 test("the server wins over the store when both have an answer", () => {
-  // External swaps are invisible to the store, so the server answer must win over it.
+  // External swaps are invisible to the store, so the server answer must win.
   assert.equal(resolveGgufCompatibility(true, false), false);
   assert.equal(resolveGgufCompatibility(false, true), true);
 });
@@ -277,7 +276,7 @@ test("unknown from both sources stays unknown", () => {
 });
 
 test("an idle server decides nothing about a model it is not holding", () => {
-  // is_gguf defaults to False even with no resident model, so that pair means unknown.
+  // is_gguf defaults to False with no resident model, so that pair means unknown.
   assert.equal(statusGgufVerdict(null, false), null);
   assert.equal(statusGgufVerdict(undefined, false), null);
   assert.equal(statusGgufVerdict(null, true), null);
@@ -300,7 +299,7 @@ test("an MLX model runs Claude Code and Codex like a GGUF", () => {
 });
 
 test("a verdict about one model never gates a different one", () => {
-  // Status and catalog polls run on separate timers, so a swap can reach one first.
+  // Status and catalog polls run on separate timers.
   assert.equal(
     verdictDescribesModel("unsloth/Qwen3-1.7B-GGUF", "unsloth/Qwen3-1.7B"),
     false,
@@ -342,7 +341,7 @@ const statusMatchesCatalog = (resident: string | null, named: string | null) =>
   );
 
 test("a path-loaded model is compared on the identity the catalog publishes", () => {
-  // Status reports active_model_name raw; /v1/models passes it through public_model_id.
+  // Status reports active_model_name raw; /v1/models applies public_model_id.
   assert.equal(statusMatchesCatalog("/models/foo", "foo"), true);
   assert.equal(
     statusMatchesCatalog(

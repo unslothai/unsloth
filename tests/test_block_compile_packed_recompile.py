@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows (packing = True, now the SFT default) through the compiled decoder blocks: the number of
-documents in a packed row changes every batch, and packed_seq_lengths ([documents]) reached every block
-unmarked, so each block and the attention frame after its graph break recompiled once on the second packed
-batch (FastModel Qwen3, Kaggle T4: 2 recompiles after step 1, guard
-"tensor 'kwargs['packed_seq_lengths']' size mismatch at index 0"). CPU: no accelerator needed."""
-
 import importlib.util
 import os
 import sys
@@ -106,9 +100,9 @@ def test_packed_document_count_change_does_not_recompile(monkeypatch):
     cls = _layer_class()
     M._wrap(cls, {})
     layer = cls().train()
-    _step(layer, [5, 4, 3])  # step 0: the only compile
+    _step(layer, [5, 4, 3])
     before = counter.frame_count
-    _step(layer, [6, 6, 2, 2])  # another document count (and total)
+    _step(layer, [6, 6, 2, 2])
     _step(layer, [3, 3, 3, 3, 4])
     _step(layer, [7, 9])
     extra = counter.frame_count - before

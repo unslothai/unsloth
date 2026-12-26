@@ -248,8 +248,7 @@ def studio_runtime_launch_guard(
     kernel32.CloseHandle.restype = wintypes.BOOL
 
     name = runtime_mutex_name_for_studio_home(studio_home)
-    # SYNCHRONIZE | MUTEX_MODIFY_STATE, not CreateMutexW's MUTEX_ALL_ACCESS, which an elevated
-    # holder's mutex denies to a non-elevated opener: error 5 instead of busy (#9928).
+    # SYNCHRONIZE | MUTEX_MODIFY_STATE: a non-elevated MUTEX_ALL_ACCESS open of an elevated mutex fails (#9928).
     handle = kernel32.CreateMutexExW(None, name, 0, 0x00100001)
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -333,8 +332,7 @@ def ensure_managed_environment_is_idle(studio_home: Path) -> None:
         if int(process.get("ProcessId") or -1) > 0
     }
 
-    # Exempt verified launcher ancestors only: a managed backend child starting an update must still block replacement
-    # venv python.exe in Scripts is a redirector (bpo-34977), so exempt that one hop.
+    # Exempt only the verified launcher hop: venv python.exe in Scripts is a redirector (bpo-34977).
     excluded_pids = {os.getpid()}
     descendant_pid = os.getpid()
     self_executable = (process_by_pid.get(os.getpid()) or {}).get("ExecutablePath")

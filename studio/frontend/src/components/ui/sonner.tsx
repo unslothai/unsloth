@@ -13,7 +13,7 @@ import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
-// Sonner's setPointerCapture blocks text selection; swallow pointerdown on toast text only.
+// Sonner's setPointerCapture blocks selecting toast text.
 const handleToastPointerDownCapture = (
   event: React.PointerEvent<HTMLDivElement>,
 ) => {
@@ -28,7 +28,6 @@ const handleToastPointerDownCapture = (
   event.stopPropagation();
 };
 
-// Sonner has no line count, so multi-line toasts are tagged for CSS to place their icon.
 function markMultilineToasts(scope: HTMLElement): () => void {
   const sized = new ResizeObserver((entries) => {
     for (const { target } of entries) {
@@ -78,11 +77,9 @@ function toasterScope(element: HTMLDivElement | null) {
 }
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  // Use the resolved mode so data-sonner-theme matches the class on <html>.
   const { resolved } = useTheme();
 
   return (
-    // display:contents adds no box; only carries the selection-fix handler.
     // biome-ignore lint/a11y/noStaticElementInteractions: capture-only guard, not interactive
     <div
       ref={toasterScope}
@@ -129,10 +126,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
             "--normal-bg": "var(--popover)",
             "--normal-text": "var(--popover-foreground)",
             "--normal-border": "transparent",
-            // Just above the compact-box tier; at --radius-xl a two-line toast reads as a capsule.
             "--border-radius": "calc(var(--radius-lg) + 2px)",
-            // Sonner defaults the close button to the outer edge; the horizontal override stays
-            // here.
             "--toast-close-button-start": "auto",
             "--toast-close-button-end": "12px",
             "--toast-close-button-transform": "none",
@@ -141,7 +135,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
         swipeDirections={[]}
         toastOptions={{
           classNames: {
-            // an open modal dialog sets pointer-events:none on body, which toasts would otherwise inherit.
+            // Modals set pointer-events:none on body; toasts must not inherit.
             toast: "cn-toast modal-pe-live pointer-events-auto glass-card",
             description: "!text-muted-foreground",
           },

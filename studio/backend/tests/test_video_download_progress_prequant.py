@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video download progress counts hosted pre-cast DiT / text-encoder fetches made before the base pull."""
-
 from __future__ import annotations
 
 import inspect
@@ -126,7 +124,6 @@ def test_denoiser_prequant_fetch_is_counted_while_its_partial_grows(fake_cache):
 
 
 def test_a_mirrored_te_prequant_read_in_place_is_not_planned(fake_cache, monkeypatch):
-    """A pre-cast encoder the loader reads in place from a mirror is never fetched, so it is not in the total."""
     monkeypatch.setattr(
         "core.inference.diffusion_te_prequant.te_prequant_mirror_path",
         lambda repo, name: str(fake_cache / name),
@@ -140,7 +137,6 @@ def test_a_mirrored_te_prequant_read_in_place_is_not_planned(fake_cache, monkeyp
 
 
 def test_a_partial_present_at_plan_time_counts_its_growth(fake_cache):
-    """A still-writing partial already on disk when the plan is made is counted from its baseline on."""
     backend = video_mod.VideoBackend()
     dit = PrequantSource(kind = "repo", location = PREQUANT, filename = "transformer_fp8.safetensors")
     expected, plan = _estimate(backend, denoiser_sources = [(dit, "fp8")])
@@ -165,7 +161,6 @@ FALLBACK_KEY = "c4" * 32
 
 
 def test_a_fallback_denoiser_candidate_is_counted_while_it_downloads(fake_cache, monkeypatch):
-    """The first listed checkpoint fails mid-transfer; progress follows the fallback file the loop then pulls."""
     from utils import hf_xet_fallback
 
     primary, fallback = "transformer_fp8.safetensors", "transformer_fp8.pt"
@@ -196,7 +191,6 @@ def test_a_fallback_denoiser_candidate_is_counted_while_it_downloads(fake_cache,
     backend._fetch_denoiser_prequant([dit], None, on_fallback = on_fallback)
     assert seen and seen[0]["downloaded_bytes"] == 150
     assert seen[0]["expected_bytes"] == 300
-    # A re-plan made from the followed source names the same file.
     moved = video_mod._source_starting_at(dit, fallback)
     replanned = backend._plan_prequant_fetches(listings, denoiser_sources = [(moved, None)])
     assert [e.files for e in replanned.values()] == [((fallback, FALLBACK_KEY, 300),)]
@@ -209,7 +203,7 @@ def test_run_load_follows_a_denoiser_fallback():
 
 
 def test_a_completed_hosted_file_in_a_symlinkless_cache_stays_counted(fake_cache):
-    """Windows without symlinks moves the finished blob into snapshots/<commit>/: still the full size."""
+    """Windows without symlinks moves the finished blob into snapshots/<commit>/."""
     backend = video_mod.VideoBackend()
     te = TePrequantSource(kind = "repo", location = PREQUANT, filename = "text_encoder_fp8.safetensors")
     expected, plan = _estimate(backend, te_sources = {"text_encoder": te})
@@ -230,7 +224,7 @@ def test_a_completed_hosted_file_in_a_symlinkless_cache_stays_counted(fake_cache
 
 
 def test_a_snapshot_symlink_to_another_blob_is_not_counted(fake_cache):
-    """With symlinks, the snapshot entry points at a blob read by key; an older revision's blob must not count."""
+    """With symlinks, the snapshot points at a blob read by key; older blobs must not count."""
     backend = video_mod.VideoBackend()
     te = TePrequantSource(kind = "repo", location = PREQUANT, filename = "text_encoder_fp8.safetensors")
     expected, plan = _estimate(backend, te_sources = {"text_encoder": te})
@@ -250,7 +244,6 @@ def test_a_snapshot_symlink_to_another_blob_is_not_counted(fake_cache):
 
 
 def test_the_encoder_pick_and_the_plan_share_one_listing(fake_cache, monkeypatch):
-    """The hosted-encoder choice and the plan that sizes it list the pre-cast repo once, so they read one commit."""
     import huggingface_hub
 
     calls = []

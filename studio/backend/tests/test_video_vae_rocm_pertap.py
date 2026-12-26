@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm per-tap Conv3d for video VAE decoders: equals F.conv3d, engages only over the size gate, installs only
-on Windows ROCm, and the env switch turns it off per call."""
-
 from __future__ import annotations
 
 import ast
@@ -59,7 +56,7 @@ def _input(
 
 @pytest.fixture
 def engage_on_cpu(monkeypatch):
-    """Every call on CPU takes the per-tap path (the real gate is 2 GiB on a ROCm device)."""
+    """The real gate is 2 GiB on a ROCm device."""
     monkeypatch.setattr(P, "ENGAGE_BYTES", 0)
     monkeypatch.setattr(P, "ENGAGE_DEVICE_TYPES", ("cpu",))
     monkeypatch.delenv(P.PERTAP_ENV, raising = False)
@@ -122,7 +119,6 @@ def test_patched_forward_non_zero_padding_mode(mode, engage_on_cpu):
 
 @pytest.mark.parametrize("causal", [True, False])
 def test_ltx2_causal_conv_padding(causal, engage_on_cpu):
-    """The LTX-2 decoder pads time by repeating edge frames outside the Conv3d (temporal padding 0)."""
     mod = pytest.importorskip("diffusers.models.autoencoders.autoencoder_kl_ltx2")
     torch.manual_seed(0)
     layer = mod.LTX2VideoCausalConv3d(8, 12, 3).eval()
@@ -175,7 +171,6 @@ def test_gate_counts_calls_and_falls_back(monkeypatch, engage_on_cpu):
         monkeypatch.setattr(P, "ENGAGE_BYTES", 2**40)
         conv(x)
     assert conv._unsloth_rocm_pertap_calls == 1
-    # grad-tracking calls keep the stock op (autograd stays the stock graph)
     monkeypatch.setattr(P, "ENGAGE_BYTES", 0)
     y = conv(x)
     assert y.requires_grad and conv._unsloth_rocm_pertap_calls == 1
@@ -219,7 +214,7 @@ def _set_platform(monkeypatch, plat: str, hip, version: str):
 @pytest.mark.parametrize(
     "plat,hip,version,expected",
     [
-        ("win32", "7.14.60850", "2.11.0+rocm7.14.0", 2),  # Windows ROCm wheel
+        ("win32", "7.14.60850", "2.11.0+rocm7.14.0", 2),
         ("win32", None, "2.11.0+rocm7.14.0", 2),  # AMD SDK wheel: tag only in __version__
         ("linux", "7.13.0", "2.11.0+rocm7.13.0", 0),  # Linux ROCm: no cliff measured
         ("win32", None, "2.11.0+cu128", 0),
@@ -268,7 +263,6 @@ def test_kill_switch_blocks_install(monkeypatch):
 
 
 def test_compiled_region_traces_stock_conv(engage_on_cpu):
-    """Under torch.compile the patched forward traces the stock Conv3d: one graph, no break, no recompile."""
     geom = GEOMETRIES["ltx_k3_tpad0"]
     conv = _patch(_conv(geom, torch.float32))
     x = _input(geom, torch.float32)
@@ -283,7 +277,6 @@ def test_compiled_region_traces_stock_conv(engage_on_cpu):
 
 
 def test_ltx2_decoder_end_to_end(monkeypatch, engage_on_cpu):
-    """A tiny AutoencoderKLLTX2Video with Studio's LTX-2.3 decoder layout decodes the same through the per-tap path."""
     diffusers = pytest.importorskip("diffusers")
     cls = getattr(diffusers, "AutoencoderKLLTX2Video", None)
     if cls is None:
@@ -316,8 +309,7 @@ def test_ltx2_decoder_end_to_end(monkeypatch, engage_on_cpu):
 
 
 def test_video_backend_installs_after_frame_pad_fix():
-    """The per-tap rewrite runs after the frame pad fix, in the same load path. Checked by call site, not by
-    character distance: #20254 put the patch embed install between them, which changed nothing about the VAE."""
+    """Checked by call site, not character distance, since other installs may sit between."""
     src = (_BACKEND / "core" / "inference" / "video.py").read_text(encoding = "utf-8")
     tree = ast.parse(src)
 
@@ -341,7 +333,7 @@ def test_video_backend_installs_after_frame_pad_fix():
 
 
 def test_fp16_outside_autocast_still_takes_pertap(engage_on_cpu):
-    """fp16 keeps the per-tap path: on gfx1151 the real LTX-2.3 fp16 decode is finite and 2.4x faster there."""
+    """On gfx1151 the real LTX-2.3 fp16 decode is finite through the per-tap path."""
     geom = GEOMETRIES["ltx_k3_tpad0"]
     conv = _patch(_conv(geom, torch.float16))
     with torch.no_grad():
@@ -359,14 +351,14 @@ def test_autocast_keeps_stock_output_dtype(engage_on_cpu):
     assert ref.dtype == torch.bfloat16 and y.dtype == ref.dtype
     assert getattr(conv, "_unsloth_rocm_pertap_calls", 0) == 0
     bf16 = _patch(_conv(geom, torch.bfloat16))
-    with torch.no_grad():  # bf16 / fp32 outside autocast still take the per-tap path
+    with torch.no_grad():
         conv(x)
         bf16(x.bfloat16())
     assert conv._unsloth_rocm_pertap_calls == 1 and bf16._unsloth_rocm_pertap_calls == 1
 
 
 def test_compiled_kill_switch_flip_does_not_recompile(monkeypatch, engage_on_cpu):
-    """is_compiling is checked before the env switch: flipping it adds no env guard, so no recompile."""
+    """is_compiling is checked before the env switch, so flipping it causes no recompile."""
     from torch._dynamo.testing import CompileCounter
 
     geom = GEOMETRIES["ltx_k3_tpad0"]
@@ -432,7 +424,6 @@ def test_ltx_replicated_edges_match_padded_pertap(
 
 @pytest.mark.parametrize("causal", [False, True])
 def test_ltx2_decoder_edges_bit_identical(monkeypatch, engage_on_cpu, causal):
-    """The real diffusers LTX-2 decoder: every causal conv reads its edge frames in place, output bit-identical."""
     diffusers = pytest.importorskip("diffusers")
     cls = getattr(diffusers, "AutoencoderKLLTX2Video", None)
     if cls is None:

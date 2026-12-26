@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""fast_rms_layernorm / fast_rope_embedding trace under torch.compile with eager's bytes."""
-
 import hashlib
 import math
 import os
@@ -101,7 +99,6 @@ def _assert_rms_matches(eager, compiled):
     ids = ["2d", "3d", "3d_strided"],
 )
 def test_rms_layernorm_compiled_matches_eager(shape, non_contiguous, gemma, dtype):
-    """Compiled forward and backward are byte-identical to eager, with no graph break."""
     eager = _rms_case(fast_rms_layernorm, shape, dtype, gemma, non_contiguous)
     compiled = _rms_case(
         _compile(lambda n, x, gm: fast_rms_layernorm(n, x, gm)), shape, dtype, gemma, non_contiguous
@@ -113,7 +110,6 @@ def test_rms_layernorm_compiled_matches_eager(shape, non_contiguous, gemma, dtyp
 
 @pytest.mark.parametrize("gemma", [False, True], ids = ["llama", "gemma"])
 def test_rms_layernorm_eager_is_the_autograd_function(gemma):
-    """Outside torch.compile the public function is still Fast_RMS_Layernorm, bytes for bytes."""
     got = _rms_case(fast_rms_layernorm, (2, 17, 256), torch.bfloat16, gemma, False)
     ref = _rms_case(
         lambda n, x, gm: Fast_RMS_Layernorm.apply(x, n.weight, n.variance_epsilon, gm),
@@ -155,7 +151,6 @@ def _rope_case(
     cos, sin = _cos_sin(max(seq, 64) + 16, head_dim, dtype)
     indices = None
     if with_indices:
-        # TRL-style packed position ids: each packed sequence restarts at 0, int32.
         lens = [seq // 3, seq // 3, seq - 2 * (seq // 3)]
         row = torch.cat([torch.arange(n, dtype = torch.int32) for n in lens])
         indices = row.repeat(bsz, 1).cuda()
@@ -184,7 +179,6 @@ ROPE_SHAPES = [(2, 37, 8, 8, 64), (1, 64, 32, 8, 128), (3, 20, 4, 1, 64)]
     "shape", ROPE_SHAPES, ids = lambda s: f"b{s[0]}_s{s[1]}_h{s[2]}_kv{s[3]}_d{s[4]}"
 )
 def test_rope_compiled_matches_eager(shape, with_indices, dtype):
-    """Compiled forward and backward (GQA included) are byte-identical to eager, no graph break."""
     eager = _rope_case(fast_rope_embedding, *shape, dtype, with_indices)
     compiled = _rope_case(
         _compile(lambda q, k, c, s, i: fast_rope_embedding(q, k, c, s, i)),
@@ -212,7 +206,6 @@ def _rope_kernel_launches(fn, *args):
 
 @pytest.mark.parametrize("one_launch", [True, False], ids = ["one_launch", "per_tensor"])
 def test_rope_compiled_positions_one_launch_each_way(monkeypatch, one_launch):
-    """Compiled positions RoPE: one launch each way (per tensor with the flag off), eager's bytes."""
     if not TRACEABLE:
         pytest.skip("this torch has no torch.library.triton_op")
     monkeypatch.setattr(rope_embedding, "COMPILED_ROPE_QK_ONE_LAUNCH", one_launch)
@@ -257,7 +250,6 @@ def test_rope_compiled_positions_one_sided_grad_stays_per_tensor(grad):
     (Q_out, K_out), launches = _rope_kernel_launches(step)
     assert Q_out.requires_grad == (grad == "q")
     assert K_out.requires_grad == (grad == "k")
-    # Forward: one launch per tensor; backward: one for the tensor that needs the gradient.
     assert launches == 3, launches
     eager_Q, eager_K = fast_rope_embedding(Q.detach(), K.detach(), cos, sin)
     assert _bytes_equal(Q_out.detach(), eager_Q) and _bytes_equal(K_out.detach(), eager_K)
@@ -268,8 +260,6 @@ def test_rope_compiled_positions_one_sided_grad_stays_per_tensor(grad):
 
 @pytest.mark.parametrize("with_indices", [False, True], ids = ["positions", "rope_indices"])
 def test_rope_eager_is_the_autograd_function(with_indices):
-    """Outside torch.compile the public function is still the Fast_RoPE autograd Functions."""
-
     def direct(Q, K, cos, sin, indices):
         if indices is not None:
             return Fast_RoPE_Embedding_QK.apply(Q, K, cos, sin, indices)
@@ -284,7 +274,6 @@ def test_rope_eager_is_the_autograd_function(with_indices):
 
 
 def test_rope_matches_the_rotation_formula():
-    """Control for the byte tests: the kernels compute Q * cos + rotate_half(Q) * sin."""
     Q_out, K_out, _, _ = _rope_case(fast_rope_embedding, 2, 16, 4, 2, 64, torch.float32, False)
     g = torch.Generator(device = "cuda").manual_seed(0)
     q = torch.randn(2, 16, 4 * 64, device = "cuda", generator = g).view(2, 16, 4, 64).transpose(1, 2)
@@ -296,7 +285,7 @@ def test_rope_matches_the_rotation_formula():
 def test_bf16_tracing_needs_native_bf16_on_every_gpu(monkeypatch):
     """A pre-Ampere GPU anywhere in the process keeps bf16 untraced (a layer can land on it)."""
     monkeypatch.setattr(torch.version, "hip", None)
-    # A ROCm wheel also says so in its version tag (is_rocm_torch reads both): drop the tag too.
+    # A ROCm wheel's version tag also marks ROCm to is_rocm_torch, so drop it too.
     monkeypatch.setattr(torch, "__version__", str(torch.__version__).split("+")[0])
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     for caps, expected in (({0: (8, 0), 1: (8, 9)}, True), ({0: (8, 0), 1: (7, 5)}, False)):
@@ -307,7 +296,6 @@ def test_bf16_tracing_needs_native_bf16_on_every_gpu(monkeypatch):
 
 
 def test_bf16_without_native_support_stays_untraced(monkeypatch):
-    """Where bf16 cannot be traced, bf16 inputs keep the old graph break and match eager."""
     if not TRACEABLE:
         pytest.skip("this torch has no torch.library.triton_op")
     monkeypatch.setattr(rms_layernorm, "_BF16_TRACEABLE", False)
@@ -338,8 +326,6 @@ def test_bf16_without_native_support_stays_untraced(monkeypatch):
 
 @pytest.mark.parametrize("fullgraph", [False, True], ids = ["default", "fullgraph"])
 def test_rope_cache_cold_build_traces_without_graph_breaks(fullgraph):
-    """A compiled block that builds the per-device RoPE cache first (a device_map split, or an
-    attention that reads the cache itself) traces it with no graph break, as before lazy caches."""
     from transformers import LlamaConfig
     from unsloth.models.llama import LlamaRotaryEmbedding
 
@@ -364,8 +350,7 @@ def test_rope_cache_cold_build_traces_without_graph_breaks(fullgraph):
 @pytest.mark.parametrize("gemma", [False, True], ids = ["llama", "gemma"])
 @pytest.mark.parametrize("dim", [64, 4096])
 def test_rms_layernorm_dynamic_shapes(dim, gemma):
-    """dynamic=True gives the op's fake run a symbolic width, which the per-width settings cache
-    cannot hash; a compiled norm must still trace in one graph and match eager bytes."""
+    """dynamic=True gives a symbolic width the per-width settings cache cannot hash."""
     if not TRACEABLE:
         pytest.skip("this torch has no torch.library.triton_op")
     torch._dynamo.reset()
@@ -437,7 +422,6 @@ def test_rope_expanded_gradient(with_indices, compiled):
 
 
 def test_tiny_llama_decoder_layers_compile_fullgraph():
-    """Decoder layers compile inside Unsloth's gradient checkpointing and match eager."""
     if not TRACEABLE:
         pytest.skip("this torch has no torch.library.triton_op")
     from unsloth import FastLanguageModel
@@ -494,13 +478,11 @@ def test_tiny_llama_decoder_layers_compile_fullgraph():
     assert grads and all(gr is not None and torch.isfinite(gr).all() for gr in grads)
     scale = max(g.abs().max().item() for g in eager_grads)
     worst = max((a.float() - b.float()).abs().max().item() for a, b in zip(grads, eager_grads))
-    # Two bf16 rounding steps: compiled kernels sum in another order (one step >1% on RTX PRO 6000).
+    # Two bf16 rounding steps of slack: compiled kernels sum in another order.
     assert worst <= 2 * torch.finfo(torch.bfloat16).eps * scale, (worst, scale)
 
 
 def test_tiny_llama_causal_lm_compiles_fullgraph():
-    """The whole causal LM compiles with no requires-grad hook or use_return_dict graph break,
-    and its LoRA gradients match eager (torch 2.10 still breaks in the fused loss)."""
     if not TRACEABLE:
         pytest.skip("this torch has no torch.library.triton_op")
     from unsloth import FastLanguageModel
@@ -589,7 +571,6 @@ def test_input_require_grads_hook_is_exact():
 
 
 def test_input_require_grads_hook_is_a_no_op_in_compiled_no_grad_decode():
-    """A compiled decode step runs without grad: the hook leaves the embedding output alone."""
     from transformers import AutoModelForCausalLM
 
     model = AutoModelForCausalLM.from_pretrained(

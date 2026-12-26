@@ -1,27 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * No new CSS rule whose style lands AFTER a :has(): `X:has(A) Y`, `X:has(A) > Y`, Tailwind's
- * group-has-* / peer-has-*, `has-[A]:[&>Y]`, `[:has(A)>&]`. Chromium keeps one shared invalidation set
- * for every such rule: when anything changes under an X it has tested, it re-checks every element
- * below that X matching ANY rule's Y (a tag, a [data-slot], ...). With X on the workspace or a p/div
- * above the thread, a sidebar toggle or a run-settings open restyled ~9-10k thread elements at 150
- * turns (348 ms of style). WebKit re-checks the whole document whenever anything named inside such
- * a :has() changes: with :focus-visible or [data-state] in there, every keystroke paid it (typing
- * p50 59 -> 25 ms at 150 turns once they were gone).
- *
- * Fix a new one by making the :has() element the subject (`X:has(A) { --v: ... }`, or `Y:has(~ A)`
- * for a sibling), or by setting a data attribute on X from the code that already knows A
- * (chat-background/host-flags.ts, hub/lib/badge-rows.ts, ui/info-hint.tsx), or by moving the state
- * onto X as a custom property (X sets it in its own has-[...] class, Y reads it with var()). Only allowlist a
- * rule whose X can never hold the thread, whose Y is a class used only inside X and whose :has()
- * names nothing that changes while typing, after measuring a sidebar toggle (Chromium) and typing
- * (WebKit) at 150 turns.
- *
- * Static and fast: compiles src/index.css (and its imports) with the build's Tailwind, plus every
- * class token in src that mentions has, then lists the selectors.
- */
+/* No new `X:has(A) > Y` rules (broad restyles); use `X:has(A) { --v: ... }` or a data attribute. */
 
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -36,16 +16,12 @@ import { hoistHasAnchors } from "../vite-plugin-has-anchor.ts";
 
 const SRC = path.resolve(import.meta.dirname, "../src");
 
-/*
- * Tailwind rules allowed after a :has() (measured harmless with all present; their anchor never
- * holds the thread); utilities by class token, hand-written rules by selector
- */
+/* These anchors never hold the thread. */
 const ALLOWED_TAILWIND = new Set<string>([
   "max-sm:group-has-[>[data-chat-model-notice]]/chat-model-controls:!ml-0",
   "max-sm:group-has-[>[data-chat-model-notice]]/chat-model-controls:!gap-0",
   "max-sm:group-has-[>[data-chat-model-notice]]/chat-model-controls:!px-2",
   "[:has(.unsloth-files-panel)>&]:hidden",
-  // shadcn/ui primitives (sidebar menu, field, input group, avatar, alert, command, combobox, number input).
   "group-has-data-[sidebar=menu-action]/menu-item:pr-8",
   "group-has-disabled/field:opacity-50",
   "group-has-data-[size=lg]/avatar-group:size-10",
@@ -70,18 +46,14 @@ const ALLOWED_TAILWIND = new Set<string>([
 ]);
 
 const ALLOWED_SELECTORS = new Set<string>([
-  // Sidebar row hover (index.css).
-  ".group\\/project-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".group\\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".group\\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".group\\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".group\\/run-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
-  ".dark .group\\/project-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".dark .group\\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".dark .group\\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".dark .group\\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
   ".dark .group\\/run-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn",
-  // Composer pills, files panel and drop overlay (index.css).
   ":is([data-pill-compact=true] .composer-pill-btn:not([data-keep-label]),[data-pill-compact=first] .composer-pill-btn.composer-pill-permissions:not([data-keep-label])):has(.composer-pill-caret):hover .composer-pill-glyph",
   ":is([data-pill-compact=true] .composer-pill-btn:not([data-keep-label]),[data-pill-compact=first] .composer-pill-btn.composer-pill-permissions:not([data-keep-label])):has(.composer-pill-caret) .composer-pill-x",
   ".composer-pill-btn[data-active=true]:has(.composer-pill-x):hover .composer-pill-glyph",
@@ -97,10 +69,6 @@ const ALLOWED_SELECTORS = new Set<string>([
   "[data-sonner-toast][data-styled=true]:has([data-button]):has([data-icon]) [data-content]",
   "[data-sonner-toast][data-styled=true]:has([data-button]) [data-button]",
   "[data-sonner-toast][data-styled=true]:has([data-button]):has([data-icon]) [data-button]",
-  // Sidebar footer fade (index.css): the sidebar never holds the thread.
-  "html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
-  "html[data-glass=macos] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
-  "html[data-glass-clear] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
 ]);
 
 const FUNCTIONAL = new Set([
@@ -194,7 +162,6 @@ async function builtCss(candidates: Set<string>): Promise<string> {
     base: SRC,
     onDependency: () => {},
   });
-  // vite.config.ts runs the same hoist on every .css; optimize() flattens nesting like the build.
   const warn = console.warn;
   console.warn = () => {};
   try {
@@ -209,7 +176,7 @@ async function builtCss(candidates: Set<string>): Promise<string> {
 function offenders(css: string, candidates: Set<string>): Offender[] {
   const out: Offender[] = [];
   postcss.parse(css).walkRules((rule) => {
-    // Join nesting first (a raw .css file may nest `.x:has(.a) { .y {} }`), skipping @media and the like.
+    // A raw .css file may nest `.x:has(.a) { .y {} }`, so join nesting first.
     let full = rule.selector;
     for (
       let parent = rule.parent;
@@ -269,7 +236,6 @@ test("no new CSS rule puts its style after a :has() (Chromium restyles the whole
       "of tests/has-subject-after.test.ts). Allowlist only after measuring.\n" +
       fresh.map(({ selector }) => `  ${selector}`).join("\n"),
   );
-  // A stale entry would quietly allow a future rule with the same name.
   const keys = new Set(found.map(({ key }) => key));
   const stale = [...ALLOWED_TAILWIND, ...ALLOWED_SELECTORS].filter(
     (key) => !keys.has(key),
@@ -282,7 +248,6 @@ test("no new CSS rule puts its style after a :has() (Chromium restyles the whole
 });
 
 test("no custom variant hides a :has() from the scan", () => {
-  // Utilities built from these are not in the candidate list, so the scan above cannot see them.
   const variants: string[] = [];
   for (const file of files(SRC, /\.css$/)) {
     postcss

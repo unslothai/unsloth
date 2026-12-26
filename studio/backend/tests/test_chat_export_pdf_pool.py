@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Queued PDF exports must not hold the shared default executor that other routes use."""
+"""PDF exports must not occupy the default executor."""
 
 import asyncio
 import subprocess
@@ -28,7 +28,6 @@ def test_queued_exports_leave_the_default_executor_free(monkeypatch):
         ]
         await asyncio.sleep(0.5)
         try:
-            # Any other route doing asyncio.to_thread (training status, history, ...).
             other = await asyncio.wait_for(asyncio.to_thread(lambda: "ok"), timeout = 5)
         finally:
             release.set()

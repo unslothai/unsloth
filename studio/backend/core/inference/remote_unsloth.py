@@ -24,7 +24,19 @@ _PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
 # Past the peer's 20 s cold-thumbnail deadline.
 _THUMBNAIL_TIMEOUT = httpx.Timeout(30.0, connect = 5.0)
 _REMOTE_FILE_TIMEOUT = httpx.Timeout(60.0, connect = 5.0)
-_probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
+_probe_cache: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
+
+PEER_UNREACHABLE = "unreachable"
+PEER_REFUSED_KEY = "refused_key"
+PEER_TOOLS_OFF = "tools_off"
+PEER_UNSUPPORTED = "unsupported"
+
+_PROBLEM_TEXT = {
+    PEER_UNREACHABLE: "It could not be reached. Check that Unsloth is running there, then try again.",
+    PEER_REFUSED_KEY: "It refused this connection's API key. Tools need a Full access key from it.",
+    PEER_TOOLS_OFF: "Tools are turned off there (it was started with --disable-tools).",
+    PEER_UNSUPPORTED: "It does not support this yet. Update Unsloth there, then try again.",
+}
 
 _LOCAL_ONLY_FIELDS = frozenset(
     {
@@ -40,6 +52,8 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "rag_scope",
         "use_adapter",
         "image_generator",
+        "create_image_server",
+        "temporary_chat",
         "run_tools_locally",
     }
 )
@@ -62,32 +76,55 @@ def build_handshake(*, studio_version: str, tools: bool) -> dict[str, Any]:
     }
 
 
-def handshake_runs_tools(body: Any) -> bool:
+def handshake_problem(body: Any) -> Optional[str]:
     if not isinstance(body, dict) or body.get("object") != HANDSHAKE_OBJECT:
-        return False
+        return PEER_UNSUPPORTED
     version = body.get("protocol_version")
     if isinstance(version, bool) or not isinstance(version, int) or version < 1:
-        return False
+        return PEER_UNSUPPORTED
     capabilities = body.get("capabilities")
-    return isinstance(capabilities, dict) and capabilities.get("tools") is True
+    tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
+    if tools is True:
+        return None
+    return PEER_TOOLS_OFF if tools is False else PEER_UNSUPPORTED
 
 
-async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dict) -> bool:
+async def remote_tools_problem(
+    http: httpx.AsyncClient,
+    base_url: str,
+    headers: dict,
+    *,
+    recheck: bool = False,
+) -> Optional[str]:
     credential = hashlib.sha256(json.dumps(sorted(headers.items())).encode("utf-8")).hexdigest()
     key = (base_url, credential)
     now = time.monotonic()
     cached = _probe_cache.get(key)
-    if cached is not None and now - cached[0] < _PROBE_TTL_S:
+    if cached is not None and now - cached[0] < _PROBE_TTL_S and not (recheck and cached[1]):
         return cached[1]
     try:
         response = await _peer_request(http, "GET", handshake_url(base_url), headers = headers)
-        runs = response.status_code == 200 and handshake_runs_tools(response.json())
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-        runs = False
+        if response.status_code == 200:
+            problem = handshake_problem(response.json())
+        elif response.status_code in (401, 403):
+            problem = PEER_REFUSED_KEY
+        elif response.status_code >= 500:
+            problem = PEER_UNREACHABLE
+        else:
+            problem = PEER_UNSUPPORTED
+    except (httpx.HTTPError, httpx.InvalidURL):
+        problem = PEER_UNREACHABLE
+    except ValueError:
+        problem = PEER_UNSUPPORTED
     for stale in [k for k, (at, _) in _probe_cache.items() if now - at >= _PROBE_TTL_S]:
         _probe_cache.pop(stale, None)
-    _probe_cache[key] = (now, runs)
-    return runs
+    _probe_cache[key] = (now, problem)
+    return problem
+
+
+def drives_this_screen(enabled_tools: Optional[list[str]]) -> bool:
+    from core.inference.browser_agent import BROWSER_TOOL_NAMES
+    return not (BROWSER_TOOL_NAMES | {"computer"}).isdisjoint(enabled_tools or ())
 
 
 def relay_body(payload: Any, model: str) -> dict[str, Any]:
@@ -147,6 +184,8 @@ def relay_sse_line(
     for event in events:
         if event.pop("browser_action", None) is not None:
             changed = True
+        if event.pop("google_approval", None) is not None:
+            changed = True
         result = event.get("result")
         if isinstance(result, str) and MCP_UI_SENTINEL in result:
             event["result"] = _drop_mcp_ui(result)
@@ -154,6 +193,13 @@ def relay_sse_line(
     if not changed:
         return line
     return "data: " + json.dumps(payload, separators = (",", ":"))
+
+
+def tools_only_there_refusal(name: str, why: str) -> str:
+    return (
+        f"This message was not sent, because {name} is set to never run tools on this computer. "
+        f"{_PROBLEM_TEXT.get(why, why)}"
+    )
 
 
 class RemoteUnslothError(RuntimeError):
@@ -275,6 +321,7 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
 
 
 PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
+FILE_CHANGED_HEADER = "X-Unsloth-File-Changed"
 
 
 # follow_redirects=False: never send our Authorization header to a redirect target.
@@ -326,8 +373,13 @@ async def _read_capped(response, limit: int = _REMOTE_FILE_MAX_BYTES) -> Optiona
 
 
 async def fetch_remote_sandbox_file(
-    http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
-) -> Optional[bytes]:
+    http: httpx.AsyncClient,
+    session_id: str,
+    filename: str,
+    account_id: str,
+    chat: Optional[str] = None,
+    method: str = "GET",
+) -> "Optional[tuple[bytes, bool]]":
     from urllib.parse import quote
 
     if (
@@ -342,14 +394,15 @@ async def fetch_remote_sandbox_file(
         try:
             async with _peer_stream(
                 http,
-                "GET",
+                method,
                 _native_server_path(base_url, path),
-                params = {"session": session_id},
+                params = {"session": session_id, **({"chat": chat} if chat else {})},
                 headers = {**headers, PEER_LOOKUP_HEADER: "1"},
                 timeout = _REMOTE_FILE_TIMEOUT,
             ) as response:
                 if response.status_code == 200:
-                    return await _read_capped(response)
+                    data = await _read_capped(response)
+                    return None if data is None else (data, FILE_CHANGED_HEADER in response.headers)
         except httpx.HTTPError:
             continue
     return None

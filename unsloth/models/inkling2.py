@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Thinking Machines Inkling 2 (``inkling2``: Inkling-2-Small, ``inkling2_loop``: Inkling-2-Mini).
-
-transformers >= 5.24 ships both natively. Two things need Unsloth's help:
-
-- Attention projections are wrapper modules (``q_proj`` = ``Inkling2QueryProjection`` holding ``.linear`` plus a
-  scaled L2 clip; ``o_proj`` holds ``.linear`` and the output ``gate_proj``), so the usual LoRA names would land on
-  modules PEFT cannot wrap. ``unsloth_lora_target_modules`` maps them to the real Linears.
-- The released checkpoints declare ``quantization_config = {"quant_method": "modelopt", "quant_algo": "NVFP4"}``,
-  but their layout is Inkling's own (``w13_weight`` + ``_scale`` / ``_amax`` / ``_outer_scale_denominator``), which
-  transformers' Inkling conversion mapping decodes itself. The generic ModelOpt NVFP4 rewrite must not touch it.
-  transformers 5.24 dequantizes those experts for ``inkling2_loop`` only; ``inkling2`` (Small) maps them as if they
-  were plain / FP8 tensors, so ``register_inkling2_expert_dequantization`` gives it the loop's transforms.
-"""
+"""Thinking Machines Inkling 2 (inkling2, inkling2_loop): Unsloth support on top of transformers >= 5.24."""
 
 import re
 
@@ -45,7 +33,6 @@ INKLING2_MODEL_TYPES = frozenset(
     }
 )
 
-# Usual LoRA alias -> Linear leaves under one language-model attention block.
 _ATTENTION_TARGETS = {
     "q_proj": ("self_attn.q_proj.linear",),
     "k_proj": ("self_attn.k_proj.linear",),
@@ -55,7 +42,6 @@ _ATTENTION_TARGETS = {
 }
 # Routed experts are 3D parameters, trained through target_parameters by get_peft_model.
 _EXPERT_ALIASES = frozenset({"gate_proj", "up_proj", "down_proj", "gate_up_proj"})
-# Vision tower leaves (Inkling2VisionAttention / Inkling2VisionMLP are plain Linears).
 _VISION_ATTENTION = {
     "q_proj": "q_proj",
     "k_proj": "k_proj",
@@ -68,7 +54,6 @@ _DEFAULT = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "dow
 
 
 def _model_types(config):
-    """model_type of a config (object or dict) and of its text_config."""
     out = set()
     for cfg in (config, _get(config, "text_config")):
         model_type = _get(cfg, "model_type")
@@ -92,7 +77,7 @@ def is_inkling2_config(config) -> bool:
     return bool(_model_types(config) & INKLING2_MODEL_TYPES)
 
 
-# The release's float32 tensors, in checkpoint and transformers names; vLLM refuses a mismatched release dtype.
+# The release's float32 tensors, checkpoint and transformers names; vLLM refuses a mismatched release dtype.
 _INKLING2_RELEASE_FLOAT32 = re.compile(
     r"(^|\.)(attn_res\.|middle_cycle_cross_pass_|(attention|mlp|final|message)_input\.)"
     r"|\.mlp\.gate\.(bias|e_score_correction_bias)$"
@@ -106,9 +91,7 @@ def inkling2_release_dtype(key, dtype):
 
 
 def raise_if_merging_inkling2(model, save_method):
-    """Only ``lora``, ``merged_16bit`` and GGUF exports are supported for Inkling 2: the merged 16-bit save is
-    ``save_inkling2_merged_16bit``, which rewrites the checkpoint in its own layout. ``merged_4bit`` and the other
-    merged formats re-read the base checkpoint through the generic merge, which cannot place Inkling's LoRA weights."""
+    """The generic merge behind the refused formats cannot place Inkling's LoRA weights."""
     method = str(save_method).strip().lower().replace("-", "_").replace(" ", "_")
     if method in ("lora", "merged_16bit", "gguf"):
         return
@@ -129,12 +112,7 @@ def _peft_name(name):
 
 
 def _inkling2_lora_deltas(model):
-    """{transformers parameter name: callable(expert_slice or None) -> float32 CPU delta} for every active LoRA.
-
-    Linear and embedding deltas come from PEFT's ``get_delta_weight`` and must be evaluated inside
-    ``lora_relative_to_original_base``, so residual inits (PiSSA, OLoRA, ...) are measured against the checkpoint
-    the writer rereads rather than the residual base they were trained on. Expert deltas subtract the snapshot
-    themselves."""
+    """{parameter name: delta callable}; evaluate Linear / embedding deltas inside lora_relative_to_original_base."""
     import torch
     from peft.tuners.lora import LoraLayer
 
@@ -179,27 +157,36 @@ def _inkling2_lora_deltas(model):
                 experts = None,
                 module = module,
                 terms = terms,
+                scratch = None,
+                device = "cpu",
             ):
+                """`scratch`: a dict whose buffer the result is written into, valid until the next call with it."""
                 total = None
                 E = module.num_experts
-                # Same contraction as peft's ParamWrapper.get_delta_weight, one expert slice at a time.
-                pattern = (
-                    "o r e, e r i -> e o i"
-                    if getattr(module, "_did_swap_in_out_features", False)
-                    else "o r e, e r i -> e i o"
-                )
                 for A, B, scaling in terms:
-                    A = A.detach().float().cpu().reshape(E, -1, A.shape[-1])
-                    B = B.detach().float().cpu()
-                    B = B.reshape(B.shape[0], -1, E)
+                    # Only the asked experts are copied.
+                    A = A.detach().reshape(E, -1, A.shape[-1])
+                    B = B.detach().reshape(B.shape[0], -1, E).permute(2, 0, 1)
                     if experts is not None:
-                        A, B = A[experts], B[..., experts]
-                    d = torch.einsum(pattern, B, A) * scaling
-                    total = d if total is None else total + d
+                        A, B = A[experts], B[experts]
+                    A, B = A.float().to(device), B.float().to(device)
+                    out = None
+                    if scratch is not None and total is None:
+                        shape = (A.shape[0], B.shape[1], A.shape[2])
+                        out = scratch.get(shape)
+                        if out is None:
+                            scratch.clear()
+                            out = scratch[shape] = A.new_empty(shape)
+                    d = torch.bmm(B, A, out = out).mul_(scaling)
+                    total = d if total is None else total.add_(d)
+                # Same contraction as peft's ParamWrapper.get_delta_weight, one expert slice at a time.
+                if not getattr(module, "_did_swap_in_out_features", False):
+                    total = total.transpose(1, 2)
                 return total
 
             if key in deltas:
                 raise RuntimeError(f"Unsloth: two LoRA adapters target {key}.")
+            expert_delta.device = terms[0][0].device
             deltas[key] = expert_delta
         else:
             if initial and not isinstance(
@@ -215,6 +202,7 @@ def _inkling2_lora_deltas(model):
                 experts = None,
                 module = module,
                 adapters = adapters,
+                scratch = None,
             ):
                 total = None
                 for a in adapters:
@@ -227,8 +215,7 @@ def _inkling2_lora_deltas(model):
 
 
 def _inkling2_trained_biases(model):
-    """{transformers parameter name: live tensor} for the biases a LoRA config trains (``bias = "all"`` or
-    ``"lora_only"``), which the writer must take from the model instead of the checkpoint."""
+    """{parameter name: live tensor} for LoRA-trained biases, which the writer must take from the model."""
     from peft.tuners.lora import LoraLayer
 
     configs = getattr(model, "peft_config", None) or {}
@@ -253,11 +240,7 @@ def _inkling2_trained_biases(model):
 
 
 def _inkling2_trainable_tokens(model):
-    """{transformers parameter name: [(row indices, live rows), ...]} for LoRA ``trainable_token_indices``.
-
-    PEFT keeps those rows in a TrainableTokensLayer and merges them like ``get_merged_weights``: each active adapter's
-    ``trainable_tokens_delta`` replaces its rows (``index_copy``), in adapter order. A tied layer shares its partner's
-    rows and tensor, so only the owning layer is written."""
+    """{parameter name: [(row indices, live rows), ...]} in adapter order; a tied layer shares its owner's rows."""
     try:
         from peft.tuners.trainable_tokens import TrainableTokensLayer
     except ImportError:
@@ -290,13 +273,7 @@ _STALE_WEIGHT_FILE = re.compile(
 
 
 def _remove_stale_inkling2_weights(save_directory, kept):
-    """Drop weight files an earlier save left that the new index does not list.
-
-    transformers loads model.safetensors ahead of an index, so a leftover unsharded file would
-    silently shadow the merged shards, and a leftover LoRA adapter (adapter_config.json plus its
-    weights) would be loaded onto the merged model, applying it twice. Runs only after the new
-    shards and index are in place.
-    """
+    """Run after the new index is written: stale weights would shadow the shards, a stale adapter would apply twice."""
     import os
     for filename in os.listdir(save_directory):
         if filename in kept or not _STALE_WEIGHT_FILE.fullmatch(filename):
@@ -311,8 +288,7 @@ def _checkpoint_quant_method(
     revision,
     token = None,
 ):
-    """(quant_method, folder) of the checkpoint config at `source` (local folder or Hub id): "" when it has none;
-    `folder` holds its config.json (a Hub id's snapshot), None when there is none."""
+    """(quant_method or "", folder holding config.json or None) of a local folder or Hub id."""
     import json
     import os
 
@@ -343,15 +319,7 @@ def inkling2_merge_source(
     token = None,
     save_directory = None,
 ):
-    """(checkpoint, revision) a merged Inkling 2 export reads its base tensors from.
-
-    A pre-quantized bitsandbytes repo (``unsloth/Inkling-2-Mini-unsloth-bnb-4bit``) stores packed 4-bit attention and
-    expert weights, which the merge cannot add LoRA deltas to or write as 16-bit: merge into the original checkpoint
-    it was quantized from (the mapper's 16-bit name, at its default revision). Its 4-bit weights are the ones a
-    4-bit load of that checkpoint quantizes, so the deltas apply unchanged. A hub cache snapshot of that repo (what
-    a run started from a cached model records) maps the same way. A pre-quantized folder with no known original is
-    refused, and so is any other local folder (whatever its name: its tensors may not be the Hub repo's).
-    `save_directory` (the merged export's folder) must not be the pre-quantized checkpoint's own folder."""
+    """(checkpoint, revision) to merge into: packed bnb 4-bit weights cannot take LoRA deltas, so use the original."""
     import os
 
     method, folder = _checkpoint_quant_method(source, revision, token = token)
@@ -386,6 +354,148 @@ def inkling2_merge_source(
     return original, None
 
 
+def _unpack_expert_stack(
+    weight,
+    scale,
+    amax = None,
+    denominator = None,
+):
+    """The bytes ``Inkling2LoopDequantizeExperts`` gives for a packed expert stack; None for an unknown layout."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import numpy as np
+    import torch
+    from transformers.core_model_loading import Inkling2LoopDequantizeExperts
+
+    nvfp4 = amax is not None
+    # NVFP4: two values per byte, a scale per 16 values. MXFP8: one value per byte, a scale per 32.
+    kinds = (torch.uint8, torch.float8_e4m3fn) if nvfp4 else (torch.float8_e4m3fn, torch.uint8)
+    group = 8 if nvfp4 else 32
+    if (
+        (weight.dtype, scale.dtype) != kinds
+        or weight.device.type != "cpu"
+        or weight.dim() != 3
+        or tuple(scale.shape) != (*weight.shape[:2], weight.shape[2] // group)
+        or weight.shape[2] % group
+        or (nvfp4 and amax.numel() != weight.shape[0])
+    ):
+        return None
+    E, R, N = weight.shape
+    byte = torch.arange(256, dtype = torch.uint8)
+    if nvfp4:
+        values = torch.tensor(Inkling2LoopDequantizeExperts.E2M1_VALUES, dtype = torch.float32)
+        pairs = torch.stack((values[byte.int() & 15], values[byte.int() >> 4]), dim = -1)
+        table = pairs * byte.view(torch.float8_e4m3fn).float()[:, None, None]
+        factors = amax.float().view(-1) / denominator.float()
+        tables = [
+            (table * f).to(torch.bfloat16).view(torch.int32).view(-1).numpy() for f in factors
+        ]
+        out = torch.empty(E, R, 2 * N, dtype = torch.bfloat16)
+        written = out.view(torch.int32).numpy()
+    else:
+        table = byte.view(torch.float8_e4m3fn).float() * torch.exp2(byte.float() - 127)[:, None]
+        tables = [table.to(torch.bfloat16).view(torch.int16).view(-1).numpy()] * E
+        out = torch.empty(E, R, N, dtype = torch.bfloat16)
+        written = out.view(torch.int16).numpy()
+    codes, scales = weight.view(torch.uint8).numpy(), scale.view(torch.uint8).numpy()
+    rows = 16  # keeps the index in the CPU's cache
+    buffers = threading.local()
+
+    def unpack(expert):
+        if not hasattr(buffers, "index"):
+            buffers.index = np.empty((rows, N // group, group), np.intp)
+        for start in range(0, R, rows):
+            part = slice(start, min(start + rows, R))
+            index = buffers.index[: part.stop - start]
+            index[...] = scales[expert, part, :, None]
+            index <<= 8
+            index |= codes[expert, part].reshape(index.shape)
+            np.take(
+                tables[expert],
+                index.reshape(len(index), N),
+                out = written[expert, part],
+                mode = "clip",
+            )
+
+    with ThreadPoolExecutor(max(1, min(E, torch.get_num_threads()))) as pool:
+        list(pool.map(unpack, range(E)))
+    return out
+
+
+def _add_expert_lora(block, delta, interleaved, name):
+    """block += delta, in float32 and rounded to the block's dtype, in place. The delta is used up."""
+    if tuple(delta.shape) != tuple(block.shape):
+        raise RuntimeError(
+            f"Unsloth: LoRA delta {tuple(delta.shape)} does not fit {name} {tuple(block.shape)}."
+        )
+    if interleaved:  # the checkpoint interleaves gate / up rows, transformers stores them halved
+        rows = block.shape[1] // 2
+        block = block.unflatten(1, (rows, 2)).transpose(1, 2)
+        delta = delta.unflatten(1, (2, rows))
+    block.copy_(delta.add_(block))
+
+
+def _merge_experts_on_card(unpack, found, delta, device, dtype, interleaved, name, state):
+    """Returns None when the card has no room left; the CPU must then merge."""
+    import torch
+
+    device, weight = torch.device(device), found["weight"]
+    cuda = device.type == "cuda"
+    out = done = None
+
+    def stage(shape):
+        need = shape.numel()
+        if state.get("stage") is None or state["stage"].numel() < need:
+            state["stage"] = None
+            try:
+                state["stage"] = torch.empty(need, dtype = dtype, pin_memory = cuda)
+            except (
+                RuntimeError
+            ):  # little memory may be pinned, for example under WSL: slower, not wrong
+                state["stage"] = torch.empty(need, dtype = dtype)
+        return state["stage"][:need].view(shape)
+
+    def finish():
+        experts, staged, event = done
+        if event is not None:
+            event.synchronize()
+        out[experts].copy_(staged)
+
+    start = 0
+    while start < weight.shape[0]:
+        experts = slice(start, start + state.setdefault("step", 8))
+        try:
+            # The outer scale denominator is the only part without one entry per expert.
+            part = {
+                k: (t if t.dim() == 1 and len(t) == 1 else t[experts]).to(device)
+                for k, t in found.items()
+            }
+            block = unpack(part).to(dtype)
+            _add_expert_lora(block, delta(experts, device = device), interleaved, name)
+            if done is not None:
+                finish()
+                done = None
+            staged, event = stage(block.shape), None
+            staged.copy_(block, non_blocking = cuda)
+            if cuda:
+                event = torch.cuda.Event()
+                event.record(torch.cuda.current_stream(device))
+        except torch.OutOfMemoryError:
+            part = block = None
+            if state["step"] == 1:
+                state["step"] = 0
+                return None
+            state["step"] //= 2
+            continue
+        if out is None:
+            out = torch.empty((weight.shape[0], *block.shape[1:]), dtype = dtype)
+        done = experts, staged, event
+        start = experts.stop
+    finish()
+    return out
+
+
 def save_inkling2_merged_16bit(
     model,
     tokenizer,
@@ -396,11 +506,7 @@ def save_inkling2_merged_16bit(
     dtype = None,
     dequantize_experts = None,
 ):
-    """Merge LoRA into Inkling 2 and write the checkpoint in its original layout (``model.llm.*``, ``attn.wq_du``,
-    ``controllers.*``). NVFP4 / MXFP8 experts stay unless they carry LoRA or dequantize_experts is set (vLLM 0.35 refuses BF16).
-
-    ``dtype = torch.float32`` (or ``"float32"``) instead writes every floating tensor, experts included, in float32
-    without rounding the merged deltas; any other non-None ``dtype`` is refused."""
+    """Merge LoRA into Inkling 2 in its original checkpoint layout; dtype may only be None or float32."""
     import gc
     import json
     import os
@@ -446,8 +552,7 @@ def save_inkling2_merged_16bit(
         token = token,
         save_directory = None if push_to_hub else save_directory,
     )
-    # A pre-quantized load's converters map that repo's layout (packed stacks under the model's names); the
-    # original checkpoint read below needs the model's own mapping.
+    # A pre-quantized load's converters map that repo's layout, not the original checkpoint read below.
     conversions = getattr(base, "_weight_conversions", None) if source == loaded_from else None
     if not conversions:
         from transformers.conversion_mapping import get_model_conversion_mapping
@@ -473,7 +578,7 @@ def save_inkling2_merged_16bit(
             weight_map = {k: "model.safetensors" for k in f.keys()}
     from unsloth_zoo.saving_utils import _shard_name_stays_inside
 
-    # The index comes from the checkpoint's publisher: a shard outside its folder would copy another checkpoint's tensors into the export.
+    # The index is untrusted: a shard outside its folder would copy another checkpoint's tensors into the export.
     escaping = sorted({f for f in weight_map.values() if not _shard_name_stays_inside(f)})
     if escaping:
         raise RuntimeError(
@@ -496,7 +601,7 @@ def save_inkling2_merged_16bit(
     if push_to_hub:
         from huggingface_hub import HfApi
 
-        from unsloth.save import _refuse_private_push_to_public_repo
+        from unsloth.save import _refuse_private_push_to_public_repo, _temporary_merge_parent
 
         # create_repo(private = True) leaves an existing public repo public: refuse before merging or uploading.
         api = HfApi(token = token)
@@ -506,7 +611,13 @@ def save_inkling2_merged_16bit(
             final_directory,
         )
         _refuse_private_push_to_public_repo(final_directory, private, api = api)
-        save_directory = tempfile.mkdtemp(prefix = "unsloth_inkling2_merge_")
+        # Also removed when the merge or the upload fails.
+        merge_folder = tempfile.TemporaryDirectory(
+            prefix = ".unsloth_inkling2_merge_",
+            dir = _temporary_merge_parent(),
+            ignore_cleanup_errors = True,
+        )
+        save_directory = merge_folder.name
     os.makedirs(save_directory, exist_ok = True)
     if os.path.samefile(save_directory, source):
         raise RuntimeError(
@@ -529,8 +640,7 @@ def save_inkling2_merged_16bit(
         dequantize_experts = os.environ.get("UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS", "0") == "1"
     expert_names = {hf_name(key)[0] for key in weight_map if _EXPERT_KEY.search(key)}
     expert_lora = sorted(set(deltas) & expert_names)
-    # Experts-only NF4 trained against NF4 experts. Like every QLoRA merged_16bit export, LoRA merges into the
-    # released weights by default; UNSLOTH_QLORA_MERGE_BASE=dequant merges into what training saw instead.
+    # As in QLoRA merges, LoRA goes into the released weights unless UNSLOTH_QLORA_MERGE_BASE=dequant.
     from unsloth.models.inkling2_packed import inkling2_nf4_expert_dense, inkling2_nf4_expert_stacks
 
     nf4_experts = {_peft_name(k): p for k, p in inkling2_nf4_expert_stacks(model).items()}
@@ -564,6 +674,10 @@ def save_inkling2_merged_16bit(
 
     dequant = Inkling2LoopDequantizeExperts()
     patterns = ["weight", "weight_scale", "weight_amax", "weight_outer_scale_denominator"]
+    on_card = {}
+
+    def unpack(found):
+        return dequant.convert(found, patterns, ["out"], model = None)["out"]
 
     def merged_experts(key):
         name, converter = hf_name(key)
@@ -581,28 +695,27 @@ def save_inkling2_merged_16bit(
                 for p in patterns
                 if key + p[len("weight") :] in weight_map
             }
-            W = dequant.convert(found, patterns, ["out"], model = None)["out"].to(expert_dtype)
+            delta = deltas.get(name)
+            card = getattr(delta, "device", None)
+            if card is not None and card.type == "cuda" and on_card.get("step") != 0:
+                W = _merge_experts_on_card(
+                    unpack, found, delta, card, expert_dtype, interleaved, name, on_card
+                )
+                if W is not None:
+                    used.add(name)
+                    return W
+            W = None
+            if len(found) > 1:
+                W = _unpack_expert_stack(*(found.get(p) for p in patterns))
+            W = (unpack(found) if W is None else W).to(expert_dtype)
         delta = deltas.get(name)
         if delta is None:
             return W
         used.add(name)
-        step = 8
+        step, scratch = 8, {}  # one buffer for all blocks: fresh memory costs more than the product
         for start in range(0, W.shape[0], step):
             experts = slice(start, start + step)
-            d = delta(experts)
-            block = W[experts]
-            if (
-                interleaved
-            ):  # the checkpoint interleaves gate / up rows, transformers stores them halved
-                block = Interleave(dim = 1).convert({"x": block}, ["x"], ["x"])["x"]
-            if tuple(d.shape) != tuple(block.shape):
-                raise RuntimeError(
-                    f"Unsloth: LoRA delta {tuple(d.shape)} does not fit {name} {tuple(block.shape)}."
-                )
-            block = (block.float() + d).to(expert_dtype)
-            if interleaved:
-                block = Interleave(dim = 1, inverse = True).convert({"x": block}, ["x"], ["x"])["x"]
-            W[experts] = block
+            _add_expert_lora(W[experts], delta(experts, scratch = scratch), interleaved, name)
         return W
 
     companions = {
@@ -627,8 +740,7 @@ def save_inkling2_merged_16bit(
 
     from unsloth.models._utils import lora_relative_to_original_base
 
-    # Residual LoRA inits trained on a base with their initial adapter subtracted; the writer rereads the
-    # original checkpoint, so measure every delta against it.
+    # Residual LoRA inits trained on a modified base; measure every delta against the original checkpoint.
     with lora_relative_to_original_base(model):
         for key in sorted(weight_map, key = lambda k: (weight_map[k], k)):
             if key in companions and not keep_experts:
@@ -722,8 +834,7 @@ def save_inkling2_merged_16bit(
     )
 
     if push_to_hub:
-        # The upload only adds files, so an existing repo keeps an older model.safetensors or LoRA adapter that would
-        # shadow the merged shards on reload: delete them in the same commit, as the local save does.
+        # upload_folder only adds files: a stale model.safetensors or adapter would shadow the shards on reload.
         stale = sorted(
             name
             for name in api.list_repo_files(final_directory)
@@ -735,7 +846,7 @@ def save_inkling2_merged_16bit(
             repo_id = final_directory,
             delete_patterns = stale or None,
         )
-        shutil.rmtree(save_directory, ignore_errors = True)
+        merge_folder.cleanup()
         print(f"Unsloth: Uploaded the merged model to https://huggingface.co/{final_directory}")
 
 
@@ -752,9 +863,7 @@ INKLING2_PARALLEL_ALTERNATIVE = (
 
 
 def _inkling2_tp_head_problem(config, tp):
-    """Why tensor parallel over `tp` ranks cannot shard this Inkling 2 config's attention heads, or None. The
-    model's own attention (models/tp_native.py, _inkling2_attention_region) shards query and key / value heads
-    alike, so tp must divide both counts of the full and the sliding window attention."""
+    """Which head counts tp does not divide, or None; _inkling2_attention_region in tp_native.py shards them all."""
     text = _get(config, "text_config") or config
     bad = []
     for key in (
@@ -770,10 +879,7 @@ def _inkling2_tp_head_problem(config, tp):
 
 
 def raise_if_inkling2_parallel_unsupported(config, model_types = ()) -> None:
-    """Tensor / pipeline parallel (UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE, which UNSLOTH_PARALLEL tp= / pp= and
-    unsloth.parallelize set) on Inkling 2, checked from the config before any weight loads. Tensor parallel is
-    refused only for a tp size that does not divide the attention head counts; pipeline parallel runs through
-    Inkling2PipelineAdapter (models/pp_native.py); the two together are refused."""
+    """Refuses tp sizes that do not divide the attention head counts, and tp with pp, before any weight loads."""
     types = {str(t).lower() for t in (model_types or ())}
     if not (is_inkling2_config(config) or types & INKLING2_MODEL_TYPES):
         return
@@ -806,7 +912,7 @@ def raise_if_inkling2_parallel_unsupported(config, model_types = ()) -> None:
 
 
 def inkling2_owns_modelopt_quantization(config) -> bool:
-    """True for an Inkling 2 config whose ModelOpt quantization_config transformers decodes in its own mapping."""
+    """True when transformers decodes this config's ModelOpt weights in its own Inkling mapping."""
     if not is_inkling2_config(config):
         return False
     quant = _get(config, "quantization_config")
@@ -820,7 +926,6 @@ def drop_inkling2_quantization_config(
     verbose = True,
     load_in_4bit = False,
 ) -> None:
-    """Remove the released checkpoint's ModelOpt marker from the config (and its text_config)."""
     for cfg in (config, _get(config, "text_config")):
         if cfg is None or _get(cfg, "quantization_config") is None:
             continue
@@ -860,8 +965,7 @@ def _has_dequant_op(transform) -> bool:
 
 
 def inkling2_expert_dequantization_available() -> bool:
-    """True when transformers ships the dequantizing expert converters of ``inkling2_loop_text`` (5.24 onwards).
-    Probed, not version-gated: dev builds report a version above the release whether or not they carry them."""
+    """Probed, not version-gated: dev builds report a newer version with or without the dequantizing converters."""
     try:
         from transformers import conversion_mapping as cm
         loop_text = cm.get_checkpoint_conversion_mapping("inkling2_loop_text")
@@ -872,20 +976,14 @@ def inkling2_expert_dequantization_available() -> bool:
 
 
 def raise_if_inkling2_unsupported() -> None:
-    """Name the transformers minimum before a load that would otherwise fail later (shape mismatches, unknown type)."""
     if inkling2_expert_dequantization_available():
         return
     from ._transformers_minimum import transformers_minimum_error
-
     raise transformers_minimum_error("Inkling 2", "5.24.0")
 
 
 def register_inkling2_expert_dequantization() -> bool:
-    """Load the released NVFP4 / MXFP8 experts of ``inkling2`` checkpoints the way transformers loads ``inkling2_loop``.
-
-    Upstream builds ``inkling2_loop_text`` as its two dequantizing expert converters plus ``inkling2_text`` without
-    its expert transforms; this registers ``inkling2_text`` the same way. Returns False (and changes nothing) when
-    either mapping no longer has that shape."""
+    """Give inkling2_text the loop's dequantizing expert converters; False if either mapping changed shape."""
     try:
         from transformers import conversion_mapping as cm
     except Exception:
@@ -1039,9 +1137,7 @@ def inkling2_fast_inference_lora_targets(
     return target_modules, finetune_vision_layers
 
 
-# transformers Linear leaf -> the original checkpoint leaf llama.cpp's Inkling 2 converter maps (transformers'
-# own conversion mapping, reversed). Leaves the converter already maps under their transformers name (sink_proj,
-# the router, the loop controllers) are absent.
+# transformers leaf -> checkpoint leaf for llama.cpp's converter; leaves it already maps are absent.
 _GGUF_LORA_LEAVES = {
     "self_attn.q_proj.linear": "attn.wq_du",
     "self_attn.k_proj.linear": "attn.wk_dv",
@@ -1056,7 +1152,7 @@ _LORA_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
 def _expert_lora_b_layout(lora_config, parameter):
-    """How the saved fused expert lora_B packs its experts: the adapter's own record, else PEFT's rank_major."""
+    """How the saved expert lora_B packs its experts: the adapter's own record, else PEFT's rank_major."""
     record = lora_config.get("unsloth_fused_expert_lora") or {}
     if not isinstance(record, dict):
         record = {}
@@ -1084,20 +1180,9 @@ def inkling2_lora_gguf_adapter(
     model,
     adapter_dir,
     converted = (),
+    adapter_name = None,
 ):
-    """Copy of the adapter saved in ``adapter_dir`` that llama.cpp's convert_lora_to_gguf.py can map, in a new
-    temporary directory the caller removes.
-
-    The converter maps Inkling 2's original checkpoint names, while PEFT saves transformers module names:
-    attention Linears are renamed to their checkpoint leaves (``self_attn.q_proj.linear`` -> ``attn.wq_du``), and
-    each fused expert ParamWrapper (``mlp.experts`` / ``mlp.experts.base_layer``, factors flattened to
-    ``(E * r, in)`` and ``(out, E * r)``) becomes ``mlp.experts.gate_up_proj`` / ``down_proj`` with per-expert
-    ``(E, r, in)`` / ``(E, out, r)`` factors, the layout llama.cpp applies with mul_mat_id (PEFT 0.18, which does not
-    swap a 3D parameter's features, trains the transposed pair, so its factors swap roles). transformers keeps
-    gate_up halved (gate rows, then up rows), which is the order the converter writes the base expert stack in.
-    A LoRA scaling other than ``lora_alpha / r`` (rsLoRA, alpha_pattern, rank_pattern) is folded into lora_B, since
-    the GGUF carries one alpha and llama.cpp scales every tensor by ``alpha / rank``. Modules in ``converted`` were
-    saved relative to the original base with the live scale already folded, so they keep the configured one."""
+    """Adapter copy for llama.cpp's convert_lora_to_gguf.py, in a temporary directory the caller removes."""
     import json
     import os
     import shutil
@@ -1116,8 +1201,9 @@ def inkling2_lora_gguf_adapter(
         lora_config = json.load(f)
     alpha = float(lora_config.get("lora_alpha") or 0)
 
-    # Converter reads the default adapter; fold its live scaling even if another is active.
-    if "default" in (getattr(model, "peft_config", None) or {}):
+    if adapter_name is not None:
+        adapter = adapter_name
+    elif "default" in (getattr(model, "peft_config", None) or {}):
         adapter = "default"
     else:
         adapter = getattr(model, "active_adapter", None)
@@ -1160,8 +1246,7 @@ def inkling2_lora_gguf_adapter(
             else:
                 tensor = tensor.reshape(tensor.shape[0], rank, experts).permute(2, 0, 1)
             tensor = tensor.contiguous()
-            # PEFT >= 0.19 swaps a (experts, out, in) parameter's features so lora_A reads the last
-            # dim; PEFT 0.18 reads dim 1, giving A^T @ B^T (b = A^T, a = B^T in llama.cpp).
+            # PEFT >= 0.19 swaps the features so lora_A reads the last dim; PEFT 0.18 reads dim 1, giving A^T @ B^T.
             if kind == "lora_A" and not getattr(module, "_did_swap_in_out_features", False):
                 swapped_roles.append(prefix)
         else:
@@ -1221,10 +1306,7 @@ def _unsloth_lora_target_modules(
 
 
 def _message_input_math(query, norm, scaling, block_states, partial_block_states, loop_layer_idx):
-    """`Inkling2LoopMessageAttentionResidual.forward` (transformers 5.24) as plain tensor ops: the eager path the module
-    takes, op for op, so values and gradients are the module's bit for bit. ``norm`` is the stock unweighted RMSNorm's
-    eps (inlined, no module call in the recompute), or the residual's own `norm` module when it has hooks or a forward
-    other than the stock one (see _message_norm), so those apply to the original forward and the recomputation alike."""
+    """Must match Inkling2LoopMessageAttentionResidual.forward (transformers 5.24) op for op; norm: eps or module."""
     import torch
 
     stacked = torch.cat([block_states, partial_block_states.unsqueeze(-2)], dim = -2).float()
@@ -1244,8 +1326,7 @@ def _message_input_math(query, norm, scaling, block_states, partial_block_states
 
 
 def _checkpoint_use_reentrant(text_model):
-    """The ``use_reentrant`` the text model's layers checkpoint with (transformers keeps it on the partial it installs
-    as ``_gradient_checkpointing_func``; 5.24 defaults to False). Unknown: torch's default, True."""
+    """use_reentrant of the text model's checkpointing partial; torch's default, True, when unknown."""
     import functools
 
     function = getattr(text_model, "_gradient_checkpointing_func", None)
@@ -1277,9 +1358,7 @@ def _weights_offloaded(module):
 
 
 def _message_norm(norm):
-    """What _message_input_math normalizes with: the stock unweighted RMSNorm (no hooks, no instance or class forward
-    override, no parameters) as its eps, inlined so the recompute stays plain tensor ops; anything else as the module,
-    called like transformers does so its hooks and forward apply."""
+    """The stock RMSNorm's eps, to inline it; else the module itself, so its hooks and forward apply."""
     from torch.nn.modules import module as torch_module
 
     stock = type(norm).__name__ in (
@@ -1294,10 +1373,15 @@ def _message_norm(norm):
         and not torch_module._global_forward_hooks
         and not torch_module._global_forward_pre_hooks
         and not any(True for _ in norm.parameters())
-        and isinstance(getattr(norm, "eps", None), (int, float))
+        and isinstance(_norm_eps(norm), (int, float))
     ):
-        return float(norm.eps)
+        return float(_norm_eps(norm))
     return norm
+
+
+def _norm_eps(norm):
+    """The unweighted RMSNorm's eps: transformers 5.24 names it eps, later releases variance_epsilon."""
+    return getattr(norm, "eps", getattr(norm, "variance_epsilon", None))
 
 
 def _weak_or_dead(obj):
@@ -1305,30 +1389,178 @@ def _weak_or_dead(obj):
     return (lambda: None) if obj is None else weakref.ref(obj)
 
 
-# Keys whose residual forward runs eager_attention_forward (inkling2_flex.ATTN_KEY sends non-language callers there).
+# Attention keys whose residual forward runs eager_attention_forward.
 _MESSAGE_EAGER_ATTENTION = ("eager", "unsloth_inkling2_flex")
-# Under flex the recompute costs ~0.2% step time (A100), so it engages only from this many tokens (~7 GB saved on Mini).
+# Under flex the recompute costs step time, so it engages only from this many tokens.
 _FLEX_MESSAGE_CHECKPOINT_MIN_TOKENS = 8192
 
 
+# UNSLOTH_INKLING2_FOLD_MESSAGES=0 makes the loop messages an input of the next layer's checkpoint.
+_FOLD_MESSAGES_ENV = "UNSLOTH_INKLING2_FOLD_MESSAGES"
+FOLD_MESSAGES_STATS = {"folded": 0}
+
+
+def _fused_messages(layer_query, eps, block_states, partial_block_states):
+    return _residual_kernels().inkling2_fused_residual(
+        block_states, partial_block_states, layer_query, eps
+    )
+
+
+def _math_messages(mi, loop_layer_idx, block_states, partial_block_states):
+    # Where accelerate's hook would put the inputs (a split model); autograd follows the moves.
+    device = mi.query.device
+    block_states = block_states.to(device)
+    partial_block_states = partial_block_states.to(device)
+    return _message_input_math(
+        mi.query,
+        _message_norm(mi.norm),
+        block_states.shape[-1] ** -0.5,
+        block_states,
+        partial_block_states,
+        loop_layer_idx,
+    )
+
+
+def _original_messages(wrapper, mi, loop_layer_idx, block_states, partial_block_states):
+    return wrapper._call_original(mi, block_states, partial_block_states, loop_layer_idx)
+
+
+class _DeferredMessages:
+    """Loop-layer messages computed inside the consuming layer's checkpoint; any other use materializes them once."""
+
+    __slots__ = ("compute", "block_states", "partial_block_states", "_value")
+
+    def __init__(self, compute, block_states, partial_block_states):
+        self.compute = compute
+        self.block_states = block_states
+        self.partial_block_states = partial_block_states
+        self._value = None
+
+    def materialize(self):
+        if self._value is None:
+            self._value = self.compute(self.block_states, self.partial_block_states)
+        return self._value
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self.materialize(), name)
+
+    @classmethod
+    def __torch_function__(
+        cls,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        from torch.utils._pytree import tree_map
+        def value(x):
+            return x.materialize() if isinstance(x, _DeferredMessages) else x
+
+        return func(*tree_map(value, tuple(args)), **tree_map(value, dict(kwargs or {})))
+
+
+def _deferred_operator(name):
+    def operator(self, *args):
+        return getattr(self.materialize(), name)(*args)
+
+    operator.__name__ = name
+    return operator
+
+
+for _name in (
+    "__add__", "__radd__", "__sub__", "__rsub__", "__mul__", "__rmul__", "__truediv__", "__rtruediv__",
+    "__matmul__", "__rmatmul__", "__neg__", "__pow__", "__getitem__", "__len__", "__iter__", "__array__",
+    "__float__", "__bool__", "__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__",
+):  # fmt: skip
+    setattr(_DeferredMessages, _name, _deferred_operator(_name))
+del _name
+
+
+def _with_messages(
+    function,
+    compute,
+    hidden_states,
+    block_states,
+    message_block_states,
+    message_partial_states,
+    *args,
+    **kwargs,
+):
+    messages = compute(message_block_states, message_partial_states)
+    return function(hidden_states, block_states, messages, *args, **kwargs)
+
+
+class _FoldedMessagesCheckpoint:
+    """Wraps one checkpoint call, then restores the original; `messages` is the third positional argument."""
+
+    def __init__(self, layer, checkpoint):
+        self._layer = layer
+        self._checkpoint = checkpoint
+
+    def __call__(self, function, *args, **kwargs):
+        import functools
+
+        if self._layer._gradient_checkpointing_func is self:
+            self._layer._gradient_checkpointing_func = self._checkpoint
+        if len(args) >= 3 and isinstance(args[2], _DeferredMessages):
+            deferred = args[2]
+            if deferred._value is None:
+                FOLD_MESSAGES_STATS["folded"] += 1
+                # Checkpoint wrappers (routing replay) read the layer call's keywords from the function.
+                keywords = getattr(function, "keywords", None) or {}
+                return self._checkpoint(
+                    functools.partial(_with_messages, function, deferred.compute, **keywords),
+                    args[0],
+                    args[1],
+                    deferred.block_states,
+                    deferred.partial_block_states,
+                    *args[3:],
+                    **kwargs,
+                )
+            args = (args[0], args[1], deferred._value, *args[3:])
+        return self._checkpoint(function, *args, **kwargs)
+
+
+def _install_folded_checkpoint(layer) -> bool:
+    """Fold messages in the layer's next checkpoint call; False if it has none or checkpoints in a compiled region."""
+    function = getattr(layer, "_gradient_checkpointing_func", None)
+    if not callable(function):
+        return False
+    forward = type(layer).forward
+    if getattr(forward, "_unsloth_block_compiled", False) and not getattr(
+        forward, "_unsloth_block_checkpoint_outside", False
+    ):
+        return False
+    if not isinstance(function, _FoldedMessagesCheckpoint):
+        layer._gradient_checkpointing_func = _FoldedMessagesCheckpoint(layer, function)
+    return True
+
+
+def _has_forward_hooks(module):
+    """Forward hooks see the residual's output: they get the messages as a tensor, unfolded."""
+    from torch.nn.modules import module as torch_module
+    return bool(module._forward_hooks or torch_module._global_forward_hooks)
+
+
+def _message_consumer(text_model, loop_layer_idx):
+    """The decoder layer that reads loop message ``loop_layer_idx``, else None."""
+    config = getattr(text_model, "config", None)
+    layers = getattr(text_model, "layers", None)
+    start = getattr(config, "loop_layer_index_start", None)
+    end = getattr(config, "loop_layer_index_end", None)
+    if not isinstance(start, int) or not isinstance(end, int) or layers is None:
+        return None
+    if getattr(layers, "_unsloth_block_swap", None) is not None:
+        return None  # block swap wraps each layer's checkpoint itself
+    if not 0 <= loop_layer_idx < end - start or start + loop_layer_idx >= len(layers):
+        return None
+    return layers[start + loop_layer_idx]
+
+
 class _CheckpointedMessageInput:
-    """Inkling-2-Mini's loop message residual runs in the text model's forward, between the checkpointed decoder
-    layers, so everything its fp32 attention saves for backward stays on the GPU for the whole step: about 50 MB per
-    call at 1024 tokens, 24 calls (12 loop layers x 2 later passes), so 1.2 GB. Under gradient checkpointing run it
-    checkpointed: only its inputs (block states the layers keep anyway) are held and backward recomputes the small
-    attention, with the same values and gradients.
-
-    The recompute is the module's math as plain tensor ops (_message_input_math), not a module call: recomputing
-    through the module (its accelerate device hook and compiled-module wrapper) from the autograd engine gave
-    run-to-run different first-step gradients on a model split over two GPUs, where the engine runs each device's
-    backward on its own thread. The checkpoint is reentrant or not as the model's layers are (``autograd.grad`` needs
-    non-reentrant), and a module whose weights accelerate offloads keeps its hooked forward (the hook loads them).
-    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT=0 keeps the stock residual; under flex it engages from
-    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS (batch x sequence, default 8192) tokens.
-
-    Installed as the residual's instance ``forward``. ``copy.deepcopy`` of the residual (or the model) binds the copy to
-    the copied residual and owner, and the residual pickles: the residual and owner are weak references at run time,
-    remapped through the deepcopy memo and pickled as strong references."""
+    """Recomputes with plain tensor ops: a module call gave nondeterministic gradients on a two-GPU split model."""
 
     _unsloth_checkpointed_message_input = True
 
@@ -1338,7 +1570,7 @@ class _CheckpointedMessageInput:
         self._checkpoint = checkpoint  # bound at install, as the layers bind theirs at enable
         self._owner = _weak_or_dead(text_model)
         self._module = _weak_or_dead(message_input)
-        # The stock bound forward is kept as its importable function, anything else (accelerate's device hook) as is.
+        # The stock bound forward is kept as its importable function, any other (accelerate's device hook) as is.
         if getattr(forward, "__self__", None) is message_input and hasattr(forward, "__func__"):
             self._function, self._forward = forward.__func__, None
         else:
@@ -1373,8 +1605,8 @@ class _CheckpointedMessageInput:
         self._module = _weak_or_dead(state.pop("_module"))
         self.__dict__.update(state)
 
-    def _fused(self, mi, args, kwargs):
-        """Kernel result for ``mi``'s stock forward, else None; never bypasses an instance forward (accelerate hook)."""
+    def _fused_eps(self, mi, args, kwargs):
+        """(layer query, eps) when the kernel can replace the stock forward, else None; never bypasses accelerate's hook."""
         import torch
 
         if (
@@ -1397,23 +1629,19 @@ class _CheckpointedMessageInput:
         eps = _fused_residual_eps(mi, block_states, partial_block_states, layer_query)
         if eps is None:
             return None
-        return _residual_kernels().inkling2_fused_residual(
-            block_states, partial_block_states, layer_query, eps
-        )
+        return layer_query, eps
 
-    def __call__(self, *args, **kwargs):
+    def _fused(self, mi, args, kwargs):
+        found = self._fused_eps(mi, args, kwargs)
+        if found is None:
+            return None
+        return _residual_kernels().inkling2_fused_residual(args[0], args[1], *found)
+
+    def _checkpointed(self, tm, mi, args, kwargs):
         import os
 
         import torch
 
-        tm, mi = self._owner(), self._module()
-        if mi is None:
-            raise RuntimeError(
-                "Unsloth: the Inkling 2 message residual this forward belongs to was freed."
-            )
-        fused = self._fused(mi, args, kwargs)
-        if fused is not None:
-            return fused
         if (
             tm is None
             or kwargs
@@ -1427,8 +1655,7 @@ class _CheckpointedMessageInput:
             or os.environ.get("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "1") == "0"
             or _weights_offloaded(mi)
         ):
-            return self._call_original(mi, *args, **kwargs)
-        block_states, partial_block_states, loop_layer_idx = args
+            return False
         min_tokens = int(
             os.environ.get(
                 "UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS",
@@ -1436,8 +1663,65 @@ class _CheckpointedMessageInput:
             )
         )
         flex = getattr(mi.config, "_attn_implementation", "eager") != "eager"
-        if flex and block_states.shape[:-2].numel() < min_tokens:
+        return not (flex and args[0].shape[:-2].numel() < min_tokens)
+
+    def _deferred(self, tm, mi, args, kwargs):
+        """_DeferredMessages if the consuming layer checkpoints, else None; sets the compute path outside the checkpoint"""
+        import functools
+        import os
+
+        import torch
+
+        # First: torch.compile traces this call, and torch 2.10 cannot trace the checks below.
+        if torch.compiler.is_compiling():
+            return None
+        if (
+            os.environ.get(_FOLD_MESSAGES_ENV, "1") == "0"
+            or tm is None
+            or kwargs
+            or len(args) != 3
+            or self._forward is not None
+            or not isinstance(args[2], int)
+            or isinstance(args[2], bool)
+            or not isinstance(args[0], torch.Tensor)
+            or not isinstance(args[1], torch.Tensor)
+            or not torch.is_grad_enabled()
+            or _weights_offloaded(mi)
+            or _has_forward_hooks(mi)
+        ):
+            return None
+        layer = _message_consumer(tm, args[2])
+        if (
+            layer is None
+            or not getattr(layer, "gradient_checkpointing", False)
+            or not layer.training
+            or not _install_folded_checkpoint(layer)
+        ):
+            return None
+        found = self._fused_eps(mi, args, kwargs)
+        if found is not None:
+            compute = functools.partial(_fused_messages, *found)
+        elif self._checkpointed(tm, mi, args, kwargs):
+            compute = functools.partial(_math_messages, mi, args[2])
+        else:
+            compute = functools.partial(_original_messages, self, mi, args[2])
+        return _DeferredMessages(compute, args[0], args[1])
+
+    def __call__(self, *args, **kwargs):
+        tm, mi = self._owner(), self._module()
+        if mi is None:
+            raise RuntimeError(
+                "Unsloth: the Inkling 2 message residual this forward belongs to was freed."
+            )
+        deferred = self._deferred(tm, mi, args, kwargs)
+        if deferred is not None:
+            return deferred
+        fused = self._fused(mi, args, kwargs)
+        if fused is not None:
+            return fused
+        if not self._checkpointed(tm, mi, args, kwargs):
             return self._call_original(mi, *args, **kwargs)
+        block_states, partial_block_states, loop_layer_idx = args
         device = mi.query.device
         # Where accelerate's hook would put the inputs (a split model); autograd follows the moves.
         block_states = block_states.to(device)
@@ -1457,12 +1741,10 @@ class _CheckpointedMessageInput:
 
 
 def _checkpointed_message_input(text_model, message_input, forward):
-    """See _CheckpointedMessageInput."""
     return _CheckpointedMessageInput(text_model, message_input, forward)
 
 
 def checkpoint_inkling2_message_inputs(model) -> int:
-    """Wrap every loop text model's `message_input` call (see _checkpointed_message_input). Returns the count."""
     n = 0
     for module in model.modules():
         message_input = getattr(module, "message_input", None)
@@ -1485,7 +1767,7 @@ _FUSED_RESIDUAL_ATTENTION = ("eager", "sdpa", "unsloth_inkling2_flex")
 
 
 def _residual_kernels():
-    """kernels/inkling2_residual.py, also when this file is loaded on its own (tests)."""
+    """Falls back to a path import when this file is loaded on its own (tests)."""
     try:
         from ..kernels import inkling2_residual
     except ImportError:
@@ -1508,7 +1790,7 @@ _NORM_PROBED = {}
 
 
 def _stock_norm_eps(norm):
-    """eps of a hook-free unweighted RMSNorm (5.24 names it eps, later variance_epsilon); probed once per class."""
+    """eps of a hook-free unweighted RMSNorm, else None; probed once per class."""
     import torch
     from torch.nn.modules import module as torch_module
 
@@ -1524,7 +1806,7 @@ def _stock_norm_eps(norm):
         or any(True for _ in norm.parameters())
     ):
         return None
-    eps = getattr(norm, "eps", getattr(norm, "variance_epsilon", None))
+    eps = _norm_eps(norm)
     if not isinstance(eps, (int, float)):
         return None
     key = (cls, cls.forward, float(eps))
@@ -1598,7 +1880,6 @@ def fuse_inkling2_block_residuals(model) -> int:
 
 
 def patch_inkling2_model(model) -> bool:
-    """Give a loaded Inkling 2 model Unsloth's LoRA target mapping. Returns True when the model is Inkling 2."""
     config = getattr(model, "config", None)
     if not is_inkling2_config(config):
         return False
@@ -1610,21 +1891,8 @@ def patch_inkling2_model(model) -> bool:
     return True
 
 
-# ------------------------------------------------------------------------------------------- pipeline parallel
-
-
 class Inkling2PipelineAdapter:
-    """How pipeline parallelism (models/pp_native.py) splits an Inkling 2 text model.
-
-    Every decoder layer reads ``block_states`` (block attention residuals: the inputs of the block boundary layers,
-    ``layer_idx % n_layers_per_attn_res_block == 0``) beside ``hidden_states``, the final norm reads them through
-    ``final_input``, and Inkling-2-Mini runs layers ``[loop_layer_index_start, loop_layer_index_end)`` several times,
-    each later pass restarting from the pre-loop states with messages (``message_input``) from the previous pass.
-    So a stage boundary carries two tensors, ``hidden_states`` [batch, seq, hidden] and ``block_states``
-    [batch, seq, blocks, hidden] (the block count is fixed by the cut), the looped layers stay on one stage (a
-    stage starts at or before the loop start or at or after the loop end), ``final_input`` lives with the last
-    stage and ``message_input`` with the stage holding the loop. The text model's forward runs only this stage's
-    layers (``stage_forward``, the transformers 5.24 forward restricted to ``[start, end)``)."""
+    """A stage boundary carries hidden_states and block_states; the looped layers must stay on one stage."""
 
     def __init__(self, decoder):
         self.config = decoder.config
@@ -1637,7 +1905,7 @@ class Inkling2PipelineAdapter:
         self.loop = None
         if hasattr(decoder, "message_input") and None not in (start, end, passes):
             self.loop = (int(start), int(end), int(passes))
-        # Decoder children beside embed / layers / norm, with the layer whose stage owns them (None = the last).
+        # Extra decoder children, with the layer whose stage owns them (None = the last stage).
         self.extra_modules = {"final_input": None}
         if self.loop is not None:
             self.extra_modules["message_input"] = self.loop[0]
@@ -1651,12 +1919,11 @@ class Inkling2PipelineAdapter:
         return [i for i in points if not start < i < end]
 
     def blocks_before(self, cut):
-        """Entries of block_states when the stage starting at ``cut`` begins (the boundary layers before it)."""
+        """Entries of block_states when the stage starting at ``cut`` begins."""
         return sum(1 for i in range(min(cut, self.num_layers)) if i % self.block == 0)
 
     def carry(self, cut):
-        """Tensors crossing the boundary before layer ``cut``: [(trailing shape, dtype)], dtype None = the activation
-        dtype (both stay in the model's hidden dtype in transformers' forward)."""
+        """[(trailing shape, dtype)] of tensors crossing the boundary before ``cut``; dtype None = activation dtype."""
         hidden = int(self.config.hidden_size)
         return [((hidden,), None), ((self.blocks_before(cut), hidden), None)]
 
@@ -1669,8 +1936,7 @@ class Inkling2PipelineAdapter:
 
 
 def inkling2_pipeline_adapter(decoder):
-    """An Inkling2PipelineAdapter for an Inkling 2 text model whose forward is the one stage_forward mirrors, else None
-    (not Inkling 2). Raises ValueError for an Inkling 2 text model whose layout it does not know."""
+    """None when not Inkling 2; raises ValueError for an Inkling 2 text model whose layout it does not know."""
     if decoder is None or not type(decoder).__name__.startswith("Inkling2"):
         return None
     if not is_inkling2_config(getattr(decoder, "config", None)):
@@ -1714,8 +1980,7 @@ def _modeling(decoder):
 
 
 def inkling2_stage_layers(decoder, start, end, hidden_states, block_states, layer_kwargs):
-    """Decoder layers ``[start, end)`` of an Inkling 2 text model on (hidden_states, block_states), as transformers
-    5.24's text forward runs them (Mini: the looped layers' passes and messages when the loop starts here)."""
+    """Mirrors transformers 5.24's text forward for layers ``[start, end)``; runs Mini's loop if it starts here."""
     import torch
 
     config = decoder.config
@@ -1843,9 +2108,7 @@ def _stage_text_forward(
 
 
 def install_inkling2_stage_forward(decoder, ctx, stage_output):
-    """Run only this pipeline stage's layers in the text model's forward while ``ctx`` is active (a pipeline step);
-    the stock forward otherwise (a replica put back for generate / exports). ``stage_output`` is the exception a
-    stage before the last raises with (hidden_states, block_states)."""
+    """Runs only this stage's layers while ``ctx`` is active; the stock forward otherwise (generate, exports)."""
     import functools
 
     original = decoder.__dict__.get("forward")
@@ -1913,16 +2176,7 @@ def _expert_stack_shape(param):
 
 
 def pin_inkling2_dequant_plan(layers):
-    """Under pipeline parallel, fix unsloth_zoo's expert dequant chunking for this stage's run.
-
-    zoo reads an Inkling 2 expert stack in chunks when the stack exceeds twice ``_unsloth_dequant_scratch_fraction``
-    of the card and does not fit the free memory at that moment. Its checkpoint replay reuses the first pass's
-    decision only inside zoo's own checkpoint; under torch's non-reentrant checkpoint the recompute decides again,
-    and a pipeline stage holding several micro-batches sees other free memory then (real Inkling-2-Mini on a T4,
-    stage 0 = layers 0..17: ``CheckpointError: ... saved during forward: 202, during recomputation: 200``). On a card
-    where the decision depends on free memory, always chunk with zoo's own chunk size (the chunks give the whole
-    stack's values bit for bit); elsewhere zoo never chunks and nothing is set. An explicit
-    UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS or UNSLOTH_MOE_DEQUANT_MAX_MB wins. Returns the chunk set, else None."""
+    """Pins zoo's dequant chunking: free memory may change before recompute and break a non-reentrant checkpoint."""
     import os
 
     import torch

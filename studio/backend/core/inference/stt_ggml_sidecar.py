@@ -44,8 +44,6 @@ from typing import Iterator, Optional
 
 from loggers import get_logger
 
-from hub.utils.hf_errors import modelscope_missing
-from hub.utils.hf_tokens import normalize_token
 from core.inference.stt_sidecar import (
     STT_KEEP_ALIVE_SECONDS,
     SttAudioDecodeError,
@@ -55,25 +53,25 @@ from core.inference.stt_sidecar import (
     SttModelNotDownloadedError,
     SttUnavailableError,
     SttTranscriptionCancelledError,
-    _capture_stt_hub_cache,
+    WHISPER_LANGUAGE_CODES,
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
-    _downloaded_file_bytes,
     _fallback_revisions,
-    _HF_COMMIT_SHA,
     _known_whisper_languages,
     _prepare_stt_cache_for_http,
     _read_revision_record,
-    _remember_completed_download,
+    _SttDownloadState,
     _TARGET_SAMPLE_RATE,
     _training_active,
     _write_revision_record,
     normalize_whisper_language,
 )
+from utils import gpu_stop
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
 from utils.prebuilt.whisper_layout import lookup_marker
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -109,13 +107,22 @@ class SttEngineUnavailableError(SttUnavailableError):
     """whisper-server is not installed; the GGUF dictation engine is off."""
 
 
+_WHISPER_SIZE_NAME = re.compile(
+    r"(?:(?:openai|unsloth)/)?whisper-(?P<size>[a-z0-9-]+)|unslothai/whisper-(?P<gguf>[a-z0-9-]+)-gguf",
+    re.IGNORECASE,
+)
+
+
 def resolve_ggml_model_id(model: Optional[str]) -> str:
-    """Validate a curated GGML model id. Custom repos are not supported here."""
     if model is None or not str(model).strip():
         return DEFAULT_GGML_STT_MODEL
     normalized = str(model).strip()
     if normalized in GGML_STT_MODELS:
         return normalized
+    named = _WHISPER_SIZE_NAME.fullmatch(normalized)
+    size = (named["size"] or named["gguf"]).lower() if named else None
+    if size in GGML_STT_MODELS:
+        return size
     raise SttModelIdError(
         f"STT model '{model}' is not a curated GGUF dictation model. "
         f"Choose one of: {', '.join(GGML_STT_MODELS)}."
@@ -123,12 +130,11 @@ def resolve_ggml_model_id(model: Optional[str]) -> str:
 
 
 def _managed_whisper_cpp_dir() -> Path:
-    """UNSLOTH_HOME/whisper.cpp if set, else STUDIO_HOME/whisper.cpp in custom mode, else ~/.unsloth/whisper.cpp; mirrors managed_node_dir."""
     legacy = Path.home() / ".unsloth" / "whisper.cpp"
     try:
         from utils.paths.storage_roots import studio_root, unsloth_home
 
-        # setup.sh installs whisper.cpp at <master root>, beside studio/. No env var bridges it.
+        # setup.sh installs whisper.cpp at <master root>, beside studio/.
         master = unsloth_home()
         if master is not None:
             return master / "whisper.cpp"
@@ -152,9 +158,6 @@ def _managed_whisper_cpp_dir() -> Path:
 
 
 def find_whisper_server_binary() -> Optional[str]:
-    """Locate the whisper-server binary, in order: WHISPER_SERVER_PATH (direct path),
-    UNSLOTH_WHISPER_CPP_PATH (custom install dir), the managed dir <STUDIO_HOME or
-    ~/.unsloth>/whisper.cpp/{,build/bin/}whisper-server, then whisper-server on PATH."""
     binary_name = "whisper-server.exe" if sys.platform == "win32" else "whisper-server"
 
     def _layout_candidates(d: Path) -> list[Path]:
@@ -183,9 +186,6 @@ def find_whisper_server_binary() -> Optional[str]:
 
 
 def _is_runnable(p: Path) -> bool:
-    """A real whisper-server is an executable file. On Windows os.access(X_OK) is
-    effectively an existence check; on Unix it rejects a non-executable stub so a
-    half-written or wrong-mode file isn't mistaken for the server."""
     try:
         return p.is_file() and (sys.platform == "win32" or os.access(p, os.X_OK))
     except OSError:
@@ -194,12 +194,10 @@ def _is_runnable(p: Path) -> bool:
 
 
 def _whisper_install_marker(binary: str) -> Optional[dict]:
-    """The prebuilt install marker above ``binary``, or None (source/custom builds)."""
     return lookup_marker(binary).marker
 
 
 def slim_runtime_intact(binary: str) -> bool:
-    """All linked runtime files must be present; legacy markers lacking linked_libraries use per-OS ggml name globs; broken slim reads as unavailable, never a crash."""
     lookup = lookup_marker(binary)
     marker = lookup.marker
     if lookup.invalid or marker is None:
@@ -243,10 +241,10 @@ def slim_runtime_intact(binary: str) -> bool:
             for name in runtime_dirs
         )
     if intact and marker.get("backend") == "rocm":
-        # hipBLASLt has no RDNA2 (gfx1030) catalog, so only rocblas is required (backend links librocblas directly); other names are stale wiring. Windows wires none.
+        # hipBLASLt has no RDNA2 (gfx1030) catalog, so only rocblas is required; Windows wires none.
         known_runtime_dirs = set() if sys.platform == "win32" else {"hipblaslt", "rocblas"}
         required_runtime_dirs = set() if sys.platform == "win32" else {"rocblas"}
-        # Pin a version floor, not one version: wiring from version 2 on records linked_runtime_directories; an installer bump must not strand installs.
+        # A version floor, not one version: an installer bump must not strand installs.
         wiring_version = marker.get("runtime_wiring_version")
         intact = (
             isinstance(wiring_version, int)
@@ -263,7 +261,6 @@ def slim_runtime_intact(binary: str) -> bool:
     return intact
 
 
-# Set when inference fails on a runtime that looks healthy (ROCm missing Tensile libs); cleared on success. Process lifetime: a reinstall restarts Unsloth.
 _runtime_inference_failure: Optional[str] = None
 _runtime_failure_lock = threading.Lock()
 
@@ -291,20 +288,24 @@ def runtime_inference_failure() -> Optional[str]:
         return _runtime_inference_failure
 
 
-def is_available() -> bool:
+def unavailable_reason() -> Optional[str]:
     binary = find_whisper_server_binary()
     if binary is None:
-        return False
+        return "not_installed"
     if not slim_runtime_intact(binary):
-        return False
+        return "incomplete"
     if runtime_inference_failure() is not None:
-        return False
+        return "failed"
     try:
         import av  # noqa: F401
     except Exception:
         # No PyAV means every transcription 501s on decode.
-        return False
-    return True
+        return "incomplete"
+    return None
+
+
+def is_available() -> bool:
+    return unavailable_reason() is None
 
 
 def ensure_engine_available() -> str:
@@ -322,16 +323,17 @@ def ensure_engine_available() -> str:
     return binary
 
 
-# Child env: binary dir first, secrets scrubbed, WSL2 ROCm system HIP libs before the bundle HIP (it cannot drive /dev/dxg). Aliases keep test patch points.
+# Aliases keep test patch points.
 
 _wsl_system_rocm_lib_dirs = wsl_system_rocm_lib_dirs
 _dedupe_existing_dirs = dedupe_existing_dirs
 
 
 def _whisper_server_child_env(binary: str) -> dict[str, str]:
-    """Scrubs secrets and points home vars at a scratch dir so the binary cannot read token caches; WSL2 ROCm system HIP libs go first."""
+    """Scratch home dirs keep the binary from reading token caches."""
     binary = str(Path(binary).resolve())
     env = scrub_env(os.environ)
+    strip_torch_blas_env(env)
     isolate_home(env, str(_managed_whisper_cpp_dir() / ".child_home"))
     bin_dir = str(Path(binary).parent)
     # CUDA bundles need PyTorch's nvidia wheel lib dirs; after bin_dir so co-located libs win.
@@ -379,14 +381,19 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
     return env
 
 
-# Model file download: single files, deliberately outside the Model Hub flow.
+def is_model_downloaded(model: Optional[str]) -> bool:
+    try:
+        return _cached_model_path(resolve_ggml_model_id(model)) is not None
+    except Exception:  # noqa: BLE001 - a name whisper.cpp does not serve is not on the disk
+        return False
+
+
 def _cached_model_path(
     model_id: str,
     *,
     hub_cache: Optional[Path] = None,
     revision: Optional[str] = None,
 ) -> Optional[str]:
-    """Path of a fully downloaded GGML file in *hub_cache* (default: every cache find_in_hub_caches covers) or None."""
     if hub_cache is None:
         from core.inference.model_cache_search import find_in_hub_caches
         return find_in_hub_caches(
@@ -429,98 +436,8 @@ def _cached_model_path(
     return None
 
 
-class _GgmlDownloadState:
-    """Tracks one background hf_hub_download of a curated GGML file."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._thread: Optional[threading.Thread] = None
-        self._process: Optional[subprocess.Popen] = None
-        self._model_id: Optional[str] = None
-        self._download_id: Optional[str] = None
-        self._completed_download_ids: list[str] = []
-        self._error: Optional[str] = None
-        self._total_bytes: Optional[int] = None
-        self._etag: Optional[str] = None
-        self._revision: Optional[str] = None
-        self._hub_cache: Optional[Path] = None
-        self._cancelled = False
-
-    def status(self) -> dict:
-        with self._lock:
-            downloading = self._thread is not None and self._thread.is_alive()
-            snapshot = {
-                "downloading": downloading,
-                "model": self._model_id if downloading else None,
-                "download_id": self._download_id,
-                "completed_download_ids": list(self._completed_download_ids),
-                "error": self._error,
-                "cancelled": self._cancelled,
-                # "model" goes None once the worker stops, so record which model a cancel applied to.
-                "cancelled_model": self._model_id if self._cancelled else None,
-                "bytes_total": self._total_bytes if downloading else None,
-            }
-            captured = (
-                self._model_id,
-                self._etag,
-                self._total_bytes,
-                self._hub_cache,
-                self._revision,
-            )
-        # Outside the lock: _downloaded_bytes() stats the cache, and a cancel must not queue.
-        snapshot["bytes_done"] = self._downloaded_bytes(*captured) if downloading else None
-        return snapshot
-
-    def cancel(
-        self,
-        model_id: Optional[str] = None,
-        download_id: Optional[str] = None,
-    ) -> bool:
-        """Partial blobs stay cached, so a restarted download resumes from them."""
-        with self._lock:
-            if self._thread is None or not self._thread.is_alive():
-                return False
-            if self._download_id in self._completed_download_ids:
-                return False
-            if download_id is not None:
-                if self._download_id != download_id:
-                    return False
-            elif model_id is not None and self._model_id != model_id:
-                return False
-            self._cancelled = True
-            process = self._process
-        if process is not None and process.poll() is None:
-            from core.inference.stt_download_worker import terminate_download
-            terminate_download(process)
-        return True
-
-    def _downloaded_bytes(
-        self,
-        model_id: Optional[str] = None,
-        etag: Optional[str] = None,
-        total: Optional[int] = None,
-        hub_cache: Optional[Path] = None,
-        revision: Optional[str] = None,
-    ) -> Optional[int]:
-        """Callers pass values captured under the lock, so a run starting mid-probe cannot mix totals."""
-        try:
-            model_id = model_id if model_id is not None else self._model_id
-            etag = etag if etag is not None else self._etag
-            total = total if total is not None else self._total_bytes
-            hub_cache = hub_cache if hub_cache is not None else self._hub_cache
-            revision = revision if revision is not None else self._revision
-            if not model_id or not etag or total is None or hub_cache is None:
-                return None
-            return _downloaded_file_bytes(
-                hub_cache = hub_cache,
-                repo = GGML_STT_REPOS[model_id],
-                filename = GGML_STT_MODELS[model_id],
-                size = total,
-                blob_key = etag,
-                revision = revision,
-            )
-        except Exception:
-            return None
+class _GgmlDownloadState(_SttDownloadState):
+    _label = "GGUF STT"
 
     def start(
         self,
@@ -528,36 +445,7 @@ class _GgmlDownloadState:
         hf_token: Optional[str] = None,
     ) -> str:
         model_id = resolve_ggml_model_id(model_id)
-        hub_cache = _capture_stt_hub_cache()
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                if self._model_id == model_id:
-                    if not self._cancelled:
-                        return str(self._download_id)
-                    raise SttModelIdError(
-                        f"'{model_id}' is still cancelling; try again in a moment."
-                    )
-                raise SttModelIdError(
-                    f"Another GGUF dictation model ('{self._model_id}') is still "
-                    "downloading; wait for it to finish."
-                )
-            self._model_id = model_id
-            self._download_id = uuid.uuid4().hex
-            self._error = None
-            self._total_bytes = None
-            self._etag = None
-            self._revision = None
-            self._hub_cache = hub_cache
-            self._cancelled = False
-            self._process = None
-            thread = threading.Thread(
-                target = self._run,
-                args = (model_id, hf_token),
-                daemon = True,
-            )
-            self._thread = thread
-            thread.start()
-            return str(self._download_id)
+        return self._start(model_id, model_id, hf_token)
 
     def _run(
         self,
@@ -565,108 +453,20 @@ class _GgmlDownloadState:
         hf_token: Optional[str],
         hub_cache: Optional[Path] = None,
     ) -> None:
-        if hub_cache is None:
-            from core.inference.stt_sidecar import _active_hf_hub_cache
-            hub_cache = self._hub_cache or _active_hf_hub_cache()
+        hub_cache = self._cache_root(hub_cache)
         repo_id = GGML_STT_REPOS[model_id]
-        filename = GGML_STT_MODELS[model_id]
-        registry = None
-        owner = None
         try:
-            from huggingface_hub import get_hf_file_metadata, hf_hub_url
-
-            try:
-                meta = get_hf_file_metadata(
-                    hf_hub_url(repo_id, filename), token = normalize_token(hf_token)
-                )
-                total_bytes = int(meta.size or 0)
-            except (AttributeError, TypeError, ValueError) as exc:
-                raise RuntimeError("could not resolve GGML download metadata") from exc
-            revision = meta.commit_hash
-            etag = meta.etag
-            if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
-                raise RuntimeError("could not resolve an immutable GGML revision")
-            if not isinstance(etag, str) or not etag:
-                raise RuntimeError("could not resolve the GGML blob identity")
-            if total_bytes <= 0:
-                raise RuntimeError("could not resolve the GGML file size")
-            # A cancel during metadata has no child to stop; mark it so the run does not rewrite the cache.
-            with self._lock:
-                if self._cancelled:
-                    return
-            registry, owner = _claim_stt_repository(repo_id)
-            with self._lock:
-                if self._cancelled:
-                    return
-            _prepare_stt_cache_for_http(repo_id, hub_cache)
-            with self._lock:
-                self._total_bytes = total_bytes
-                self._etag = etag
-                self._revision = revision
-            # out of process so cancel() can terminate it; a thread blocked in hf_hub_download could not be interrupted
-            from core.inference.stt_download_worker import (
-                reap_download,
-                spawn_download,
-                terminate_download,
-            )
-
-            args = [
-                "--repo-id",
-                repo_id,
-                "--revision",
-                revision,
-                "--filename",
-                filename,
-            ]
-            process = spawn_download(
-                args,
-                hf_token = normalize_token(hf_token),
-                hub_cache = hub_cache,
-            )
-            with self._lock:
-                if self._cancelled:
-                    terminate_download(process)
-                self._process = process
-            # Use reap_download(), not communicate(): only it drops the adopted PID, so terminate_all cannot signal a reused PID.
-            stderr = reap_download(process)
-            with self._lock:
-                if self._process is process:
-                    self._process = None
-                cancelled = self._cancelled
-            if process.returncode == 0 and not cancelled:
-                if (
-                    _cached_model_path(
-                        model_id,
-                        hub_cache = hub_cache,
-                        revision = revision,
-                    )
-                    is None
-                ):
+            revision, files = self._resolve_files(repo_id, [GGML_STT_MODELS[model_id]], hf_token)
+            with self._reserved(
+                repo_id, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
+            ):
+                self._download_files(repo_id, revision, files, hf_token, hub_cache)
+                if _cached_model_path(model_id, hub_cache = hub_cache, revision = revision) is None:
                     raise RuntimeError("downloaded file is missing from the captured cache")
                 _write_revision_record(repo_id, revision)
-                with self._lock:
-                    _remember_completed_download(
-                        self._completed_download_ids,
-                        self._download_id,
-                        cancelled = self._cancelled,
-                    )
-                return
-            with self._lock:
-                if cancelled or process.returncode < 0:
-                    self._cancelled = True
-                    return
-            detail = (stderr or b"").decode("utf-8", "replace").strip()
-            logger.warning("GGUF STT download failed for %s: %s", model_id, detail)
-            with self._lock:
-                self._error = modelscope_missing(detail) or f"Download failed for '{model_id}'."
+                self._mark_completed()
         except Exception as exc:
-            with self._lock:
-                if not self._cancelled:
-                    logger.warning("GGUF STT download failed for %s: %s", model_id, exc)
-                    self._error = modelscope_missing(exc) or f"Download failed for '{model_id}'."
-        finally:
-            if registry is not None and owner is not None:
-                registry.release_repository_owner(repo_id, owner)
+            self._fail(model_id, exc)
 
 
 _download_state = _GgmlDownloadState()
@@ -688,19 +488,20 @@ def cancel_model_download(model: Optional[str] = None, download_id: Optional[str
     return _download_state.cancel(model_id, download_id)
 
 
-_REQUEST_PATH_SUPPORT: dict[tuple[str, int], bool] = {}
+# Keyed on binary_scan.file_identity: a same-mtime replace (cp -p, archive extract) re-probes.
+_REQUEST_PATH_SUPPORT: dict[tuple, bool] = {}
 
 
 def _supports_request_path(binary: str) -> bool:
-    """Whether ``binary`` accepts ``--request-path``; an older user-supplied whisper-server exits on it."""
-    try:
-        key = (binary, os.stat(binary).st_mtime_ns)
-    except OSError:
+    from utils import binary_scan
+
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return False
     cached = _REQUEST_PATH_SUPPORT.get(key)
     marker = _whisper_install_marker(binary) if cached is None else None
     if marker is not None and marker.get("published_repo") == "unslothai/whisper.cpp":
-        # Every unslothai/whisper.cpp release has the flag: skip the ~0.6 s --help probe.
+        # Every unslothai/whisper.cpp release has the flag, so skip the slow probe.
         cached = _REQUEST_PATH_SUPPORT[key] = True
     if cached is None:
         try:
@@ -711,15 +512,16 @@ def _supports_request_path(binary: str) -> bool:
                 env = _whisper_server_child_env(binary),
                 **windows_hidden_subprocess_kwargs(),
             )
-            cached = b"--request-path" in probe.stdout + probe.stderr
-        except Exception:  # noqa: BLE001 -- a probe failure only means no route
-            cached = False
-        _REQUEST_PATH_SUPPORT[key] = cached
+        except Exception:  # noqa: BLE001 -- a probe failure only means no route, and is retried
+            return False
+        cached = b"--request-path" in (probe.stdout or b"") + (probe.stderr or b"")
+        # A failed run without the flag in its output (loader error, crash) is not kept.
+        if cached or probe.returncode == 0:
+            _REQUEST_PATH_SUPPORT[key] = cached
     return cached
 
 
 def _pcm_to_wav_bytes(decoded_audio) -> bytes:
-    """Wrap decoded float32 mono 16 kHz PCM into an in-memory 16-bit WAV."""
     import numpy as np
 
     clipped = np.clip(decoded_audio, -1.0, 1.0)
@@ -734,8 +536,6 @@ def _pcm_to_wav_bytes(decoded_audio) -> bytes:
 
 
 class GgmlSttSidecar:
-    """Owns one whisper-server subprocess and proxies dictation to it."""
-
     def __init__(self, keep_alive_seconds: float = STT_KEEP_ALIVE_SECONDS) -> None:
         self._lock = threading.RLock()
         self._load_state_lock = threading.Lock()
@@ -744,18 +544,17 @@ class GgmlSttSidecar:
         # Secret route prefix: a web page that finds the loopback port cannot reach whisper-server.
         self._route = ""
         self._model_id: Optional[str] = None
-        # --no-gpu at the user's request, tracked because it varies per request.
         self._forced_cpu = False
         self._idle_timer: Optional[threading.Timer] = None
         self._idle_generation = 0
         self._keep_alive_seconds = keep_alive_seconds
-        # Set while whisper-server starts, so training admission can count the accelerator memory it is about to bind. Read without the lock.
+        # Lets training admission count the memory whisper-server is about to bind; read without _lock.
         self._loading = False
-        # Set under _lock, read without it: cancel_pending_load() runs during load(); the event is the source of truth, terminate is best-effort.
+        # Set under _lock, read without it: cancel_pending_load() runs during load().
         self._load_cancel_event: Optional[threading.Event] = None
         self._load_owner_cancel_event: Optional[threading.Event] = None
         self._starting_process: Optional[subprocess.Popen] = None
-        # set before the updater waits for _lock and kept set while it atomically replaces the managed install tree
+        # Set before the updater waits for _lock, kept set while it replaces the install tree.
         self._update_in_progress = False
 
     @property
@@ -820,10 +619,10 @@ class GgmlSttSidecar:
                 process.wait(timeout = 10)
         if process is not None:
             forget_pid(process.pid)
+            gpu_stop.wake_card_if_it_worked(process.pid)
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
-        """Compared under the lock: another surface can switch the resident model before the release
-        arrives."""
+        """Compared under the lock: another surface may switch the resident model before the release arrives."""
         if expected is None:
             return True
         current = self._model_id
@@ -859,7 +658,7 @@ class GgmlSttSidecar:
 
     @contextmanager
     def update_maintenance(self) -> Iterator[bool]:
-        """Publishes the flag before waiting on the lock so no load starts on a half-swapped tree; the lock stays held across the install, as Windows relocks the exe."""
+        """Sets the flag before waiting on the lock so no load starts on a half-swapped tree."""
         self._update_in_progress = True
         try:
             with self._lock:
@@ -885,7 +684,6 @@ class GgmlSttSidecar:
         return True
 
     def _cancel_owned_load(self, owner: threading.Event) -> bool:
-        """Cancel startup only when it belongs to this transcription."""
         with self._load_state_lock:
             event = self._load_cancel_event
             if not self._loading or event is None or self._load_owner_cancel_event is not owner:
@@ -900,7 +698,6 @@ class GgmlSttSidecar:
         return True
 
     def wait_for_load_to_settle(self) -> None:
-        # load() holds _lock through startup and cancel cleanup, so this waits until the server is reaped.
         with self._lock:
             pass
 
@@ -926,8 +723,6 @@ class GgmlSttSidecar:
         request_cancel_event: Optional[threading.Event] = None,
         device: Optional[str] = None,
     ) -> None:
-        """A None device keeps the running server's placement, so a caller that sends none cannot
-        move it."""
         from core.inference.audio_device import stt_device_forces_cpu
 
         if request_cancel_event is not None and request_cancel_event.is_set():
@@ -976,7 +771,6 @@ class GgmlSttSidecar:
                     raise SttLoadCancelledError("GGUF STT model loading was cancelled.")
                 # Decided under the loading flag: training reads is_loading() without this lock.
                 if force_cpu:
-                    # Tracked, so the reuse check above restarts on a change.
                     command.append("--no-gpu")
                 elif _training_active():
                     # Stays off the GPU during training, so dictation cannot reclaim the VRAM training just freed.
@@ -990,7 +784,6 @@ class GgmlSttSidecar:
                     port,
                 )
                 self._release_locked()
-                # release the reservation as late as possible: whisper-server binds the port moments after this close
                 reservation.close()
                 # No shutdown step stops this sidecar, so refuse to spawn once shutdown has begun.
                 if is_process_shutting_down():
@@ -1002,15 +795,12 @@ class GgmlSttSidecar:
                     stdout = subprocess.DEVNULL,
                     stderr = subprocess.DEVNULL,
                     stdin = subprocess.DEVNULL,
-                    # Co-located GPU libs on the loader path (WSL system HIP first); secrets scrubbed from child env.
                     env = _whisper_server_child_env(binary),
-                    # Die with Unsloth (Linux PDEATHSIG, Windows job) so a crash cannot orphan the model server.
                     **child_popen_kwargs(),
                 )
                 with self._load_state_lock:
                     self._starting_process = process
-                adopt_pid(process.pid)  # terminate_all backstop for graceful exits
-                # Recheck after adopt_pid: shutdown may have started between the gate and the record.
+                adopt_pid(process.pid)
                 if is_process_shutting_down():
                     if process.poll() is None:
                         process.kill()
@@ -1034,7 +824,7 @@ class GgmlSttSidecar:
                 self._forced_cpu = force_cpu
                 self._schedule_idle_unload_locked()
             finally:
-                reservation.close()  # no-op when already released before spawn
+                reservation.close()
                 with self._load_state_lock:
                     self._loading = False
                     self._load_cancel_event = None
@@ -1059,9 +849,7 @@ class GgmlSttSidecar:
                     "The local transcription runtime exited before becoming "
                     "ready; the model file may be corrupt or unsupported."
                 )
-            # Require a whisper-server-specific response twice, with the managed child alive around each probe. An
-            # arbitrary local process that won the bind race would otherwise be mistaken for the sidecar and receive the
-            # user's microphone audio.
+            # Probe twice: a process that won the bind race would otherwise receive the user's microphone audio.
             if GgmlSttSidecar._probe_is_whisper_server(process, port, route) and (
                 GgmlSttSidecar._probe_is_whisper_server(process, port, route)
             ):
@@ -1082,7 +870,6 @@ class GgmlSttSidecar:
         port: int,
         route: str = "",
     ) -> bool:
-        """Child alive, responder looks like whisper.cpp (index page and errors name whisper)."""
         if process.poll() is not None:
             return False
         try:
@@ -1104,21 +891,21 @@ class GgmlSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         *,
         timestamps: bool = False,
+        task: str = "transcribe",
     ) -> dict:
-        """Accepts any container PyAV decodes, under the same validation and caps as the
-        Transformers sidecar; ``timestamps`` adds whisper.cpp's segments."""
         self._raise_if_update_in_progress()
         ensure_engine_available()
         model_id = resolve_ggml_model_id(model)
         lang = normalize_whisper_language(language)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
-        known_languages = _known_whisper_languages()
-        if lang is not None and known_languages is not None and lang not in known_languages:
-            raise SttLanguageError(
-                f"Language '{language}' is not supported by STT model '{model_id}'."
-            )
-        # Reject a missing model before decoding, so a long clip does not burn CPU just to 409.
+        if lang is not None and lang not in WHISPER_LANGUAGE_CODES:
+            # This import takes seconds, so only unknown codes pay for it.
+            known_languages = _known_whisper_languages()
+            if known_languages is not None and lang not in known_languages:
+                raise SttLanguageError(
+                    f"Language '{language}' is not supported by STT model '{model_id}'."
+                )
         self._ensure_model_downloaded(model_id)
         decoded_audio = _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
@@ -1130,7 +917,14 @@ class GgmlSttSidecar:
                     self.load(model_id)
                 else:
                     self.load(model_id, request_cancel_event = cancel_event)
-                payload = self._post_inference(wav_bytes, lang, fast, cancel_event, timestamps)
+                payload = self._post_inference(
+                    wav_bytes,
+                    lang,
+                    fast,
+                    cancel_event,
+                    timestamps,
+                    **({"translate": True} if task == "translate" else {}),
+                )
                 if cancel_event is not None and cancel_event.is_set():
                     raise SttTranscriptionCancelledError("Transcription cancelled.")
             except Exception:
@@ -1164,18 +958,21 @@ class GgmlSttSidecar:
         fast: bool,
         cancel_event: Optional[threading.Event] = None,
         timestamps: bool = False,
+        translate: bool = False,
     ) -> dict:
         boundary = uuid.uuid4().hex
         fields = {
             "temperature": "0.0",
             "response_format": "verbose_json" if timestamps else "json",
-            # Match the Transformers sidecar: 5-way beam search, greedy for fast.
+            # Matches the Transformers sidecar.
             "beam_size": "1" if fast else "5",
             "language": lang or "auto",
         }
         if timestamps:
-            # Spares a second language detection pass over the audio.
+            # Spares a second language detection pass.
             fields["no_language_probabilities"] = "true"
+        if translate:
+            fields["translate"] = "true"
         parts: list[bytes] = []
         for name, value in fields.items():
             parts.append(
@@ -1195,10 +992,12 @@ class GgmlSttSidecar:
         )
         parts.append(f"--{boundary}--\r\n".encode())
         body = b"".join(parts)
-        # http.client, not urllib: a cancel needs the socket, and urlopen exposes none.
+        # http.client, not urllib: a cancel needs the socket.
         connection = http.client.HTTPConnection(
             "127.0.0.1", self._port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
         )
+        pid = getattr(self._process, "pid", None)
+        gpu_stop.begin_work(pid)
         cancel_done = threading.Event()
         if cancel_event is not None:
             threading.Thread(
@@ -1214,6 +1013,7 @@ class GgmlSttSidecar:
                 headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"},
             )
             with connection.getresponse() as response:
+                gpu_stop.end_work(pid)
                 if not 200 <= response.status < 300:
                     raise SttEngineUnavailableError(
                         f"The local transcription runtime returned HTTP {response.status}."
@@ -1222,7 +1022,7 @@ class GgmlSttSidecar:
         except (SttAudioDecodeError, SttEngineUnavailableError):
             raise
         except Exception as exc:
-            # A deliberate cancel closes the socket; do not mark the runtime broken.
+            # A deliberate cancel closes the socket and lands here too.
             if cancel_event is None or not cancel_event.is_set():
                 note_runtime_inference_failure(f"{type(exc).__name__}: {exc}")
             raise SttEngineUnavailableError(
@@ -1235,18 +1035,15 @@ class GgmlSttSidecar:
         text = payload.get("text")
         if not isinstance(text, str):
             raise SttAudioDecodeError("Could not decode the audio.")
-        # It served a transcription, so whatever failed earlier was transient.
         clear_runtime_inference_failure()
         return payload
 
 
 def _one_line(text: str) -> str:
-    # whisper.cpp joins segments with newlines; dictation wants one line.
     return " ".join(part.strip() for part in text.splitlines() if part.strip()).strip()
 
 
 def _segments(raw) -> list[dict]:
-    """whisper.cpp's verbose_json segments as ``{start, end, text}`` in seconds."""
     segments = []
     for item in raw if isinstance(raw, list) else ():
         if not isinstance(item, dict):

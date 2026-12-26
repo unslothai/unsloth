@@ -4,6 +4,7 @@
 import { type InventoryRow, useHubInventory } from "@/features/hub";
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { trainingLoadsIn4Bit } from "../api/mappers";
 import { isLocalTrainingModelSelection } from "../lib/model-selection";
 import {
   type TrainingResourceNotice,
@@ -27,6 +28,7 @@ function resolveModelNotice({
   isLocal,
   knownCached,
   localPath,
+  loadedAs,
   rows,
   partialSet,
 }: {
@@ -34,6 +36,7 @@ function resolveModelNotice({
   isLocal: boolean;
   knownCached: boolean;
   localPath: string | null;
+  loadedAs: string | null;
   rows: readonly InventoryRow[];
   partialSet: ReadonlySet<string>;
 }): TrainingResourceNotice | null {
@@ -44,6 +47,7 @@ function resolveModelNotice({
     isLocal,
     knownCached,
     localPath,
+    loadedAs,
     completeSet: completeResourceSet(usableRows),
     partialSet,
   });
@@ -85,6 +89,8 @@ export function useTrainingResourceNotices(): TrainingResourceNotice[] {
     selectedModel,
     modelKnownCached,
     modelLocalPath,
+    modelLoadRepos,
+    trainingMethod,
     datasetSource,
     dataset,
     datasetKnownCached,
@@ -95,6 +101,8 @@ export function useTrainingResourceNotices(): TrainingResourceNotice[] {
       selectedModel: s.selectedModel,
       modelKnownCached: s.modelKnownCached,
       modelLocalPath: s.modelLocalPath,
+      modelLoadRepos: s.modelLoadRepos,
+      trainingMethod: s.trainingMethod,
       datasetSource: s.datasetSource,
       dataset: s.dataset,
       datasetKnownCached: s.datasetKnownCached,
@@ -108,6 +116,12 @@ export function useTrainingResourceNotices(): TrainingResourceNotice[] {
     knownCached: modelKnownCached,
     localPath: modelLocalPath,
   });
+  const loadRepos =
+    modelLoadRepos?.model === selectedModel ? modelLoadRepos : null;
+  const loadedAs =
+    (trainingLoadsIn4Bit({ trainingMethod, selectedModel })
+      ? loadRepos?.in4Bit
+      : loadRepos?.in16Bit) ?? null;
   const datasetIsHf = datasetSource === "huggingface" && !!dataset;
   const modelInventory = useHubInventory({
     kind: "models",
@@ -124,6 +138,7 @@ export function useTrainingResourceNotices(): TrainingResourceNotice[] {
       isLocal: modelIsLocal,
       knownCached: modelKnownCached,
       localPath: modelLocalPath,
+      loadedAs,
       rows: [...modelInventory.cachedRows, ...modelInventory.localRows],
       partialSet: modelInventory.partialSet,
     });
@@ -144,6 +159,7 @@ export function useTrainingResourceNotices(): TrainingResourceNotice[] {
     modelIsLocal,
     modelKnownCached,
     modelLocalPath,
+    loadedAs,
     modelInventory.cachedRows,
     modelInventory.localRows,
     modelInventory.partialSet,

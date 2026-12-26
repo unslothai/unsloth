@@ -3,5 +3,4 @@
 
 import { createContext } from "react";
 
-/** Opens the attachment in scope in the chat's browser panel; null where it has nothing to open. */
 export const AttachmentBrowserOpenContext = createContext<(() => void) | null>(null);

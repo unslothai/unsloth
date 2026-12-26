@@ -137,8 +137,85 @@ def test_a_folder_too_large_to_check_is_not_granted(folder, monkeypatch):
     assert os_sandbox.trusted_tool_folder_roots() == ()
 
 
+def test_a_folder_past_the_approved_call_cap_is_granted(folder):
+    for index in range(os_sandbox._APPROVED_FOLDER_SCAN_LIMIT + 1):
+        (folder / f"f{index}.txt").touch()
+    assert os_sandbox.trusted_tool_folder_roots() == (os.path.realpath(folder),)
+    # Past the approved cap, this counts as holding a credential.
+    assert os_sandbox._holds_a_nested_credential(str(folder)) is True
+    (folder / "deep" / "er").mkdir(parents = True)
+    (folder / "deep" / "er" / ".env").write_text("KEY=x")
+    assert os_sandbox.trusted_tool_folder_roots() == ()
+
+
+def test_a_folder_too_slow_to_check_is_not_granted(folder, monkeypatch):
+    monkeypatch.setattr(os_sandbox, "_TRUSTED_FOLDER_SCAN_SECONDS", -1.0)
+    assert os_sandbox.trusted_tool_folder_roots() == ()
+
+
+def test_slow_empty_directories_count_toward_the_time_limit(folder, monkeypatch):
+    for index in range(6):
+        (folder / f"empty{index}").mkdir()
+    clock = [0.0]
+    real = os.scandir
+
+    def slow(path):
+        clock[0] += 4
+        return real(path)
+
+    monkeypatch.setattr(os_sandbox.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(os_sandbox.os, "scandir", slow)
+    assert os_sandbox.trusted_folder_problem(str(folder)) == "takes more than 10 seconds to check"
+
+
+def test_a_rescan_checks_only_what_changed(folder, monkeypatch):
+    for index in range(20):
+        (folder / f"f{index}.txt").touch()
+    assert os_sandbox.trusted_folder_problem(str(folder)) is None
+    seen = []
+    real = gate._references_sensitive_path
+    monkeypatch.setattr(gate, "_references_sensitive_path", lambda p: seen.append(p) or real(p))
+    assert os_sandbox.trusted_folder_problem(str(folder)) is None
+    assert seen == []
+    (folder / "new.txt").touch()
+    assert os_sandbox.trusted_folder_problem(str(folder)) is None
+    assert [os.path.basename(path) for path in seen] == ["new.txt"]
+
+
+def test_a_refused_folder_is_not_checked_from_scratch_each_time(folder, monkeypatch):
+    for index in range(20):
+        (folder / f"f{index}.txt").touch()
+    (folder / ".env").touch()
+    assert os_sandbox.trusted_folder_problem(str(folder), 5) is not None
+    seen = []
+    real = gate._references_sensitive_path
+    monkeypatch.setattr(gate, "_references_sensitive_path", lambda p: seen.append(p) or real(p))
+    assert os_sandbox.trusted_folder_problem(str(folder), 5) == (
+        "holds .env (named like a credential)"
+    )
+    assert seen == []
+
+
+def test_a_named_folder_is_not_repeated_for_what_it_holds(folder):
+    (folder / "src" / "auth").mkdir(parents = True)
+    for name in ("a.py", "b.py"):
+        (folder / "src" / "auth" / name).touch()
+    assert os_sandbox.trusted_folder_problem(str(folder), 5) == (
+        f"holds {os.path.join('src', 'auth')} (named like a credential)"
+    )
+
+
+def test_a_clean_file_that_gains_a_second_name_is_caught(folder):
+    assert os_sandbox.trusted_folder_problem(str(folder)) is None
+    try:
+        os.link(folder / "run.sh", folder.parent / "alias.sh")
+    except OSError:
+        pytest.skip("this volume does not allow hard links here")
+    assert os_sandbox.trusted_folder_problem(str(folder)) == "holds run.sh (a hard-linked file)"
+
+
 def test_the_scan_stops_at_the_cap_inside_one_directory(folder, monkeypatch):
-    monkeypatch.setattr(os_sandbox, "_TRUSTED_FOLDER_SCAN_LIMIT", 5)
+    monkeypatch.setattr(os_sandbox, "_APPROVED_FOLDER_SCAN_LIMIT", 5)
     for index in range(50):
         (folder / f"f{index}.txt").write_text("x")
     seen = []
@@ -316,6 +393,42 @@ class TestSaving:
             trusted.set_trusted_tool_folders([str(folder)])
         assert store == {}
 
+    def test_the_refusal_names_what_to_remove(self, scratch, store):
+        folder = scratch / "tools"
+        (folder / "app").mkdir(parents = True)
+        (folder / "app" / ".env").write_text("x")
+        with pytest.raises(ValueError) as refused:
+            trusted.set_trusted_tool_folders([str(folder)])
+        named = os.path.join("app", ".env")
+        assert str(refused.value) == (
+            f"Folder 1 cannot be trusted: it holds {named} (named like a credential)."
+        )
+        for index in range(trusted._NAMED_ENTRIES):
+            (folder / f"d{index}").mkdir()
+            (folder / f"d{index}" / ".env").write_text("x")
+        with pytest.raises(ValueError, match = r"and more\.$") as refused:
+            trusted.set_trusted_tool_folders([str(folder)])
+        assert str(refused.value).count("named like a credential") == trusted._NAMED_ENTRIES
+        assert store == {}
+
+    def test_the_refusal_of_a_large_folder_says_only_that(self, scratch, store, monkeypatch):
+        monkeypatch.setattr(os_sandbox, "_TRUSTED_FOLDER_SCAN_LIMIT", 3)
+        for index in range(4):
+            (scratch / f"f{index}.txt").touch()
+        with pytest.raises(ValueError, match = "it holds more than 3 files and folders"):
+            trusted.set_trusted_tool_folders([str(scratch)])
+        assert store == {}
+
+    @pytest.mark.skipif(sys.platform in ("darwin", "win32"), reason = "names there are Unicode")
+    def test_a_name_that_is_not_utf8_can_be_shown(self, scratch):
+        folder = os.fsencode(scratch / "tools")
+        os.makedirs(os.path.join(folder, b"\xff"))
+        with open(os.path.join(folder, b"\xff", b".env"), "w"):
+            pass
+        with pytest.raises(ValueError) as refused:
+            trusted.set_trusted_tool_folders([os.fsdecode(folder)])
+        str(refused.value).encode("utf-8")
+
     @pytest.mark.skipif(sys.platform not in ("darwin", "win32"), reason = "case-insensitive volumes")
     def test_refuses_the_studio_home_in_another_case(self, scratch, monkeypatch, store):
         home = scratch / "studio-home"
@@ -445,6 +558,9 @@ def test_a_junction_is_caught_without_direntry_is_junction(folder, monkeypatch):
             self._it = real_scandir(path)
 
         def __enter__(self):
+            return self
+
+        def __iter__(self):
             return (_Entry(entry) for entry in self._it)
 
         def __exit__(self, *exc):
@@ -597,7 +713,7 @@ def test_the_scan_reads_windows_separators_as_the_gate_does(folder, monkeypatch)
     # Entry paths as Windows spells them; the gate's `.config/gh` pattern needs `/` inside.
     rows = ((str(folder) + "\\.config\\gh\\hosts.yml", "hosts.yml", None, 1),)
     monkeypatch.setattr(os_sandbox, "_tree_fingerprint", lambda _folder: rows)
-    os_sandbox._nested_credential_verdicts.clear()
+    os_sandbox._clean_tree_rows.clear()
     assert os_sandbox._holds_a_nested_credential(str(folder)) is True
 
 

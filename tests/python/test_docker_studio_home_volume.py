@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Code lives in $UNSLOTH_STUDIO_APP, linked into the home at every start; obstacles are kept aside."""
 
 import os
 import re
@@ -60,7 +59,7 @@ def _link(
 
 
 def _legacy_home(tmp_path: Path) -> Path:
-    """A volume created by an image from before the split: real code dirs next to data."""
+    """A volume from an image before the split: real code dirs next to data."""
     home = tmp_path / "home"
     (home / "unsloth_studio").mkdir(parents = True)
     (home / "unsloth_studio" / "VERSION").write_text("old\n")
@@ -74,7 +73,6 @@ def _legacy_home(tmp_path: Path) -> Path:
 
 
 def test_an_empty_home_gets_every_code_entry_as_a_link(tmp_path):
-    """A fresh bind mount or named volume starts empty."""
     app = _app(tmp_path)
     home = tmp_path / "home"
     res = _link(app, home)
@@ -89,8 +87,6 @@ def test_an_empty_home_gets_every_code_entry_as_a_link(tmp_path):
 
 
 def test_a_volume_from_an_earlier_image_runs_this_images_code(tmp_path):
-    """The freeze: an earlier image's venv and source tree sat in the volume as real
-    directories, so a new image kept running the old Studio."""
     app = _app(tmp_path)
     home = _legacy_home(tmp_path)
     res = _link(app, home)
@@ -102,8 +98,6 @@ def test_a_volume_from_an_earlier_image_runs_this_images_code(tmp_path):
 
 
 def test_nothing_in_the_way_is_deleted_it_is_kept_aside(tmp_path):
-    """Anything in the way (an old venv, an old source tree with an uncommitted file, a real file
-    where the lock is, a user link) is renamed aside, never deleted."""
     app = _app(tmp_path)
     home = _legacy_home(tmp_path)
     (home / "bin").mkdir()
@@ -129,8 +123,7 @@ def test_nothing_in_the_way_is_deleted_it_is_kept_aside(tmp_path):
 
 
 def test_restore_puts_the_kept_entries_back_for_an_older_image(tmp_path):
-    """Rollback: an image from before the split expects real directories, so the links
-    go and the kept entries return. Data is not touched either way."""
+    """Images from before the split expect real directories, not links."""
     app = _app(tmp_path)
     home = _legacy_home(tmp_path)
     assert _link(app, home).returncode == 0
@@ -162,8 +155,7 @@ def test_restore_refuses_to_overwrite_a_real_entry(tmp_path):
 
 
 def test_restore_without_a_legacy_dir_copies_this_images_code_in(tmp_path):
-    """A volume first used after the split has no old code to put back. An older image
-    cannot run links into an app dir it does not have, so --restore materialises copies."""
+    """Older images cannot run links into a missing app dir, so --restore copies the code."""
     app = _app(tmp_path)
     home = tmp_path / "home"
     (home / "outputs").mkdir(parents = True)
@@ -195,8 +187,6 @@ def test_restore_without_a_legacy_dir_or_an_app_dir_says_which_image_to_use(tmp_
 
 
 def test_the_restore_hint_this_file_expects_is_the_one_the_script_prints() -> None:
-    """Catches a reworded restore hint at the source: the linker must still print
-    RESTORE_NEEDS_APP_HINT, and the failure names the file to update."""
     assert RESTORE_NEEDS_APP_HINT in LINKER.read_text(encoding = "utf-8"), (
         f"{LINKER.relative_to(REPO)} no longer prints {RESTORE_NEEDS_APP_HINT!r}. If the wording "
         f"changed on purpose, update RESTORE_NEEDS_APP_HINT here to match."
@@ -215,8 +205,6 @@ def test_keep_legacy_0_deletes_instead(tmp_path):
 
 
 def test_only_the_latest_generation_is_kept_aside(tmp_path):
-    """A second upgrade replaces the copy the first one kept; the legacy dir does not
-    accumulate."""
     app = _app(tmp_path)
     home = _legacy_home(tmp_path)
     assert _link(app, home).returncode == 0
@@ -245,8 +233,6 @@ def test_runtime_data_is_never_touched(tmp_path):
 
 
 def test_links_already_in_place_are_left_alone_and_stale_ones_retargeted(tmp_path):
-    """A link into an older app path is ours and is simply re-pointed; a link the user
-    made is kept aside like any other entry."""
     app = _app(tmp_path)
     home = tmp_path / "home"
     home.mkdir()
@@ -264,8 +250,6 @@ def test_links_already_in_place_are_left_alone_and_stale_ones_retargeted(tmp_pat
 
 
 def test_links_to_entries_this_image_dropped_are_pruned(tmp_path):
-    """An earlier image's volume can hold a link to an entry, e.g. a transformers tier,
-    that this image no longer ships. Nothing the user created is pruned with it."""
     app = _app(tmp_path)
     home = tmp_path / "home"
     home.mkdir()
@@ -303,8 +287,7 @@ def test_names_with_spaces_and_dotfiles_are_handled(tmp_path):
 
 
 def test_the_same_root_for_app_and_home_is_refused_with_the_install_intact(tmp_path):
-    """`-e UNSLOTH_STUDIO_HOME=/opt/unsloth-studio-app` would otherwise move the whole
-    install aside and leave links pointing at themselves."""
+    """UNSLOTH_STUDIO_HOME set to the app dir would move the install aside and self-link it."""
     app = _app(tmp_path)
     res = _link(app, app)
     assert res.returncode == 1
@@ -340,8 +323,6 @@ def _stub(bindir: Path, name: str, body: str):
 
 
 def test_an_interrupted_migration_never_loses_an_entry(tmp_path):
-    """The move completes before the link is made, so a failure between the two leaves
-    the kept copy in place and names it; a rerun finishes the job."""
     app = _app(tmp_path)
     home = _legacy_home(tmp_path)
     bindir = tmp_path / "bin"
@@ -381,9 +362,7 @@ def test_a_failed_move_changes_nothing(tmp_path):
 
 
 def test_a_link_where_the_kept_aside_copies_go_is_refused(tmp_path):
-    """mkdir -p, rm -rf and mv all follow a symlink, so a link left at
-    .unsloth-studio-legacy would send the kept-aside copies wherever it points, the app
-    dir included. Both the link run and --restore stop before writing through it."""
+    """mkdir -p, rm -rf and mv follow a symlinked legacy dir, possibly into the app dir."""
     app = _app(tmp_path)
     home = _legacy_home(tmp_path)
     decoy = tmp_path / "decoy"
@@ -407,9 +386,7 @@ def test_a_link_where_the_kept_aside_copies_go_is_refused(tmp_path):
 
 
 def test_a_restore_copy_that_fails_leaves_the_link_and_no_half_tree(tmp_path):
-    """The copy lands beside the link and is swapped in whole. A partial real directory
-    at the entry's name would be skipped by the rerun's symlink-only loop, so --restore
-    would then report success over code that is missing files."""
+    """A partial real directory would be skipped on rerun, and --restore would report success."""
     app = _app(tmp_path)
     (app / "src" / "studio").mkdir()
     (app / "src" / "studio" / "main.py").write_text("code")
@@ -458,8 +435,6 @@ def test_a_read_only_home_fails_loudly_and_touches_nothing(tmp_path):
 
 
 def test_updater_scratch_in_the_app_dir_is_never_linked_into_the_home(tmp_path):
-    """unsloth-studio-update stages the new tree as .src-update.* and parks the old one as
-    .src-prev.* next to src; a killed update leaves them behind. They are scratch."""
     app = _app(tmp_path)
     (app / ".src-update.abc123").mkdir()
     (app / ".src-prev.4242").mkdir()
@@ -472,8 +447,7 @@ def test_updater_scratch_in_the_app_dir_is_never_linked_into_the_home(tmp_path):
 
 
 def test_a_src_lost_between_the_updaters_two_renames_is_put_back(tmp_path):
-    """SIGKILL between `mv src .src-prev.X` and `mv .src-update.Y src` leaves the previous
-    tree as the only copy; the home's src link must not be pruned as dangling."""
+    """SIGKILL between the updater's two renames leaves .src-prev.* as the only copy of src."""
     app = _app(tmp_path)
     (app / "src" / "studio").mkdir()
     (app / "src").rename(app / ".src-prev.k9x2Qa")
@@ -490,7 +464,6 @@ def test_a_src_lost_between_the_updaters_two_renames_is_put_back(tmp_path):
 
 
 def test_a_killed_updates_record_is_recovered_before_studio_starts(tmp_path):
-    """A SIGKILLed update leaves its record beside src; the linker runs --recover before Studio starts."""
     app = _app(tmp_path)
     (app / ".src-prev.k9x2Qa").mkdir()
     (app / ".src-update.rollback").write_text("-e file:///opt/prev-src\n")
@@ -636,7 +609,6 @@ def test_without_a_skills_home_the_agents_folder_is_not_touched(tmp_path):
 
 
 def test_the_entrypoint_relinks_before_it_touches_the_studio_venv_and_stops_on_failure():
-    """A half-linked home must not reach Studio: the hook exits instead of warning."""
     body = ENTRYPOINT.read_text(encoding = "utf-8")
     hook = body.index("/usr/local/bin/unsloth-studio-home")
     assert hook < body.index("select_cuda_jit_tools() {")
@@ -646,7 +618,6 @@ def test_the_entrypoint_relinks_before_it_touches_the_studio_venv_and_stops_on_f
 
 
 def test_the_in_app_updates_know_the_images_code_tree():
-    """Updater reads UNSLOTH_STUDIO_APP to spot the image's code tree, so the name must match the image."""
     flow = (REPO / "studio" / "backend" / "utils" / "prebuilt" / "update_flow.py").read_text(
         encoding = "utf-8"
     )
@@ -660,7 +631,6 @@ def test_the_docs_mount_the_studio_home():
 
 
 def test_the_linker_is_in_the_build_context():
-    """docker/.dockerignore is an allowlist; a file missing from it fails the build
-    with `"/studio_home.sh": not found`."""
+    """docker/.dockerignore is an allowlist; a file missing from it fails the build."""
     allowed = (DOCKER / ".dockerignore").read_text(encoding = "utf-8").splitlines()
     assert "!studio_home.sh" in allowed

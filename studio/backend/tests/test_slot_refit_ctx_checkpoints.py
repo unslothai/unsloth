@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete-GPU placement must not charge --ctx-checkpoints against VRAM.
-
-llama-server copies each snapshot device-to-host into a std::vector, so the N per
-slot live in host RAM. Charging them against the card shrank the context of an
-explicit request (Gemma 3 27B on 24 GiB: 87552 blank, 8192 at 32) for memory the
-card never holds (#8988).
-
-The target is Gemma-3 shaped, the SWA case the old fit charged.
-"""
+"""llama-server keeps ctx checkpoints in host RAM; discrete GPUs must not charge them as VRAM (#8988)."""
 
 from __future__ import annotations
 
@@ -55,7 +47,6 @@ def _plan(
     unified = False,
     memory = None,
 ):
-    """Return the generated plan plus what its own context really costs."""
     memory = memory or [(0, vram_mib, vram_mib)]
     backend, gguf = _backend(tmp_path, vulkan = False, memory = memory)
     backend._amd_apu_wants_unified_memory = lambda *_a, **_k: unified
@@ -113,7 +104,6 @@ def _plan(
 
 
 def _prime(backend):
-    """Set every field the KV estimator reads on a bare backend."""
     for key, value in SWA.items():
         setattr(backend, key, value)
     backend._kv_key_length_swa = None
@@ -131,7 +121,7 @@ def _prime(backend):
 
 class TestTheReserveIsHostMemory:
     def test_the_reserve_is_not_free_on_this_fixture(self):
-        """Guards the equality tests below from passing on a zero-cost shape."""
+        """Keeps the equality tests below from passing on a zero-cost shape."""
         from core.inference.llama_cpp import LlamaCppBackend
 
         backend = LlamaCppBackend.__new__(LlamaCppBackend)

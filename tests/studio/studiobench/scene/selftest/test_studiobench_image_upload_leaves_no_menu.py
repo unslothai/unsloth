@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""image_upload must close the composer menu it opened before giving up, or the next click is blocked."""
-
 from __future__ import annotations
 
 import contextlib
@@ -61,7 +59,7 @@ class _Locator:
 
 
 class _Page:
-    """Stub page; open menus are a stack of identities, so a replaced menu counts as a different one."""
+    """Open menus are a stack of identities, so a replaced menu counts as a different one."""
 
     def __init__(
         self,
@@ -92,7 +90,7 @@ class _Page:
             raise TimeoutError(
                 f'Timeout {timeout}ms exceeded while waiting for event "filechooser"'
             )
-        self.menus.remove("attachments")  # picking "Add photos" closes the menu
+        self.menus.remove("attachments")
 
     def evaluate(
         self,
@@ -105,7 +103,7 @@ class _Page:
         if "__sbMenusBefore" in script:
             return any(menu not in self._before for menu in self.menus)
         if '[role="menu"]' in script:
-            return bool(self.menus)  # a presence-only query
+            return bool(self.menus)
         if "menuItemByText" in script:
             return None
         return self.attachments  # the attachment count
@@ -132,7 +130,6 @@ def _upload(page: _Page):
 
 
 def test_a_click_that_opened_the_menu_and_timed_out_still_uploads():
-    """The menu opened on pointerdown and the bounded click timed out on the modal open."""
     page = _Page(click_opens_menu = True, chooser_opens = True)
     result = _upload(page)
 
@@ -156,7 +153,7 @@ def test_a_click_that_opened_the_menu_and_timed_out_closes_it():
 
 
 def test_a_click_that_opened_nothing_touches_nothing():
-    """No stray Escape: with nothing open it could close something the page legitimately shows."""
+    """No stray Escape: with nothing open it could close something the page shows."""
     page = _Page(click_opens_menu = False)
     result = _upload(page)
 
@@ -175,7 +172,6 @@ def test_a_menu_that_will_not_close_is_reported_and_bounded():
 
 
 def test_a_menu_that_was_already_open_is_left_alone():
-    """Not this action's to close: it can be what blocked the click, and it belongs to its opener."""
     page = _Page(click_opens_menu = False, already_open = ("model-picker",))
     result = _upload(page)
 
@@ -186,8 +182,6 @@ def test_a_menu_that_was_already_open_is_left_alone():
 
 
 def test_a_menu_that_replaced_an_open_one_is_still_closed():
-    """A non-modal menu lets the click through and closes, and the attachments menu opens in its
-    place: something was open before and something is open after, and they are not the same menu."""
     page = _Page(
         click_opens_menu = True,
         already_open = ("model-picker",),
@@ -201,7 +195,6 @@ def test_a_menu_that_replaced_an_open_one_is_still_closed():
 
 
 def test_only_the_menu_this_attempt_opened_is_closed():
-    """Escape takes the top layer, which is the new one, and stops before an older one below it."""
     page = _Page(click_opens_menu = True, already_open = ("model-picker",))
     result = _upload(page)
 

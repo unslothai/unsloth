@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The patched writer must match the 1.17 caller and stand down whenever safety cannot be proven."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -54,7 +52,6 @@ def _fresh_probe():
 
 
 def _fake_file_download(monkeypatch, *, xet_available = False):
-    """A stand-in for huggingface_hub.file_download that records what the writer did."""
     calls = {"http_get": [], "stock": [], "moved": []}
 
     def http_get(
@@ -96,7 +93,14 @@ def _patched_writer(module):
 
 @pytest.mark.parametrize(
     "version, expected",
-    [("0.36.2", False), ("1.17.0", False), ("1.18.0", True), ("1.28.0", True), ("2.0.0", False)],
+    [
+        ("0.36.2", False),
+        ("1.17.0", False),
+        ("1.18.0", True),
+        ("1.28.0", True),
+        ("2.7.0", True),
+        ("3.0.0", False),
+    ],
 )
 def test_only_the_versions_that_need_it_and_that_it_has_been_read_against(
     monkeypatch, version, expected
@@ -120,7 +124,6 @@ def test_a_hub_missing_the_pieces_is_left_alone(monkeypatch):
 
 
 def test_the_lock_probe_reports_a_working_lock(tmp_path, monkeypatch):
-    """The real probe, on the real filesystem the tests run on."""
     monkeypatch.setattr(rp, "_probe_dir", lambda _c = None: tmp_path)
     monkeypatch.setattr(rp, "_filesystem_is_local", lambda _d: True)
     assert rp._exclusion_is_provable() is True
@@ -128,7 +131,7 @@ def test_the_lock_probe_reports_a_working_lock(tmp_path, monkeypatch):
 
 
 def test_the_probe_follows_the_cache_studio_is_using_now(tmp_path, monkeypatch):
-    """Probe the cache Studio uses now, not HF_HUB_CACHE, which huggingface_hub resolved at import."""
+    """huggingface_hub resolves HF_HUB_CACHE only once, at import."""
     live = tmp_path / "moved-cache"
     fake = types.ModuleType("utils.hf_cache_settings")
     fake.active_hf_hub_cache = lambda: str(live)
@@ -139,7 +142,6 @@ def test_the_probe_follows_the_cache_studio_is_using_now(tmp_path, monkeypatch):
 
 
 def test_moving_the_cache_re_probes_rather_than_reusing_the_old_verdict(tmp_path, monkeypatch):
-    """Two roots can sit on filesystems that disagree about flock, so the verdict is per root."""
     probed: list[str] = []
     monkeypatch.setattr(rp, "_filesystem_is_local", lambda _d: True)
     monkeypatch.setattr(
@@ -155,8 +157,25 @@ def test_moving_the_cache_re_probes_rather_than_reusing_the_old_verdict(tmp_path
     assert probed == [str(first), str(second)]
 
 
+@pytest.mark.parametrize("on_windows, expected_all", [(True, False), (False, True)])
+def test_mount_table_only_queries_every_volume_off_windows(monkeypatch, on_windows, expected_all):
+    calls: list[bool] = []
+    psutil = types.ModuleType("psutil")
+
+    def disk_partitions(all = False):
+        calls.append(all)
+        return [types.SimpleNamespace(mountpoint = "C:\\", fstype = "NTFS")]
+
+    psutil.disk_partitions = disk_partitions
+    monkeypatch.setitem(sys.modules, "psutil", psutil)
+    monkeypatch.setattr(rp, "_ON_WINDOWS", on_windows)
+
+    assert rp._mounts() == [("C:\\", "NTFS")]
+    assert calls == [expected_all]
+
+
 def test_a_network_cache_keeps_the_stock_writer(tmp_path, monkeypatch):
-    """Network mounts are non-local, since NFS local_lock=flock keeps flock locks client-local."""
+    """NFS local_lock=flock keeps flock locks client-local."""
     for fstype in ("nfs4", "lustre", "gpfs", "cifs"):
         rp.invalidate_probe_cache()
         monkeypatch.setattr(rp, "_mounts", lambda: [(str(tmp_path), fstype)], raising = False)
@@ -164,7 +183,7 @@ def test_a_network_cache_keeps_the_stock_writer(tmp_path, monkeypatch):
 
 
 def test_a_network_cache_stands_down_even_where_the_lock_probe_would_pass(tmp_path, monkeypatch):
-    """Locality gates the probe, not the other way round: on NFS the probe passes and lies."""
+    """On NFS the lock probe passes and lies."""
     monkeypatch.setattr(rp, "_probe_dir", lambda _c = None: tmp_path)
     monkeypatch.setattr(rp, "_lock_is_honoured_at", lambda _d: True)
     monkeypatch.setattr(rp, "_filesystem_is_local", lambda _d: False)
@@ -172,20 +191,18 @@ def test_a_network_cache_stands_down_even_where_the_lock_probe_would_pass(tmp_pa
 
 
 def test_an_unidentifiable_mount_is_not_treated_as_local(tmp_path, monkeypatch):
-    """Failing closed: this decides whether to re-enable a shared writer."""
     rp.invalidate_probe_cache()
     monkeypatch.setattr(rp, "_mounts", lambda: [], raising = False)
     assert rp._filesystem_is_local(str(tmp_path)) is False
 
 
 def test_a_local_disk_is_local(tmp_path):
-    """The filesystem the tests actually run on."""
     rp.invalidate_probe_cache()
     assert rp._filesystem_is_local(str(tmp_path)) is True
 
 
 def test_an_unrecognised_mount_type_is_not_treated_as_local(tmp_path, monkeypatch):
-    """Locality is an allowlist: a FUSE mount that lacks FUSE_FLOCK_LOCKS answers flock locally."""
+    """A FUSE mount lacking FUSE_FLOCK_LOCKS answers flock locally."""
     for fstype in ("fuse.rclone", "fuse.s3fs", "fuse.gocryptfs", "somethingnew", ""):
         rp.invalidate_probe_cache()
         monkeypatch.setattr(rp, "_mounts", lambda: [(str(tmp_path), fstype)], raising = False)
@@ -193,7 +210,6 @@ def test_an_unrecognised_mount_type_is_not_treated_as_local(tmp_path, monkeypatc
 
 
 def test_the_known_local_filesystems_are_local(tmp_path, monkeypatch):
-    """The allowlist still has to admit the disks people actually keep a cache on."""
     for fstype in ("ext4", "xfs", "btrfs", "zfs", "apfs", "NTFS", "tmpfs", "overlay"):
         rp.invalidate_probe_cache()
         monkeypatch.setattr(rp, "_mounts", lambda: [(str(tmp_path), fstype)], raising = False)
@@ -201,7 +217,6 @@ def test_the_known_local_filesystems_are_local(tmp_path, monkeypatch):
 
 
 def test_each_cache_root_is_judged_on_its_own_filesystem(tmp_path, monkeypatch):
-    """Each cache root is judged on its own filesystem; a network root must not condemn local partials."""
     from hub.utils import hf_cache_state
 
     local_root, network_root = tmp_path / "local", tmp_path / "network"
@@ -224,14 +239,13 @@ def test_each_cache_root_is_judged_on_its_own_filesystem(tmp_path, monkeypatch):
 
 
 def test_a_named_root_that_is_gone_is_not_recreated(tmp_path):
-    """Asking about a detached cache must not bring it back, nor claim it locks."""
     missing = tmp_path / "unplugged"
     assert rp._probe_dir(missing) is None
     assert not missing.exists()
 
 
 def test_only_contention_counts_as_a_working_lock(tmp_path, monkeypatch):
-    """ENOLCK and EOPNOTSUPP mean no locking, so only lock contention may count as a working lock."""
+    """ENOLCK and EOPNOTSUPP mean no locking, not contention."""
     import errno as errno_mod
 
     calls = {"n": 0}
@@ -262,7 +276,7 @@ def test_only_contention_counts_as_a_working_lock(tmp_path, monkeypatch):
 
 
 def test_the_probe_does_not_follow_a_planted_symlink(tmp_path):
-    """Probe files need unguessable names created exclusively, or a planted symlink truncates its target."""
+    """Probe names must be unguessable and exclusive, or a planted symlink truncates its target."""
     import os as os_mod
 
     rp.invalidate_probe_cache()
@@ -281,7 +295,6 @@ def test_the_probe_does_not_follow_a_planted_symlink(tmp_path):
 
 
 def test_the_verdict_is_cached_per_directory(tmp_path):
-    """The hot path asks per blob, so a repeat on the same root must not re-probe."""
     rp.invalidate_probe_cache()
     root = tmp_path / "cache"
     root.mkdir()
@@ -292,7 +305,6 @@ def test_the_verdict_is_cached_per_directory(tmp_path):
 
 
 def test_a_new_mount_at_the_same_path_is_re_probed(tmp_path, monkeypatch):
-    """Probe verdicts are keyed by device, since a new mount at the same path is a new filesystem."""
     rp.invalidate_probe_cache()
     root = tmp_path / "cache"
     root.mkdir()
@@ -309,7 +321,7 @@ def test_a_new_mount_at_the_same_path_is_re_probed(tmp_path, monkeypatch):
 
 
 def test_a_probe_that_could_not_run_is_not_remembered(tmp_path, monkeypatch):
-    """A probe that could not run must not be cached, or a full disk condemns partials until restart."""
+    """A probe that could not run must not be cached, or a full disk condemns partials."""
     rp.invalidate_probe_cache()
     attempts: list[int] = []
 
@@ -327,7 +339,6 @@ def test_a_probe_that_could_not_run_is_not_remembered(tmp_path, monkeypatch):
 
 
 def test_an_unrunnable_probe_travels_up_rather_than_answering(tmp_path, monkeypatch):
-    """The probe layer must not turn "could not tell" into "no", or a caller would cache it."""
     rp.invalidate_probe_cache()
     monkeypatch.setattr(rp, "_probe_dir", lambda _c = None: tmp_path)
     monkeypatch.setattr(
@@ -343,7 +354,6 @@ def test_an_unrunnable_probe_travels_up_rather_than_answering(tmp_path, monkeypa
 
 
 def test_the_capability_reads_false_when_the_probe_could_not_run(monkeypatch):
-    """Fail closed at the boundary the callers use, and do not remember it there either."""
     from hub.utils import hf_cache_state
 
     monkeypatch.setattr("huggingface_hub.__version__", "1.28.0", raising = False)
@@ -362,7 +372,6 @@ def test_the_capability_reads_false_when_the_probe_could_not_run(monkeypatch):
 
 
 def test_changing_the_cache_home_invalidates_the_verdict(monkeypatch):
-    """The one place the root can move at runtime must drop both cached answers."""
     from hub.utils import hf_cache_state
 
     monkeypatch.setattr(rp, "can_restore_partials", lambda _c = None: True)
@@ -395,7 +404,6 @@ def test_it_appends_to_the_stable_name_and_says_how_far_it_got(monkeypatch, tmp_
 
 
 def test_a_planted_symlink_is_not_appended_to(monkeypatch, tmp_path):
-    """An append-mode open on the stable name would follow a planted link into the victim file."""
     calls, module, partial, victim = _shared_setup_3(monkeypatch, tmp_path)
     partial.symlink_to(victim)
 
@@ -407,7 +415,7 @@ def test_a_planted_symlink_is_not_appended_to(monkeypatch, tmp_path):
 
 
 def test_a_link_swapped_in_after_the_lstat_is_not_appended_to(monkeypatch, tmp_path):
-    """Without O_NOFOLLOW (Windows) the open follows a link planted between the lstat and the open."""
+    """Without O_NOFOLLOW (Windows) the open follows a link swapped in after lstat."""
     calls, module, partial, victim = _shared_setup_3(monkeypatch, tmp_path)
     partial.write_bytes(b"y" * 40)
     monkeypatch.delattr(rp.os, "O_NOFOLLOW", raising = False)
@@ -431,7 +439,7 @@ def test_a_link_swapped_in_after_the_lstat_is_not_appended_to(monkeypatch, tmp_p
 
 
 def test_a_partial_left_by_another_user_is_not_built_on(monkeypatch, tmp_path):
-    """Never append to a partial another account wrote; upstream checks size, never the hash."""
+    """Upstream checks a partial's size, not its hash."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
     partial.write_bytes(b"poison" * 100)
 
@@ -458,7 +466,6 @@ def test_a_partial_left_by_another_user_is_not_built_on(monkeypatch, tmp_path):
 
 
 def test_an_unopenable_partial_defers_instead_of_failing_the_download(monkeypatch, tmp_path):
-    """EACCES on another user's partial defers to the stock writer, not a failed download."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
     partial.write_bytes(b"someone else's")
     real_open = os.open
@@ -478,11 +485,11 @@ def test_an_unopenable_partial_defers_instead_of_failing_the_download(monkeypatc
 
 
 def test_a_partial_swapped_after_the_last_write_is_not_published(monkeypatch, tmp_path):
-    """_chmod_and_move re-resolves the name, so the partial must still be the file written, not a swap."""
+    """_chmod_and_move re-resolves the name; the written file must still be it."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
     real_check = rp._still_the_written_file
 
-    # After the handle closes: Windows refuses to move an open file. Moved aside, not unlinked, so the inode cannot be reused.
+    # Moved aside, not unlinked, so the inode cannot be reused.
     def swap_then_check(path, written):
         if calls["http_get"]:
             path.rename(tmp_path / "moved-aside")
@@ -498,7 +505,6 @@ def test_a_partial_swapped_after_the_last_write_is_not_published(monkeypatch, tm
 
 
 def test_ownership_that_cannot_be_established_is_an_objection(monkeypatch, tmp_path):
-    """An owner that cannot be established is an objection, so an unknown owner never reads as ours."""
     monkeypatch.delattr(rp.os, "geteuid", raising = False)
     monkeypatch.setattr(rp.os, "name", "posix")
     target = tmp_path / "partial"
@@ -511,7 +517,7 @@ def test_ownership_that_cannot_be_established_is_an_objection(monkeypatch, tmp_p
 
 
 def test_windows_byte_range_locks_count_as_exclusion(monkeypatch, tmp_path):
-    """No fcntl on Windows: filelock, and so huggingface_hub, locks there with msvcrt instead."""
+    """Windows has no fcntl, so filelock uses msvcrt."""
     monkeypatch.setattr(rp, "_probe_dir", lambda _c = None: tmp_path)
     monkeypatch.setattr(rp, "_filesystem_is_local", lambda _d: True)
     real_import = builtins.__import__
@@ -563,7 +569,7 @@ def test_a_partial_another_account_owns_is_refused_on_windows(tmp_path):
 
     target = tmp_path / "abc.incomplete"
     target.write_bytes(b"planted")
-    # LocalSystem stands in for another account; changing the owner needs an administrator.
+    # LocalSystem (S-1-5-18) stands in for another account.
     if subprocess.run(
         ["icacls", str(target), "/setowner", "*S-1-5-18"], capture_output = True
     ).returncode:
@@ -576,7 +582,7 @@ def test_a_partial_another_account_owns_is_refused_on_windows(tmp_path):
 
 
 def test_an_oversized_partial_is_restarted_rather_than_resumed(monkeypatch, tmp_path):
-    """An oversized partial must restart, since a Range past its end answers 416 on every attempt."""
+    """A Range past the end answers 416 on every attempt."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
     partial.write_bytes(b"z" * 80)
 
@@ -587,7 +593,6 @@ def test_an_oversized_partial_is_restarted_rather_than_resumed(monkeypatch, tmp_
 
 
 def test_a_complete_partial_is_left_for_upstream_to_finish(monkeypatch, tmp_path):
-    """A partial of exactly the declared size is left alone; restart only when it is strictly larger."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
     partial.write_bytes(b"z" * 50)
 
@@ -597,7 +602,6 @@ def test_a_complete_partial_is_left_for_upstream_to_finish(monkeypatch, tmp_path
 
 
 def test_an_unavailable_probe_does_not_take_the_worker_down(monkeypatch):
-    """A transient _ProbeUnavailable must not escape the import-time patch and kill the download worker."""
     _fake_file_download(monkeypatch)
 
     def unavailable(_c = None):
@@ -608,7 +612,7 @@ def test_an_unavailable_probe_does_not_take_the_worker_down(monkeypatch):
 
 
 def test_a_planted_hard_link_is_not_appended_to(monkeypatch, tmp_path):
-    """O_NOFOLLOW cannot see a hard link, so the size check is what catches this one."""
+    """O_NOFOLLOW cannot see a hard link."""
     calls, module, partial, victim = _shared_setup_3(monkeypatch, tmp_path)
     os.link(victim, partial)
 
@@ -619,7 +623,6 @@ def test_a_planted_hard_link_is_not_appended_to(monkeypatch, tmp_path):
 
 
 def test_a_planted_partial_that_cannot_be_removed_defers_to_stock(monkeypatch, tmp_path):
-    """Stock invents its own name, so it cannot be steered by a planted one either."""
     calls, module, partial, victim = _shared_setup_3(monkeypatch, tmp_path)
     partial.symlink_to(victim)
 
@@ -675,7 +678,7 @@ def test_xet_keeps_its_own_writer(monkeypatch, tmp_path):
 
 
 def test_a_xet_backed_repo_downloading_over_http_still_resumes(monkeypatch, tmp_path):
-    """Gate on whether XET will actually run, not on xet_file_data, which is set for every XET repo."""
+    """Gate on XET running, not xet_file_data, which every XET repo sets."""
     module, calls = _fake_file_download(monkeypatch, xet_available = False)
     rp.restore_resumable_partials()
 
@@ -747,7 +750,6 @@ def test_the_ui_is_told_partials_are_resumable_again(monkeypatch):
 
 
 def test_the_worker_restores_it_on_import():
-    """A structural check: moving the call out of the worker fails here, not in the field."""
     import ast
 
     source = (Path(rp.__file__).parent.parent / "workers" / "hf_download.py").read_text(

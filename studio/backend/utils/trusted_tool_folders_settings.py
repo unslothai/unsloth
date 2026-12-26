@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Owner-chosen folders whose files Python and Terminal tool calls may read and run without asking."""
-
 from __future__ import annotations
 
 import os
@@ -13,7 +11,7 @@ MAX_TRUSTED_TOOL_FOLDERS = 32
 
 
 def get_trusted_tool_folders() -> list[str]:
-    """Raises when the store cannot be read: the settings page must not mistake that for no folders."""
+    """Raises on an unreadable store, which must not look like no folders."""
     from storage.studio_db import get_app_setting
     from utils.account_context import OWNER, run_as
 
@@ -31,7 +29,7 @@ def _stored() -> list[str]:
 
 
 def trusted_tool_folders_for_caller() -> tuple[str, ...]:
-    """The owner's own chats only: a managed account or an API key keeps today's prompts."""
+    """Owner's own chats only; managed accounts and API keys still prompt."""
     from utils.account_context import is_owner_context, via_api_key_context
 
     if not is_owner_context() or via_api_key_context():
@@ -39,28 +37,30 @@ def trusted_tool_folders_for_caller() -> tuple[str, ...]:
     return tuple(_stored())
 
 
+_NAMED_ENTRIES = 5
+
+
 def _refusal(real: str) -> "str | None":
     from core.inference import os_sandbox
     from storage.studio_db import is_denied_system_path
 
     if os.path.dirname(real) == real:
-        return "a drive or filesystem root"
+        return "is a drive or filesystem root"
     if os.path.normcase(real) in os_sandbox._never_a_model_library() or is_denied_system_path(real):
-        return "a system folder, your home folder, or the folder holding every home"
+        return "is a system folder, your home folder, or the folder holding every home"
     if os_sandbox.overlaps_studio_state(real):
-        return "Unsloth's own data folder, or a folder holding it"
-    # The sandbox would drop it at launch, so saving it would report trust that never applies.
-    if not os_sandbox.grantable_trusted_roots((real,)):
-        return (
-            "a folder holding a credential file (.env, token, .ssh and the like), a Hugging Face "
-            "token, a socket or device, a part that cannot be listed, or more than "
-            f"{os_sandbox._TRUSTED_FOLDER_SCAN_LIMIT} entries to check"
-        )
+        return "is Unsloth's own data folder, or a folder holding it"
+    # The sandbox would drop it at launch, so saved trust would never apply.
+    problem = os_sandbox.trusted_folder_problem(real, _NAMED_ENTRIES)
+    if problem:
+        return problem
+    if not os_sandbox._grantable_read_roots((real,)):
+        return "is a folder that usually holds credentials, or holds a Hugging Face token"
     return None
 
 
 def set_trusted_tool_folders(value: Any) -> list[str]:
-    """Each entry is stored as its real path, so a symlink or `..` spelling cannot widen it later."""
+    """Real paths stop a symlink or `..` widening trust later."""
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ValueError("Trusted folders must be a list of folder paths.")
     folders: list[str] = []
@@ -76,7 +76,7 @@ def set_trusted_tool_folders(value: Any) -> list[str]:
             raise ValueError(f"Folder {number} does not exist or is not a folder.")
         reason = _refusal(real)
         if reason:
-            raise ValueError(f"Folder {number} cannot be trusted: it is {reason}.")
+            raise ValueError(f"Folder {number} cannot be trusted: it {reason}.")
         if real not in folders:
             folders.append(real)
     if len(folders) > MAX_TRUSTED_TOOL_FOLDERS:

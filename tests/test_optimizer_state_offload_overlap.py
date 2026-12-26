@@ -1,20 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Overlapped chunk copies of UNSLOTH_OFFLOAD_OPTIMIZER_STATE: same updates as the serial chunks."""
 
 import importlib.util
 import io
@@ -44,7 +29,6 @@ def _module():
 
 
 class _ReplacingMomentum(torch.optim.Optimizer):
-    # Rebinds its state tensor every step instead of updating it in place.
     def __init__(
         self,
         params,
@@ -201,7 +185,7 @@ def test_overlap_staging_is_not_larger_than_a_serial_chunk(monkeypatch):
             peaks[overlap] = torch.cuda.max_memory_allocated() - base
         assert offloader.overlapped_steps == (_n(1) if overlap else 0)
         del optimizer, params, offloader
-    # Serial: two parameters (2 x 8 MiB of moments) per chunk. The ring holds no more than that.
+    # The overlap ring holds no more than a serial chunk of two parameters.
     assert peaks[True] <= peaks[False]
 
 
@@ -300,8 +284,7 @@ def _large_run(
     overlap,
     delay_cycles = 20_000_000,
 ):
-    # Large copies plus a step that first stalls its stream: a missing wait between copy in, step
-    # and copy out would read or write moments mid-copy and change the result.
+    # Large copies and a stalled step expose any missing wait between copy in, step and copy out.
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP", "1" if overlap else "0")
     module = _module()
     generator = torch.Generator(device = "cuda").manual_seed(0)
@@ -355,7 +338,7 @@ def _sr_run(
     steps = 4,
     order = None,
 ):
-    # bfloat16 full finetuning: stochastic rounding steps one weight per call under state offload.
+    # bfloat16 stochastic rounding steps one weight per call under state offload.
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP", "1" if overlap else "0")
     monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
     monkeypatch.setenv("UNSLOTH_BF16_SR_FUSED", "1" if fused_route else "0")

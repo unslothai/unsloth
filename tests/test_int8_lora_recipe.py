@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The opt-in rotated int8 LoRA base (UNSLOTH_LORA_BASE_INT8=1): registry entry, request resolution and refusals.
-CPU only; the kernels themselves are covered by test_int8_lora_cuda.py."""
-
 import pytest
 import torch
 
@@ -61,13 +58,13 @@ def test_env_unset_changes_nothing(monkeypatch):
     ],
 )
 def test_env_opt_in_is_ignored_where_it_cannot_run(env_on, capsys, kwargs, model, said):
-    """Decided on the LOADED model: a quantized / fp32 base, full finetuning or QAT keeps the load as is."""
+    """Decided on the loaded model, not on the load flags."""
     assert f8t.int8_lora_from_env(model, **kwargs) is None
     assert said in capsys.readouterr().out
 
 
 def test_env_opt_in_on_a_16bit_load_whatever_the_flags(env_on):
-    # A '-bf16' checkpoint loads 16 bit despite load_in_4bit's default: the loaded weights decide, not the flags.
+    # A '-bf16' checkpoint loads 16-bit despite load_in_4bit's default.
     assert f8t.int8_lora_from_env(_linear_model(torch.bfloat16)) == "int8_lora_rotated"
     assert f8t.int8_lora_from_env(_linear_model(torch.float16)) == "int8_lora_rotated"
 

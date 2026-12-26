@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""For one generate() call, fold each 16-bit LoRA delta into its base weight in place (unsloth_zoo
-merged_rollout_exact: bit-exact restore, checksummed), so decode runs one GEMM per projection; undone in a
-finally block. fold_refusal() lists when it stays off. UNSLOTH_LORA_FOLD_GENERATE=0 disables it."""
+"""Folds 16-bit LoRA deltas into the base weights for one generate() call, then restores them bit for bit."""
 
 import contextlib
 import functools
@@ -54,12 +52,10 @@ def _refuse(reason):
     return None
 
 
-# Break-even on L4 1B LoRA: 5-16 tokens eager, 43-216 with decode CUDA graphs.
+# Decode CUDA graphs raise the break-even token count.
 _DEFAULT_MIN_TOKENS = 128
 _DEFAULT_MIN_TOKENS_GRAPHS = 512
-# RL rollouts (batched, every step) take the eager threshold: graphed decode still runs each LoRA GEMM on the
-# GPU per token (T4 Qwen3-0.6B GRPO, 8 x 256 tokens: 2.4 ms saved per token for 90 ms of fold + unfold).
-# Not with caller code running inside the fold (it could disable the adapter, or wait on another generate()).
+# Caller code running inside the fold could disable the adapter or wait on another generate().
 _CALLBACKS = ("streamer", "logits_processor", "stopping_criteria", "prefix_allowed_tokens_fn")
 
 
@@ -100,8 +96,7 @@ def _decode_graphs():
 
 
 def _graphs_enabled():
-    # The call's own plan first: inside generate_scope() enabled() is True even when this call decodes
-    # eagerly (FastModel's ineligible / short calls), which would hold the fold to the graphs threshold.
+    # Inside generate_scope() enabled() is True even when this call decodes eagerly, so ask its plan first.
     try:
         G = _decode_graphs()
         call_plan = getattr(G, "call_plan", None)
@@ -176,6 +171,14 @@ def _distributed(model):
     return False
 
 
+def _modules_in_ram(model):
+    # Not _model_chain: PEFT's `.base_model` steps over the top model class, which holds the towers.
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    keeper = getattr(base, "__dict__", {}).get("_unsloth_media_towers")  # media_towers.py
+    towers = () if keeper is None else keeper.towers
+    return {id(module) for tower in towers for module in tower.modules()}
+
+
 def fold_refusal(model):
     """(None, targets) when the model can be folded, else (reason, None). targets: (module, adapter, W)."""
     if _POISONED is not None:
@@ -204,7 +207,14 @@ def fold_refusal(model):
         if isinstance(device_map, dict) and len(set(map(str, device_map.values()))) > 1:
             return "multi_device", None
     targets = []
+    # Towers in RAM stay unfolded: text never runs them, and an image runs their LoRA as usual.
+    in_ram = _modules_in_ram(model)
     for module in model.modules():
+        if id(module) in in_ram:
+            continue
+        # Its layers can go back to host RAM during the generate, where the weights are not folded.
+        if getattr(module.__dict__.get("_unsloth_block_swap"), "lifted", False) is True:
+            return "offload_layers", None
         if not isinstance(module, BaseTunerLayer):
             continue
         if not isinstance(module, LoraLayer):
@@ -276,7 +286,7 @@ def fold_refusal(model):
                 "quantized" if not W.is_floating_point() or W.element_size() < 2 else "not_16bit",
                 None,
             )
-        # bf16 W + B @ A drifts further from fp32 than unfolded (measured L4 / A100); =1 opts in.
+        # bf16 W + B @ A drifts further from fp32 than unfolded; =1 opts in.
         if W.dtype == torch.bfloat16 and os.environ.get("UNSLOTH_LORA_FOLD_GENERATE") != "1":
             return "bf16", None
         if any(type(t) is not torch.nn.Parameter for t in (A.weight, B.weight)):
@@ -350,8 +360,7 @@ def lora_fold_generate(
     kwargs = None,
     retry = False,
 ):
-    """Fold every LoRA adapter into its 16-bit base weight for the body, then restore it bit for bit.
-    retry: the eager redo after an out-of-memory graphed attempt, which runs unfolded."""
+    """retry: the eager redo after an out-of-memory graphed attempt, which runs unfolded."""
     global _ACTIVE
     me = threading.get_ident()
     with _RESTORED:
@@ -416,13 +425,12 @@ def _release(me):
             _RESTORED.notify_all()
 
 
-# Folded fp16 weights at or past this magnitude are refused: under 16x headroom to 65504 for the activation.
+# Larger folded fp16 weights are refused: under 16x headroom to 65504 for the activation.
 _FP16_FOLD_LIMIT = 2.0**12
 
 
 def _folded_finite(entries, device):
-    """Every folded weight finite (fp16: below _FP16_FOLD_LIMIT): one aminmax per weight (no weight-sized
-    temporary), one host sync (after the fold's stream). NaN fails every comparison."""
+    """aminmax needs no weight-sized temporary; NaN fails every comparison."""
     _sync(device)
     flags = []
     for _, _, W in entries:
@@ -440,8 +448,7 @@ def _scope(model, entries):
     t0 = time.perf_counter()
     try:
         stream = _side_stream(device)
-        # A / B cast once and held, so the unfold recomputes the same delta. W.data: no version bump,
-        # so an autograd graph saved before the call still backpropagates through the restored bits.
+        # A / B casts are held so the unfold recomputes the same delta; W.data avoids an autograd version bump.
         for module, adapter, W in entries:
             targets.append(
                 api.ExactFoldTarget(
@@ -457,8 +464,7 @@ def _scope(model, entries):
             groups.append(group)
             for key, value in api.exact_fold(group, stream = stream).items():
                 info[key] = info.get(key, 0) + value
-        # A finite low-rank product can still overflow W's dtype (fp16 > 65504) once materialised, or leave
-        # an fp16 weight too large for its activations.
+        # A finite low-rank product can still overflow W's dtype (fp16 > 65504) once materialised.
         finite = _folded_finite(entries, device)
         for module, adapter, _ in entries:
             # Merged = base layer only. Mutated in place so compiled guards see the same list.
@@ -495,7 +501,7 @@ def _scope(model, entries):
                 STATS["last"]["unfold_s"] = time.perf_counter() - t2
 
 
-# Fix-up store host tensors: positions + originals (older zoo) or correction stream + escapes (newer).
+# Fix-up store host tensors; the names differ between older and newer unsloth_zoo.
 _STORE_NAMES = ("host_words", "host_wcnt", "host_idx", "host_val")
 
 
@@ -534,8 +540,7 @@ def _record_fold(info, targets, fold_s):
         }
 
 
-# exact_fold keeps one fix-up store per call and device, and exact_unfold uploads a store whole: folding in
-# weight-bounded groups is what bounds the store each restore uploads while the KV cache is live.
+# Weight-bounded groups bound each store upload during restore, while the KV cache is live.
 _FOLD_GROUP_BYTES = 256 << 20
 
 
@@ -580,8 +585,7 @@ def _unfold(model, api, group, stream):
         api.exact_unfold(group, stream = stream)
         return
     except torch.cuda.OutOfMemoryError:
-        # The zoo marks a target restoring once its unfold pass ran: before that no weight changed, so free
-        # memory and run it again (a second pass over a restoring target would subtract the delta twice).
+        # Retry only while no target is restoring: a second pass would subtract the delta twice.
         if not all(hasattr(t, "restoring") and not t.restoring for t in group):
             raise
     _free_for_restore(model)

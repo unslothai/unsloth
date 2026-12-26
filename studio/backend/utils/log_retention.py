@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep-newest-N pruning for all per-session log directories, so a new one cannot quietly opt out."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,7 +15,7 @@ def prune_log_dir(
     keep: int = DEFAULT_KEEP,
     protect: Optional[Path] = None,
 ) -> None:
-    """Protected log counts toward keep and is never deleted; open it before pruning. Only regular files count; one unreadable entry skips itself, not the directory."""
+    """Protected log counts toward keep; open it before pruning."""
     if keep < 0:
         return
 
@@ -43,11 +41,10 @@ def prune_log_dir(
                 saw_protected = True
                 continue
         except OSError:
-            # Dangling symlink, vanished file, or an unreadable directory.
             continue
         entries.append((stat.st_mtime, path))
 
-    # The protected file occupies one of the slots, so the total stays at `keep`.
+    # The protected file occupies one of the `keep` slots.
     room = keep - 1 if saw_protected else keep
     entries.sort(key = lambda item: item[0])
     if room > 0:

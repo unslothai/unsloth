@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A Linear an FP8 checkpoint stores in bf16 (Step-3.7-Flash-FP8's projector) must stay a plain Linear."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -168,6 +166,14 @@ def _step_checkpoint(tmp_path):
     ]
 
 
+def _normalized_skip(skip):
+    quantizer, config = _quantizer(list(skip))
+    normalize = getattr(quantizer, "_normalize_modules_to_not_convert", None)
+    if normalize is not None:
+        normalize(_step())
+    return list(config.modules_to_not_convert)
+
+
 @pytest.mark.skipif(Step3p7 is None, reason = "no native step3p7 in this transformers")
 def test_step37_config_skip_list_alone_converts_the_projector(tmp_path):
     fix_transformers_fp8_unscaled_checkpoint_linears()
@@ -175,7 +181,12 @@ def test_step37_config_skip_list_alone_converts_the_projector(tmp_path):
     quantizer, _ = _quantizer(["lm_head", "vit_large_projector"])
     model = _step()
     patched.__wrapped__(quantizer, model, checkpoint_files = _step_checkpoint(tmp_path))
-    assert type(model.model.multi_modal_projector).__name__ == "FP8Linear"
+    # transformers 5.27 skips the projector itself; older releases need the patch to stop its conversion.
+    upstream_skips = "model.multi_modal_projector" in _normalized_skip(
+        ["lm_head", "vit_large_projector"]
+    )
+    expected = "Linear" if upstream_skips else "FP8Linear"
+    assert type(model.model.multi_modal_projector).__name__ == expected
 
 
 @pytest.mark.skipif(Step3p7 is None, reason = "no native step3p7 in this transformers")
@@ -185,7 +196,7 @@ def test_step37_projector_under_its_checkpoint_name(tmp_path):
     types, config = _preprocess(_step(), ["lm_head", "vit_large_projector"], files)
     assert types["model.multi_modal_projector"] == "Linear"
     assert types["model.language_model.layers.0.self_attn.q_proj"] == "FP8Linear"
-    assert "vit_large_projector" in config.modules_to_not_convert
+    assert config.modules_to_not_convert == _normalized_skip(["lm_head", "vit_large_projector"])
 
 
 def test_fp8_forward_falls_back_for_a_bf16_weight():

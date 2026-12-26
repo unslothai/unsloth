@@ -13,6 +13,7 @@ from auth.authentication import (
     authenticated_via_api_key,
     require_ui_session_for_local_commands,
 )
+from core.data_recipe import packages
 from core.data_recipe.service import (
     build_config_builder,
     create_data_designer,
@@ -22,6 +23,7 @@ from core.data_recipe.service import (
 )
 from loggers import get_logger
 from models.data_recipe import RecipePayload, ValidateError, ValidateResponse
+from utils.code_integrity import refused_library_message
 from utils.utils import safe_error_detail, safe_curated_detail, log_and_http_error
 
 from .jobs import _resolve_seed_endpoint
@@ -147,8 +149,7 @@ def _collect_validation_errors(recipe: dict[str, Any]) -> list[ValidateError]:
 
 
 def _patch_local_providers(recipe: dict[str, Any]) -> None:
-    """Strip is_local and fill a dummy endpoint so validation doesn't choke. Strict `is True` matches
-    _inject_local_providers: truthy non-boolean values aren't treated as local."""
+    """Strict `is True` matches _inject_local_providers."""
     for provider in recipe.get("model_providers", []):
         if not isinstance(provider, dict):
             continue
@@ -181,6 +182,8 @@ def validate(payload: RecipePayload, via_api_key: ViaApiKey = False) -> Validate
         static_errors = _validate_github_seed_static(github_source)
         if static_errors:
             return ValidateResponse(valid = False, errors = static_errors)
+    packages.require()
+    if github_source is not None:
         try:
             build_config_builder(recipe)
         except ModuleNotFoundError as exc:
@@ -197,7 +200,9 @@ def validate(payload: RecipePayload, via_api_key: ViaApiKey = False) -> Validate
                 error = str(exc),
                 exc_info = True,
             )
-            detail = safe_error_detail(exc, fallback = "Validation failed.")
+            detail = refused_library_message(exc, "Data Recipes") or safe_error_detail(
+                exc, fallback = "Validation failed."
+            )
             return ValidateResponse(
                 valid = False,
                 errors = [ValidateError(message = detail)],
@@ -221,7 +226,9 @@ def validate(payload: RecipePayload, via_api_key: ViaApiKey = False) -> Validate
             error = str(exc),
             exc_info = True,
         )
-        detail = safe_curated_detail(exc, fallback = "Validation failed.")
+        detail = refused_library_message(exc, "Data Recipes") or safe_curated_detail(
+            exc, fallback = "Validation failed."
+        )
         try:
             parsed_errors = _collect_validation_errors(recipe)
         except Exception:

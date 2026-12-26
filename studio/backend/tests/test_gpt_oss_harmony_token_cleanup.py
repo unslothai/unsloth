@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""gpt-oss cleanup drops only harmony protocol tokens; a literal <|im_end|> in an answer is kept."""
-
 from __future__ import annotations
 
 import ast
@@ -14,7 +12,7 @@ _SRC = pathlib.Path(__file__).resolve().parents[1] / "core/inference/inference.p
 
 
 def _cleanup():
-    """The module's `import re`, regex and _clean_generated_text, without importing torch/unsloth."""
+    """Extracts the cleanup code without importing torch/unsloth."""
     tree = ast.parse(_SRC.read_text(encoding = "utf-8"))
     nodes = [
         node

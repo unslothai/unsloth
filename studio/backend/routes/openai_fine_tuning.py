@@ -707,7 +707,11 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.resume_from_checkpoint or request.start_request_id)
         and not (request.local_eval_datasets or evaluation_enabled(request.eval_steps))
         and request.lora_dropout == 0
-        and not (request.use_dora or request.use_loftq)
+        and not (request.use_dora or request.use_loftq or request.use_pissa)
+        # The shared multi-LoRA trainer builds one optimizer at learning_rate for every adapter.
+        and request.loraplus_lr_ratio is None
+        # The shared multi-LoRA trainer is supervised; a GRPO run trains on its own.
+        and request.rl_method is None
         and request.lora_base_precision == "default"
         and request.qat_scheme is None
         and request.full_finetuning_precision == "default"
@@ -722,6 +726,9 @@ def _batchable(request: TrainingStartRequest) -> bool:
             or request.nvtx_ranges
             or request.fp8_experts_keep_sm80
         )
+        # The shared multi-LoRA trainer has no label smoothing, NEFTune or CUDA graph switch.
+        and not (request.label_smoothing_factor or request.neftune_noise_alpha)
+        and request.block_cuda_graphs == "auto"
         and not (
             request.is_dataset_image
             or request.is_dataset_audio
@@ -1209,9 +1216,7 @@ def _run_created(run: dict[str, Any]) -> int:
 def _ordered_jobs(
     pending: list[dict[str, Any]], live: dict[str, dict[str, Any]]
 ) -> Iterator[tuple[dict[str, Any], bool]]:
-    # Newest created first, ties by persisted ns stamp then public id, so places hold across
-    # restarts; history is newest start first and no job starts before it is created, so a buffered
-    # row created after the current start is final.
+    # Newest first; history is by start time, so a buffered row created after the current run's start is final.
     def item(created_at: int, public_id: str, seq: int, row: dict[str, Any], is_run: bool):
         return (-created_at, -_ALIAS_CREATED_NS.get(public_id, 0), public_id, seq), row, is_run
 

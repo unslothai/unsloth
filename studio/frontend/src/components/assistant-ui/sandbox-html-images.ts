@@ -2,20 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { DefaultTreeAdapterMap } from "parse5";
-import { sandboxFilePath } from "./sandbox-files.ts";
+import { isLaterVersion, sandboxFilePath } from "./sandbox-files.ts";
 import type { SandboxHtmlTarget } from "./sandbox-html-open.ts";
 
-// Set only for explicitly opened sandbox files; never inferred from a tab key or the page.
+// Set only for explicitly opened files, never inferred.
 export const sandboxHtmlOrigins = new WeakMap<Blob, SandboxHtmlTarget>();
 
-// 48 MiB of images is 64 MiB of base64; a repeated reference counts each time.
 const MAX_IMAGES = 256;
 const MAX_BYTES = 48 * 1024 * 1024;
-// Within the browser agent's 4 s wait for an in-app page to answer.
+// Under the browser agent's 4 s page-answer wait.
 const DEADLINE_MS = 3_000;
 const ascii = (bytes: Uint8Array, at: number, text: string) =>
   [...text].every((char, i) => bytes[at + i] === char.charCodeAt(0));
-// The route types a file by its name and follows links inside the sandbox, so check the bytes too.
+// The route types files by name and follows links, so check the bytes too.
 const SIGNATURES: Record<string, (bytes: Uint8Array) => boolean> = {
   "image/png": (b) => b[0] === 0x89 && ascii(b, 1, "PNG"),
   "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
@@ -48,7 +47,6 @@ function relativeImage(src: string): string | null {
 
 type Location = { startOffset: number; endOffset: number };
 
-// parse5 for its source offsets: patching only src keeps every other byte of the page.
 async function imageReferences(html: string) {
   const { parse } = await import("parse5");
   const nodes: DefaultTreeAdapterMap["node"][] = [
@@ -103,7 +101,8 @@ export async function embedSandboxImages(
     signal,
     maxBytes = MAX_BYTES,
     deadlineMs = DEADLINE_MS,
-  }: { signal?: AbortSignal; maxBytes?: number; deadlineMs?: number } = {},
+    onLaterVersion,
+  }: { signal?: AbortSignal; maxBytes?: number; deadlineMs?: number; onLaterVersion?: (name: string) => void } = {},
 ): Promise<string> {
   if (!/<img[\s/]/i.test(html)) {
     return html;
@@ -116,13 +115,12 @@ export async function embedSandboxImages(
   const patches: Array<Location & { url: string }> = [];
   const pending = refs.entries();
   let remaining = Math.min(maxBytes, MAX_BYTES);
-  // A stalled image must not hold the page: what arrived by the deadline is embedded.
   const stop = new AbortController();
   const abort = () => stop.abort();
   const timer = setTimeout(abort, deadlineMs);
   signal?.addEventListener("abort", abort);
   if (signal?.aborted) abort();
-  // A fetch can outlive its signal (authFetch's token refresh), so stop waiting at the deadline too.
+  // authFetch's token refresh can outlive the signal.
   const stopped = new Promise<void>((resolve) => stop.signal.addEventListener("abort", () => resolve()));
   async function worker() {
     for (const [path, locations] of pending) {
@@ -160,8 +158,9 @@ export async function embedSandboxImages(
         for (const loc of locations) {
           patches.push({ ...loc, url });
         }
+        if (isLaterVersion(response)) onLaterVersion?.(path);
       } catch {
-        // A missing image keeps its original src.
+        // Keep original src.
       }
     }
   }

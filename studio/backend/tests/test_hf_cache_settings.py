@@ -53,6 +53,7 @@ def test_studio_cache_switch_is_live_and_keeps_history(settings_store, tmp_path)
     assert selected.child_env({}) == {
         "HF_HUB_CACHE": str(first / "hub"),
         "HF_XET_CACHE": str(first / "xet"),
+        "UNSLOTH_XET_STALL_TIMEOUT": "300.0",
     }
 
     hf_cache_settings.set_hf_cache_home(str(second))
@@ -320,8 +321,7 @@ def test_diffusion_loader_calls_pin_the_cache_dir():
                 ), f"{rel}:{index} calls {call} without a pinned cache_dir"
 
 
-# Skipping the DB read avoids creating studio.db for `unsloth train`; runs in a subprocess
-# because the skip needs storage.studio_db out of sys.modules.
+# Subprocess: the skip needs studio_db unimported.
 _GUARD_PROBE = """
 import json, os, sys
 

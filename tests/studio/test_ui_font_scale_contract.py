@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Typography scales via the --ui-font-scale tokens, never the root font size, so rem layout holds."""
-
 import re
 from pathlib import Path
 
@@ -24,12 +22,50 @@ FONTSIZE_STYLE_ALLOWLIST = {
     "lib/copy-to-clipboard.ts",
 }
 
-# Sizes a container query's em breakpoint, not text (--ui-space-scale derives
-# from --ui-font-scale); children reset to the 1rem they would inherit.
+# Sizes a container query's em breakpoint, not text; children reset to 1rem.
 CSS_FONTSIZE_LAYOUT_RULES = {
     (".browser-panel-body", "font-size: calc(1rem * var(--ui-space-scale, 1));"),
     (".browser-panel-body > *", "font-size: 1rem;"),
 }
+
+
+# --ui-space-scale is a spacing scale, so text sized by it needs an allowlist reason.
+_NOT_A_TYPE_TOKEN = frozenset({"--ui-space-scale"})
+
+
+def _scaled_tokens():
+    defs = {}
+    for path in _frontend_sources():
+        if path.suffix != ".css":
+            continue
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(encoding = "utf-8"), flags = re.S)
+        for m in re.finditer(r"(?<![\w-])(--[\w-]+)\s*:\s*([^;{}]+?)\s*(?:;|(?=\}))", text):
+            defs.setdefault(m.group(1), []).append(m.group(2))
+    scaled = {"--ui-font-scale"}
+    changed = True
+    while changed:
+        changed = False
+        for name, values in defs.items():
+            if name in scaled or name in _NOT_A_TYPE_TOKEN:
+                continue
+            if all(set(re.findall(r"var\(\s*(--[\w-]+)", v)) & scaled for v in values):
+                scaled.add(name)
+                changed = True
+    return scaled
+
+
+def _scales(value, scaled):
+    return "--ui-font-scale" in value or bool(
+        set(re.findall(r"var\(\s*(--[\w-]+)", value)) & scaled
+    )
+
+
+def test_scaled_token_resolver():
+    scaled = _scaled_tokens()
+    assert {"--plus-font", "--text-ui-14"} <= scaled
+    assert not {"--ui-space-scale", "--plus-s"} & scaled
+    assert not _scales("calc(13px - 2px * var(--ui-space-scale, 1))", scaled)
+    assert _scales("var(\n  --text-ui-14)", scaled)
 
 
 def _css_selector_before(text, pos):
@@ -44,7 +80,6 @@ def _frontend_sources():
 
 
 def _rel(path):
-    """Forward-slash path relative to the source root, so allowlist entries also match on Windows."""
     return path.relative_to(SRC).as_posix()
 
 
@@ -56,7 +91,6 @@ def test_preference_writes_a_scale_not_the_root_font_size():
 
 
 def test_css_default_scale_matches_the_store_default():
-    """Derives the CSS default scale from the store's px default so the two cannot drift apart."""
     rng = re.search(r"UI_FONT_SIZE_RANGE = \{ min: (\d+), max: (\d+), default: (\d+) \}", STORE)
     assert rng is not None
     base = re.search(r"const UI_FONT_SIZE_CSS_BASE = (\d+);", STORE)
@@ -65,11 +99,9 @@ def test_css_default_scale_matches_the_store_default():
     assert "effectiveUiFontSize !== UI_FONT_SIZE_RANGE.default" in STORE
     assert "effectiveUiFontSize / UI_FONT_SIZE_CSS_BASE" in STORE
     scale = int(rng.group(3)) / int(base.group(1))
-    # The default lives in index.css's fallback for --ui-font-scale, derived from the stored scale.
     assert (
         f"--ui-font-scale: calc(var(--ui-font-size-scale, {scale:g}) * var(--ui-interface-scale, 1));"
     ) in INDEX_CSS
-    # One setter call: the default branch's `setVar("--ui-font-size-scale", null)` does not count.
     assert re.search(
         r'setVar\(\s*"--ui-font-size-scale",\s*String\(effectiveUiFontSize / UI_FONT_SIZE_CSS_BASE\),?\s*\)',
         STORE,
@@ -118,8 +150,7 @@ def test_radix_select_viewport_owns_the_scroll_state():
 
 
 def test_cn_knows_the_ui_typography_tokens():
-    """Stock tailwind-merge treats the text-ui- prefixed classes as text colors and drops them when
-    a real color follows in the same cn() call, falling back to the unscaled font size."""
+    """Stock tailwind-merge treats text-ui-* as text colors and drops it when a real color follows."""
     assert "extendTailwindMerge" in UTILS
     assert '"font-size": [{ text: [isUiToken] }]' in UTILS
     assert "leading: [{ leading: [isUiToken] }]" in UTILS
@@ -127,7 +158,6 @@ def test_cn_knows_the_ui_typography_tokens():
 
 
 def test_icons_follow_the_ui_font_size_itself():
-    """Icons scale at the same linear rate as text via --ui-icon-size, not at half rate above 16px."""
     assert "--ui-icon-size: calc(1rem * var(--ui-font-scale, 1));" in INDEX_CSS
     assert "--icon-size: var(--ui-icon-size);" in INDEX_CSS
     assert "& svg.size-4 { width: var(--ui-icon-size); height: var(--ui-icon-size); }" in INDEX_CSS
@@ -159,8 +189,27 @@ def test_no_raw_pixel_text_utilities():
     )
 
 
+def test_ui_type_utilities_have_a_token():
+    defined = set(re.findall(r"--((?:text|leading)-ui-[0-9a-z]+):", INDEX_CSS))
+    missing = sorted(
+        {
+            f"{_rel(path)}: {m.group(1)}"
+            for path in _frontend_sources()
+            for m in re.finditer(
+                r"(?<![\w-])((?:text|leading)-ui-[0-9]+(?:p5)?)(?![\w-])",
+                path.read_text(encoding = "utf-8"),
+            )
+            if m.group(1) not in defined
+        }
+    )
+    assert (
+        missing == []
+    ), f"text-ui-* / leading-ui-* classes with no token in index.css: {missing[:10]}"
+
+
 def test_css_font_sizes_reference_the_scale():
     offenders = []
+    scaled = _scaled_tokens()
     for path in _frontend_sources():
         if path.suffix != ".css":
             continue
@@ -169,10 +218,10 @@ def test_css_font_sizes_reference_the_scale():
             decl = m.group(0)
             if re.search(r"[0-9.]+(px|rem)", decl) is None:
                 continue
-            if "--ui-font-scale" in decl:
+            if _scales(decl, scaled):
                 continue
             if "1px" in decl:
-                continue  # library layout tricks (KaTeX-style), not text
+                continue
             selector = _css_selector_before(text, m.start())
             if (selector, decl.strip()) in CSS_FONTSIZE_LAYOUT_RULES:
                 continue
@@ -185,6 +234,7 @@ def test_css_font_sizes_reference_the_scale():
 
 def test_inline_font_size_styles_reference_the_scale():
     offenders = []
+    scaled = _scaled_tokens()
     for path in _frontend_sources():
         rel = _rel(path)
         if rel in FONTSIZE_STYLE_ALLOWLIST:
@@ -192,12 +242,12 @@ def test_inline_font_size_styles_reference_the_scale():
         text = path.read_text(encoding = "utf-8")
         for m in re.finditer(r"fontSize:\s*([\"'][^\"']+[\"']|[0-9.]+)", text):
             value = m.group(1)
-            if "--ui-font-scale" in value:
+            if _scales(value, scaled):
                 continue
             if value.replace(".", "").isdigit() and any(
                 rel.startswith(d) for d in FONTSIZE_PROP_ALLOWED_DIRS
             ):
-                continue  # covered by the .recharts-text override
+                continue
             offenders.append(f"{rel}: fontSize {value}")
         for m in re.finditer(r"fontSize=\{?([0-9.]+)\}?", text):
             if not any(rel.startswith(d) for d in FONTSIZE_PROP_ALLOWED_DIRS):

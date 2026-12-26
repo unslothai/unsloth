@@ -41,7 +41,7 @@ async def get_default_chat_template_route(
 ) -> ModelTemplateResponse:
     await asyncio.to_thread(account_access.require_model_access, model_name)
     # A cache miss falls through to the hub, and offline that costs one retry backoff per candidate template file.
-    from core.inference.llama_cpp import _hf_offline_if_unreachable_for
+    from core.inference.llama_cpp import _hf_offline_if_unreachable_for, detect_reasoning_flags
 
     def _read():
         with _hf_offline_if_unreachable_for(model_name):
@@ -50,4 +50,15 @@ async def get_default_chat_template_route(
     template = await asyncio.to_thread(_read)
     if template is not None and len(template.encode("utf-8")) > MAX_CHAT_TEMPLATE_BYTES:
         template = None
-    return ModelTemplateResponse(model_name = model_name, chat_template = template)
+    supports_reasoning = (
+        None
+        if template is None
+        else bool(
+            detect_reasoning_flags(template, model_name, log_level = "debug")["supports_reasoning"]
+        )
+    )
+    return ModelTemplateResponse(
+        model_name = model_name,
+        chat_template = template,
+        supports_reasoning = supports_reasoning,
+    )

@@ -1,6 +1,5 @@
 #!/usr/bin/env pwsh
-# Unit test for setup.ps1's Get-NodeDecision (system | bundled | skip), AST-extracted;
-# also a setup.ps1 parse gate.
+# SPDX-License-Identifier: AGPL-3.0-only
 # Run: pwsh -NoProfile -File tests/studio/test_node_decision.ps1
 
 $ErrorActionPreference = "Stop"

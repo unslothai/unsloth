@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""RLOOTrainer (TRL < 1.15) log-probs and entropies scored from hidden states by the zoo fused linear kernel.
-
-TRL's own ``_get_per_token_logps_and_entropies`` is run on the same fake model as the reference (float64), so the
-test pins the rewrite to whatever the installed TRL computes."""
+"""TRL < 1.15 RLOO fused log-probs and entropies, checked against the installed TRL's own method."""
 
 from __future__ import annotations
 
@@ -27,7 +24,7 @@ H, V = 16, 40
 
 
 class _Model(torch.nn.Module):
-    """Unsloth-style CausalLM: ``.logits`` is the last hidden state under UNSLOTH_RETURN_HIDDEN_STATES=1."""
+    """`.logits` is the last hidden state under UNSLOTH_RETURN_HIDDEN_STATES=1."""
 
     def __init__(
         self,
@@ -81,7 +78,7 @@ class _Accel:
 
 
 def _trl_source(name):
-    # TRL's own text: importing unsloth swaps trl.trainer.rloo_trainer.RLOOTrainer for the generated class.
+    # Read TRL's own file: importing unsloth swaps RLOOTrainer for the generated class.
     import ast
 
     text = open(rloo.__file__, encoding = "utf-8").read()
@@ -121,7 +118,7 @@ def _batch(
     ids = torch.randint(0, V, (B, L), generator = gen)
     mask = torch.ones(B, L, dtype = torch.long)
     mask[0, :2] = 0
-    mask[1, -2:] = 0  # padded completion
+    mask[1, -2:] = 0
     return ids, mask, k
 
 
@@ -263,7 +260,7 @@ def test_rloo_fused_scorer_compiles_without_graph_breaks():
 
 
 class _VisionModel(_Model):
-    """Image rows shift every position's hidden state, so a forward that dropped them would score differently."""
+    """Image rows shift every hidden state, so a forward dropping them scores differently."""
 
     def forward(
         self,

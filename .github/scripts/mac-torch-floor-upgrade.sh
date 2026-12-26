@@ -1,12 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Helpers for studio-mac-torch-floor-upgrade.yml, run against $UNSLOTH_STUDIO_HOME's venv.
-#   probe          print "PROBE <python> <torch> <torchvision> <torchaudio> mps <bool>", check MPS SDPA
-#   seed T TV TA   put the existing home on that torch trio (an older home, as a user would have)
-#   check-route T INSTALL_LOG PROBE_LOG
-#                  the re-run of a home on torch T either kept it (probe still T) or moved it to a
-#                  ">=LO,<HI" route (probe inside it); anything else, or no route line at all, fails
+# check-route passes if the home kept torch T or moved inside the route's range; no route line fails.
 set -euo pipefail
 
 VPY="$UNSLOTH_STUDIO_HOME/unsloth_studio/bin/python"

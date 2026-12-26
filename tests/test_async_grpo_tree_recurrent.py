@@ -1,29 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""CPU checks of AsyncGRPO tree packing through recurrent layers on TRL's patch_tree_recurrent(model, layer_type).
-
-TRL >= 1.19 replaced patch_tree_gdn(model) with patch_tree_recurrent(model, layer_type), covering gated DeltaNet
-(Qwen3.5), Mamba2 (Nemotron-H) and LFM2 short convolutions. Tiny random fp32 models of each family stand in for
-Unsloth ones: the mixer forward is a copy of transformers' whose globals are a separate namespace with transformers'
-__name__, as in Unsloth's compiled modeling files, and the model is wrapped in a PEFT LoRA model. TRL's tree kernels
-are Triton only, so on CPU they are replaced by per-segment references (each segment starts from its parent's final
-state, the convolution window runs back along the root path) and attention uses a per-segment SDPA.
-"""
 
 from __future__ import annotations
 
@@ -34,6 +10,7 @@ import inspect
 import os
 import sys
 import types
+import weakref
 import warnings
 
 import pytest
@@ -45,7 +22,7 @@ peft = pytest.importorskip("peft")
 
 
 def _empty_sampling_mask(n):
-    """No candidate sets for `n` tokens: TRL >= 1.20 lays them end to end with a per-token count."""
+    """TRL >= 1.20 lays candidate sets end to end with a per-token count."""
     import numpy
 
     try:
@@ -65,8 +42,15 @@ def _empty_sampling_mask(n):
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 NAMES = (
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
+    "_stock_patch_tree",
+    "_wraps_tree_wrapper",
+    "release_tree_namespace_patches",
     "_patch_tree_recurrent_namespace",
     "_unsloth_patch_tree_recurrent",
 )
@@ -112,7 +96,14 @@ def _new_api_module():
 
 def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
-    ns = {"types": types, "torch": torch, "importlib": importlib, "logger": _Logger()}
+    ns = {
+        "types": types,
+        "torch": torch,
+        "importlib": importlib,
+        "sys": sys,
+        "weakref": weakref,
+        "logger": _Logger(),
+    }
     for node in ast.parse(src).body:
         is_constant = isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id.startswith(("_TREE_", "_ASYNC_GRPO_TREE_"))
@@ -125,8 +116,7 @@ def _load():
     return ns
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# CPU references for TRL's tree kernels (the tree op takes the stock op first, as patch_tree_recurrent calls it).
+# The reference tree op takes the stock op first, as patch_tree_recurrent calls it.
 
 
 def _segments(tree):
@@ -141,7 +131,7 @@ def _reference_tree_conv(
     activation = None,
     **tree,
 ):
-    # (1, channels, tokens): each token's window runs back along its own root path, into its parent segments.
+    # (1, channels, tokens): each token's window runs back along its root path into parent segments.
     cu, parents = _segments(tree)
     n_tokens, width = hidden_states.shape[-1], weight.shape[-1]
     segment_of = []
@@ -241,7 +231,7 @@ def _reference_tree_mamba2_scan(stock):
 
 
 def _reference_tree_mamba2_fused(fused, *args, **kwargs):
-    # No CPU fused mixer: None sends the mixer down its unfused path, as transformers' own fallback does.
+    # No CPU fused mixer: None sends the mixer down its unfused path.
     return None
 
 
@@ -280,9 +270,7 @@ def _sdpa_or_tree(module, query, key, value, attention_mask, **kwargs):
 
 @pytest.fixture(autouse = True)
 def _cpu_answer_for_cuda(monkeypatch):
-    # Collecting a module that applies tests/_zoo_aggressive_cuda_spoof.py at import makes torch.cuda.is_available()
-    # say True on a CPU box for the whole session. TRL >= 1.19's tree kernels then query the Triton driver at import,
-    # and the hybrid layers take CUDA-only paths. These are CPU reference tests, so give them the real answer.
+    # tests/_zoo_aggressive_cuda_spoof.py fakes CUDA for the whole session; these CPU tests need the real answer.
     if getattr(torch.cuda, "_unsloth_consolidated_spoof", False):
         count = getattr(torch._C, "_cuda_getDeviceCount", None)
         try:
@@ -300,10 +288,6 @@ def tree_cpu():
     AttentionInterface.register(TREE_CPU, _sdpa_or_tree)
     AttentionMaskInterface.register(TREE_CPU, sdpa_mask)
     return TREE_CPU
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Families: tiny random fp32 configs.
 
 
 def _qwen3_5(modeling):
@@ -423,8 +407,7 @@ def _family_modeling(spec):
 
 
 def _compiled_copy(modeling, spec):
-    # An Unsloth compiled modeling file: its own module-level `<Mixer>_forward`, wrapped by a decorator, in a separate
-    # namespace that imported transformers' functions and __name__; the class forward only calls it by name.
+    # Mimics Unsloth's compiled modeling file: a separate namespace holding its own decorated forward.
     def plain(fn):
         if isinstance(fn, torch.nn.Module):
             fn = next(
@@ -529,12 +512,7 @@ def setup(request, monkeypatch, tree_cpu):
     )
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Samples, packing and log-probs.
-
-
 def _samples(perturb = None):
-    # Two prompt groups sharing a system prefix; completions fork, some after a shared head of a few tokens.
     import numpy
 
     system = list(range(11, 19))
@@ -604,13 +582,8 @@ def _tree_logps(model, packed, tree):
     return logp.gather(-1, labels[:, None])[:, 0][packed["token_index"]]
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Tests.
-
-
 def test_trl_patch_refuses_peft_and_misses_compiled_layers(setup):
-    # TRL's sys.modules lookup sees peft.peft_model for a LoRA model, and patches transformers' module, which the
-    # compiled forward does not read.
+    # TRL patches transformers' module, which the compiled forward does not read.
     model = _model(setup)
     assert setup.trl_patch(model) is False
     assert setup.trl_patch(model.get_base_model()) is True
@@ -645,7 +618,6 @@ def test_tree_row_matches_each_sample_alone(setup):
         expected = _per_sample_logps(model, samples)
         before = dict(counts)
         got = _tree_logps(model, packed, tree)
-    # Engagement: every recurrent layer ran its conv (and scan) along the tree (3 layers, one forward, eval mode).
     ran = {n: counts[n] - before[n] for n in counts}
     assert ran["causal_conv1d_fn"] == setup.spec["layers"], ran
     for scan in ("torch_chunk_gated_delta_rule", "mamba2_chunk_scan"):
@@ -694,7 +666,6 @@ def test_rows_without_a_tree_run_unchanged(setup):
 
 
 def test_a_conv_mixer_with_another_scan_is_refused():
-    # KDA-like: causal_conv1d_fn plus a scan no tree wrapper reroutes.
     ns = _load()
     space = {
         "causal_conv1d_fn": lambda *a, **k: a[0],
@@ -735,18 +706,13 @@ def test_model_without_recurrent_layers_keeps_trl_answer():
     assert calls == [(model, "linear_attention")]
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# End to end through the hook Unsloth installs on TRL, and TRL's own AsyncGRPOTrainer.__init__.
-
-
 class _PastTreeGate(Exception):
     pass
 
 
 @pytest.mark.parametrize("family", list(FAMILIES))
 def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_path):
-    # Runs TRL's real __init__ up to its next step after the tree check (add_fused_lm_head), on whichever TRL is
-    # importable: patch_tree_gdn (TRL 1.17 - 1.18) or patch_tree_recurrent (TRL >= 1.19).
+    # Runs TRL's real __init__ up to add_fused_lm_head, the step after the tree check.
     module = _async_module()
     rl = sys.modules.get("unsloth.models.rl")
     if rl is None or not os.path.samefile(rl.__file__, RL_SOURCE_PATH):
@@ -784,7 +750,82 @@ def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_
     )
     with pytest.raises(_PastTreeGate):
         module.AsyncGRPOTrainer(model, reward_funcs = lambda **k: [0.0], args = args)
-    # The compiled namespace the layers read is the one routed along the tree.
     marker = "_unsloth_tree_recurrent" if new_api else "_unsloth_tree_gdn"
     for name in spec["names"]:
         assert getattr(space[name], marker, False), name
+
+
+def test_release_lets_trl_patch_the_stock_modeling_again(monkeypatch):
+    ns = _load()
+    modeling = types.ModuleType("unsloth_test_stock_modeling")
+    trl = types.ModuleType("unsloth_test_fake_trl")
+    trl._PATCHED = set()
+    monkeypatch.setitem(sys.modules, modeling.__name__, modeling)
+    monkeypatch.setitem(sys.modules, trl.__name__, trl)
+
+    def select_compression_indices(x):
+        return x
+
+    modeling.select_compression_indices = select_compression_indices
+
+    class Model:
+        def forward(self):
+            pass
+
+    Model.forward.__module__ = modeling.__name__
+
+    def patch_tree_ops(model, layer_type):
+        space = sys.modules[type(model).forward.__module__]
+        if (space, layer_type) in trl._PATCHED:
+            return True
+        op = space.select_compression_indices
+        space.select_compression_indices = lambda *a, **k: op(*a, **k)
+        trl._PATCHED.add((space, layer_type))
+        return True
+
+    patch_tree_ops.__module__ = trl.__name__
+    assert ns["_stock_patch_tree"](patch_tree_ops, Model(), "indexed_attention")
+    assert modeling.select_compression_indices is not select_compression_indices
+    assert ns["release_tree_namespace_patches"]() == 1
+    assert modeling.select_compression_indices is select_compression_indices
+    assert ns["_stock_patch_tree"](patch_tree_ops, Model(), "indexed_attention")
+    assert modeling.select_compression_indices is not select_compression_indices
+
+
+def test_an_initialized_trainer_reinstalls_after_a_release(monkeypatch):
+    ns = _load()
+    modeling = types.ModuleType("unsloth_test_stock_modeling_hook")
+    trl = types.ModuleType("unsloth_test_fake_trl_hook")
+    trl._PATCHED = set()
+    monkeypatch.setitem(sys.modules, modeling.__name__, modeling)
+    monkeypatch.setitem(sys.modules, trl.__name__, trl)
+
+    def select_compression_indices(x):
+        return x
+
+    modeling.select_compression_indices = select_compression_indices
+
+    class Model(torch.nn.Module):
+        def forward(self, x):
+            return x
+
+    Model.forward.__module__ = modeling.__name__
+
+    def patch_tree_ops(model, layer_type):
+        space = sys.modules[type(model).forward.__module__]
+        if (space, layer_type) in trl._PATCHED:
+            return True
+        op = space.select_compression_indices
+        space.select_compression_indices = lambda *a, **k: op(*a, **k)
+        trl._PATCHED.add((space, layer_type))
+        return True
+
+    patch_tree_ops.__module__ = trl.__name__
+    model = Model()
+    assert ns["_unsloth_patch_tree_recurrent"](patch_tree_ops)(model, "indexed_attention")
+    model(torch.zeros(1))
+    assert modeling.select_compression_indices is not select_compression_indices
+    ns["release_tree_namespace_patches"]()
+    assert modeling.select_compression_indices is select_compression_indices
+    model(torch.zeros(1))
+    assert modeling.select_compression_indices is not select_compression_indices

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1 fused indexer score (indexer_score.py): fp64 oracle, top-k selection, compile, kill switch."""
 
 import os
 import subprocess
@@ -33,7 +32,6 @@ def _old_score(
     row_offset = 0,
     dtype = torch.float32,
 ):
-    """The modeling code's einsum score before this change (one chunk); dtype float64 = the oracle."""
     seqlen, n_comp = q.shape[1], k.shape[1]
     score = torch.einsum("bshd,btd->bsht", q.to(dtype), k.to(dtype))
     score = (score.relu() * w.to(dtype).unsqueeze(-1)).sum(dim = 2)
@@ -72,7 +70,7 @@ def _inputs(
 
 
 def test_reference_matches_old_einsum_cpu():
-    """The torch path (CPU / kill switch) is the old code, row-chunked: bitwise equal."""
+    """CPU chunking may change the last digits."""
     q, k, w = _inputs(2, 37, 18, 4, 16, torch.float32, "cpu")
     old = IS._TORCH_BUDGET
     try:
@@ -80,7 +78,7 @@ def test_reference_matches_old_einsum_cpu():
         for ratio, off in ((2, 0), (1, 0), (2, 11), (4, 3)):
             ref = _old_score(q, k[:, : (37 + off) // ratio], w, ratio, off)
             got = IS.indexer_score_reference(q, k[:, : (37 + off) // ratio], w, ratio, off)
-            assert torch.equal(got, ref)
+            torch.testing.assert_close(got, ref, rtol = 1e-6, atol = 1e-6)
     finally:
         IS._TORCH_BUDGET = old
 
@@ -120,15 +118,13 @@ def test_fused_vs_fp64_oracle(case, dtype, unit):
     ref = _old_score(q, k, w, ratio, off)
     exact = _oracle(q, k, w, ratio, off)
     mask = torch.isfinite(exact)
-    # same -inf mask
     assert torch.equal(torch.isfinite(got), mask) and torch.equal(torch.isfinite(ref), mask)
     err_got = (got.double() - exact)[mask].abs()
     err_ref = (ref.double() - exact)[mask].abs()
     scale = exact[mask].abs().max().item() + 1e-30
-    # fp32 accumulation over d products and h heads: both within a few fp32 ulps of the magnitude
+    # fp32 accumulation over d products and h heads: within a few fp32 ulps of the magnitude.
     tol = 64 * torch.finfo(torch.float32).eps * scale * (1 + h * d / 512)
     assert err_got.max().item() <= tol, (err_got.max().item(), tol)
-    # no less accurate than the einsum it replaces (mean error within 1.5x)
     assert err_got.mean().item() <= 1.5 * err_ref.mean().item() + 1e-12
 
 
@@ -158,7 +154,7 @@ def test_ratio_and_chunk_offset_do_not_recompile():
 
 @cuda
 def test_mixed_dtype_keys_stay_fp32():
-    """16-bit queries with fp32 keys (an fp32 k_proj): keys must not be rounded to 16 bits."""
+    """Keys from an fp32 k_proj must not be rounded to 16 bits."""
     q, k, w = _inputs(1, 200, 100, 8, 64, _dtype(), "cuda", seed = 3)
     k = k.float() + 1e-3 * torch.randn_like(k, dtype = torch.float32)
     got = IS.indexer_score(q, k, w, 2)
@@ -186,7 +182,6 @@ def test_negative_control_fails():
 @cuda
 @pytest.mark.parametrize("ratio", [1, 2])
 def test_topk_selection_matches_oracle(ratio):
-    """Selected key sets: a key the fused score picks and the fp64 score does not is a near tie."""
     b, s, h, d, topk = 1, 2048, 32, 128, 512
     t = s // ratio
     q, k, w = _inputs(b, s, t, h, d, _dtype(), "cuda", seed = 7)
@@ -232,7 +227,6 @@ def test_compiled_is_one_graph_and_matches_eager():
 
 @fused
 def test_indexer_module_fused_vs_kill_switch():
-    """The real-width indexer layer: same indices as the einsum path except near ties; kill switch off = einsum."""
     code = r"""
 import os, sys, json, torch
 import unsloth
@@ -286,8 +280,6 @@ json.dump(out, open(sys.argv[1], "w"))
 
 
 class _CudaLike:
-    """Passes every shape / dtype check, so only the ROCm gate decides."""
-
     device = torch.device("cuda")
     dtype = torch.float32
 
@@ -310,7 +302,7 @@ def test_fused_route_accepts_cuda_wheels(monkeypatch):
 
 @pytest.mark.parametrize("hip, version", [("7.13.0", "2.11.0"), (None, "2.11.0+rocm7.13.0")])
 def test_fused_route_refuses_rocm_wheels(monkeypatch, hip, version):
-    # AMD SDK / Radeon wheels can ship with torch.version.hip unset and only a +rocm tag in __version__.
+    # AMD SDK / Radeon wheels may leave torch.version.hip unset, with only a +rocm tag in __version__.
     monkeypatch.setattr(torch.version, "hip", hip)
     monkeypatch.setattr(torch, "__version__", version)
     assert _supported() is False

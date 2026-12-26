@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused GEMM for packed W4A8 / W6A8 layers: int8 activations times the packed weight, decoded to the int8 grid in
-registers inside the K loop (never written to memory), int8 tensor-core MMA into int32, then Studio's int8 GEMM
-epilogue. Output is bit-identical to ``decode_int8_torch`` + ``diffusion_int8_gemm.reference``, checked by a per-card probe.
-On sm8x under Triton >= 3.8 (triton-lang/triton#12486, int8 tiles spill) only zero-spill tiles are accepted; anything
-else returns None and the caller keeps decode + int8 GEMM.
-``UNSLOTH_DIFFUSION_GROUPED_FUSED=0`` disables, ``=1`` also probes unlisted sm80+ archs with the fallback tiles."""
+"""Fused W4A8 / W6A8 GEMM, bit-identical to decode_int8_torch + diffusion_int8_gemm.reference."""
 
 from __future__ import annotations
 
@@ -20,19 +15,14 @@ _OFF = ("0", "off", "false", "no")
 _ON = ("1", "on", "true", "yes", "force")
 _LOCK = threading.Lock()
 _STATE: dict = {}
-_OP: dict = {}
 _CALLS = [0]
 # torch._int_mm's row floor; the caller's int8 path owns smaller batches
 _MIN_ROWS = 17
 
-# (BLOCK_M, BLOCK_N, BLOCK_K, GROUP_M, num_warps, num_stages, loop, split): loop 2 = column phases (split-K over
-# an int32 buffer; split 0 = automatic), 0 = byte tiles + join, 1 = per-weight byte gathers. The fused GEMM decodes
-# every weight once per M tile, so it only pays at small row counts.
+# BLOCK_M/N/K, GROUP_M, num_warps, num_stages, loop (0 join, 1 byte gathers, 2 column phases), split (0 = auto)
 _PHASE = (64, 64, 128, 8, 4, 3, 2, 0)
 _JOIN = (128, 64, 64, 8, 4, 3, 0)
-# (major, minor) -> ((rows upper bound inclusive, tile, bit depths), ...); first match wins, larger batches decode.
-# Measured: sm120 wins only at <= 64 rows and 6 bits; sm89 _JOIN at <= 128 rows (0 spills on L4). sm80 is not listed:
-# every tile spills under Triton 3.8; sm90 not measured.
+# (major, minor) -> ((max rows inclusive, tile, bit depths), ...); first match wins, larger batches decode.
 _ARCH_TILES: dict = {
     (8, 9): ((128, _JOIN, (4, 6)),),
     (12, 0): ((64, _PHASE, (6,)),),
@@ -62,13 +52,12 @@ def _triton_version() -> Optional[tuple]:
 
 
 def spill_check_needed(capability: tuple, version: Optional[tuple] = None) -> bool:
-    """sm8x under Triton >= 3.8: int8 tiles may spill (triton-lang/triton#12486), so a tile needs zero spills."""
+    """sm8x under Triton >= 3.8: int8 tiles may spill (triton-lang/triton#12486)."""
     version = _triton_version() if version is None else version
     return int(capability[0]) == 8 and version is not None and version >= (3, 8)
 
 
 def arch_tiles(capability: Optional[tuple], mode: Optional[str] = None) -> tuple:
-    """Candidate ``(rows bound, tile)`` rules for this arch, () where the fused GEMM stays off."""
     mode = fused_mode() if mode is None else mode
     if mode == "off" or capability is None:
         return ()
@@ -103,7 +92,7 @@ def _kernel() -> Any:
 
 
 def _block_ptr() -> bool:
-    """Whether the phase loop may use block pointers: Triton 3.9 removed them (triton-lang/triton#10833)."""
+    """Triton 3.9 removed block pointers (triton-lang/triton#10833)."""
     from . import diffusion_grouped_int8_gemm_kernels as kernels
     return bool(kernels.BLOCK_PTR)
 
@@ -111,7 +100,6 @@ def _block_ptr() -> bool:
 def covered(
     xq: Any, packed: Any, s_rel: Any, codebook: Any, bits: int, group: int, tile: tuple
 ) -> bool:
-    """Shape / dtype / layout gate of one launch with ``tile``."""
     import torch
     try:
         bm, bn, bk = tile[0], tile[1], tile[2]
@@ -163,7 +151,7 @@ def launch(
     tile: tuple,
     rn: Optional[bool] = None,
 ) -> tuple:
-    """``(bf16 [M, N], compiled kernel handle)`` with ``tile``; raises on a launch failure."""
+    """Returns (bf16 [M, N], compiled kernel handle); raises on a launch failure."""
     import torch
 
     built = _kernel()
@@ -263,8 +251,7 @@ def _sm_count(device: Any) -> int:
 
 
 def split_k(m: int, n: int, k: int, tile: tuple, device: Any) -> int:
-    """K splits for the phase loop: double while the output tiles fill under two waves of the card and every split
-    keeps at least two K blocks (an explicit 8th tile entry > 0 pins it)."""
+    """Doubles K splits while output tiles fill under two waves of SMs and each split keeps two K blocks."""
     if len(tile) > 7 and int(tile[7]) > 0:
         return int(tile[7])
     bm, bn, bk = tile[0], tile[1], tile[2]
@@ -278,7 +265,7 @@ def split_k(m: int, n: int, k: int, tile: tuple, device: Any) -> int:
 
 
 def n_spills(handle: Any) -> Optional[int]:
-    """Spilled registers the compiled kernel reports (None when this Triton does not say)."""
+    """None when this Triton does not report spills."""
     for obj in (handle, getattr(handle, "kernel", None)):
         val = getattr(obj, "n_spills", None)
         if val is not None:
@@ -290,7 +277,7 @@ def n_spills(handle: Any) -> Optional[int]:
 
 
 def reference(xq: Any, q8: Any, xs: Any, ws: Any, bias: Any) -> Any:
-    """The decoded-weight path's maths: int32 GEMM, then the epilogue in torchao's eager order."""
+    """Int32 GEMM on the decoded weight, then the epilogue in torchao's eager order."""
     import torch
 
     if xq.is_cuda:
@@ -305,7 +292,7 @@ def reference(xq: Any, q8: Any, xs: Any, ws: Any, bias: Any) -> Any:
 
 
 def probe_cases(device: Any) -> list:
-    """Probe cases: both bit depths, 4-bit codebook, group sizes, ragged rows, exact .5 ties."""
+    """Both bit depths, 4-bit codebook, group sizes, ragged rows, exact .5 ties."""
     import torch
 
     from .diffusion_grouped_int8 import pack_codes
@@ -346,8 +333,7 @@ def probe_cases(device: Any) -> list:
 
 
 def check_tile(device: Any, tile: tuple, need_no_spills: bool) -> tuple:
-    """``(ok, spills)``: every probe case bit-identical to decode + reference with ``tile`` (and zero spills when
-    required; an unreported spill count fails then)."""
+    """Every covered case must be bit-identical; with need_no_spills an unreported spill count fails."""
     from .diffusion_grouped_int8 import decode_int8_torch
 
     spills = None
@@ -391,7 +377,7 @@ def check_tile(device: Any, tile: tuple, need_no_spills: bool) -> tuple:
 
 
 def fused_config(index: int) -> Optional[tuple]:
-    """Once per card: the accepted ``(rows bound, tile)`` rules, or None (the caller keeps decode + int8 GEMM)."""
+    """Cached per card; None means the caller keeps decode + int8 GEMM."""
     with _LOCK:
         if index in _DEVICE:
             return _DEVICE[index]
@@ -429,7 +415,6 @@ def tile_for(
     rows: int,
     bits: Optional[int] = None,
 ) -> Optional[tuple]:
-    """The first rule's tile covering ``rows`` (and ``bits`` when the rule names depths), else None."""
     for rule in rules or ():
         bound, tile = rule[0], rule[1]
         if (bound is None or rows <= bound) and (bits is None or len(rule) < 3 or bits in rule[2]):
@@ -454,8 +439,7 @@ def grouped_mm_dequant(
     bits: int,
     group: int,
 ) -> Optional[Any]:
-    """bf16 ``[M, N]`` of int8 ``xq`` times the packed weight with the int8 GEMM epilogue, or None when this card /
-    shape is not covered (the caller decodes and runs its int8 GEMM)."""
+    """bf16 [M, N], or None when not covered or failed: the caller then decodes and runs its int8 GEMM."""
     try:
         if (
             fused_mode() == "off"
@@ -482,38 +466,3 @@ def grouped_mm_dequant(
         return None
     _CALLS[0] += 1
     return out
-
-
-def _mm_eager(xq, packed, s_rel, codebook, xs, ws, bias, bits, group):
-    out = grouped_mm_dequant(xq, packed, s_rel, codebook, xs, ws, bias, bits, group)
-    if out is not None:
-        return out
-    from .diffusion_grouped_int8 import decode_int8
-
-    return reference(xq, decode_int8(packed, s_rel, codebook, group, bits), xs, ws, bias)
-
-
-def grouped_mm_op() -> Any:
-    """``torch.ops.unsloth_grouped_int8.mm_dequant``: opaque to the compiler (shape-only fake). Call ``fused_config``
-    for the card in eager first; inside a graph the op only reads that verdict."""
-    with _LOCK:
-        if "op" in _OP:
-            return _OP["op"]
-    import torch
-
-    @torch.library.custom_op(
-        "unsloth_grouped_int8::mm_dequant",
-        mutates_args = (),
-        schema = "(Tensor xq, Tensor packed, Tensor s_rel, Tensor? codebook, Tensor xs, Tensor ws, Tensor? bias, "
-        "int bits, int group) -> Tensor",
-    )
-    def mm_dequant(xq, packed, s_rel, codebook, xs, ws, bias, bits, group):
-        return _mm_eager(xq, packed, s_rel, codebook, xs, ws, bias, bits, group)
-
-    @mm_dequant.register_fake
-    def _(xq, packed, s_rel, codebook, xs, ws, bias, bits, group):
-        return xq.new_empty((xq.shape[0], packed.shape[0]), dtype = torch.bfloat16)
-
-    with _LOCK:
-        _OP.setdefault("op", mm_dequant)
-        return _OP["op"]

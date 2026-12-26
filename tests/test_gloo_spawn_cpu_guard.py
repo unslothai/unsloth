@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A spawned child imports the test module before `parent_process()` is set, so the gloo-test CPU
-guard must also check `current_process()._inheriting` or the "CPU" ranks run on the GPU."""
+"""Spawn import has no parent_process()"""
 
 import multiprocessing
 import os

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat error banner shows the whole error text."""
-
 from pathlib import Path
 
 
@@ -19,7 +17,7 @@ def _error_message_classes() -> set[str]:
 
 
 def test_chat_error_message_is_not_clamped():
-    # A clamp hid the context-length advice that follows the first two lines.
+    # A clamp hid the context-length advice.
     classes = _error_message_classes()
     assert not any(c.startswith("line-clamp") for c in classes), classes
     assert not any(c in {"truncate", "overflow-hidden"} for c in classes), classes

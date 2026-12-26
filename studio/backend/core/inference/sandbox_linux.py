@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bubblewrap backend. Bind parent directories, never single .so files: dlopen() reaches ones enumeration misses."""
+"""Bind parent directories, never single .so files: dlopen() reaches ones enumeration misses."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ from .os_sandbox import (
     editable_source_roots,
     scan_workdir_for_host_channels,
     model_library_roots,
+    runtime_prefixes,
     session_package_paths,
     session_script_dirs,
     studio_state_roots,
@@ -56,7 +57,6 @@ LIMITATIONS = (
     "detached_processes_die_with_the_call",
     # Without the Landlock scope (Linux 6.12+) abstract AF_UNIX sockets reach the session bus and X.
     *(() if sandbox_landlock.abstract_scope_supported() else ("host_abstract_sockets_reachable",)),
-    # Read-only mounts do not block socket connect(); system roots are not scanned per call.
     "host_pathname_sockets_reachable",
     "shared_kernel",
 )
@@ -84,12 +84,11 @@ _SYSTEM_ROOTS = (
 )
 
 
-# Pins bubblewrap for packagers and FHS-style launchers; the executable itself is still checked.
 BWRAP_PATH_ENV = "UNSLOTH_BWRAP_PATH"
 
 
 class BwrapUntrustedError(SandboxUnavailableError):
-    """bwrap exists but is refused; `pinned` or `hidden_root` means installing another copy would not help."""
+    """`pinned` or `hidden_root` means installing another copy would not help."""
 
     def __init__(
         self,
@@ -104,7 +103,6 @@ class BwrapUntrustedError(SandboxUnavailableError):
 
 
 def _unmapped_uid() -> int | None:
-    """The overflow uid when a user namespace hides host owners (root shows as it), else None."""
     try:
         with open("/proc/self/uid_map", encoding = "utf-8") as f:
             ranges = [
@@ -117,12 +115,10 @@ def _unmapped_uid() -> int | None:
     # A mapped overflow uid is a real user (rootless containers map 65534), not hidden root.
     if any(len(r) != 3 or r[0] <= overflow < r[0] + r[2] for r in ranges):
         return None
-    # Unmapped itself, Studio's own files would show as this uid too.
     return None if os.geteuid() == overflow else overflow
 
 
 def _executable_refusal(resolved: str, owners: tuple[int, ...]) -> str | None:
-    """Why the file at `resolved` could be modified by someone outside `owners`, or None."""
     try:
         executable = os.stat(resolved, follow_symlinks = False)
     except OSError as exc:
@@ -148,7 +144,6 @@ def _has_access_acl(path: str) -> bool:
 
 
 def _ancestor_refusal(resolved: str) -> str | None:
-    """Why a directory above `resolved` would let a non-root user replace it, or None."""
     parent = os.path.dirname(resolved)
     in_root_group = 0 in os.getresgid() or 0 in os.getgroups()
     try:
@@ -156,7 +151,6 @@ def _ancestor_refusal(resolved: str) -> str | None:
             directory = os.stat(parent, follow_symlinks = False)
             mode = directory.st_mode
             # Sticky (/nix/store is root:nixbld 1775): other writers cannot rename or delete root's entries.
-            # Group root write alone (/usr 0775 root:root) is safe while Studio is outside group root.
             if (
                 not stat.S_ISDIR(mode)
                 or directory.st_uid != 0
@@ -181,7 +175,6 @@ def _ancestor_refusal(resolved: str) -> str | None:
 
 
 def _trusted_bwrap_path() -> str:
-    """Resolve bubblewrap to a system-owned executable that the Studio user cannot replace."""
     pinned = os.environ.get(BWRAP_PATH_ENV, "")
     if pinned and not os.path.isabs(pinned):
         raise BwrapUntrustedError(
@@ -219,7 +212,6 @@ def _trusted_bwrap_path() -> str:
 
 
 def bwrap_identity() -> str:
-    """Stable identity included in capability-cache keys."""
     path = _trusted_bwrap_path()
     info = os.stat(path, follow_symlinks = False)
     layout = "emptyproc" if empty_proc_layout(path) else "proc"
@@ -237,15 +229,12 @@ _ETC_FILES = (
     "/etc/localtime",
     "/etc/nsswitch.conf",
 )
-# Distro JDKs link their configuration into /etc/java*.
 _ETC_JAVA_GLOB = "/etc/java*"
-# conf/security holds java.security; Fedora's separate lib/security holds default.policy.
 _ETC_JAVA_SECURITY_MARKERS = ("java.security", "default.policy")
-# Files beside security/; exclude management/ and its JMX credentials.
+# Exclude management/ and its JMX credentials.
 _ETC_JAVA_FILES = ("*.properties", "*.cfg")
-# Bound only when it passes _trusted_system_file.
 _ETC_FILES_IF_TRUSTED = ("/etc/gitconfig",)
-# PUBLIC halves one by one, never /etc/ssl or /etc/pki whole: both hold private keys.
+# Never bind /etc/ssl or /etc/pki whole: both hold private keys.
 _NETWORK_FILES = (
     "/etc/resolv.conf",
     "/etc/hosts",
@@ -266,19 +255,14 @@ _NETWORK_FILES = (
     "/etc/crypto-policies",
     "/var/lib/ca-certificates",
 )
-# Bound at the jail's own HOME with HF_HOME pinned to match.
 _MODEL_CACHE_RELPATH = os.path.join(".cache", "huggingface")
-# Excludes $HF_HOME/token and executable modules; the writable hub is a tradeoff (#5603); datasets/
-# is out since Studio mmaps Arrow files and tool-rewritten offsets would be read past them.
+# Excludes $HF_HOME/token; datasets/ is out since Studio mmaps Arrow files that tools could rewrite.
 _MODEL_CACHE_SUBDIRS = ("hub", "xet", "assets")
-# NixOS keeps glibc here, so a store interpreter cannot link without it.
 _NIX_STORE = "/nix/store"
-# The NixOS system PATH (and nix-ld's loader) resolve through this link into the store.
 _NIXOS_CURRENT_SYSTEM = "/run/current-system"
 
 
 def _trusted_system_file(path: str) -> bool:
-    """Require a root-owned, non-user-writable regular file with no symlink hops."""
     try:
         info = os.lstat(path)
     except OSError:
@@ -289,7 +273,6 @@ def _trusted_system_file(path: str) -> bool:
 
 
 def _etc_java_binds() -> tuple[str, ...]:
-    """Select JDK security directories and adjacent configuration files."""
     binds: list[str] = []
     for top in sorted(glob.glob(_ETC_JAVA_GLOB)):
         if os.path.islink(top):
@@ -297,7 +280,6 @@ def _etc_java_binds() -> tuple[str, ...]:
         for root, dirs, files in os.walk(top):
             dirs.sort()
             security = os.path.join(root, "security")
-            # The glob also matches non-JDK trees.
             markers = (os.path.join(security, name) for name in _ETC_JAVA_SECURITY_MARKERS)
             if (
                 "security" in dirs
@@ -312,7 +294,6 @@ def _etc_java_binds() -> tuple[str, ...]:
                     if any(fnmatch.fnmatch(name, pattern) for pattern in _ETC_JAVA_FILES)
                     and stat.S_ISREG(os.lstat(os.path.join(root, name)).st_mode)
                 )
-            # Fedora's conf/ is three levels down.
             if os.path.relpath(root, top).count(os.sep) >= 3:
                 dirs[:] = []
     return tuple(binds)
@@ -326,7 +307,6 @@ def _within(path: str, root: str) -> bool:
         return False
 
 
-# A WRITABLE cache must never BE or CONTAIN these, or tool code could modify the user's home.
 _CACHE_FORBIDDEN_CHILDREN = (
     ".ssh",
     ".aws",
@@ -340,7 +320,6 @@ _CACHE_FORBIDDEN_CHILDREN = (
 
 
 def _too_broad_for_a_cache(path: str) -> bool:
-    """Whether ``path`` is a home or system directory rather than a cache."""
     real = os.path.realpath(path)
     if real == os.sep or os.path.dirname(real) == real:
         return True
@@ -349,18 +328,16 @@ def _too_broad_for_a_cache(path: str) -> bool:
         return True
     if real in ("/home", "/Users", "/root", "/etc", "/var", "/usr", "/opt", "/tmp"):
         return True
-    # A directory already holding credentials is not a cache, whatever it is called.
+    # A directory that already holds credentials is not a cache.
     return any(os.path.exists(os.path.join(real, child)) for child in _CACHE_FORBIDDEN_CHILDREN)
 
 
 def _holds_studio_state(path: str) -> bool:
-    """Whether ``path`` IS, or CONTAINS, a Studio state root."""
     real = os.path.realpath(path)
     return any(_within(real, root) or _within(root, real) for root in studio_state_roots())
 
 
 def _without_state_inside(paths: tuple[str, ...]) -> tuple[str, ...]:
-    """Carve Studio state out of a runtime path that contains it; a runtime INSIDE the state (the managed venv) stays."""
     state = studio_state_roots()
     kept: list[str] = []
     for path in paths:
@@ -373,7 +350,6 @@ def _without_state_inside(paths: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _without_studio_state(roots: tuple[str, ...], depth: int = 4) -> tuple[str, ...]:
-    """Bind a system root's children instead of the root when Studio's own state lives inside it."""
     state = studio_state_roots()
     if not state:
         return roots
@@ -381,7 +357,7 @@ def _without_studio_state(roots: tuple[str, ...], depth: int = 4) -> tuple[str, 
     for root in roots:
         real = os.path.realpath(root)
         if any(_within(real, path) for path in state):
-            continue  # the root IS Studio state
+            continue
         if not any(_within(path, real) for path in state):
             kept.append(root)
             continue
@@ -396,7 +372,7 @@ def _without_studio_state(roots: tuple[str, ...], depth: int = 4) -> tuple[str, 
         try:
             children = sorted(os.path.join(root, name) for name in os.listdir(root))
         except OSError:
-            continue  # unreadable: bind nothing rather than everything
+            continue
         kept.extend(
             _without_studio_state(
                 tuple(path for path in children if _bindable_child(path, real)), depth - 1
@@ -406,7 +382,7 @@ def _without_studio_state(roots: tuple[str, ...], depth: int = 4) -> tuple[str, 
 
 
 def _bindable_child(path: str, root: str) -> bool:
-    """A bind-source subdirectory of ``root``; symlinks leaving ``root`` are dropped, since they resolve on the HOST."""
+    """Symlinks leaving ``root`` are dropped, since they resolve on the host."""
     try:
         if not stat.S_ISDIR(os.lstat(path).st_mode):
             return stat.S_ISDIR(os.stat(path).st_mode) and _within(os.path.realpath(path), root)
@@ -452,7 +428,6 @@ def _bwrap_supports(bwrap: str, option: str) -> bool:
     return option in _bwrap_long_options(_bwrap_file_identity(bwrap))
 
 
-# A container masking parts of its own /proc (Docker, Colab) refuses a fresh one in a child namespace.
 # bwrap <= 0.11 says "on /newroot/proc", 0.12 says "on /proc" (openai/codex#44329).
 _PROC_MOUNT_REFUSED = re.compile(
     r"Can't mount proc on (?:/newroot)?/proc: "
@@ -465,7 +440,6 @@ def proc_mount_refused(stderr: str) -> bool:
 
 
 def _system_true() -> str | None:
-    """The host's `true`, resolved: in the store on NixOS and in FHS envs built from it."""
     found = next(
         (
             p
@@ -478,7 +452,6 @@ def _system_true() -> str | None:
 
 
 def _nixos_current_system() -> str | None:
-    """Where /run/current-system points, when it is a NixOS link into the store."""
     try:
         target = os.readlink(_NIXOS_CURRENT_SYSTEM)
     except OSError:
@@ -487,8 +460,6 @@ def _nixos_current_system() -> str | None:
 
 
 def _preflight(bwrap: str, proc: tuple[str, ...]) -> "subprocess.CompletedProcess | None":
-    """The launch's namespaces, /proc and system binds in its order, running only `true`."""
-    # NixOS has no FHS `true`: run the store file itself, with the store bound as launches bind it.
     true = _system_true()
     if true is None:
         return None
@@ -519,7 +490,7 @@ class _PreflightInconclusive(Exception):
     """The preflight could not run or failed before /proc: not cached, retried after a back-off."""
 
 
-# A wedged bwrap times out at 10 s a run: retry it this often, not on every identity read.
+# A wedged bwrap times out at 10 s a run, so do not retry on every identity read.
 _INCONCLUSIVE_RETRY_SECONDS = 300.0
 _inconclusive_until: "dict[tuple[str, int, int], float]" = {}
 
@@ -532,7 +503,6 @@ def _fresh_proc_answer(identity: tuple[str, int, int]) -> bool:
     if fresh.returncode == 0:
         return False
     if not proc_mount_refused(fresh.stderr):
-        # bwrap failed before /proc (e.g. a uid map AppArmor still denies): the layout is unknown until that is fixed.
         raise _PreflightInconclusive
     without = _preflight(identity[0], ())
     if without is None:
@@ -541,7 +511,6 @@ def _fresh_proc_answer(identity: tuple[str, int, int]) -> bool:
 
 
 def _fresh_proc_refused(identity: tuple[str, int, int]) -> bool:
-    """Only the /proc mount fails while the rest of bwrap works; any other failure is the probe's to report."""
     if time.monotonic() < _inconclusive_until.get(identity, 0.0):
         return False
     try:
@@ -552,7 +521,7 @@ def _fresh_proc_refused(identity: tuple[str, int, int]) -> bool:
 
 
 def empty_proc_layout(bwrap: str | None = None) -> bool:
-    """Whether launches mount an empty private /proc instead of a fresh procfs. Never the host's: it lists every cmdline."""
+    """Whether launches mount an empty private /proc, not a fresh one. Never the host's: it lists every cmdline."""
     try:
         path = bwrap or _trusted_bwrap_path()
     except SandboxUnavailableError:
@@ -585,7 +554,6 @@ def _private_network_works(bwrap: str, empty_proc: bool) -> bool:
 
 
 def _start_egress(bwrap: str, empty_proc: bool) -> "tuple[str, sandbox_egress.EgressProxy] | None":
-    """None leaves the launch unproxied, which tools.py refuses for the calls that asked."""
     if not _private_network_works(bwrap, empty_proc):
         return None
     # /tmp keeps the socket path under the AF_UNIX length limit.
@@ -605,14 +573,14 @@ def profile_id() -> str:
 
 
 def limitations() -> tuple[str, ...]:
-    # /dev/fd and /dev/std{in,out,err} link into /proc/self/fd, so they dangle too (no `<(...)`).
+    # /dev/fd and /dev/std{in,out,err} link into /proc/self/fd, so they dangle without /proc.
     if empty_proc_layout():
         return (*LIMITATIONS, "no_process_filesystem", "no_dev_fd_links")
     return LIMITATIONS
 
 
 def _host_mount_points() -> tuple[str, ...]:
-    """Every host mount point; unreadable is a refusal. Not resolved: realpath blocks on stale NFS."""
+    """Host mount points, left unresolved because realpath blocks on stale NFS."""
     points: list[str] = []
     try:
         with open("/proc/self/mountinfo", encoding = "utf-8") as stream:
@@ -634,7 +602,6 @@ def _host_mount_points() -> tuple[str, ...]:
 
 
 def _runtime_paths_under(workdir: str) -> tuple[str, ...]:
-    """Protect Studio's runtime after the writable workdir bind; external symlink targets get no bind."""
     canonical_root = os.path.realpath(workdir)
     inside: list[str] = []
     # Standalone Python may have no bin/; the probe executes this file on the host.
@@ -663,7 +630,7 @@ def _runtime_paths_under(workdir: str) -> tuple[str, ...]:
 
 
 def _validate_workdir(workdir: str) -> tuple[str, tuple[str, ...]]:
-    """Re-read the mount table: os.path.ismount misses a same-filesystem bind mount."""
+    """The mount table is re-read because os.path.ismount misses a same-filesystem bind mount."""
     resolved = os.path.realpath(workdir)
     if not os.path.isdir(resolved) or os.path.dirname(resolved) == resolved:
         raise WorkdirUnsafeError("the session workdir is not a safe canonical directory")
@@ -678,13 +645,11 @@ def _runtime_read_paths(
     system_roots: tuple[str, ...],
     alias: str | None = None,
 ) -> tuple[str, ...]:
-    """Find runtime roots from the interpreter; exclude both workdir spellings BEFORE resolving."""
-    # All four: uv's base_prefix and base_exec_prefix are different spellings.
-    prefixes = (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    prefixes = runtime_prefixes(workdir)
     candidates: list[str] = [
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site"),
     ]
-    # Subdirectories, never the prefix: ``python -m venv .`` makes sys.prefix the project root.
+    # Never the prefix itself: ``python -m venv .`` makes sys.prefix the project root.
     for prefix in prefixes:
         candidates.extend(
             os.path.join(prefix, name)
@@ -699,7 +664,6 @@ def _runtime_read_paths(
         )
     except (KeyError, OSError):
         pass
-    # Editable installs live outside site-packages; added as CANDIDATES so the exclusions below apply.
     candidates.extend(editable_source_roots())
     # Bind argv[0]'s file, not its parent, which may be the user's home.
     candidates.append(sys.executable)
@@ -712,11 +676,10 @@ def _runtime_read_paths(
         candidates.extend(os.path.join(prefix, "lib", multiarch) for prefix in prefixes)
 
     selected: list[str] = []
-    # sys.prefix == sys.exec_prefix in most venvs.
     for candidate in dict.fromkeys(candidates):
         if not candidate or not os.path.isabs(candidate):
             continue
-        # Check the candidate as WRITTEN, against both workdir spellings, or a symlinked venv/lib exposes its target.
+        # Check the path as written, or a symlinked venv/lib exposes its target.
         written = os.path.abspath(candidate)
         if any(_within(written, root) for root in (workdir, alias) if root):
             continue
@@ -734,10 +697,8 @@ def _runtime_read_paths(
 
 
 def _identity_files(home: str) -> tuple[str, str, str]:
-    """Synthesise one-entry passwd and group so getpwuid() works without the host database."""
     directory = tempfile.mkdtemp(prefix = "unsloth-sandbox-identity-")
     uid, gid = os.getuid(), os.getgid()
-    # Reject passwd field and record separators.
     if ":" in home or "\n" in home:
         home = "/nonexistent"
     passwd, group = os.path.join(directory, "passwd"), os.path.join(directory, "group")
@@ -758,7 +719,6 @@ def _identity_files(home: str) -> tuple[str, str, str]:
 
 
 def _tmpdir(plan: ToolLaunchPlan, workdir: str) -> str:
-    """The caller's TMPDIR spelling when inside the workdir: the private /tmp dies with the namespace."""
     requested = plan.env.get("TMPDIR") or ""
     if not requested:
         return "/tmp"
@@ -772,12 +732,11 @@ def _pythonpath(plan: ToolLaunchPlan, packages: str) -> str:
 
 
 def _path(plan: ToolLaunchPlan, packages: str) -> str:
-    """Caller's PATH plus the writable package ``bin`` LAST, so a planted binary cannot shadow a safe command."""
+    """The writable package ``bin`` goes last, so a planted binary cannot shadow a safe command."""
     inherited = plan.env.get("PATH") or ""
     return os.pathsep.join(part for part in (inherited, *session_script_dirs(packages)) if part)
 
 
-# Bounded wait on a thread: NFS/FUSE can block isdir/scandir; an uninspected cache is not shared.
 _CACHE_INSPECT_SECONDS = CACHE_SCAN_SECONDS + 2.0
 
 
@@ -786,7 +745,6 @@ def _inspect_cache_component(
     path: str,
     witness: "list[tuple] | None" = None,
 ) -> "str | None":
-    """The hazard for one component, or a reason it could not be inspected."""
     if not os.path.isdir(path):
         return "is not a directory"
     nested = next((m for m in _host_mount_points() if m != path and _within(m, path)), None)
@@ -798,13 +756,10 @@ def _inspect_cache_component(
 CACHE_MISSING = "does not exist"
 CACHE_STILL_CHECKING = "is still being checked; it will be shared once the check finishes"
 
-# Kept until finished to avoid thread leaks; later launches join one only until give-up.
 _cache_scan_pending: "dict[str, tuple[threading.Thread, list, float]]" = {}
-# Request threads must reserve and remove workers atomically.
 _cache_scan_lock = threading.Lock()
 
 
-# Memoized per-component verdict; reuse re-stats every directory the scan visited, not just the root.
 _CACHE_VERDICT_TTL_SECONDS = 300.0
 _cache_verdicts: "dict[str, tuple[float, tuple, list[tuple], str | None]]" = {}
 
@@ -818,13 +773,12 @@ def _cache_component_signature(path: str) -> tuple:
 
 
 def reset_cache_verdicts() -> None:
-    """Drop every memoized component verdict; called when a launch fails."""
     with _cache_scan_lock:
         _cache_verdicts.clear()
 
 
 def _cache_hazard_within_deadline(name: str, path: str) -> "str | None":
-    """Memo hit or walk, both on the bounded worker: revalidating stats the cache too, and NFS/FUSE can block a stat."""
+    """Memo hits also run on the bounded worker: revalidating stats the cache, and NFS/FUSE can block a stat."""
     answer: list[str | None] = []
 
     def check() -> None:
@@ -849,7 +803,6 @@ def _cache_hazard_within_deadline(name: str, path: str) -> "str | None":
     if not answer:
         return CACHE_STILL_CHECKING
     with _cache_scan_lock:
-        # By identity: another caller may already have replaced it.
         if _cache_scan_pending.get(path) is pending:
             del _cache_scan_pending[path]
     return answer[0]
@@ -857,7 +810,6 @@ def _cache_hazard_within_deadline(name: str, path: str) -> "str | None":
 
 def _cache_hazard_memoized(name: str, path: str) -> "str | None":
     if not os.path.lexists(path):
-        # A fresh HF home has no assets/ yet; create it so the sandbox shares it too.
         try:
             os.makedirs(path, exist_ok = True)
         except OSError as exc:
@@ -877,7 +829,6 @@ def _cache_hazard_memoized(name: str, path: str) -> "str | None":
                 del _cache_verdicts[path]
     witness: "list[tuple]" = []
     verdict = _inspect_cache_component(name, path, witness)
-    # Re-read the signature: the component may have changed during the walk.
     if _cache_component_signature(path) == signature:
         with _cache_scan_lock:
             _cache_verdicts[path] = (now + _CACHE_VERDICT_TTL_SECONDS, signature, witness, verdict)
@@ -899,18 +850,17 @@ def _warn_not_shared(name: str, hazard: str) -> None:
 
 
 def _model_cache_binds(workdir: str) -> dict[str, str]:
-    """Inner cache subdirectory -> host directory, per component (HF_HUB_CACHE=/mnt/models is NOT /mnt/models/hub)."""
+    """Maps each inner cache subdirectory to its own host directory: HF_HUB_CACHE need not be named hub."""
     binds: dict[str, str] = {}
     try:
         from utils.hf_cache_settings import effective_cache_home, get_hf_cache_paths
 
         paths = get_hf_cache_paths()
-        # assets lives under the real HF home, not the display home (which can be the hub itself).
+        # assets lives under the real HF home, not the display home.
         home = os.path.abspath(str(effective_cache_home()))
         resolved = {
             "hub": str(paths.hub_cache),
             "xet": str(paths.xet_cache),
-            # Portable installs point this at their own root while HF_HOME stays the default.
             "assets": os.path.expanduser(os.environ.get("HF_ASSETS_CACHE", "").strip()),
         }
     except Exception:  # noqa: BLE001 - a launch never fails over a cache lookup
@@ -941,7 +891,6 @@ def _model_cache_binds(workdir: str) -> dict[str, str]:
                 name,
             )
             continue
-        # Writable caches need the workdir's host-channel checks, including nested bind mounts.
         hazard = _cache_hazard_within_deadline(name, path)
         if hazard == CACHE_MISSING:
             continue
@@ -953,7 +902,7 @@ def _model_cache_binds(workdir: str) -> dict[str, str]:
 
 
 def _make_cache_mountpoints(workdir: str, names: tuple[str, ...]) -> None:
-    """Create missing mount points with O_NOFOLLOW (bwrap would follow a planted symlink on the HOST); never remove them."""
+    """Creates mount points with O_NOFOLLOW, as bwrap would follow a planted host symlink; never removes them."""
     levels = _MODEL_CACHE_RELPATH.split(os.sep)
     fds: list[int] = [os.open(workdir, os.O_RDONLY | os.O_DIRECTORY)]
     try:
@@ -966,7 +915,7 @@ def _make_cache_mountpoints(workdir: str, names: tuple[str, ...]) -> None:
                 raise WorkdirUnsafeError(
                     f"the session workdir's model cache path cannot be prepared: {exc}"
                 ) from exc
-            # Verified even when not descended into: a bad leaf fails after Popen, where auto cannot fall back.
+            # A bad leaf fails after Popen, where auto cannot fall back.
             try:
                 opened = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd = fds[-1])
             except OSError as exc:
@@ -986,7 +935,6 @@ def _make_cache_mountpoints(workdir: str, names: tuple[str, ...]) -> None:
 
 
 def _approved_grants(plan: ToolLaunchPlan, workdir: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Host paths the user approved for this launch, rechecked now: a path that moved or vanished is dropped."""
     reads: list[str] = []
     writes: list[str] = []
     for paths, out in ((plan.approved_write_paths, writes), (plan.approved_read_paths, reads)):
@@ -1012,12 +960,11 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     if not plan.argv:
         raise SandboxUnavailableError("a sandboxed launch needs a command to run")
     workdir, workdir_limitations = _validate_workdir(plan.workdir)
-    # The caller's spelling (tools.py built the script path from it); the canonical form is the bind SOURCE.
+    # Keep the caller's workdir spelling: tools.py built the script path from it.
     inner = os.path.abspath(plan.workdir)
     system_roots = _without_studio_state(
         tuple(path for path in _SYSTEM_ROOTS if os.path.isdir(path))
     )
-    # FHS envs (the AppImage and nixpkgs wrappers) link their system files into the store too.
     current_system = None
     if os.path.isdir(_NIX_STORE) and any(
         path is not None and _within(path, _NIX_STORE)
@@ -1027,7 +974,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         current_system = _nixos_current_system()
     runtime_paths = _without_state_inside(_runtime_read_paths(workdir, system_roots, inner))
     if current_system:
-        # Reached through the link below; binding them would make /run/current-system a directory.
+        # Binding these would make /run/current-system a directory.
         runtime_paths = tuple(p for p in runtime_paths if not _within(p, _NIXOS_CURRENT_SYSTEM))
     silent_roots = tuple(
         root
@@ -1035,7 +982,6 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         if not _within(root, workdir) and not any(_within(root, r) for r in system_roots)
     )
     model_cache = _model_cache_binds(workdir)
-    # A runtime under /tmp has to be restored after the tmpfs replaces it.
     tmp_runtime_paths = tuple(path for path in runtime_paths if _within(path, "/tmp"))
     workdir_runtime_paths = _runtime_paths_under(workdir)
     approved_reads, approved_writes = _approved_grants(plan, workdir)
@@ -1045,9 +991,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         if _within(path, "/tmp") or _within(path, "/dev/shm")
     )
 
-    # --disable-userns writes /proc/sys/user/max_user_namespaces inside, which an empty /proc lacks:
-    # there the seccomp filter refuses nested user namespaces instead, as on bwrap 0.6.1.
-    # One read per launch: a reset between two reads could mix --disable-userns with an empty /proc.
+    # --disable-userns needs /proc/sys; with an empty /proc, seccomp blocks userns. Read the layout only once.
     empty_proc = empty_proc_layout(bwrap)
     disable_userns = not empty_proc and _bwrap_supports(bwrap, "--disable-userns")
     try:
@@ -1072,7 +1016,6 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             "--unshare-ipc",
             "--unshare-uts",
             "--unshare-cgroup",
-            # Proxied calls get loopback only: the relay below is their one way out.
             *(("--unshare-net",) if egress else ()),
             # bwrap 0.6.1 lacks this; the seccomp filter refuses nested user namespaces there.
             *(("--disable-userns",) if disable_userns else ()),
@@ -1080,7 +1023,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             "ALL",
             "--seccomp",
             str(seccomp.fileno()),
-            # A root-run Studio leaves the tool at uid 0: host sysctls stay read-only. The empty layout keeps /proc empty.
+            # A root-run Studio leaves the tool at uid 0: host sysctls stay read-only.
             *(
                 ("--tmpfs", "/proc")
                 if empty_proc
@@ -1097,8 +1040,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         ]
         for root in system_roots:
             argv += ["--ro-bind-try", root, root]
-        # -try: a missing model folder must not fail the launch.
-        # A root under /tmp or /dev/shm is bound after their tmpfs, which would otherwise hide it.
+        # A root under /tmp or /dev/shm is bound later, or their tmpfs would hide it.
         tmp_silent_roots = tuple(
             root for root in silent_roots if _within(root, "/tmp") or _within(root, "/dev/shm")
         )
@@ -1120,7 +1062,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             argv += ["--dir", inner]
         if egress:
             argv += ["--ro-bind", egress[0], _EGRESS_INNER]
-        # Approved host paths: read-only binds also make the mount points while / is still writable.
+        # Approved host paths: binding them here also creates the mount points while / is still writable.
         for path in (*approved_reads, *approved_writes):
             if path not in tmp_approved:
                 argv += ["--ro-bind-try", path, path]
@@ -1139,7 +1081,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         argv += ["--bind", workdir, inner]
         if inner != workdir:
             argv += ["--bind", workdir, workdir]
-        # Protect both runtime spellings AFTER both writable binds.
+        # These must come after both writable binds.
         for path in workdir_runtime_paths:
             argv += ["--ro-bind", path, path]
             if inner != workdir:
@@ -1196,7 +1138,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             argv = tuple(argv),
             workdir = workdir,
             env = dict(plan.env),
-            # --new-session covers the inner side only; tools.py's killpg still needs the outer setsid.
+            # --new-session covers only the inner side; tools.py's killpg still needs the outer setsid.
             preexec_fn = sandbox_landlock.scoped_preexec(plan.preexec_fn),
             backend = BACKEND_NAME,
             pass_fds = (seccomp.fileno(),),
@@ -1223,7 +1165,6 @@ def probe_argv(
     payload_argv: tuple[str, ...],
     env: dict[str, str] | None = None,
 ) -> PreparedSandboxLaunch:
-    """Built through the real argv builder, so the probe cannot qualify a sandbox nothing runs."""
     return prepare(
         ToolLaunchPlan(
             argv = tuple(payload_argv),

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reaper must never signal pid 0 or 1; killpg(1, sig) is kill(-1, sig), hitting every user process."""
+"""killpg(1, sig) is kill(-1, sig), which hits every user process."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ IS_POSIX = os.name == "posix"
 
 @pytest.fixture
 def recorded_signals(monkeypatch):
-    """Capture every signal this module would send, and send none of them."""
     sent: "list[tuple[str, int, int]]" = []
 
     def _kill(pid, sig):
@@ -40,12 +39,10 @@ def recorded_signals(monkeypatch):
 
 @pytest.mark.parametrize("pid", [None, 0, 1, -1, -12345, "1", 1.0, True, False])
 def test_unsignalable_values_are_rejected(pid):
-    """True is pinned for the pid floor: it stays rejected if the floor is ever rewritten."""
     assert pl.is_signalable_pid(pid) is False
 
 
 def test_the_public_name_is_the_internal_one():
-    """Other modules import the public name; if the two diverge, the floor means two things."""
     assert pl._signalable is pl.is_signalable_pid
 
 
@@ -96,7 +93,7 @@ def test_terminate_descendants_skips_init(recorded_signals, monkeypatch):
     assert recorded_signals == []
 
 
-# A walk rooted at pid 1 is the whole machine, so a test stand-in at pid 1 SIGTERMs everything.
+# A walk rooted at pid 1 is the whole machine.
 _INIT_OWNS_EVERYTHING = {1: [4242], 4242: [4243]}
 
 
@@ -111,7 +108,6 @@ def test_collect_descendants_never_walks_init(monkeypatch, pid):
 
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX process table")
 def test_collect_descendants_still_walks_a_real_pid(monkeypatch):
-    """The floor must not disarm the walk it guards."""
     monkeypatch.setattr(pl, "_child_pid_map", lambda: _INIT_OWNS_EVERYTHING)
     monkeypatch.setattr(pl, "_pid_identity", lambda p: "start")
     assert pl.collect_descendants_known(4242) == ([(4243, "start")], True)
@@ -126,12 +122,8 @@ def test_llama_unload_walk_never_names_inits_children(monkeypatch):
     assert LlamaCppBackend._collect_descendants(1) == ([], True)
 
 
-# --- the end to end case that actually happened ----------------------------
-
-
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX signalling path")
 def test_poisoned_record_is_dropped_not_retried(tmp_path, monkeypatch, recorded_signals):
-    """A record from a build without the guard must fire nothing, and is dropped, not retried."""
     import json
 
     record = tmp_path / "4157196.json"
@@ -140,7 +132,7 @@ def test_poisoned_record_is_dropped_not_retried(tmp_path, monkeypatch, recorded_
             {
                 "owner_pid": 4157196,
                 "owner_identity": "243506968",
-                # Verbatim from the incident record; '963' (init's start time there) is never compared.
+                # Verbatim from the incident record; identity '963' is never compared.
                 "children": [{"pid": 1, "identity": "963", "pgid": 1}],
             }
         ),
@@ -164,14 +156,7 @@ def test_poisoned_record_is_dropped_not_retried(tmp_path, monkeypatch, recorded_
 def test_poisoned_pgid_does_not_make_a_record_immortal(
     tmp_path, monkeypatch, recorded_signals, pgid
 ):
-    """A real pid paired with a poisoned pgid.
-
-    `killpg(1, 0)` is `kill(-1, 0)` and `killpg(0, 0)` is our own group, so both
-    always succeed. Without a floor `_group_has_members` answers True for either,
-    the entry is held `unresolved`, and the record is never unlinked: retried on
-    every launch forever, which is the opposite of what dropping a poisoned
-    record is for. The pid floor cannot catch this one, because the pid is fine.
-    """
+    """killpg(1, 0) and killpg(0, 0) always succeed, so a poisoned pgid needs its own floor."""
     import json
 
     record = tmp_path / "555555.json"
@@ -205,9 +190,7 @@ def test_group_has_members_refuses_unsignalable_groups(recorded_signals, pgid):
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX signalling path")
 @pytest.mark.parametrize("pid", [0, 1, True])
 def test_terminate_pid_sends_nothing(recorded_signals, monkeypatch, pid):
-    """`terminate_pid` is the public single-child stop. Its old `if not pid:`
-    admitted 1, and on Windows it reaches `_windows_terminate_tree` without
-    passing through the POSIX helper that carries the other floor."""
+    """On Windows terminate_pid bypasses the POSIX helper's floor."""
     monkeypatch.setattr(pl, "_tracked_pids", {pid: "963"})
     monkeypatch.setattr(pl, "_tracked_pgids", {pid: pid})
     monkeypatch.setattr(pl, "_write_breadcrumb", lambda: None)
@@ -218,7 +201,6 @@ def test_terminate_pid_sends_nothing(recorded_signals, monkeypatch, pid):
 
 
 def test_terminate_all_never_signals_a_poisoned_tracked_pid(monkeypatch, recorded_signals):
-    """terminate_all runs at shutdown and atexit, so it carries its own pid 1 floor."""
     monkeypatch.setattr(pl, "_tracked_pids", {1: "963", 0: "0"})
     monkeypatch.setattr(pl, "_tracked_pgids", {1: 1, 0: 0})
     monkeypatch.setattr(pl, "_write_breadcrumb", lambda: None)
@@ -231,8 +213,7 @@ def test_terminate_all_never_signals_a_poisoned_tracked_pid(monkeypatch, recorde
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX signalling path")
 @pytest.mark.parametrize("pid", [None, 0, 1, -1, True])
 def test_leading_process_group_never_returns_init(monkeypatch, pid):
-    """`getpgid(1) == 1`, so without a floor init reads as a group leader and the
-    killer below broadcasts SIGKILL with no SIGTERM grace at all."""
+    """`getpgid(1) == 1`, so without a floor init reads as a group leader."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     monkeypatch.setattr(os, "getpgid", lambda p: p)
@@ -252,7 +233,6 @@ def test_kill_process_group_sends_nothing_for_init(monkeypatch, pgid):
 
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX signalling path")
 def test_kill_process_group_still_kills_a_real_group(monkeypatch):
-    """The floor must not disarm the cleanup it guards."""
     from core.inference import llama_cpp as lc
 
     sent: "list[tuple[int, int]]" = []
@@ -263,7 +243,6 @@ def test_kill_process_group_still_kills_a_real_group(monkeypatch):
 
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX signalling path")
 def test_valid_record_still_reaps(tmp_path, monkeypatch, recorded_signals):
-    """The guard must not disarm reaping: a real child with a valid record is still signalled."""
     import json
 
     record = tmp_path / "999999.json"
@@ -294,16 +273,7 @@ def test_valid_record_still_reaps(tmp_path, monkeypatch, recorded_signals):
 
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX signalling path")
 def test_llama_pidfile_reaper_refuses_init(tmp_path, monkeypatch, recorded_signals):
-    """The llama-server pidfile is the other place a pid arrives from disk rather
-    than from a live handle, which is the precondition the incident needed.
-
-    Every check behind the floor is stubbed to say yes, deliberately. Leave them
-    real and this test passes with the floor removed, because `_pid_is_llama_server(1)`
-    is False on a normal box and it is the cmdline check, not the floor, doing the
-    work. #7894 established Unsloth can run as a container entrypoint, and a
-    container whose entrypoint is llama-server has a process at pid 1 that answers
-    yes to all of them.
-    """
+    """Checks behind the floor are stubbed to pass, else they mask a removed floor."""
     from core.inference import llama_cpp as lc
 
     pidfile = tmp_path / "llama-server.pid"
@@ -323,7 +293,7 @@ def test_llama_pidfile_reaper_refuses_init(tmp_path, monkeypatch, recorded_signa
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the procfs scan only runs on Linux")
 def test_llama_orphan_sweep_skips_init(tmp_path, monkeypatch):
-    """Pid 1 must never be signalled: Unsloth can run as a container entrypoint (issue 7894)."""
+    """Unsloth can run as a container entrypoint (issue 7894)."""
     from core.inference import llama_cpp as llama_cpp_module
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -357,8 +327,6 @@ def test_llama_orphan_sweep_skips_init(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX signalling path")
 def test_download_registry_never_signals_init(tmp_path, monkeypatch):
-    """`reap_orphan_workers` had no test at all, so its floor had no test either:
-    reverting it to the old `pid <= 0` passed the whole suite."""
     import json
 
     from hub.utils import download_registry as dr
@@ -384,7 +352,6 @@ def test_download_registry_never_signals_init(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(not IS_POSIX, reason = "POSIX signalling path")
 def test_kill_orphan_refuses_init_on_its_own(monkeypatch):
-    """The signal helper refuses pid 1 itself, not relying on callers to check first."""
     from hub.utils import download_registry as dr
 
     sent: "list[tuple[int, int]]" = []

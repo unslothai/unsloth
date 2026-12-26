@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Family-gated ControlNet discovery; requests carry only a discovery id or owner/name, never a path."""
+"""Requests carry only a discovery id or owner/name, never a path."""
 
 from __future__ import annotations
 
+import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -13,17 +15,18 @@ from typing import Any, Optional
 from utils.paths.storage_roots import account_path
 from utils.paths.path_utils import is_appledouble_metadata
 
-# Control map types. "passthrough": the supplied image IS the control map. "canny": derive an edge map here.
+# "passthrough": the supplied image is the control map; "canny": derive an edge map here.
 CONTROL_TYPES = ("passthrough", "canny")
 
-# Torchao tensor subclasses can't host ControlNet; gated off like LoRA and GGUF-via-diffusers.
-_DIFFUSERS_BLOCKED_QUANT = ("int8", "fp8", "nvfp4", "mxfp8")
+QUANTIZED_ENV = "UNSLOTH_DIFFUSION_QUANT_CONTROLNET"
+# A ControlNet is 16-bit whatever the base layers hold; its outputs are added between the blocks.
+_QUANTIZED_FAMILIES = ("flux.1", "qwen-image")
+_DIFFUSERS_BLOCKED_QUANT = ("nvfp4", "mxfp8")
+_WEIGHT_FILE = re.compile(r"diffusion_pytorch_model(-\d+-of-\d+)?\.(safetensors|bin)")
 
 
 @dataclass(frozen = True)
 class ControlNetCatalogEntry:
-    """One discoverable ControlNet model."""
-
     id: str
     display_name: str
     source: str
@@ -32,18 +35,17 @@ class ControlNetCatalogEntry:
     local_path: Optional[str] = None
     control_types: tuple[str, ...] = ("passthrough",)
     is_union: bool = False
+    size_bytes: Optional[int] = None
 
 
 @dataclass(frozen = True)
 class ResolvedControlNet:
-    """A ControlNet resolved to something ``from_pretrained`` can load."""
-
     id: str
     path: str
     is_local: bool
+    size_bytes: Optional[int] = None
 
 
-# Key naming mirrors the adaLN curve contract (adaln_form, curve_dim, curve_grid): a form tag plus the parameters needed to reproduce the form
 _CURATED: tuple[ControlNetCatalogEntry, ...] = (
     ControlNetCatalogEntry(
         id = "flux-union-pro",
@@ -53,6 +55,7 @@ _CURATED: tuple[ControlNetCatalogEntry, ...] = (
         repo_id = "Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro",
         control_types = ("canny", "depth", "pose", "passthrough"),
         is_union = True,
+        size_bytes = 6_603_953_920,
     ),
     ControlNetCatalogEntry(
         id = "qwen-union",
@@ -62,12 +65,12 @@ _CURATED: tuple[ControlNetCatalogEntry, ...] = (
         repo_id = "InstantX/Qwen-Image-ControlNet-Union",
         control_types = ("canny", "depth", "pose", "passthrough"),
         is_union = True,
+        size_bytes = 3_536_027_816,
     ),
 )
 
 
 def controlnets_dir() -> Path:
-    """Local directory Unsloth scans for user-provided ControlNet model folders; per-account, with the owner on the install root."""
     d = account_path("controlnets/diffusion")
     d.mkdir(parents = True, exist_ok = True)
     return d
@@ -80,8 +83,7 @@ def sanitize_id(raw: str) -> str:
 
 
 def _has_controlnet_weights(p: Path) -> bool:
-    """Needs real weights, not only config, so an interrupted download is rejected before
-    from_pretrained."""
+    """Rejects an interrupted download before from_pretrained."""
     names = (
         "diffusion_pytorch_model.safetensors",
         "diffusion_pytorch_model.bin",
@@ -101,7 +103,6 @@ def _has_controlnet_weights(p: Path) -> bool:
 
 
 def _scan_local() -> list[ControlNetCatalogEntry]:
-    """A local ControlNet is a directory containing a diffusers config + weights."""
     entries: list[ControlNetCatalogEntry] = []
     root = controlnets_dir()
     try:
@@ -111,7 +112,6 @@ def _scan_local() -> list[ControlNetCatalogEntry]:
     for p in children:
         if not p.is_dir():
             continue
-        # Require BOTH config and a loadable weight/index (a config-only folder is incomplete).
         if not (p / "config.json").exists() or not _has_controlnet_weights(p):
             continue
         entries.append(
@@ -127,7 +127,6 @@ def _scan_local() -> list[ControlNetCatalogEntry]:
 
 
 def list_controlnets(*, family: Optional[str] = None) -> list[ControlNetCatalogEntry]:
-    """Curated + local ControlNets, optionally family-filtered; network only in resolve()."""
     merged = list(_CURATED) + _scan_local()
     if family:
         fam = family.strip().lower()
@@ -141,12 +140,11 @@ def _catalog_by_id() -> dict[str, ControlNetCatalogEntry]:
 
 
 def resolve_controlnet(spec_id: str, *, family: Optional[str] = None) -> ResolvedControlNet:
-    """Refuses a ControlNet tagged for another family (architecture-specific; loads wrongly)."""
+    """A ControlNet is architecture-specific and loads wrongly on another family."""
     entry = _catalog_by_id().get(spec_id)
     if entry is None:
         entry = next((e for e in _CURATED if e.repo_id and e.repo_id == spec_id), None)
     if entry is not None:
-        # A direct API call could send an entry for another family; reject it before any download.
         fam = (family or "").strip().lower()
         if entry.families and fam and fam not in {f.lower() for f in entry.families}:
             raise ValueError(
@@ -160,9 +158,11 @@ def resolve_controlnet(spec_id: str, *, family: Optional[str] = None) -> Resolve
             return ResolvedControlNet(spec_id, path, is_local = True)
         if not entry.repo_id:
             raise ValueError(f"ControlNet '{spec_id}' has no repo")
-        return ResolvedControlNet(spec_id, entry.repo_id, is_local = False)
+        return ResolvedControlNet(
+            spec_id, entry.repo_id, is_local = False, size_bytes = entry.size_bytes
+        )
 
-    # A bare HF repo id (owner/name). STRICT shape so a filesystem-looking id can never reach from_pretrained.
+    # Strict shape so a filesystem-looking id never reaches from_pretrained.
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", spec_id):
         return ResolvedControlNet(spec_id, spec_id, is_local = False)
 
@@ -171,7 +171,56 @@ def resolve_controlnet(spec_id: str, *, family: Optional[str] = None) -> Resolve
     )
 
 
-# Union ControlNet mode indices: a union model selects its head via an integer ``control_mode``.
+def is_downloaded(entry: ControlNetCatalogEntry) -> bool:
+    if entry.source == "local" or not entry.repo_id:
+        return True
+    from .diffusion_families import cache_holds_files
+    return cache_holds_files(entry.repo_id, ("config.json", "diffusion_pytorch_model.safetensors"))
+
+
+def weights_mib(resolved: ResolvedControlNet, hf_token: Optional[str] = None) -> Optional[int]:
+    """Size at 16 bits, before any download; None when unknown."""
+    if resolved.size_bytes:
+        return resolved.size_bytes >> 20
+    from . import diffusion_component_sizes as sizes
+
+    try:
+        root = Path(resolved.path) if resolved.is_local else sizes.local_snapshot_dir(resolved.path)
+        here = [f.name for f in root.iterdir()] if root else []
+        names = sizes._pick_files(here, lambda n: (root / n).read_text(encoding = "utf-8"))
+        if names:
+            headers = [(n, sizes.read_safetensors_header(root / n)) for n in names]
+        elif resolved.is_local:
+            pickles = [root / n for n in here if _WEIGHT_FILE.fullmatch(n)]
+            return sum(f.stat().st_size for f in pickles) >> 20 or None
+        elif sizes.hub_disabled():
+            return None
+        else:
+            from huggingface_hub import HfApi
+
+            from . import hub_reachability
+
+            info = hub_reachability.model_info(
+                HfApi(token = hf_token), resolved.path, files_metadata = True
+            )
+            deadline = time.monotonic() + hub_reachability.METADATA_TIMEOUT_SECONDS
+            headers = [
+                (
+                    s.rfilename,
+                    sizes._hub_header(
+                        resolved.path, s.rfilename, info.sha, hf_token, s.size, deadline
+                    ),
+                )
+                for s in info.siblings or ()
+                if _WEIGHT_FILE.fullmatch(s.rfilename) and s.rfilename.endswith(".safetensors")
+            ]
+        size = sizes._accumulate("controlnet", headers)
+        return size.resident_bytes() >> 20 or None if size else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# Integer control_mode that selects a union model's head.
 _UNION_CONTROL_MODES: dict[str, int] = {
     "canny": 0,
     "tile": 1,
@@ -184,10 +233,10 @@ _UNION_CONTROL_MODES: dict[str, int] = {
 
 
 def union_control_mode(spec_id: str, control_type: str) -> Optional[int]:
-    """A typo'd control type raises so the route returns 400, never running the wrong union head."""
+    """Raises on a typo'd control type so the union never runs the wrong head."""
     entry = _catalog_by_id().get(spec_id)
     if entry is None:
-        # match on repo_id too (the catalog is keyed by short id), else the union runs the wrong head
+        # The catalog is keyed by short id, so match repo_id too or the union runs the wrong head.
         entry = next((e for e in _CURATED if e.repo_id and e.repo_id == spec_id), None)
     if entry is None or not entry.is_union:
         return None
@@ -222,6 +271,10 @@ def preprocess_control(image: Any, control_type: str) -> Any:
     return Image.fromarray(edges).convert("RGB")
 
 
+def is_quantized_load(model_kind: Optional[str], transformer_quant: Optional[str]) -> bool:
+    return model_kind == "gguf" or str(transformer_quant or "").strip().lower() in ("int8", "fp8")
+
+
 def supports_controlnet(
     *,
     engine: str,
@@ -230,13 +283,15 @@ def supports_controlnet(
     model_kind: Optional[str],
     transformer_quant: Optional[str],
 ) -> bool:
-    """Blocked for GGUF and torchao fp8/int8 dense, which cannot host the extra conditioning cleanly."""
     if not family or not has_controlnet_pipeline:
         return False
     if engine != "diffusers":
         return False
-    if model_kind == "gguf":
+    if str(transformer_quant or "").strip().lower() in _DIFFUSERS_BLOCKED_QUANT:
         return False
-    if transformer_quant and str(transformer_quant).strip().lower() in _DIFFUSERS_BLOCKED_QUANT:
-        return False
+    if is_quantized_load(model_kind, transformer_quant):
+        return (
+            family.strip().lower() in _QUANTIZED_FAMILIES
+            and (os.environ.get(QUANTIZED_ENV) or "").strip() != "0"
+        )
     return True

@@ -54,7 +54,6 @@ run_case() {
     fi
 }
 
-# [migrated, fresh] x [xpu, mirrored xpu, cuda, rocm, cpu, none] x [torch, no-torch].
 for m in true false; do
     for s in false true; do
         want_xpu=yes

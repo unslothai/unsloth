@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The decision-model GGUF converter never imports a checkpoint's auto_map code.
-
-The converter loads several architectures' tokenizers with trust_remote_code=True; decision
-backbones are built-in classes, so the converter child gets no usable modules cache.
-"""
-
 from __future__ import annotations
 
 import os

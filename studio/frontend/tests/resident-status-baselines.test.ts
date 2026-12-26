@@ -58,6 +58,7 @@ const loaded = {
   loadedGpuIds: [0],
   loadedSplitRatio: null,
   loadedLlamaExtraArgs: [],
+  loadedLoadMode: null,
   loadedCpuFallback: false,
   specFallbackReason: null,
   mmprojFallbackReason: null,

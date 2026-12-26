@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refresh fetches install.sh / install.ps1; errors never abort it, non-installers never run."""
-
 from __future__ import annotations
 
 import os
@@ -29,8 +27,7 @@ class _Result:
 
 
 def _posix(monkeypatch, tmp_path):
-    """POSIX refresh with no checkout, the shape of a wheel install; tests run from a clone, so
-    _PACKAGE_ROOT would short-circuit every fetch."""
+    """Tests run from a clone, so _PACKAGE_ROOT would short-circuit every fetch."""
     studio = _studio()
     monkeypatch.setattr(studio.platform, "system", lambda: "Linux")
     monkeypatch.setattr(studio, "_PACKAGE_ROOT", tmp_path / "no-checkout-here")
@@ -45,7 +42,7 @@ def test_the_installer_is_fetched_from_unsloth_ai():
 
 
 def test_the_redirect_chain_is_allowed_and_nothing_else():
-    """unsloth.ai 301s to raw.githubusercontent, so both are in the chain."""
+    """unsloth.ai 301s to raw.githubusercontent."""
     studio = _studio()
     for good in (
         "https://unsloth.ai/install.sh",
@@ -73,7 +70,6 @@ def test_a_redirect_off_the_chain_is_refused():
 
 
 def test_a_checkout_outranks_the_network(monkeypatch, tmp_path):
-    """`update --local` is testing its own installer, so no fetch may happen."""
     studio = _posix(monkeypatch, tmp_path)
     checkout = tmp_path / "install.sh"
     checkout.write_bytes(_SH)
@@ -115,7 +111,6 @@ def test_a_failed_fetch_skips_instead_of_executing(monkeypatch, tmp_path, capsys
 
 
 def test_non_installer_responses_are_not_executed():
-    """A captive portal or an error body must never be piped into bash."""
     studio = _studio()
     for body in (
         None,
@@ -130,7 +125,6 @@ def test_non_installer_responses_are_not_executed():
 
 
 def test_http_framing_errors_are_fetch_failures_not_crashes(monkeypatch, tmp_path):
-    """IncompleteRead is neither URLError nor OSError, and must not abort the update."""
     import http.client
 
     studio = _posix(monkeypatch, tmp_path)
@@ -179,7 +173,7 @@ def test_oversized_and_html_responses_return_none(monkeypatch, tmp_path):
 
 
 def test_a_truncated_body_is_never_executed(monkeypatch, tmp_path):
-    """A truncated install.sh must not run: read() skips Content-Length, so a follow-up read() forces it."""
+    """read() skips the Content-Length check, so a follow-up read() forces it."""
     import http.client
 
     studio = _posix(monkeypatch, tmp_path)
@@ -214,7 +208,6 @@ def test_a_truncated_body_is_never_executed(monkeypatch, tmp_path):
 
 
 def test_a_complete_body_survives_the_completeness_check(monkeypatch, tmp_path):
-    """The follow-up read() must not break the normal case: b"" means we have it all."""
     studio = _posix(monkeypatch, tmp_path)
 
     class _Response:
@@ -240,7 +233,6 @@ def test_a_complete_body_survives_the_completeness_check(monkeypatch, tmp_path):
 
 
 def test_a_windows_tempfile_failure_skips_instead_of_aborting(monkeypatch, tmp_path):
-    """Refresh runs after a successful update, so a Windows tempfile OSError must skip, not abort."""
     studio = _studio()
     # Captured before patching: studio.tempfile is the global tempfile module.
     real_mkstemp = tempfile.mkstemp
@@ -267,7 +259,7 @@ def test_a_windows_tempfile_failure_skips_instead_of_aborting(monkeypatch, tmp_p
         return fd, path
 
     class _BadHandle:
-        """Owns its descriptor like the real handle: Windows cannot unlink a file that has an open fd."""
+        """Closes its fd, since Windows cannot unlink a file that has an open one."""
 
         def __init__(self, fd):
             self._fd = fd
@@ -291,7 +283,7 @@ def test_a_windows_tempfile_failure_skips_instead_of_aborting(monkeypatch, tmp_p
 
 
 def test_a_powershell_help_block_is_not_mistaken_for_html():
-    """`<#` opens comment-based help. Rejecting it would kill every refresh silently."""
+    """`<#` opens PowerShell comment-based help, not HTML."""
     studio = _studio()
     ps1 = (
         b"<#\n.SYNOPSIS\nUnsloth Studio installer\n#>\n"
@@ -311,7 +303,6 @@ def test_real_html_is_still_rejected():
 
 
 def test_markers_do_not_pin_internal_function_names():
-    """A renamed internal helper must not disable refreshes for everyone."""
     studio = _studio()
     renamed = b"#!/bin/sh\nmake_studio_launchers() { :; }\n--shortcuts-only\n" + b"# pad\n" * 200
     assert studio._looks_like_installer(renamed, "install.sh")
@@ -320,14 +311,12 @@ def test_markers_do_not_pin_internal_function_names():
 
 
 def test_a_local_installer_that_cannot_be_launched_falls_back_to_the_network(monkeypatch, tmp_path):
-    """A checkout installer that cannot be launched must still fall through to the network fetch;
-    the old loop caught the exec OSError and carried on."""
     studio = _studio()
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / "install.sh").write_text("#!/bin/sh\n")
     monkeypatch.setenv("STUDIO_LOCAL_REPO", str(checkout))
-    # The tests run from a clone, so _PACKAGE_ROOT would supply a second installer.
+    # Tests run from a clone, so _PACKAGE_ROOT would supply a second installer.
     monkeypatch.setattr(studio, "_PACKAGE_ROOT", tmp_path / "no-checkout-here")
     monkeypatch.setattr(studio.platform, "system", lambda: "Linux")
 
@@ -353,7 +342,7 @@ def test_a_local_installer_that_cannot_be_launched_falls_back_to_the_network(mon
 
 
 def test_building_the_opener_never_mutates_global_urllib(monkeypatch):
-    """Keep the redirect opener private: add_handler() sets handler.parent, breaking global urlopen."""
+    """add_handler() sets handler.parent, so a shared redirect opener would break global urlopen."""
     studio = _studio()
     import urllib.request
 
@@ -370,8 +359,6 @@ def test_building_the_opener_never_mutates_global_urllib(monkeypatch):
 
 
 def test_a_second_on_disk_installer_is_tried_before_the_network(monkeypatch, tmp_path):
-    """The old loop probed and launched in one pass, so an unlaunchable candidate left the next to
-    try before the network; picking only the first match would skip a usable on-disk installer."""
     studio = _studio()
     local = tmp_path / "local"
     pkg = tmp_path / "pkg"

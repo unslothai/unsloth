@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""The decision model and SentenceTransformer pushes refuse private=True into an existing public repo
-before any upload, like save.py (#17752). Hub calls are mocked: nothing reaches the network."""
+"""Pushes must refuse private=True into an existing public repo before any upload (#17752)."""
 
 import importlib.util
 import os
@@ -152,7 +151,7 @@ def test_mlx_twin_matches_save_guard(monkeypatch, public, private):
 
 @pytest.mark.parametrize("public, private", [(True, True), (True, False), (False, True)])
 def test_mlx_gguf_push(monkeypatch, tmp_path, public, private):
-    # decision_mlx loads decision_gguf by path as unsloth._decision_gguf: no relative import of save.py.
+    # decision_mlx loads decision_gguf by path: no relative import of save.py.
     calls = []
     monkeypatch.setattr(huggingface_hub, "HfApi", _fake_api(public, calls))
     push = _mlx_gguf(monkeypatch, tmp_path)

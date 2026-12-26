@@ -46,7 +46,7 @@ export function PersonasList() {
         tab="personas"
         description={t("characters.personas.description")}
         actions={
-          <Button variant="dark" onClick={() => setEditing("new")}>
+          <Button variant="dark" className="phone-icon-action" onClick={() => setEditing("new")}>
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
             {t("characters.personas.new")}
           </Button>

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: a plain resume of a tensor / pipeline / expert parallel checkpoint that holds only per-rank
-optimizer shards (unsloth_tp/ or unsloth_ep/, no optimizer.pt) is refused instead of restarting AdamW."""
 
 from __future__ import annotations
 
@@ -16,7 +14,13 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 
 _PROBE = r"""
-import json, os, shutil, sys
+import importlib.machinery, json, os, shutil, sys
+if sys.argv[3] == "no_triton":
+    class NoTriton(importlib.machinery.PathFinder):
+        @classmethod
+        def find_spec(cls, name, path = None, target = None):
+            return None if name.split(".")[0] == "triton" else super().find_spec(name, path, target)
+    sys.meta_path[sys.meta_path.index(importlib.machinery.PathFinder)] = NoTriton
 import unsloth
 assert unsloth.DEVICE_TYPE == "cpu", unsloth.DEVICE_TYPE
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(sys.argv[2]))
@@ -41,19 +45,31 @@ def make(output_dir, callbacks = ()):
     return Trainer(model = model, args = args, train_dataset = rows, callbacks = list(callbacks))
 
 
-make(os.path.join(out, "write")).train()
+writer = make(os.path.join(out, "write"))
+writer.train()
 base = os.path.join(out, "write", "checkpoint-1")
+names = {id(p): n for n, p in writer.model.named_parameters()}
+order = [names[id(p)] for g in writer.optimizer.param_groups for p in g["params"]]
 layouts = {}
 for name, keep_opt, shard_dir in (
     ("ep_shards", False, "unsloth_ep"),
     ("tp_shards", False, "unsloth_tp"),
-    ("ep_portable", True, "unsloth_ep"),
+    ("ep_portable", "named", "unsloth_ep"),
+    ("ep_positional", True, "unsloth_ep"),
     ("plain", True, None),
 ):
     dst = os.path.join(out, name)
     shutil.copytree(base, dst)
     if not keep_opt:
         os.remove(os.path.join(dst, "optimizer.pt"))
+    elif keep_opt == "named":
+        # What an expert parallel save writes: optimizer.pt keyed by parameter name.
+        path = os.path.join(dst, "optimizer.pt")
+        saved = torch.load(path, weights_only = False)
+        saved["state"] = {order[i]: v for i, v in saved["state"].items()}
+        for group in saved["param_groups"]:
+            group["params"] = [order[i] for i in group["params"]]
+        torch.save(saved, path)
     if shard_dir:
         os.makedirs(os.path.join(dst, shard_dir))
     layouts[name] = dst
@@ -70,13 +86,14 @@ for name, ckpt in layouts.items():
     try:
         trainer.train(resume_from_checkpoint = ckpt)
         result[name] = seen.get("steps")
-    except RuntimeError as exc:
+    except (RuntimeError, ImportError) as exc:
         result[name] = "refused" if "only resumes on the layout it was saved on" in str(exc) else repr(exc)
 print("PROBE " + json.dumps(result))
 """
 
 
-def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path):
+@pytest.mark.parametrize("triton", ["triton", "no_triton"])
+def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path, triton):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -90,7 +107,7 @@ def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path):
         PYTHONPATH = os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
     )
     out = subprocess.run(
-        [sys.executable, "-c", _PROBE, str(tmp_path), str(_ROOT)],
+        [sys.executable, "-c", _PROBE, str(tmp_path), str(_ROOT), triton],
         capture_output = True,
         text = True,
         env = env,
@@ -99,13 +116,13 @@ def test_cpu_plain_resume_refuses_shard_only_parallel_checkpoint(tmp_path):
     )
     lines = [l for l in out.stdout.splitlines() if l.startswith("PROBE ")]
     if not lines:
-        if "unsloth_zoo" in out.stderr and "cpu" in out.stderr and "No module" in out.stderr:
+        if "No module named 'unsloth_zoo.cpu" in out.stderr:
             pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
         raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     result = json.loads(lines[-1][6:])
-    # Shard-only parallel checkpoints: refused before training, not a silent AdamW restart (steps [1]).
     assert result["ep_shards"] == "refused", result
     assert result["tp_shards"] == "refused", result
-    # A portable optimizer.pt beside the shards, and an ordinary checkpoint, resume as before.
+    # A positional optimizer.pt beside expert parallel shards holds rank 0's experts only: refused.
+    assert result["ep_positional"] == "refused", result
     assert result["ep_portable"] == [2], result
     assert result["plain"] == [2], result

@@ -14,11 +14,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/i18n";
-import { TrashIcon } from "@/lib/hugeicons-derived";
+import { TrashIcon, Settings01Icon } from "@/lib/hugeicons-derived";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import {
   BubbleChatIcon,
+  BubbleChatTemporaryIcon,
   Copy01Icon,
   Download01Icon,
   Edit03Icon,
@@ -29,6 +30,7 @@ import {
   UserSwitchIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import { useState, type ReactElement } from "react";
 import {
   deleteCharacter,
@@ -45,6 +47,7 @@ type CharacterActionsMenuProps = {
   trigger: ReactElement;
   align?: "start" | "end";
   onChat?: () => void;
+  onTemporaryChat?: () => void;
   onEdit?: () => void;
   onDuplicated?: (copy: Character) => void;
   onDeleted?: () => void;
@@ -55,11 +58,13 @@ export function CharacterActionsMenu({
   trigger,
   align = "end",
   onChat,
+  onTemporaryChat,
   onEdit,
   onDuplicated,
   onDeleted,
 }: CharacterActionsMenuProps) {
   const t = useT();
+  const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const copyName = () =>
@@ -77,13 +82,29 @@ export function CharacterActionsMenu({
               {t("characters.actions.chat")}
             </DropdownMenuItem>
           ) : null}
+          {onTemporaryChat ? (
+            <DropdownMenuItem onSelect={onTemporaryChat}>
+              <HugeiconsIcon icon={BubbleChatTemporaryIcon} strokeWidth={1.75} />
+              {t("shell.commandPalette.newTemporaryChat")}
+            </DropdownMenuItem>
+          ) : null}
           {onEdit ? (
             <DropdownMenuItem onSelect={onEdit}>
               <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} />
               {t("characters.actions.edit")}
             </DropdownMenuItem>
           ) : null}
-          {onChat || onEdit ? <DropdownMenuSeparator /> : null}
+          {character.assistant ? (
+            <DropdownMenuItem
+              onSelect={() =>
+                void navigate({ to: "/characters/$characterId/settings", params: { characterId: character.id } })
+              }
+            >
+              <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
+              {t("characters.assistants.settings")}
+            </DropdownMenuItem>
+          ) : null}
+          {onChat || onTemporaryChat || onEdit || character.assistant ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem onSelect={() => void toggleFavorite(character)}>
             <HugeiconsIcon icon={character.favorite ? StarOffIcon : StarIcon} strokeWidth={1.75} />
             {character.favorite ? t("characters.unfavorite") : t("characters.favorite")}

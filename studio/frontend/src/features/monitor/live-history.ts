@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Pure, so it runs under `node --test`, which cannot resolve the "@/" alias.
+// Must run under node --test, which cannot resolve the "@/" alias.
 
 import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
 
@@ -176,7 +176,6 @@ function phasesSeen(
   return seen;
 }
 
-/** A reply finished between polls adds its final rate only for phases no poll saw. */
 export function throughputAt(
   response: ApiMonitorResponse | null,
   previous: ApiMonitorResponse | null,
@@ -209,11 +208,9 @@ export function throughputAt(
     ) {
       continue;
     }
-    const phase = seen.get(entry.id);
-    if (phase !== "token_generation") {
-      decode += entry.tok_per_sec ?? 0;
-    }
-    if (phase == null) {
+    // tok_per_sec is the engine's final rate; a mid-decode poll saw only a running average.
+    decode += entry.tok_per_sec ?? 0;
+    if (seen.get(entry.id) == null) {
       prefill += entry.prompt_tok_per_sec ?? 0;
     }
   }
@@ -224,7 +221,7 @@ export type ModelPhase =
   | { kind: "offline" }
   | { kind: "ready" }
   | { kind: "loading"; label: string; progress: number | null }
-  | { kind: "queued"; count: number }
+  | { kind: "busy" }
   | {
       kind: "prefill";
       percent: number | null;
@@ -234,9 +231,20 @@ export type ModelPhase =
   | {
       kind: "generating";
       streams: number;
+      reporting: number;
+      inFlight: number;
       rate: number | null;
       tokens: number | null;
     };
+
+/** "2/8" when only some running requests report a rate. Null at zero: every reply starts without one. */
+export function partialRateCoverage(phase: ModelPhase): string | null {
+  return phase.kind === "generating" &&
+    phase.reporting > 0 &&
+    phase.reporting < phase.inFlight
+    ? `${phase.reporting}/${phase.inFlight}`
+    : null;
+}
 
 export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
   if (!response) {
@@ -264,6 +272,8 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
     return {
       kind: "generating",
       streams: generating.length,
+      reporting: rates.length,
+      inFlight: requests.length,
       rate:
         rates.length > 0 ? rates.reduce((sum, rate) => sum + rate, 0) : null,
       tokens:
@@ -291,9 +301,13 @@ export function modelPhase(response: ApiMonitorResponse | null): ModelPhase {
       progress: loading.progress ?? null,
     };
   }
-  const queued = Math.max(requests.length, response.queue?.queued ?? 0);
-  if (queued > 0 || response.status === "generating") {
-    return { kind: "queued", count: Math.max(1, queued) };
+  if (
+    requests.length > 0 ||
+    (response.queue?.active ?? 0) > 0 ||
+    (response.queue?.queued ?? 0) > 0 ||
+    response.status === "generating"
+  ) {
+    return { kind: "busy" };
   }
   return response.active_model ? { kind: "ready" } : { kind: "offline" };
 }
@@ -330,7 +344,7 @@ export function contextFill(
     ...requests.filter((entry) => entry.status !== "running"),
   ];
   for (const entry of ordered) {
-    // The response's context is the primary model's; a kept model's request reports its own.
+    // The response's context_length is the primary model's only.
     const primary = !entry.model || entry.model === response?.active_model;
     const contextLength =
       entry.context_length ??
@@ -433,7 +447,7 @@ export function formatTokens(value: number | null | undefined): string {
 }
 
 export type RequestStatus =
-  | "Queued"
+  | "In flight"
   | "Reading"
   | "Generating"
   | "Done"
@@ -449,7 +463,7 @@ export function requestStatus(entry: ApiMonitorEntry): RequestStatus {
     if (entry.running_phase === "prompt_processing") {
       return "Reading";
     }
-    return "Queued";
+    return "In flight";
   }
   if (entry.status === "error") {
     return "Error";
@@ -466,7 +480,7 @@ export interface RequestTotals {
   requests: number;
   finished: number;
   outputTokens: number;
-  /** Generated tokens over decode time, so a long reply weighs more than a short one. */
+  /** Tokens over decode time, so long replies weigh more. */
   outputRate: number | null;
   promptRate: number | null;
   reusedTokens: number;
@@ -525,7 +539,7 @@ export function requestTotals(
 export interface ModelRow {
   model: string;
   running: number;
-  queued: number;
+  unknownPhase: number;
   requests: number;
   lastRate: number | null;
   totals: RequestTotals;
@@ -548,8 +562,10 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
       const live = running.find((entry) => entry.live_tok_per_sec != null);
       return {
         model,
-        running: running.filter((entry) => entry.running_phase != null).length,
-        queued: running.filter((entry) => entry.running_phase == null).length,
+        running: running.length,
+        // A non-streaming request can hold a slot without reporting a phase.
+        unknownPhase: running.filter((entry) => entry.running_phase == null)
+          .length,
         requests: entries.length,
         lastRate: live?.live_tok_per_sec ?? lastDone?.tok_per_sec ?? null,
         totals: requestTotals(entries),

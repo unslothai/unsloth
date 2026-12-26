@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """FastModel config passthrough and nested task config handling."""
 
 import ast

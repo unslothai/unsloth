@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends
 
 from auth.authentication import get_current_subject
 from loggers import get_logger
+from utils.process_tree import linux_descendant_pids
 
 router = APIRouter()
 logger = get_logger(__name__)
@@ -102,10 +103,24 @@ def _read_network(psutil: Any) -> Optional[tuple[int, int]]:
     return received, sent
 
 
+def _descendants(psutil: Any, root: Any) -> list[Any]:
+    # As /api/system: psutil's recursive children() reads every process on the host, each tick.
+    pids = linux_descendant_pids(root.pid)
+    if pids is None:
+        return root.children(recursive = True)
+    children = []
+    for pid in pids:
+        try:
+            children.append(psutil.Process(pid))
+        except psutil.Error:
+            continue
+    return children
+
+
 def _read_processes(psutil: Any) -> tuple[Optional[list[_Process]], Optional[float]]:
     try:
         root = psutil.Process()
-        tree = [root, *root.children(recursive = True)]
+        tree = [root, *_descendants(psutil, root)]
         started_at = root.create_time()
     except Exception as e:
         logger.debug("Process tree unavailable: %s", e)

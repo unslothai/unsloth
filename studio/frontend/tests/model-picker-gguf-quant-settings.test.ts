@@ -25,9 +25,7 @@ function quantRowGear(): string {
 test("every GGUF quant row offers Run settings, downloaded or not", () => {
   const gear = quantRowGear();
   assert.match(gear, /^\{!unusableLocal && onConfigure && \(/);
-  // Download state picks visibility only, never whether the gear renders.
   assert.doesNotMatch(gear.split("\n")[0], /downloaded/);
-  // Every quant list renders through the expander, so no list keeps its own gate.
   assert.equal(
     picker.match(
       /ariaLabel=\{`Inference settings for \$\{repoId\} \$\{v\.quant\}`\}/g,
@@ -38,7 +36,7 @@ test("every GGUF quant row offers Run settings, downloaded or not", () => {
 
 test("the gear targets the row's own quant and pick, without downloading", () => {
   const gear = quantRowGear();
-  // Same meta as the row click, so Load from the page downloads or loads as the row would.
+  // Same meta as the row click, so Load acts like the row.
   assert.match(
     gear,
     /onConfigure=\{\(\) => onConfigure\(repoId, selectMeta\)\}/,
@@ -51,7 +49,6 @@ test("the gear targets the row's own quant and pick, without downloading", () =>
   assert.match(meta, /ggufVariant: quant,/);
   assert.match(meta, /isDownloaded: isLocalPath \? true : downloaded,/);
   assert.match(meta, /loadId: downloaded === true \? loadId : undefined,/);
-  // Building the meta must not itself start anything.
   assert.doesNotMatch(meta, /onSelect\(|download\(/);
 });
 
@@ -72,7 +69,7 @@ test("a quant without a menu keeps its slot so gears line up", () => {
     picker,
     /const reserveMenuSlot = \(displayVariants \?\? \[\]\)\.some\(variantHasMenu\);/,
   );
-  // The slot is held inside SavedRunSettingsMenu, which shows Reset there once settings are saved.
+  // SavedRunSettingsMenu holds the slot and shows Reset once settings are saved.
   assert.match(
     picker,
     /\{!variantHasMenu\(v\) && \(\s*<SavedRunSettingsMenu[^/]*reserveSlot=\{reserveMenuSlot\}\s*\/>\s*\)\}\s*\{variantHasMenu\(v\) && \(\s*<ModelRowMenu/,

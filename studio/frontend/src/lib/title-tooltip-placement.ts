@@ -4,7 +4,6 @@
 const GAP = 6;
 const EDGE = 8;
 
-/** Centre on the anchor and keep the label inside the viewport. */
 export function placeTitleTooltip(
   anchor: Pick<DOMRect, "left" | "top" | "bottom" | "width">,
   size: { width: number; height: number },
@@ -20,7 +19,7 @@ export function placeTitleTooltip(
   return { left, top: Math.max(EDGE, top) };
 }
 
-/** `current`'s title is held empty, so `found` skips past it: keep `current` while still over it. */
+/** current's title is held empty, so found skips past it. */
 export function resolveTitleTarget<T extends { contains(other: T | null): boolean }>(
   current: T | null,
   found: T | null,
@@ -32,7 +31,6 @@ export function resolveTitleTarget<T extends { contains(other: T | null): boolea
 
 export type TitleStandIn = "aria-label" | "aria-description" | null;
 
-/** A lifted title is an unnamed control's name, else its description unless it already has one. */
 export function titleStandIn({
   labelled,
   named,

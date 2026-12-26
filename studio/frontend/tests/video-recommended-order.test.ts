@@ -78,6 +78,15 @@ test("video on an accelerated host without dense quant: the Fast H3 row leads, G
   assert.ok(out.slice(0, firstSlow).every((n) => !n?.includes("(Slow)")));
 });
 
+test("a video GGUF this card runs fast loses its label and keeps its place", () => {
+  const ids = recommended(VIDEO_CATALOG, "dense-quant", FP8, VIDEO_LISTING);
+  const rows = { "unsloth/ltx-2.5-gguf": false, "unsloth/ltx-2.3-gguf": false };
+  assert.deepEqual(
+    ids.slice(-3).map((id) => curatedRowLabelFor(id, VIDEO_CATALOG, "dense-quant", FP8, rows)?.name),
+    ["LTX-2.5-GGUF", "MiniMax-H3-GGUF (Slow)", "LTX-2.3-GGUF"],
+  );
+});
+
 test("the lead rows keep catalog order whatever the listing trends; the rest follow the listing", () => {
   for (const listing of [VIDEO_LISTING, [...VIDEO_LISTING].reverse(), []]) {
     const out = recommended(VIDEO_CATALOG, "dense-quant", FP8, listing);

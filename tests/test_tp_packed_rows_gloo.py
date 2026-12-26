@@ -174,7 +174,9 @@ def test_tp2_packed_rows_match_one_process(vocab_parallel):
     for res in _spawn(vocab_parallel = vocab_parallel):
         out = res["out"]
         for name, ((ref_logits, ref_loss, ref_grads), (logits, loss, grads)) in out.items():
-            torch.testing.assert_close(logits, ref_logits, rtol = 1e-5, atol = 1e-5, msg = name)
+            torch.testing.assert_close(
+                logits, ref_logits, rtol = 1e-5, atol = 1e-5, msg = lambda m, name = name: f"{name}: {m}"
+            )
             assert loss == pytest.approx(ref_loss, rel = 1e-5, abs = 1e-6), (name, loss, ref_loss)
             assert set(grads) == set(ref_grads), (name, sorted(set(grads) ^ set(ref_grads))[:6])
             for key in ref_grads:

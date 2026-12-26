@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-file CSV uploads whose headers differ still read every cell as written."""
-
 import sys
 from pathlib import Path
 
@@ -34,7 +32,6 @@ def test_csv_files_differing_headers_keep_cells_as_written(tmp_path):
     assert rows["State?"]["input"] is None
     assert rows["State?"]["output"] == "NA"
 
-    # A later file adding columns hits the same-columns rule: a loud error, not mistyped cells.
     files = [str(narrow), str(wide)]
     with pytest.raises(DatasetGenerationCastError):
         load_dataset("csv", data_files = files, split = "train", **csv_as_text_kwargs(files))
@@ -48,7 +45,7 @@ def test_csv_files_differing_headers_keep_numeric_columns_typed(tmp_path):
 
     files = [str(wide), str(narrow)]
     dataset = load_dataset("csv", data_files = files, split = "train", **csv_as_text_kwargs(files))
-    # Embedding training reads score as a number; only text columns are kept as written.
+    # Embedding training needs numeric score; only text columns stay as written.
     assert dataset.features["score"].dtype == "float64"
     assert dataset["score"] == [0.9, 0.75]
     assert dataset["note"] == ["N/A", None]

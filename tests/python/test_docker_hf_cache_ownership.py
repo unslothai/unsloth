@@ -31,7 +31,15 @@ def _stub(path, body):
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def _boot(entrypoint, tmp_path, hf_home, bindir, until, **extra):
+def _boot(
+    entrypoint,
+    tmp_path,
+    hf_home,
+    bindir,
+    until,
+    command = ("true",),
+    **extra,
+):
     env = {
         **extra,
         "PATH": f"{bindir}:/usr/bin:/bin",
@@ -41,7 +49,7 @@ def _boot(entrypoint, tmp_path, hf_home, bindir, until, **extra):
         "UNSLOTH_STUDIO_HOME": str(tmp_path / "studio"),
     }
     proc = subprocess.Popen(
-        ["bash", entrypoint, "true"],
+        ["bash", entrypoint, *command],
         env = env,
         stdout = subprocess.DEVNULL,
         stderr = subprocess.DEVNULL,
@@ -323,3 +331,35 @@ def test_a_deep_mount_behind_a_swapped_symlink_is_not_walked(entrypoint, tmp_pat
     _boot(entrypoint, tmp_path, hf_home, bindir, lambda: False)
 
     assert [p for p in _logged(calls) if not p.startswith(str(hf_home) + "/")] == []
+
+
+def test_the_sweep_does_not_keep_the_passwords(entrypoint, tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _stub(bindir / "id", "echo 0")
+    _stub(bindir / "stat", "echo 1000")
+    _stub(
+        bindir / "launcher",
+        "[[ $UNSLOTH_STUDIO_PASSWORD == set-studio && $JUPYTER_PASSWORD == set-jupyter ]]",
+    )
+    record = (
+        'printf "%s%s\\n" "${UNSLOTH_STUDIO_PASSWORD+studio}" "${JUPYTER_PASSWORD+jupyter}" '
+        '> "$HOME/${0##*/}.flags"\n'
+    )
+    _stub(bindir / "python3", record)
+    _stub(bindir / "sleep", record + 'exec /bin/sleep "$@"')
+    slept = tmp_path / "sleep.flags"
+
+    _boot(
+        entrypoint,
+        tmp_path,
+        tmp_path,
+        bindir,
+        lambda: slept.exists() and slept.stat().st_size,
+        command = ("launcher",),
+        UNSLOTH_STUDIO_PASSWORD = "set-studio",
+        JUPYTER_PASSWORD = "set-jupyter",
+    )
+
+    assert (tmp_path / "python3.flags").read_text() == "\n"
+    assert slept.read_text() == "\n"

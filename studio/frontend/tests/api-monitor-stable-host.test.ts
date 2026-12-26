@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Panel mounts in a stable host: under Reduce motion in Glass, a direct child of the root restyled
-// the whole app root on each open and close (about 1,700 vs 50 elements)
+// A direct root child restyles the whole app under Reduce motion in Glass.
 
 import assert from "node:assert/strict";
 import test from "node:test";

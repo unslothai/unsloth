@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Metal VAE direct conv for a family outside the measured VAEs (``test_sd_cpp_metal_vae_conv_default.py`` covers the
-default): off. ``UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT=1`` opts in, and then only an Apple
-Silicon Mac on a build with the implicit GEMM Metal CONV_2D (unslothai/stable-diffusion.cpp#103) gets
-``--conv-direct off,vae=on``; Intel Macs, older builds and every other backend keep their argv."""
-
 from __future__ import annotations
 
 import json
@@ -30,8 +25,8 @@ _HELP = (
     "  --diffusion-conv-direct   deprecated; use --conv-direct auto,diffusion=on,controlnet=on\n"
     "  --conv-direct             on|off|auto or diffusion/vae/controlnet assignments (default: auto)\n"
 )
-# The pinned Unsloth prebuilt; it carries ggml patches 0072 / 0073 (first shipped at 9455ee1).
-GEMM_TAG = "master-982-0518b34-ub8ee94c"
+# The pinned Unsloth prebuilt; it carries ggml patches 0072 / 0073.
+GEMM_TAG = "master-982-0518b34-u9a9d80d"
 SCALAR_TAG = "master-982-0518b34-u27b9ddc"
 UPSTREAM_TAG = "master-982-0518b34"
 _ENV = "UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT"
@@ -99,7 +94,6 @@ def _pair(cmd, flag):
     return cmd[cmd.index(flag) + 1] if flag in cmd else None
 
 
-# Off Metal the argv is the same whichever build is installed (the pre-change argv for each backend).
 _NON_METAL = [
     ("cuda", "default", ["--diffusion-fa", "--diffusion-conv-direct"]),
     ("cuda", "max", ["--diffusion-fa", "--diffusion-conv-direct"]),
@@ -130,21 +124,19 @@ def test_non_metal_argv_is_unchanged_by_the_build(tmp_path, accelerator, speed, 
         (GEMM_TAG, ["--clip-on-cpu"], "off,vae=on"),
         (GEMM_TAG, ["--backend", "MTL0"], "off,vae=on"),
         (GEMM_TAG, ["--backend", "diffusion=MTL0,te=cpu,vae=MTL0"], "off,vae=on"),
-        # A CPU VAE is not the Metal kernel.
         (GEMM_TAG, ["--vae-on-cpu"], "off"),
         (GEMM_TAG, ["--backend", "diffusion=MTL0,vae=cpu"], "off"),
-        # Builds with the scalar Metal kernel, upstream fallbacks and unrecorded binaries keep im2col.
+        # Scalar-kernel, upstream and unrecorded builds keep im2col.
         (SCALAR_TAG, [], "off"),
         ("master-982-0518b34-uaba3a1c", [], "off"),
         ("master-975-1a2b3c4-u1234567", [], "off"),
         (UPSTREAM_TAG, [], "off"),
         (None, [], "off"),
-        # A later Unsloth prebuilt keeps the kernel (the patches stay in the fork's tree).
+        # A later Unsloth prebuilt keeps the kernel, since the patches stay in the fork.
         ("master-990-abcdef1-u7654321", [], "off,vae=on"),
     ],
 )
 def test_metal_vae_direct_conv_table(tmp_path, monkeypatch, tag, backend_args, mode):
-    # Opted in on Apple Silicon: the build and the VAE placement decide.
     _metal(monkeypatch)
     binary = _binary(tmp_path, tag)
     assert native_speed_flags("default", backend_args, "metal", binary) == [
@@ -158,7 +150,7 @@ def test_metal_vae_direct_conv_table(tmp_path, monkeypatch, tag, backend_args, m
 @pytest.mark.parametrize("tag", [GEMM_TAG, "master-990-abcdef1-u7654321", None])
 @pytest.mark.parametrize("backend_args", [[], ["--backend", "MTL0"]])
 def test_metal_vae_direct_conv_is_off_by_default(tmp_path, monkeypatch, tag, backend_args):
-    # No physical Apple Silicon measurement yet: without the opt-in every build keeps im2col.
+    # No physical Apple Silicon measurement yet, so direct conv needs the opt-in.
     _metal(monkeypatch, opt_in = False)
     binary = _binary(tmp_path, tag)
     assert native_speed_flags("default", backend_args, "metal", binary)[-1] == "off"
@@ -171,7 +163,7 @@ def test_metal_vae_direct_conv_is_off_by_default(tmp_path, monkeypatch, tag, bac
 
 @pytest.mark.parametrize("value", ["1", "force"])
 def test_intel_mac_never_gets_metal_vae_direct_conv(tmp_path, monkeypatch, value):
-    # x86_64 macOS with an explicit Metal backend: the scalar CONV_2D there tripped the GPU watchdog.
+    # The scalar Metal CONV_2D on Intel Macs tripped the GPU watchdog.
     _metal(monkeypatch, arm64 = False)
     monkeypatch.setenv(_ENV, value)
     binary = _binary(tmp_path, GEMM_TAG)
@@ -246,11 +238,10 @@ def test_global_conv_direct_off_also_keeps_metal_vae_off(tmp_path, monkeypatch):
 
 def test_metal_vae_force_on_for_an_unrecorded_build(tmp_path, monkeypatch):
     _metal(monkeypatch)
-    # ``1`` needs a build known to carry the kernel; ``force`` skips that check (source builds).
+    # force skips the check that the build carries the kernel (source builds).
     assert native_speed_flags("default", [], "metal", _binary(tmp_path, None))[-1] == "off"
     monkeypatch.setenv(_ENV, "force")
     assert native_speed_flags("default", [], "metal", _binary(tmp_path, None))[-1] == "off,vae=on"
-    # Forcing never moves a CPU VAE onto direct conv.
     assert (
         native_speed_flags("default", ["--vae-on-cpu"], "metal", _binary(tmp_path, None))[-1]
         == "off"
@@ -258,7 +249,6 @@ def test_metal_vae_force_on_for_an_unrecorded_build(tmp_path, monkeypatch):
 
 
 def test_paravirtual_mac_keeps_the_cpu_path(tmp_path, monkeypatch):
-    # A macOS VM runs sd.cpp on the CPU backend (``--backend cpu``); that argv does not change.
     _metal(monkeypatch, paravirtual = True)
     cmds = []
     for tag in (GEMM_TAG, SCALAR_TAG):
@@ -285,20 +275,17 @@ def test_status_reports_the_resolved_metal_vae_state(tmp_path, monkeypatch):
     backend._engine = None
     server = SimpleNamespace(binary = _binary(tmp_path, GEMM_TAG, "sd-server"))
     state = SimpleNamespace(offload_flags = (), server = server, native_speed = "default")
-    # Off Metal the field is absent.
     assert backend._metal_vae_conv_status(state) == {}
     _metal(monkeypatch, opt_in = False)
     got = backend._metal_vae_conv_status(state)["metal_vae_conv_direct"]
     assert got["enabled"] is False and _ENV in got["reason"]
     monkeypatch.setenv(_ENV, "1")
     assert backend._metal_vae_conv_status(state)["metal_vae_conv_direct"]["enabled"] is True
-    # Speed mode off keeps it too: the argv carries the flag in every mode.
     state.native_speed = "off"
     assert backend._metal_vae_conv_status(state)["metal_vae_conv_direct"]["enabled"] is True
 
 
 def test_status_follows_the_effective_conv_direct_policy(tmp_path, monkeypatch):
-    # Status must agree with the argv: the global kill switch and a user flag both win over the opt-in.
     from types import SimpleNamespace
 
     from core.inference.sd_cpp_backend import SdCppDiffusionBackend

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A miss or ambiguous edit fails without writing; encoding, line endings and mode survive."""
-
 import json
 import os
 import stat
@@ -29,13 +27,11 @@ from core.inference.tools import (
 
 @pytest.fixture
 def workdir(tmp_path, monkeypatch):
-    """Point the session workdir at a tmp dir, as the executor would."""
     monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(tmp_path))
     return tmp_path
 
 
 def _edit(**arguments) -> str:
-    """Adapts the single-edit spelling into the edits array, which edit_file now takes."""
     if "edits" not in arguments:
         edit = {
             key: arguments.pop(key)
@@ -83,6 +79,27 @@ class TestReplacement:
         result = _edit(path = "a.py", old_string = "v = 1", new_string = "v = 2", replace_all = True)
         assert target.read_text() == "v = 2\nv = 2\n"
         assert "2 replacements" in result
+
+    def test_overlapping_candidates_need_more_context(self, workdir):
+        target = workdir / "events.txt"
+        original = "start\nretry\nretry\nretry\ndone\n"
+        target.write_text(original)
+        result = _edit(path = target.name, old_string = "retry\nretry", new_string = "ok")
+        assert target.read_text() == original
+        assert "2 places" in result
+        assert "line 2" in result and "line 3" in result
+
+    def test_ambiguous_edit_can_be_retried_from_bounded_examples(self, workdir):
+        target = workdir / "settings.ini"
+        text = "".join(f"[region-{i}]\nlimit=4\n" for i in range(5000))
+        target.write_text(text)
+        result = _edit(path = target.name, old_string = "limit=4", new_string = "limit=8")
+        assert target.read_text() == text
+        assert len(result) < 600
+        assert "line 4" in result and "[region-1]" in result and "[region-4999]" not in result
+        old = "[region-1]\nlimit=4"
+        _edit(path = target.name, old_string = old, new_string = old.replace("4", "8"))
+        assert target.read_text() == text.replace(old, old.replace("4", "8"))
 
     def test_only_the_first_match_changes_without_replace_all(self, workdir):
         target = workdir / "a.py"
@@ -252,7 +269,6 @@ class TestReviewFindings:
 
     @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX FIFO")
     def test_a_fifo_is_refused_rather_than_read(self, workdir):
-        # read() on a FIFO blocks forever
         os.mkfifo(workdir / "pipe")
         assert _edit(path = "pipe", old_string = "a", new_string = "b").startswith("Error:")
 
@@ -264,11 +280,35 @@ class TestReviewFindings:
         assert (workdir / "a.py").read_text() == "x = 2\n"
 
     def test_a_habit_path_outside_the_workdir_still_remaps(self, workdir, monkeypatch):
-        # The fix above must not switch off the remap it narrows.
         monkeypatch.setattr(tools, "_MISSING_PATH_PREFIXES", (str(workdir.parent), "/mnt/data"))
         result = _edit(path = "/mnt/data/out.txt", old_string = "", new_string = "hi\n")
         assert not result.startswith("Error:")
         assert (workdir / "out.txt").read_text() == "hi\n"
+
+    @pytest.fixture
+    def mount(self, tmp_path_factory, monkeypatch):
+        root = tmp_path_factory.mktemp("workspace")
+        monkeypatch.setattr(tools, "_MISSING_PATH_PREFIXES", (str(root), "/mnt/data"))
+        return root
+
+    def test_a_new_file_in_a_mounted_folder_is_not_reported_created(self, workdir, mount):
+        path = f"{mount}/host/notes.md"
+        result = _edit(path = path, old_string = "", new_string = "hi\n")
+        assert result.startswith(f"Error: '{path}' is outside")
+        assert "use python or terminal with that same path" in result
+        assert not (workdir / "host").exists()
+
+    def test_a_file_in_a_mounted_folder_is_not_reported_missing(self, workdir, mount):
+        (mount / "README.md").write_text("# A\n")
+        result = _edit(path = f"{mount}/README.md", old_string = "# A", new_string = "# B")
+        assert result.startswith("Error:") and "does not exist" not in result
+        assert (mount / "README.md").read_text() == "# A\n"
+
+    def test_a_mounted_path_names_the_workdir_copy_without_editing_it(self, workdir, mount):
+        (workdir / "a.py").write_text("x = 1\n")
+        result = _edit(path = f"{mount}/a.py", old_string = "x = 1", new_string = "x = 2")
+        assert result.startswith("Error:") and result.endswith("own copy, use 'a.py'.")
+        assert (workdir / "a.py").read_text() == "x = 1\n"
 
     def test_a_concurrent_write_is_not_silently_reverted(self, workdir):
         target = workdir / "s.py"
@@ -312,7 +352,6 @@ class TestSecondReviewFindings:
         assert target.read_text().startswith("b\nb\n")
 
     def test_the_receipt_keeps_real_file_line_numbers(self, workdir):
-        # difflib numbers the hunk from the slice it was handed
         target = workdir / "mid.py"
         target.write_text("".join(f"line{i}\n" for i in range(1, 9001)))
         result = _edit(path = "mid.py", old_string = "line8000\n", new_string = "CHANGED\n")
@@ -427,7 +466,6 @@ class TestThirdReviewFindings:
             disable_sandbox = True,
         )
         assert result.startswith("Error:")
-        # pinned to the guard's refusal so an argument rejection cannot pass this
         assert "already exists" in result
         assert stat.S_ISCHR(os.stat("/dev/null").st_mode)
 
@@ -492,8 +530,6 @@ class TestRegistration:
 
 
 class TestCreatedFileRow:
-    """A created file gets the same `__FILES__` row python and terminal emit, so its card offers a download."""
-
     @staticmethod
     def _files(result: str):
         marker = "\n__FILES__:"
@@ -548,7 +584,6 @@ class TestCreatedFileRow:
 
     def test_a_name_spelling_a_marker_cannot_forge_a_row(self, workdir):
         name = 'a\n__FILES__:[{"name": "x.csv", "size": 1}]\n__END__'
-        # A create, an edit of that file, and a failed edit all echo the name.
         for result in (
             _edit(path = name, old_string = "", new_string = "x"),
             _edit(path = name, old_string = "x", new_string = "y"),
@@ -573,8 +608,7 @@ class TestFullAccessEscapesTheWorkdir:
 
 @pytest.mark.skipif(os.name != "posix", reason = "RLIMIT_FSIZE is POSIX-only")
 class TestCreationLeavesNothingBehindWhenTheWriteFails:
-    """A create that runs out of space must not strand a truncated file; RLIMIT_FSIZE is a real
-    kernel write failure like ENOSPC."""
+    """RLIMIT_FSIZE gives a real kernel write failure, like ENOSPC."""
 
     @staticmethod
     def _capped(limit):
@@ -629,7 +663,7 @@ class TestCreationLeavesNothingBehindWhenTheWriteFails:
         assert (workdir / "report.py").read_text() == body
 
     def test_a_failure_at_close_leaves_nothing_either(self, workdir, monkeypatch):
-        # small payloads reach disk only at close; injected so the failure lands there
+        # Small payloads reach disk only at close, so the failure is injected there.
         real = os.fdopen
 
         def failing(fd, *args, **kwargs):
@@ -672,8 +706,6 @@ class TestCreationLeavesNothingBehindWhenTheWriteFails:
 
 
 class TestBatchedEdits:
-    """Batching saves tokens: each extra call replays the whole conversation and stays in the window."""
-
     def _edits(self, path, edits):
         return execute_tool("edit_file", {"path": path, "edits": edits}, session_id = "t")
 
@@ -691,7 +723,6 @@ class TestBatchedEdits:
         assert "2 replacements" in result
 
     def test_every_old_string_matches_the_original_not_the_running_result(self, workdir):
-        """The model copied each snippet out of the file it read, so that is what they match."""
         target = workdir / "a.py"
         target.write_text("one\ntwo\n")
         self._edits(
@@ -704,7 +735,6 @@ class TestBatchedEdits:
         assert target.read_text() == "two\nthree\n"
 
     def test_one_bad_edit_writes_none_of_them(self, workdir):
-        """A half-applied batch is worse than a refused one: the model cannot tell which half."""
         target = workdir / "a.py"
         target.write_text("alpha\nbeta\n")
         result = self._edits(
@@ -759,8 +789,7 @@ class TestBatchedEdits:
         assert target.read_text() == "v = 2\nv = 2\nw = 2\n"
         assert "3 replacements" in result
 
-    def test_creation_cannot_be_batched_with_edits(self, workdir):
-        """An empty old_string writes the whole file, so there is nothing to edit beside it."""
+    def test_edits_beside_a_creation_are_not_made(self, workdir):
         result = self._edits(
             "new.py",
             [
@@ -768,8 +797,8 @@ class TestBatchedEdits:
                 {"old_string": "x", "new_string": "y"},
             ],
         )
-        assert result.startswith("Error:")
-        assert not (workdir / "new.py").exists()
+        assert result.startswith("Created new.py") and "1 edit(s) of this call were not" in result
+        assert (workdir / "new.py").read_text() == "x = 1\n"
 
     def test_an_empty_edits_array_says_what_to_send(self, workdir):
         (workdir / "a.py").write_text("x = 1\n")
@@ -778,7 +807,6 @@ class TestBatchedEdits:
         assert "edits" in result
 
     def test_a_large_replace_all_batch_stays_linear(self, workdir):
-        """Rebuilding the string per replacement is quadratic; this caught that at 10s."""
         target = workdir / "big.py"
         target.write_text("v = 1\n" * 40000)
         started = time.monotonic()
@@ -791,8 +819,6 @@ class TestBatchedEdits:
 
 
 class TestBatchSize:
-    """Each entry rescans the file, so _MAX_EDITS_PER_CALL bounds the work per call."""
-
     def test_a_batch_over_the_limit_is_refused_before_anything_is_written(self, workdir):
         from core.inference.tools import _MAX_EDITS_PER_CALL
 
@@ -814,7 +840,7 @@ class TestBatchSize:
         from core.inference.tools import _MAX_EDITS_PER_CALL
 
         target = workdir / "a.py"
-        # zero-padded and terminated: "line1" is also a prefix of "line10" (ambiguous match)
+        # Zero-padded and terminated, else "line1" also matches "line10" (ambiguous).
         target.write_text(
             "".join(f"line{i:03d}=0\n" for i in range(_MAX_EDITS_PER_CALL)),
             encoding = "utf-8",
@@ -830,7 +856,6 @@ class TestBatchSize:
         assert "line000=1" in target.read_text(encoding = "utf-8")
 
     def test_a_lone_replace_all_never_enumerates_its_matches(self, workdir):
-        """A lone replace_all needs no spans; capping them would break large valid replace_all runs."""
         from core.inference.tools import _MAX_MATCH_SPANS
 
         target = workdir / "a.txt"
@@ -842,8 +867,6 @@ class TestBatchSize:
         assert target.read_text(encoding = "utf-8") == "b" * (_MAX_MATCH_SPANS + 5)
 
     def test_a_batched_entry_is_bounded_because_it_still_needs_spans(self, workdir):
-        """Overlap detection across entries is what the spans are for, so a batch cannot
-        take the lone-entry shortcut and is bounded instead."""
         from core.inference.tools import _MAX_MATCH_SPANS
 
         target = workdir / "a.txt"
@@ -875,7 +898,6 @@ class TestBatchSize:
 
 class TestEmptyPatternSafety:
     def test_a_batched_empty_old_string_is_refused_not_scanned(self, workdir):
-        """Empty old_string would spin the span scan, so _edit_file rejects it before scanning."""
         target = workdir / "f.py"
         target.write_text("hello world\n")
 
@@ -891,9 +913,7 @@ class TestEmptyPatternSafety:
         assert target.read_text() == "hello world\n", "a refused batch wrote anyway"
 
     def test_the_span_scanner_refuses_an_empty_pattern_on_its_own(self):
-        """Called directly, because the tool never lets one through."""
         from core.inference.tools import _edit_file_apply_all
-
         _after, _total, _old, _new, _at, error = _edit_file_apply_all(
             "hello world\n", [("hello", "hi", False), ("", "x", True)], "f.py"
         )
@@ -902,7 +922,7 @@ class TestEmptyPatternSafety:
 
 
 class TestReplayedReceipt:
-    """Prevent copied compaction receipts from overwriting file content (#11839)."""
+    """Copied compaction receipts must not overwrite file content (#11839)."""
 
     @staticmethod
     def _replayed(path: str, old: str, new: str) -> dict:

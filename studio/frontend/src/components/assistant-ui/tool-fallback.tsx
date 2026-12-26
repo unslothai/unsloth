@@ -11,12 +11,14 @@ import {
   UnmeasuredCollapsibleTrigger as CollapsibleTrigger,
   CLOSE_FALLBACK_MARGIN_MS,
 } from "@/components/ui/unmeasured-collapsible";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 // eslint-disable-next-line no-restricted-imports -- the feature barrel imports this component
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
 import {
+  autoMatchedMcpTools,
   formatMcpToolName,
   mcpServerFromProvenance,
   mcpToolFromProvenance,
@@ -27,16 +29,30 @@ import {
   type McpUiToolResult,
   isMcpUiToolResult,
 } from "@/features/chat/mcp-apps/mcp-ui";
+import { mcpSignInRequired } from "@/features/chat/mcp-sign-in-required";
+import { useConnectorsDeepLink } from "@/features/connectors";
+import { useSettingsDialogStore } from "@/features/settings";
+import { useT } from "@/i18n";
 import {
   SANDBOX_FILE_TOOLS,
+  editedSandboxReceiptPath,
   type SandboxFile,
+  folderSession,
   isSandboxToolResult,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { withoutRagSources } from "@/components/assistant-ui/citation-utils";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
+import { viewsPictureBelowCard } from "@/components/assistant-ui/tool-pictures";
+import { useMessageMemo } from "@/components/assistant-ui/use-message-memo";
+import { useSideSession } from "@/components/assistant-ui/use-side-session";
+import { openImageViewer } from "@/components/image-viewer";
+// eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
+import { withTypeExtension } from "@/features/browser/download-safety";
 import { useChatProjectScope } from "@/features/chat/chat-project-scope";
 // eslint-disable-next-line no-restricted-imports -- the feature barrel imports this component
 import { useToolAwaitingApproval } from "@/features/chat/tool-approval";
+import { urlToBlob } from "@/lib/native-files";
 import { stripAnsi, stringifyToolResult } from "@/lib/strip-ansi";
 import { cn } from "@/lib/utils";
 import {
@@ -51,7 +67,7 @@ import {
   describeComputerCall,
   plainComputerResult,
 } from "@/features/computer-use/summary";
-import { Alert02Icon, CancelCircleIcon, Cursor02Icon } from "@hugeicons/core-free-icons";
+import { Edit03Icon, Alert02Icon, CancelCircleIcon, Cursor02Icon } from "@hugeicons/core-free-icons";
 import { LoaderIcon } from "lucide-react";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { WrenchIcon } from "@/lib/wrench-icon";
@@ -65,6 +81,7 @@ import {
   useState,
 } from "react";
 import {
+  approvalOutcomeOf,
   isToolCallCancelled,
   isToolCallRunning,
   plainBrowserResult,
@@ -85,7 +102,7 @@ export type ToolFallbackRootProps = Omit<
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   defaultOpen?: boolean;
-  /** Pins the card open above `open` and the collapse preference while awaiting a decision. */
+  /** Pins the card open over `open` and the collapse preference while awaiting approval. */
   awaitingApproval?: boolean;
 };
 
@@ -120,7 +137,6 @@ function ToolFallbackRoot({
     awaitingApproval ||
     (isControlled ? controlledOpen : toolActivityOpen(syncedUncontrolledState));
 
-  // Opening by hand grows the card downward; see the same note in reasoning.tsx.
   const detachFromBottom = useDetachThreadFromBottom();
   const messageRunning = useAuiState(
     ({ message }) => message.status?.type === "running",
@@ -171,9 +187,14 @@ function ToolFallbackRoot({
 
 type ToolStatus = ToolCallMessagePartStatus["type"];
 
+function EditGlyph(props: { className?: string }) {
+  return <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} {...props} />;
+}
+
 // Not a tick: "Used tool" already says it finished.
 function completeToolIcon(name: string): ElementType {
   if (name === COMPUTER_USE_TOOL) return ComputerGlyph;
+  if (name === "edit_file") return EditGlyph;
   return name.startsWith("browser_") ? InternetGlyph : WrenchGlyph;
 }
 
@@ -181,7 +202,6 @@ function ComputerGlyph(props: { className?: string }) {
   return <HugeiconsIcon icon={Cursor02Icon} strokeWidth={2} {...props} />;
 }
 
-// Stroke 2 like InternetGlyph beside it.
 function WrenchGlyph(props: { className?: string }) {
   return <HugeiconsIcon icon={WrenchIcon} strokeWidth={2} {...props} />;
 }
@@ -204,48 +224,53 @@ function ToolFallbackTrigger({
   toolName,
   mcpServer,
   mcpTool,
+  unapprovedName,
   status,
   icon: ToolIcon,
   singleLine = false,
+  autoMatched,
   detail,
   suffix,
   className,
   ...props
 }: ComponentProps<typeof CollapsibleTrigger> & {
   detail?: string;
-  /** Muted text after the name, e.g. a background task's state. */
+  autoMatched?: string | null;
   suffix?: string;
-  // Relayed verbatim from provider SSE, so a non-string name lands here; formatMcpToolName needs a string.
+  // Relayed verbatim from provider SSE, so it may be a non-string.
   toolName: unknown;
   mcpServer?: string;
   mcpTool?: string;
+  unapprovedName?: string;
   status?: ToolCallMessagePartStatus;
   icon?: ElementType;
-  /** Keep the label to one line when open, for a label that repeats an argument the content shows in full. */
   singleLine?: boolean;
 }) {
   const wrapWhenOpen = !singleLine;
   const statusType = status?.type ?? "complete";
   const isRunning = isToolCallRunning(status);
-  const isCancelled = isToolCallCancelled(status);
-
-  const label = toolFallbackLabel(status);
+  const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
+  const isCancelled =
+    isToolCallCancelled(status) ||
+    approvalOutcome === "cancelled" ||
+    approvalOutcome === "connection_changed";
+  const label = autoMatched ? "Unsloth found tools" : toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =
     statusType === "complete"
       ? completeToolIcon(name)
       : statusIconMap[statusType];
   const displayName =
-    name === COMPUTER_USE_TOOL
-      ? `Computer use${detail ? ` · ${detail}` : ""}`
-      : (formatMcpToolName(name, mcpServer, mcpTool) ?? name);
+    approvalOutcome && unapprovedName
+      ? unapprovedName
+      : name === COMPUTER_USE_TOOL
+        ? `Computer use${detail ? ` · ${detail}` : ""}`
+        : (autoMatched ?? formatMcpToolName(name, mcpServer, mcpTool) ?? name);
 
   return (
     <CollapsibleTrigger
       data-slot="tool-fallback-trigger"
       className={cn(
-        // Brightens on hover like the Thinking trigger. The icon inherits this; the label
-        // sets its own colour and picks it up through the group below.
         "aui-tool-fallback-trigger group/trigger flex w-full cursor-pointer items-center gap-2 text-trace-foreground text-sm transition-colors hover:text-foreground",
         className,
       )}
@@ -268,7 +293,6 @@ function ToolFallbackTrigger({
         data-slot="tool-fallback-trigger-label"
         className={cn(
           "aui-tool-fallback-trigger-label-wrapper relative min-w-0 text-left leading-none text-trace-foreground transition-colors",
-          // A cancelled row stays muted: the strikethrough is the point, not the name.
           isCancelled ? "line-through" : "group-hover/trigger:text-foreground",
         )}
       >
@@ -386,12 +410,14 @@ function isMcpImageResult(val: unknown): val is McpImageResult {
         typeof img === "object" &&
         img !== null &&
         typeof (img as { data?: unknown }).data === "string" &&
-        typeof (img as { mimeType?: unknown }).mimeType === "string",
+        typeof (img as { mimeType?: unknown }).mimeType === "string" &&
+        // An imported chat can claim any type; never offer a program or page for download.
+        /^image\//i.test((img as { mimeType: string }).mimeType),
     )
   );
 }
 
-/** Outside ToolFallbackContent so it stays on screen with the card collapsed. */
+/** Outside ToolFallbackContent so it stays visible when collapsed. */
 function ToolFallbackMcpApp({
   toolName,
   result,
@@ -402,7 +428,7 @@ function ToolFallbackMcpApp({
   argsText?: string;
 }) {
   const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
-  // The provider's project (the store's lags a thread switch): the adapter keys the run's session on it.
+  // Use the provider's project: the store's lags a thread switch, and the run's session is keyed on it.
   const projectId = useChatProjectScope();
   const parts = splitMcpToolName(toolName);
   if (!parts) return null;
@@ -419,6 +445,45 @@ function ToolFallbackMcpApp({
   );
 }
 
+function ToolFallbackMcpSignIn({
+  serverId,
+  name,
+  message,
+}: {
+  serverId: string;
+  name?: string;
+  message: string;
+}) {
+  const t = useT();
+  return (
+    <div
+      data-slot="tool-fallback-mcp-sign-in"
+      className="mt-2 ml-5 flex w-fit max-w-full items-center gap-3 rounded-lg border border-border px-3 py-2"
+    >
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-medium text-sm">
+          {name ?? t("settings.tabs.connectors")}
+        </p>
+        <p className="text-muted-foreground text-xs">{message}</p>
+      </div>
+      <Button
+        type="button"
+        size="xs"
+        variant="primary"
+        onClick={() => {
+          useConnectorsDeepLink.setState({ serverId, signIn: true });
+          useSettingsDialogStore.getState().openDialog("connectors");
+        }}
+      >
+        {t("settings.connectors.signIn")}
+      </Button>
+    </div>
+  );
+}
+
+const toolImageSrc = (img: McpImageResult["images"][number]): string =>
+  `data:${img.mimeType};base64,${img.data}`;
+
 function ToolFallbackImages({
   images,
   className,
@@ -426,16 +491,39 @@ function ToolFallbackImages({
   images: McpImageResult["images"];
   className?: string;
 }) {
+  const t = useT();
+  const open = (index: number) =>
+    openImageViewer(
+      images.map((img, i) => ({
+        key: String(i),
+        title: `Tool result ${i + 1}`,
+        fileName: withTypeExtension(`tool-result-${i + 1}`, img.mimeType, true),
+        load: () => urlToBlob(toolImageSrc(img)),
+      })),
+      index,
+    );
   return (
-    <div className={cn("flex flex-col gap-2", className)}>
+    // items-start: a stretched flex child is enlarged to the full chat width.
+    <div className={cn("flex flex-col items-start gap-2", className)}>
       {images.map((img, i) => (
-        <img
+        <button
           key={i}
-          src={`data:${img.mimeType};base64,${img.data}`}
-          alt={`Tool result ${i + 1}`}
-          loading="lazy"
-          className="max-w-full rounded-lg border border-border"
-        />
+          type="button"
+          aria-label={t("library.viewer.openImageNamed", { prompt: `Tool result ${i + 1}` })}
+          onClick={() => open(i)}
+          className={cn(
+            "max-w-full cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            // An SVG without a pixel width collapses to nothing in a shrink-wrapped button.
+            /^image\/svg/i.test(img.mimeType) && "w-full",
+          )}
+        >
+          <img
+            src={toolImageSrc(img)}
+            alt={`Tool result ${i + 1}`}
+            loading="lazy"
+            className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-lg border border-border"
+          />
+        </button>
       ))}
     </div>
   );
@@ -453,7 +541,6 @@ function ToolFallbackResult({
   }
 
   const imageResult = isMcpImageResult(result) ? result : null;
-  // Strip SGR escapes from colourised CLIs; a plain <pre> cannot style them.
   const resultText = imageResult ? null : stringifyToolResult(result);
 
   return (
@@ -530,16 +617,15 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   status,
   ...rest
 }) => {
-  // Confirmation controls come from thread.tsx's `withToolConfirmation`; this stays presentational.
   const provenance = (rest as { provenance?: unknown }).provenance;
   const isCancelled = isToolCallCancelled(status);
-  // A widget result's pane shows the text (and images) the model saw, never its UI seed.
+  // A widget result shows the text and images the model saw, never its UI seed.
   const widget = isMcpUiToolResult(result, toolName) ? result : null;
-  // Show the receipt in the pane and any created files below it.
   const created =
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
-      ? (result as { text: string; sessionId: string; files?: SandboxFile[] })
+      ? (result as typeof result & { files?: SandboxFile[] })
       : null;
+  const sessionId = useSideSession(created ? folderSession(created) : "");
   const shown = created
     ? created.text
     : widget?.images?.length
@@ -548,24 +634,34 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         ? plainBrowserResult(result)
         : toolName === COMPUTER_USE_TOOL
           ? plainComputerResult(result)
-          : (widget?.text ?? result);
+          : toolName === "search_conversation"
+            ? withoutRagSources(result)
+            : (widget?.text ?? result);
   const computerSteps = toolName === COMPUTER_USE_TOOL ? describeComputerCall(argsText) : [];
 
+  const originalShown = useMessageMemo(
+    (message) => toolName === "view_image" && viewsPictureBelowCard(message.parts, toolCallId),
+    [toolName, toolCallId],
+  );
   const picture =
     !isCancelled &&
+    !originalShown &&
     !widget &&
     (toolName === "view_image" || toolName.startsWith("mcp__")) &&
     isMcpImageResult(shown)
       ? shown
       : null;
 
-  // Open while it waits on Allow / Deny, so what is being approved is readable.
+  const signIn =
+    isCancelled || isToolCallRunning(status)
+      ? null
+      : mcpSignInRequired(toolName, result);
+
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
 
   return (
     <ToolFallbackRoot
-      data-chat-tool-call={created || toolName === "edit_file" ? toolCallId : undefined}
-      className={cn(isCancelled && "bg-muted/30")}
+      data-chat-tool-call={toolCallId}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}
     >
@@ -573,10 +669,11 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         toolName={toolName}
         mcpServer={mcpServerFromProvenance(provenance)}
         mcpTool={mcpToolFromProvenance(provenance)}
+        autoMatched={autoMatchedMcpTools(provenance, result)}
         status={status}
         detail={
           computerSteps.length > 0
-            ? // The model's word for it once it runs; the steps themselves while it asks.
+            ?
               (!awaitingApproval && computerCallWhy(argsText)) || computerSteps.join(", ")
             : undefined
         }
@@ -589,12 +686,19 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
           argsText={argsText}
         />
       )}
+      {signIn && (
+        <ToolFallbackMcpSignIn
+          serverId={signIn.serverId}
+          name={mcpServerFromProvenance(provenance)}
+          message={signIn.message}
+        />
+      )}
       <ToolFallbackContent>
         <ToolFallbackError status={status} />
         <ToolFallbackArgs
           argsText={
             computerSteps.length > 0
-              ? // With the call as sent beneath them when the steps do not say all of it.
+              ?
                 computerSteps.join("\n") + (computerCallFullySaid(argsText) ? "" : `\n\n${argsText}`)
               : argsText
           }
@@ -607,8 +711,9 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       {created && (
         <SandboxFiles
           className="ml-5"
-          sessionId={created.sessionId}
+          sessionId={sessionId}
           files={created.files ?? []}
+          edited={editedSandboxReceiptPath(toolName, created.text) !== undefined}
         />
       )}
     </ToolFallbackRoot>

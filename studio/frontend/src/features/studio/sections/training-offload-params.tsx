@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Switch } from "@/components/ui/switch";
 import {
   Select,
@@ -107,9 +108,8 @@ export function OffloadLayersParams(): ReactElement {
           {/* One box per training GPU, four to a line; empty uses the whole card. */}
           <div className="flex max-w-[calc(356px*var(--ui-space-scale,1))] flex-wrap justify-end gap-1.5">
             {cards.map((card) => (
-              <Input
+              <NumberInput
                 key={card.index}
-                type="number"
                 inputMode="decimal"
                 min={1}
                 max={card.memoryTotalGb > 0 ? card.memoryTotalGb : undefined}
@@ -136,8 +136,7 @@ export function OffloadLayersParams(): ReactElement {
           label={t("studio.params.offloadVramBudget")}
           tooltip={t("studio.params.offloadVramBudgetTooltip")}
         >
-          <Input
-            type="number"
+          <NumberInput
             inputMode="decimal"
             min={1}
             step={0.5}

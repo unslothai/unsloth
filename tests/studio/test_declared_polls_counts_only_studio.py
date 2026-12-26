@@ -1,11 +1,5 @@
-"""The declared-polls probe counts only requests this Studio serves.
-
-``playwright_declared_polls.py`` fails CI on any /api/ path the app polls that the log budget
-does not declare. It keyed on the path alone, so the Hub's direct calls to
-``https://huggingface.co/api/models`` (from @huggingface/hub) counted as a Studio poll of
-``/api/models``, a route Studio does not have, and failed the lane on whichever run caught
-enough Hub search traffic in one dwell.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The Hub's direct huggingface.co/api/models calls must not count as Studio polls."""
 
 import ast
 from pathlib import Path

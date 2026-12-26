@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a family needs to put several requests' images in one denoiser forward.
-
-A family says whether its pipeline call fuses a list of prompts into one forward through ``batched_forward`` (bool) on
-its family object; unset keeps today's answer (``_DEFAULT_SERIAL`` and the pipe checks below). A family that needs its
-own row layout sets ``batch_adapter`` to a ``BatchAdapter``; every other batched family uses ``DefaultAdapter``, the
-diffusers list call."""
-
 from __future__ import annotations
 
 from typing import Any, Awaitable, Callable, Hashable, Optional, Sequence
@@ -21,7 +14,6 @@ def _default_serial_names() -> frozenset:
     from .diffusion_families import MINIMAX_H3_IMAGE_FAMILY_NAME, MOSS_IMAGE_FAMILY_NAME
     from .diffusion_flux3 import FLUX3_FAMILY_NAMES
 
-    # One image per forward unless a G2c verdict (Anima) or a measured layer-major load (MOSS) says otherwise.
     return frozenset(
         (
             *FLUX3_FAMILY_NAMES,
@@ -33,9 +25,7 @@ def _default_serial_names() -> frozenset:
 
 
 def _moss_layer_major(family: Any, pipe: Any) -> bool:
-    """A MOSS load that runs a batch layer-major on a card with a measured win (diffusion_moss_image.coalesce_key)."""
     from .diffusion_families import MOSS_IMAGE_FAMILY_NAME
-
     if (
         getattr(family, "name", None) != MOSS_IMAGE_FAMILY_NAME
         or getattr(pipe, "transformer", None) is None
@@ -56,7 +46,7 @@ def _qwen21_denoiser(pipe: Any) -> bool:
 def _card_verdict_families() -> frozenset:
     from .diffusion_anima import ANIMA_FAMILY_NAME
 
-    # Batch-shape GEMM tiling moves a row by IEEE noise: fuse only where a stored G2c PASS bounds it.
+    # Batch-shape GEMM tiling moves rows by IEEE noise: fuse only with a stored G2c PASS.
     return frozenset((ANIMA_FAMILY_NAME,))
 
 
@@ -68,7 +58,6 @@ def _card_measured(family: Any, pipe: Any) -> bool:
 
 
 def default_batched_forward(family: Any, pipe: Any = None) -> bool:
-    """Today's answer for a family that does not say: whether its list call runs the rows in one forward."""
     if getattr(family, "layer_count", 0):
         return False  # the layered pipeline's per-prompt layer stride is only right for one input
     if getattr(family, "name", None) in _card_verdict_families():
@@ -81,11 +70,7 @@ def default_batched_forward(family: Any, pipe: Any = None) -> bool:
 
 
 def admits_without_pipe(family: Any) -> bool:
-    """The route's family check, which has no pipe: refuse only when the answer cannot depend on the load. MOSS fuses
-    rows only on a measured layer-major load and Anima only on a card with a G2c verdict, which the engine decides
-    with its pipe (coalesce_plan)."""
     from .diffusion_families import MOSS_IMAGE_FAMILY_NAME
-
     if batched_forward(family):
         return True
     return getattr(family, BATCHED_FORWARD_ATTR, None) is None and (
@@ -95,7 +80,6 @@ def admits_without_pipe(family: Any) -> bool:
 
 
 def batched_forward(family: Any, pipe: Any = None) -> bool:
-    """The family's ``batched_forward`` when it sets one, else ``default_batched_forward``."""
     said = getattr(family, BATCHED_FORWARD_ATTR, None)
     if said is not None:
         return bool(said)
@@ -103,8 +87,7 @@ def batched_forward(family: Any, pipe: Any = None) -> bool:
 
 
 class BatchAdapter:
-    """Per-family row contract. ``prepare`` returns the layout key a row must share with its batch neighbours (token
-    bucket, reference layout, canvas, CFG structure), or None when the row must render alone."""
+    """prepare returns the key batch neighbours must share, or None to render alone."""
 
     name = "base"
 
@@ -135,8 +118,6 @@ class BatchAdapter:
 
 
 class DefaultAdapter(BatchAdapter):
-    """The diffusers list call: one prompt list, one generator per row, images back in row order."""
-
     name = "default"
 
     def prepare(self, family: Any, pipe: Any, prompt: str) -> Optional[tuple]:
@@ -145,11 +126,10 @@ class DefaultAdapter(BatchAdapter):
 
         name = getattr(family, "name", None)
         if name in FLUX_T5_FAMILIES:
-            # FLUX.1 pads T5 to the call's longest prompt bucket.
             bucket = flux_t5_sequence_length(getattr(pipe, "tokenizer_2", None), [prompt])
             return None if bucket is None else ("t5 bucket", bucket)
         if getattr(family, "textual_inversion", None) is not None:
-            # SD / SDXL chunk the CLIP prompt per call: members must match chunk counts and syntax.
+            # SD/SDXL chunk CLIP prompts per call: chunk counts and syntax must match.
             from .diffusion import _clip_chunk_counts
             chunks = _clip_chunk_counts(pipe, prompt)
             return None if chunks is None else ("clip", has_prompt_syntax(prompt), chunks)
@@ -160,7 +140,6 @@ DEFAULT_ADAPTER = DefaultAdapter()
 
 
 def adapter_for(family: Any, pipe: Any = None) -> Optional[BatchAdapter]:
-    """The adapter that batches this family's rows, or None when its requests render one at a time."""
     if not batched_forward(family, pipe):
         return None
     own = getattr(family, BATCH_ADAPTER_ATTR, None)
@@ -168,7 +147,7 @@ def adapter_for(family: Any, pipe: Any = None) -> Optional[BatchAdapter]:
 
 
 def key_tokenizes(family: Any) -> bool:
-    """Whether ``DefaultAdapter.prepare`` runs a tokenizer for this family (the caller then needs private copies)."""
+    """True means the caller of DefaultAdapter.prepare needs private tokenizer copies."""
     from .diffusion_text_length import FLUX_T5_FAMILIES
     return (
         getattr(family, "name", None) in FLUX_T5_FAMILIES

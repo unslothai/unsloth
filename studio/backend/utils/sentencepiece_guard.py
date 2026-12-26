@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stdlib-only copy of unsloth/import_fixes.py's Windows sentencepiece rule; avoids the GPU stack."""
+"""Copied from unsloth/import_fixes.py."""
 
 import os
 import sys
@@ -12,7 +12,6 @@ _FALSY = frozenset({"0", "false", "no", "off"})
 
 
 def sentencepiece_should_be_disabled():
-    """Windows defaults to disabled, elsewhere only when asked; an unrecognised value is never fatal."""
     value = (os.environ.get(DISABLE_SENTENCEPIECE_VARIABLE) or "").strip().lower()
     if value in _TRUTHY:
         return True
@@ -22,14 +21,12 @@ def sentencepiece_should_be_disabled():
 
 
 def disable_sentencepiece_on_windows():
-    """Sets a None sys.modules sentinel so import fails as if uninstalled; must run before transformers is imported, and the DLL is never loaded."""
+    """Must run before transformers is imported."""
     if not sentencepiece_should_be_disabled():
         return False
     if "sentencepiece" in sys.modules:
-        # Replacing a live or already-disabled module would break whoever holds it.
         return sys.modules["sentencepiece"] is None
     if "transformers" in sys.modules:
-        # Too late: transformers cached "installed", so a sentinel would make working tokenizers raise.
         return False
     sys.modules["sentencepiece"] = None
     return True

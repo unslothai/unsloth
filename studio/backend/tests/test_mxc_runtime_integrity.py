@@ -32,10 +32,7 @@ def _use_pin(
     *,
     base = None,
 ):
-    """Make selected_pin() a pin shaped like the legacy one whose approved bytes are ``approved``.
-
-    ``approved`` maps (architecture, kind) to payload bytes, or to a raw (size, sha256) pair.
-    """
+    """approved maps (arch, kind) to bytes or (size, sha256)."""
     base = base or mxc_runtime.selected_pin()
     artifacts = dict(base.artifacts)
     for key, value in approved.items():
@@ -222,13 +219,16 @@ def test_reparse_runtime_directory_is_rejected(runtime, tmp_path):
 
 
 def test_each_pin_names_its_own_microsoft_release():
-    for pin, tag in ((mxc_runtime.PRIMARY_PIN, "v1.2.0"), (mxc_runtime.LEGACY_PIN, "v1.0.1")):
-        assert pin.tag == tag
+    tags = ("v1.3.0", "v1.2.0", "v1.1.0", "v1.0.1")
+    assert tuple(pin.tag for pin in mxc_runtime.PINS) == tags
+    for pin, tag in zip(mxc_runtime.PINS, tags):
         assert pin.url == (f"https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-{tag[1:]}.tgz")
-    # The identity differs per pin, so a probe verdict for one never answers for the other.
-    one = mxc_runtime.RuntimeInfo(Path("w"), "a" * 64, "x86_64", mxc_runtime.PRIMARY_PIN)
-    two = mxc_runtime.RuntimeInfo(Path("w"), "a" * 64, "x86_64", mxc_runtime.LEGACY_PIN)
-    assert one.identity != two.identity
+    # The identity differs per pin, so a probe verdict for one never answers for another.
+    identities = {
+        mxc_runtime.RuntimeInfo(Path("w"), "a" * 64, "x86_64", pin).identity
+        for pin in mxc_runtime.PINS
+    }
+    assert len(identities) == len(mxc_runtime.PINS)
 
 
 def test_corrupt_managed_wxc_is_never_executed(runtime, monkeypatch):

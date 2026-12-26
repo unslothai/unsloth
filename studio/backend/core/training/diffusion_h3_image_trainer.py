@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LoRA training for MiniMax-H3-Image (33B DiT, Qwen3-VL-32B conditioner).
-
-Own loop (shares ``diffusion_train_common``): the release ships a native key layout with no diffusers pipeline, so it
-reuses Studio's inference loaders. The checkpoint is distilled to 6 steps with one head per step and an AdaLN lookup
-table over exactly those timesteps, so training draws one of the 6 sampler sigmas and runs that step's frozen head.
-The head predicts a DATA-ward velocity (``x0 = x_t + sigma * v``): target ``latents - noise``.
-"""
+"""The target is latents - noise: H3 predicts a DATA-ward velocity, with one frozen head per distilled step."""
 
 from __future__ import annotations
 
@@ -73,26 +67,23 @@ H3_IMAGE_TARGETS = (
     + ")"
 )
 
-# Free GB above which ``auto`` trains on the bf16 base.
 H3_IMAGE_BF16_MIN_FREE_GB = 56.0
 
-# "grid" (default): the 6 distilled sigmas. "continuous" (diagnostic): needs the dense AdaLN projections (+13B params).
+# "grid": the 6 distilled sigmas. "continuous" (diagnostic) needs the dense AdaLN projections.
 SIGMA_MODE_ENV = "UNSLOTH_H3_IMAGE_TRAIN_SIGMAS"
 
-# The conditioner the run encodes with: "int8" (Studio's hosted ConvRot copy, default) or "bf16" (the read layers only, about 51.5 GB).
+# "int8" (Studio's hosted ConvRot copy, default) or "bf16" (the read layers only).
 TEXT_ENCODER_ENV = "UNSLOTH_H3_IMAGE_TRAIN_TEXT_ENCODER"
 
 
-# De-distillation adapter merged into the FROZEN base for training only (never saved or used at inference), as
-# ai-toolkit does. "auto" | "ostris" | "off" | path. A/B: without it, outputs came out blotchy.
+# De-distillation adapter merged into the frozen base for training only, never saved or used at inference.
 TRAINING_ADAPTER_ENV = "UNSLOTH_H3_IMAGE_TRAINING_ADAPTER"
 EVAL_ENV = "UNSLOTH_H3_IMAGE_TRAIN_EVAL"
 OSTRIS_ADAPTER = (
     "ostris/minimax_h3_training_adapter",
     "minimax_h3_image_training_adapter_v1.safetensors",
 )
-# Pinned: the repo keeps receiving uploads, so a run fetches the exact file the defaults were tuned with
-# (sha256 45a5d60d...68bb60, the file ai-toolkit's minimax_h3_image preset names).
+# Pinned: the repo keeps receiving uploads, and the defaults were tuned with this file.
 OSTRIS_ADAPTER_REVISION = "e4e119caa391053286145e48ebbaf0e0c00293d3"
 
 
@@ -139,7 +130,6 @@ def resolve_h3_image_base_precision(
     free_gb: Optional[float],
     int8_ok: bool = True,
 ) -> str:
-    """bf16 or int8; ``auto`` (and nf4) picks by free memory."""
     mode = (requested or "auto").strip().lower()
     int8_missing = "MiniMax-H3-Image int8 training needs a CUDA GPU with a working torchao, which this machine does not have"
     if mode == "bf16":
@@ -162,7 +152,7 @@ def resolve_h3_image_base_precision(
 
 
 def training_sigmas():
-    """``[(sampler sigma, model timestep, head index)]`` for the 6 distilled steps, exactly as the sampler runs them."""
+    """[(sampler sigma, model timestep, head index)] for the 6 distilled steps."""
     from core.inference.diffusion_minimax_h3_image import (
         H3_IMAGE_SIGMAS,
         H3_IMAGE_STEPS,
@@ -185,7 +175,7 @@ def training_sigmas():
 
 
 def canvas_for(width: int, height: int, resolution: int) -> tuple[int, int]:
-    """The training canvas of one picture: ``resolution ** 2`` pixels at its aspect, sides multiples of 32."""
+    """Canvas of about resolution ** 2 pixels at the picture's aspect, sides multiples of 32."""
     from core.inference.diffusion_minimax_h3_image import H3_IMAGE_CANVAS_MULTIPLE as m
 
     scale = math.sqrt(float(resolution) * float(resolution) / float(width * height))
@@ -195,7 +185,7 @@ def canvas_for(width: int, height: int, resolution: int) -> tuple[int, int]:
 
 
 def load_picture(path: str, resolution: int):
-    """Upright RGB, cover-resized (LANCZOS) and centre-cropped onto its canvas; float ``[1, H, W, 3]`` in [0, 1]."""
+    """Float [1, H, W, 3] in [0, 1], cover-resized and centre-cropped onto its canvas."""
     import numpy as np
     import torch
     from PIL import Image, ImageOps
@@ -223,7 +213,6 @@ def _hub_root(cfg, patterns) -> Path:
 
 
 def text_encoder_repo(root: Path) -> str:
-    """The conditioner repo the base's model_index names (the released default when it names none)."""
     from core.inference.diffusion_minimax_h3_image import H3_IMAGE_TEXT_ENCODER_REPO, _read_json
 
     index = _read_json(root / "model_index.json") if (root / "model_index.json").is_file() else {}
@@ -235,13 +224,12 @@ def text_encoder_repo(root: Path) -> str:
 
 
 def text_encoder_scheme() -> str:
-    """int8 (default) or bf16: the two encode different embeddings, so the cache keys them apart."""
+    """int8 and bf16 encode different embeddings, so the cache keys them apart."""
     scheme = (os.environ.get(TEXT_ENCODER_ENV) or "int8").strip().lower()
     return "int8" if scheme == "int8" else "bf16"
 
 
 def load_text_encoder(cfg, root: Path):
-    """(encoder on the host, tokenizer, processor). Module-level so tests hand in a tiny conditioner."""
     import torch
     from transformers import AutoTokenizer
 
@@ -270,14 +258,12 @@ def load_text_encoder(cfg, root: Path):
 
 
 def release_text_encoder(encoder) -> None:
-    """Free the conditioner's storage in place (it is never needed again in this run)."""
     from core.inference.diffusion_minimax_h3_image import free_module_storage
     free_module_storage(encoder)
 
 
 def encode_captions(encoder, tokenizer, processor, captions, device) -> dict:
-    """caption -> ``hidden_states[50]`` ``(1, L, text_dim)`` on the host in the encoder's dtype (bf16 rows stay bf16:
-    exact after the cast to the compute dtype), tokenized as the pipeline does."""
+    """caption -> hidden_states[50], (1, L, text_dim) on the host in the encoder's dtype."""
     import torch
 
     from core.inference.diffusion_minimax_h3_image import (
@@ -300,7 +286,7 @@ def encode_captions(encoder, tokenizer, processor, captions, device) -> dict:
 
 
 def encode_latent_stats(vae, picture, device) -> tuple[Any, Any]:
-    """Normalised posterior (mean, std) ``(1, C, h, w)`` float32 on the host: each step draws a fresh sample."""
+    """Normalised posterior (mean, std), (1, C, h, w) float32 on the host: each step draws a fresh sample."""
     import torch
 
     from core.inference.diffusion_minimax_h3_image import (
@@ -361,7 +347,7 @@ def _save_lora(
     layers: dict,
     adapter_config: Optional[dict] = None,
 ) -> None:
-    """diffusers' single-file layout (``transformer.`` keys, adapter config in the metadata so alpha survives)."""
+    """diffusers' single-file layout; the adapter config goes in the metadata so alpha survives."""
     import json
 
     from safetensors.torch import save_file
@@ -381,8 +367,6 @@ def _save_lora(
 
 
 class _Layouts:
-    """Packed ``[text | image]`` layout per (text rows, latent h, latent w), host copy + device copy."""
-
     def __init__(self, patch, device) -> None:
         self.patch = patch
         self.device = device
@@ -424,7 +408,7 @@ def denoise_velocity(
     head_index: int,
     head = None,
 ):
-    """One DiT call at timestep ``t`` on the generated rows only: the velocity ``(n_rows, C * patch)``."""
+    """Velocity (n_rows, C * patch) at timestep t, on the generated rows only."""
     import torch
 
     timestep = torch.tensor([float(t)], dtype = torch.float32, device = rows.device)
@@ -469,17 +453,17 @@ def run_h3_image_lora_training(
     rng = random.Random(cfg.seed)
     torch.manual_seed(cfg.seed)
     save_on_stop = True
+    stop_seen = False
 
     def _check_stop() -> bool:
-        nonlocal save_on_stop
-        if should_stop is None:
-            return False
-        sig = should_stop()
-        if not sig:
-            return False
-        if isinstance(sig, dict) and sig.get("save") is False:
-            save_on_stop = False
-        return True
+        # Latched: polling drains the request, and a preview's poll may be the one that reads it.
+        nonlocal save_on_stop, stop_seen
+        sig = should_stop() if should_stop is not None else None
+        if sig:
+            stop_seen = True
+            if isinstance(sig, dict) and sig.get("save") is False:
+                save_on_stop = False
+        return stop_seen
 
     device = resolve_train_device()
     if device == "cuda" and not flow_bf16_trainable():
@@ -547,7 +531,6 @@ def _open_h3_image_cache(
     on_event,
     scheme: Optional[str] = None,
 ):
-    """The persistent conditioning cache for this run, or None (switched off, or unusable: never fatal)."""
     from core.inference.diffusion_minimax_h3_image import H3_IMAGE_TEXT_ENCODER_LAYER
     from core.training.diffusion_train_extras import (
         PersistentConditioningCache,
@@ -564,7 +547,7 @@ def _open_h3_image_cache(
         namespace = compact_cache_namespace(
             H3_IMAGE_TRAIN_FAMILY, cfg.base_model, source_revision(repo)
         )
-        # The conditioner is its own repo: its revision, the int8 / bf16 scheme and the read layer key captions.
+        # The conditioner is its own repo: its revision, scheme and read layer key captions.
         te_repo = text_encoder_repo(root)
         encoder = compact_cache_namespace(
             "qwen3vl",
@@ -582,7 +565,7 @@ def _open_h3_image_cache(
 
 
 def _picture_key(pcache, path: str, resolution: int) -> Optional[str]:
-    """The canvas follows from the picture's own size (in its bytes) and the resolution; None when uncached."""
+    """The canvas follows from the picture's bytes and the resolution, so the key needs only those."""
     if pcache is None:
         return None
     try:
@@ -615,9 +598,7 @@ def _cache_put(pcache, key, tensors) -> None:
 def _prepare_h3_image_conditioning(
     cfg, root, paths, texts, device, on_event, _check_stop, *, need_vae
 ):
-    """Returns (embeds_by_text, per-picture (mean, std), vae or None), or None on stop; a warm
-    persistent cache skips the conditioner (the VAE loads for latent misses and previews); loads
-    and encodes are RNG-isolated so warm and cold runs get the same streams."""
+    """Loads and encodes are RNG-isolated so warm and cold cache runs get the same streams."""
     from core.inference import diffusion_minimax_h3_image as h3i
     from core.training.diffusion_samples import isolated_sampling
 
@@ -633,8 +614,7 @@ def _prepare_h3_image_conditioning(
         with isolated_sampling(device, False):
             encoder, tokenizer, processor = load_text_encoder(cfg, root)
             encoder.to(device)
-            # A first run reads the conditioner revision before its download, and an int8 load can fall back
-            # to bf16: write under the real revision and scheme, dropping anything served under another namespace.
+            # The load can change the revision or fall back to bf16: drop hits served under another namespace.
             if pcache is not None:
                 fresh = _open_h3_image_cache(
                     cfg, root, on_event, getattr(encoder, "_unsloth_te_scheme", None)
@@ -663,7 +643,6 @@ def _prepare_h3_image_conditioning(
     if _check_stop():
         return None
 
-    # Phase 2: VAE posterior stats per picture (the VAE stays on the host afterwards for the preview decode).
     entries: dict = {}
     if pcache is not None:
         for i, path in enumerate(paths):
@@ -710,7 +689,7 @@ def _train(cfg, pairs, rng, device, on_event, _check_stop, _save_on_stop):
     from core.training.diffusion_dit_trainer import _int8_quantize_base, _make_optimizer
     from core.training.diffusion_samples import isolated_sampling, plan_samples, run_sample_round
 
-    # Resolved before any download: a precision this machine cannot run fails here, not after 90 GB of fetches.
+    # Resolved before any download, so a precision this machine cannot run fails early.
     if device in ("cuda", "xpu"):
         from core.training.diffusion_train_common import train_precision_modes
         base_precision = resolve_h3_image_base_precision(
@@ -739,7 +718,6 @@ def _train(cfg, pairs, rng, device, on_event, _check_stop, _save_on_stop):
         return _stopped_early()
     embeds_by_text, cache, vae = prepared
 
-    # Phase 3: the DiT, frozen, with the adapter on the trunk.
     dense_adaln = mode == "continuous"
     _emit(on_event, "model_load_started", fetch_repo = training_fetch_repo(cfg))
     dit_root = _hub_root(
@@ -775,7 +753,7 @@ def _train(cfg, pairs, rng, device, on_event, _check_stop, _save_on_stop):
             transformer.peft_config = {"default": lora_config}
     gc_budget = None
     if cfg.gradient_checkpointing:
-        # Keeps as many blocks' activations as the card has room for after step 1; None = every block checkpointed.
+        # Keep as many blocks' activations as the card has room for after step 1; None = checkpoint every block.
         gc_budget = enable_budgeted_checkpointing(transformer, device)
         if gc_budget is None:
             enable_diffusion_gradient_checkpointing(transformer)
@@ -840,7 +818,6 @@ def _train(cfg, pairs, rng, device, on_event, _check_stop, _save_on_stop):
     )
 
     def _render(index: int, prompt: str):
-        """One 6-step preview at the plan's canvas, decoded to [-1, 1]."""
         from core.training.diffusion_samples import initial_noise
 
         side = max(
@@ -884,7 +861,6 @@ def _train(cfg, pairs, rng, device, on_event, _check_stop, _save_on_stop):
             _emit(on_event, "warning", message = f"Sample images skipped: {exc}")
 
     def _target_error(tag: str) -> None:
-        """Diagnostic (UNSLOTH_H3_IMAGE_TRAIN_EVAL=1): per-head x0-estimate error before and after training."""
         if (os.environ.get(EVAL_ENV) or "").strip() != "1":
             return
         gen = torch.Generator().manual_seed(1234)
@@ -925,6 +901,8 @@ def _train(cfg, pairs, rng, device, on_event, _check_stop, _save_on_stop):
 
     _target_error("before")
     _sample_round(0)
+    if _check_stop():
+        return _stopped_early()
     index_sampler = PermutationBatchSampler(len(paths), rng)
     transformer.train()
     stopped = False

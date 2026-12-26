@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type Ref, useCallback, useEffect, useRef, useState } from "react";
-import { fetchAudioBlob } from "../api";
+import { fetchAudioBlobWithin, fetchAudioPeaks } from "../api";
 import {
   type ABSide,
   type ABState,
@@ -17,12 +17,11 @@ import {
   switchSide,
 } from "./ab-compare-state";
 import { PlaybackTime, WaveformBarGlyphs } from "./waveform";
-import { computePeaks, formatSeconds } from "./waveform-peaks";
+import { DECODE_MAX_BYTES, decodePeaks } from "./waveform-decode";
+import { formatSeconds } from "./waveform-peaks";
 import { PlayIcon } from "@/lib/play-icon";
 
 const SEEK_STEP_SECONDS = 5;
-// Decoding holds every sample in memory; past this the bars stay flat.
-const DECODE_MAX_BYTES = 60 * 1024 * 1024;
 
 export interface ABClip {
   src: string | null;
@@ -37,25 +36,12 @@ async function decodeClipPeaks(
   signal: AbortSignal,
 ): Promise<number[] | null> {
   if (src.startsWith("blob:")) return null;
-  const blob = src.startsWith("data:")
-    ? await (await fetch(src, { signal })).blob()
-    : await fetchAudioBlob(src, signal);
-  if (blob.size > DECODE_MAX_BYTES) return null;
-  const Offline =
-    window.OfflineAudioContext ||
-    (
-      window as unknown as {
-        webkitOfflineAudioContext?: typeof OfflineAudioContext;
-      }
-    ).webkitOfflineAudioContext;
-  if (!Offline) return null;
-  const context = new Offline(1, 1, 22050);
-  const buffer = await context.decodeAudioData(await blob.arrayBuffer());
-  return computePeaks(
-    Array.from({ length: buffer.numberOfChannels }, (_, index) =>
-      buffer.getChannelData(index),
-    ),
-  );
+  if (src.startsWith("data:")) {
+    const response = await fetch(src, { signal });
+    return (await decodePeaks(await response.blob())).peaks;
+  }
+  const blob = await fetchAudioBlobWithin(src, DECODE_MAX_BYTES, signal);
+  return (await decodePeaks(blob, () => fetchAudioPeaks(src, signal))).peaks;
 }
 
 export function useClipPeaks(srcs: readonly (string | null)[]) {
@@ -81,7 +67,6 @@ export function useClipPeaks(srcs: readonly (string | null)[]) {
   return peaks;
 }
 
-/** Original | Edited on one player; switching sides keeps the moment and the playing state. */
 export function ABCompare({
   original,
   edited,
@@ -98,7 +83,7 @@ export function ABCompare({
   const [mediaDuration, setMediaDuration] = useState<
     Partial<Record<ABSide, number>>
   >({});
-  // Set while the element loads the other side, so its pause/time events are not the user's.
+  // Media events during a side switch are not the user's.
   const pendingRef = useRef<ABState | null>(null);
   const originalBarsSrc = original.fileUrl ?? original.src;
   const editedBarsSrc = edited.fileUrl ?? edited.src;
@@ -118,7 +103,7 @@ export function ABCompare({
   const bars = barsSrc ? (peaks[barsSrc] ?? null) : null;
   const src = current.src;
 
-  // A new pair resets the player; the Original's object URL arriving late does not.
+  // A late object URL for the Original must not reset the player.
   const originalKey = original.fileUrl ?? original.src;
   const editedKey = edited.fileUrl ?? edited.src;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the clip keys are the trigger, not inputs.
@@ -159,7 +144,6 @@ export function ABCompare({
     };
     const next = switchSide(now, side, durationOf(side));
     pendingRef.current = clips[side].src ? next : null;
-    // A side still loading has nothing playing yet.
     setAb(clips[side].src ? next : { ...next, playing: false });
   };
 

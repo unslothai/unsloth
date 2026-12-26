@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The offload VRAM floor counts only what sits on the card it is checked against. A text encoder parked resident on
-a second card beside a denoiser streamed on the first (Wan2.2-A14B INT8 on 2x T4) carries no offload hook, and was
-counted as weights on the first card, so a load one card accepts was refused on two."""
-
 import types
 
 import pytest
@@ -16,7 +12,7 @@ from core.inference.video import _video_offload_vram_floor_mib
 
 
 class _Pipe:
-    """Weak-referenceable, like a diffusers pipeline (the placement registry is a WeakKeyDictionary)."""
+    """The placement registry is a WeakKeyDictionary."""
 
     def __init__(self, components):
         self.components = components
@@ -32,7 +28,6 @@ def _module(mib, hooked = False):
 
 
 def _pipe():
-    # A14B-shaped: two streamed DiTs, a 12 GiB text encoder, a small VAE
     return _Pipe(
         {
             "transformer": _module(10, hooked = True),
@@ -70,17 +65,14 @@ def test_parked_text_encoder_is_not_counted_on_the_streaming_card():
     plan = _plan(parked = ("text_encoder",))
     _park(pipe, ("text_encoder",))
     try:
-        # cuda:0 holds the VAE plus the largest streamed DiT unit; the encoder lives on cuda:1
         assert _video_offload_vram_floor_mib(pipe, plan, applied = True) == 11
         assert _video_offload_vram_floor_mib(pipe, plan, applied = True, phase = "decode") == 1
-        # the planned floor agrees with what landed, so the post-apply re-check does not refuse
         assert _video_offload_vram_floor_mib(pipe, plan) == 11
     finally:
         dmg._PLACEMENTS.pop(pipe, None)
 
 
 def test_planned_park_that_did_not_happen_counts_the_encoder_where_it_landed():
-    # the plan parked the encoder but park_beside_stream declined (card busy): it stays on the primary, unhooked
     pipe = _pipe()
     plan = _plan(parked = ("text_encoder",))
     assert _video_offload_vram_floor_mib(pipe, plan, applied = True) == 23
@@ -90,10 +82,8 @@ def test_planned_park_that_did_not_happen_counts_the_encoder_where_it_landed():
 def test_one_card_floor_is_unchanged():
     pipe = _pipe()
     plan = _plan()
-    # nothing parked: an unhooked encoder is resident on the only card, as before
     assert _video_offload_vram_floor_mib(pipe, plan, applied = True) == 23
     assert _video_offload_vram_floor_mib(pipe, plan, applied = True, phase = "decode") == 13
-    # planned: the encoder streams, so only its largest unit joins the residents
     assert _video_offload_vram_floor_mib(pipe, plan) == 13
     no_attr = types.SimpleNamespace(
         offload_policy = "group",

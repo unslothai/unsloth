@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""API video loads use local_files_only=True; network helpers are sentinels that raise if called."""
-
 from __future__ import annotations
 
 import inspect
@@ -21,15 +19,12 @@ WAN_FILE = "wan2.2-ti2v-5b-Q4_K_M.gguf"
 
 
 class _Calls:
-    """Every Hub call the load made, and how it made it."""
-
     def __init__(self):
         self.model_info: list[str] = []
         self.downloads: list[tuple[str, str, bool]] = []
 
 
 def _install_sentinels(monkeypatch, calls, tmp_path, *, offline):
-    """Offline, probes and downloads lacking local_files_only=True raise; online they only record."""
     import huggingface_hub
 
     def _model_info(self, repo_id, **_kwargs):
@@ -68,7 +63,6 @@ def _install_sentinels(monkeypatch, calls, tmp_path, *, offline):
 
 
 def _backend(monkeypatch, calls_seen):
-    """A backend whose family detection is pinned and whose pipeline build is a capture."""
     backend = VideoBackend()
     backend._load_token = 1
     backend._loading = video_mod._VideoLoadingState(repo_id = WAN_GGUF, base_repo = WAN_BASE)
@@ -80,7 +74,6 @@ def _backend(monkeypatch, calls_seen):
 
 
 def test_an_api_initiated_load_opens_the_cache_and_downloads_nothing(monkeypatch, tmp_path):
-    """Every load-path helper stays off the Hub, or asks it only for cached files."""
     calls = _Calls()
     _install_sentinels(monkeypatch, calls, tmp_path, offline = True)
     seen: dict = {}
@@ -93,7 +86,6 @@ def test_an_api_initiated_load_opens_the_cache_and_downloads_nothing(monkeypatch
         _load_token = 1,
     )
 
-    # _run_load swallows failures onto load_progress, so the state is the result.
     assert backend._loading is None, getattr(backend._loading, "error", None)
     assert seen.get("local_files_only") is True
     assert calls.model_info == []
@@ -102,7 +94,6 @@ def test_an_api_initiated_load_opens_the_cache_and_downloads_nothing(monkeypatch
 
 
 def test_a_user_initiated_load_still_calls_every_one_of_them(monkeypatch, tmp_path):
-    """The pre-PR path, unchanged: the UI load asks the Hub for sizes and pulls the checkpoint."""
     calls = _Calls()
     _install_sentinels(monkeypatch, calls, tmp_path, offline = False)
     seen: dict = {}
@@ -116,7 +107,6 @@ def test_a_user_initiated_load_still_calls_every_one_of_them(monkeypatch, tmp_pa
 
     assert backend._loading is None, getattr(backend._loading, "error", None)
     assert seen.get("local_files_only") in (False, None)
-    # Base sizes come from its byte-identical unsloth mirror, so the base repo is never listed.
     from core.inference.diffusion_families import mirror_repo
 
     assert WAN_GGUF in calls.model_info and mirror_repo(WAN_BASE) in calls.model_info
@@ -125,8 +115,6 @@ def test_a_user_initiated_load_still_calls_every_one_of_them(monkeypatch, tmp_pa
 
 
 def test_the_native_h3_path_binds_the_flag_instead_of_swallowing_it(monkeypatch):
-    """``_run_load_h3_native`` used to take ``**_``, so the flag arrived and vanished -- and its
-    four-file bundle, its sizing metadata and its sd-cli install all downloaded anyway."""
     assert (
         inspect.signature(VideoBackend._run_load_h3_native).parameters["local_files_only"].default
         is False
@@ -152,7 +140,7 @@ def test_the_native_h3_path_binds_the_flag_instead_of_swallowing_it(monkeypatch)
 
 
 def test_load_pipeline_carries_the_flag_into_the_native_path(monkeypatch):
-    """Pass the flag: the default re-enables downloads, and load_pipeline can skip _run_load."""
+    """load_pipeline can skip _run_load, and the flag's default re-enables downloads."""
     from core.inference.video_minimax_h3 import H3_GGUF_REPO
 
     backend = VideoBackend()
@@ -174,8 +162,6 @@ def test_load_pipeline_carries_the_flag_into_the_native_path(monkeypatch):
 
 
 def test_an_offline_denoiser_probe_reads_the_cache_instead_of_the_hub(monkeypatch):
-    """Offline, the replacement-denoiser probe reads the cache: refusing the load would break the
-    offline case, and a blind yes drops shards the cache still needs."""
     from core.inference.diffusion import DiffusionBackend
 
     fam = detect_video_family("MiniMaxAI/MiniMax-H3")
@@ -196,9 +182,6 @@ def test_an_offline_denoiser_probe_reads_the_cache_instead_of_the_hub(monkeypatc
 
 
 def test_the_estimate_and_the_base_prefetch_stand_down_offline(monkeypatch):
-    """Both are pure Hub metadata, and both already have a "could not tell" answer the callers
-    handle, so offline they take it rather than inventing a probe."""
-
     class _Boom:
         def __init__(self, *_a, **_k):
             pass
@@ -220,8 +203,7 @@ def test_the_estimate_and_the_base_prefetch_stand_down_offline(monkeypatch):
 
 
 def test_the_xet_wrapper_resolves_offline_without_the_shared_backend(monkeypatch, tmp_path):
-    """``local_files_only`` must not depend on which unsloth_zoo is installed: the degraded stub
-    drops unknown keywords, so a forwarded flag would silently become a download."""
+    """The degraded unsloth_zoo stub drops unknown keywords, so forwarding would allow downloads."""
     monkeypatch.setattr(
         xet,
         "_shared_hf_hub_download_with_xet_fallback",
@@ -246,7 +228,7 @@ def test_the_xet_wrapper_resolves_offline_without_the_shared_backend(monkeypatch
 
 
 def test_the_xet_wrapper_is_unchanged_for_every_existing_caller(monkeypatch, tmp_path):
-    """Default False: the flag is not forwarded, so an older shared backend never sees it."""
+    """Default False is not forwarded, so an older shared backend never sees it."""
     seen: dict = {}
 
     def _shared(*args, **kwargs):
@@ -261,11 +243,10 @@ def test_the_xet_wrapper_is_unchanged_for_every_existing_caller(monkeypatch, tmp
 
 
 def _keywords_of(module_path: str, function: str, callee: str) -> set[str]:
-    """Reads call keywords from source, since the branch needs a live H3 pipeline to drive."""
     import ast
     import pathlib
 
-    # Anchor on the package: CI runs pytest from the repo root.
+    # CI runs pytest from the repo root.
     backend_root = pathlib.Path(video_mod.__file__).resolve().parents[2]
     tree = ast.parse((backend_root / module_path).read_text(encoding = "utf-8"))
     for node in ast.walk(tree):
@@ -278,7 +259,7 @@ def _keywords_of(module_path: str, function: str, callee: str) -> set[str]:
 
 
 def test_the_hosted_prequantized_denoiser_is_not_fetched_by_a_load_nobody_asked_for():
-    # auto is re-decided against live free memory here, so local_files_only must be passed.
+    # auto is re-decided against live free memory, so local_files_only must be passed.
     assert "local_files_only" in _keywords_of(
         "core/inference/video.py", "_load_h3_modular_pipeline", "load_prequantized_transformer"
     )

@@ -20,8 +20,6 @@ _TARGET = "org/Qwen3.5-4B-4bit"
 
 @pytest.fixture
 def cache(tmp_path, monkeypatch):
-    """Fills a Hugging Face cache with ``{repo: config}`` beside the target, and returns a resolver
-    for the target."""
     snapshots = {}
 
     def fill(repos, builtin = False):

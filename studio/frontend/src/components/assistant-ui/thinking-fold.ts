@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// With the fold preference on, one Thinking block holds a span's run-up to the answer: its
-// thoughts, tool calls and later thinking. Only non-blank answer text ends a span.
+// With folding on, only non-blank answer text ends a Thinking block's span.
 
 interface PartLike {
   readonly type: string;
@@ -13,7 +12,6 @@ export function reasoningRoundKey(messageId: string, endIndex: number): string {
   return `${messageId}:${endIndex}`;
 }
 
-/** A text part with nothing to read in it. Text of an unexpected shape is not assumed blank. */
 export function isBlankTextPart(part: PartLike | undefined): boolean {
   return (
     part?.type === "text" &&
@@ -27,7 +25,7 @@ function belongsToRun(part: PartLike | undefined): boolean {
   return type === "reasoning" || type === "tool-call" || isBlankTextPart(part);
 }
 
-/** `[start, end)` of the thinking, tool call or blank run around `index`; null on answer text. */
+/** Null on answer text. */
 export function foldRun(
   parts: readonly PartLike[],
   index: number,
@@ -42,7 +40,6 @@ export function foldRun(
   return { start, end };
 }
 
-/** Last part of the first reasoning group in the run around `index`; null when there is none. */
 export function leadReasoningEnd(
   parts: readonly PartLike[],
   index: number,
@@ -64,9 +61,6 @@ export function foldEnd(parts: readonly PartLike[], leadEnd: number): number {
   return foldRun(parts, leadEnd)?.end ?? leadEnd + 1;
 }
 
-/** The block a group at `startIndex` folds under: its run's lead, when the group comes after
- *  it. Null for the lead itself, for calls with no thinking before them in the run, and for
- *  anything outside a run. */
 export function governingReasoningEnd(
   parts: readonly PartLike[],
   startIndex: number,
@@ -83,7 +77,7 @@ export function isFoldedReasoningGroup(
   return governingReasoningEnd(parts, startIndex) !== null;
 }
 
-/** Tool calls the lead holds; runs kept visible (tool-fold-exemptions.ts) are excluded. */
+/** Excludes runs kept visible by tool-fold-exemptions.ts. */
 export function countFoldedToolParts(
   parts: readonly PartLike[],
   leadEnd: number,
@@ -107,7 +101,6 @@ export function countFoldedToolParts(
   return count;
 }
 
-/** Sum of the run's reasoning durations, skipping unknown rounds; undefined if none known. */
 export function foldedTurnDuration(
   parts: readonly PartLike[],
   leadEnd: number,
@@ -144,7 +137,6 @@ export function endsFoldedSpan(
   return last === endIndex;
 }
 
-/** Closed-header summary, worded like the tool group trigger so the count matches. */
 export function foldedToolSummary(count: number): string | null {
   if (count <= 0) return null;
   return `${count} tool ${count === 1 ? "call" : "calls"}`;

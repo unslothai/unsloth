@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The chunked (vocab > 65536) cross entropy forward streams its logits chunk with evict_first from
-Volta on, and drops the hint below sm_70 where ptxas rejects it. Compile-only with Triton's own
-ptxas: no launch."""
-
 import pytest
 import torch
 
@@ -58,7 +54,7 @@ def _compile(evict, cc):
             options = {"num_warps": 32},
         )
     except Exception as error:
-        # CUDA 13 ptxas (torch's, picked once Inductor sets TRITON_PTXAS_PATH) has no sm_52 to sm_72.
+        # CUDA 13 ptxas cannot target sm_52 to sm_72.
         if "is not defined for option 'gpu-name'" in str(error):
             pytest.skip(f"the active ptxas cannot target sm_{cc}")
         raise
@@ -74,7 +70,7 @@ def test_chunked_cross_entropy_assembles_before_volta(capability, monkeypatch):
 
 @pytest.mark.parametrize("capability", [(9, 0), (10, 0), (10, 3)])
 def test_chunked_cross_entropy_skips_the_hint_on_sm90_and_sm100(capability, monkeypatch):
-    # Measured slower with the hint: H100 1.6% to 2.4%, B200 1.25%.
+    # The hint is slower on H100 and B200.
     assert _policy(capability, monkeypatch) == ""
 
 

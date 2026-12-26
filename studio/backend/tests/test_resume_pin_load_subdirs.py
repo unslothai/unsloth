@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resume's pinned snapshot probe must use security_load_subdirs, not a hardcoded config.json tuple."""
-
 import json
 
 import pytest
@@ -18,7 +16,7 @@ _PLAIN = "unsloth/Llama-3.2-1B-Instruct"
 
 @pytest.fixture
 def cache_root(tmp_path, monkeypatch):
-    """A tmp dir registered as an HF cache root, as validated_repo_cache_path requires."""
+    """validated_repo_cache_path requires a registered HF cache root."""
     from hub.utils import hf_cache_state
 
     root = tmp_path / "hub"
@@ -41,7 +39,6 @@ def bicodec_subdirs(monkeypatch):
 
 @pytest.fixture
 def offline(monkeypatch):
-    """Offline is where the miss is unrecoverable, so it is the sharpest observable."""
     monkeypatch.setattr(training_routes, "hf_env_offline", lambda: True)
 
 
@@ -94,7 +91,6 @@ def test_a_pinned_root_loading_snapshot_is_unaffected(cache_root, bicodec_subdir
 
 
 def test_an_empty_pinned_snapshot_is_still_refused(cache_root, bicodec_subdirs, offline):
-    """Widening the probe must not turn "nothing usable here" into a false positive."""
     snapshot = _snapshot(cache_root, _BICODEC)
     (snapshot / "config.yaml").write_text("sample_rate: 16000\n")
     (snapshot / "LLM").mkdir()
@@ -117,7 +113,6 @@ def test_resume_keeps_the_checkpoints_own_pin(cache_root, bicodec_subdirs, offli
 
 
 def test_load_subdir_lookup_failure_degrades_to_root_only(cache_root, offline, monkeypatch):
-    """Detection can raise offline or for a gated repo; resume must not break with it."""
     import utils.security as security_pkg
 
     def boom(

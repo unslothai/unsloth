@@ -1,14 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
-# Opens one PR on ci/lemonade-pins when Lemonade or FastFlowLM has a newer stable release.
-# The pins stay a reviewed choice. PRs opened with GITHUB_TOKEN start no CI: close and reopen.
+# PRs opened with GITHUB_TOKEN start no CI: close and reopen.
 
 name: Lemonade and FastFlowLM pin update
 
 on:
   schedule:
-    - cron: '41 7 * * *'   # 07:41 UTC daily, off the cron rush
+    - cron: '41 7 * * *'
   workflow_dispatch:
 
 concurrency:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Maps which branches read the finetune_* selectors, so no guard fires where they are ignored."""
-
 import ast
 import inspect
 import itertools
@@ -71,7 +69,7 @@ SELECTOR_CASES = {
 
 _DEFAULT_LEAVES = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 
-# "all-linear" turns every selector on; MLX's filter strips only attention/MLP names.
+# MLX's filter strips only attention/MLP names from "all-linear".
 TARGET_MODULE_CASES = {
     "unset": None,
     "empty": [],
@@ -86,8 +84,6 @@ TARGET_MODULE_CASES = {
 
 
 class _Trainer:
-    """Stands in for the detection result pre_detect leaves on the trainer."""
-
     def __init__(self, branch: str):
         self.is_vlm = branch == "vlm"
         self.is_audio_vlm = branch == "audio_vlm"
@@ -104,7 +100,6 @@ def _request_config(
     selectors: dict,
     target_modules = None,
 ) -> dict:
-    """Build the config as /training/start does; omitted fields get request-model defaults."""
     request = TrainingStartRequest(
         model_name = "unsloth/Llama-3.2-1B-Instruct",
         training_type = training_type,
@@ -112,7 +107,7 @@ def _request_config(
         target_modules = target_modules,
         **selectors,
     )
-    # The route sends an empty list through as None, so the worker never sees a falsy list.
+    # The route sends an empty list through as None.
     config = {
         "training_type": training_type,
         "target_modules": request.target_modules if request.target_modules else None,
@@ -150,7 +145,6 @@ def _mlx_guard_fires(config: dict) -> bool:
 
 
 def _cuda_targets(config: dict, branch: str) -> str:
-    """The adapter target set the CUDA worker ends up with, once the guard has passed."""
     training_type = config["training_type"]
     if training_type == "Full Finetuning":
         return "no adapter (full finetuning)"
@@ -226,7 +220,6 @@ def test_mlx_guard_only_fires_on_an_empty_module_selection(
     vision, language, attention, mlp = _finetune_selectors(config)
     targets = config.get("target_modules")
 
-    # No list means the default seven; with one, text needs a layer family unless a CPT target.
     if not targets:
         empty = not (attention or mlp)
     else:
@@ -238,7 +231,6 @@ def test_mlx_guard_only_fires_on_an_empty_module_selection(
 
 @pytest.mark.parametrize("branch", BRANCHES)
 def test_omitted_selectors_never_trip_either_guard(branch):
-    """Omitted selectors train language attention and MLP on every branch instead of failing."""
     for training_type in TRAINING_TYPES:
         config = _request_config(training_type, branch, {})
 
@@ -254,9 +246,6 @@ def test_omitted_selectors_never_trip_either_guard(branch):
 
 
 def test_pre_pr_omitted_selectors_would_have_been_rejected_on_a_vlm():
-    """What the flip fixes. Before it, the request model defaulted all three language-side
-    selectors False, so an API caller that omitted them reached get_peft_regex with nothing
-    selected and got "No layers to finetune" only after the weights were resident."""
     pre_pr = {
         "training_type": "LoRA/QLoRA",
         "finetune_vision_layers": False,
@@ -291,9 +280,7 @@ def test_every_selector_combination_is_covered_by_a_named_case():
 
 @pytest.mark.parametrize("flags", list(itertools.product((False, True), repeat = 4)))
 def test_cuda_guard_matches_get_peft_regex_for_the_whole_product(flags):
-    """Exhaustive 2^4. get_peft_regex raises unless a layer family AND a module type is on
-    (unsloth_zoo/peft_utils.py: "No layers to finetune" / "No modules to finetune"), and the
-    guard must fire on exactly that set, never wider."""
+    """get_peft_regex (unsloth_zoo/peft_utils.py) raises unless a layer family and module type are on."""
     vision, language, attention, mlp = flags
     config = {
         "training_type": "LoRA/QLoRA",
@@ -308,9 +295,7 @@ def test_cuda_guard_matches_get_peft_regex_for_the_whole_product(flags):
 
 
 def test_selector_defaults_match_the_cuda_consumer():
-    """A config assembled outside the request model (an old job record, the CLI adapter)
-    can omit the keys entirely. 4d reads all four with config.get(..., True), so a guard that
-    read finetune_vision_layers as False would reject a vision-only run that trains fine."""
+    """Configs built outside the request model can omit the keys."""
     assert _finetune_selectors({}) == (True, True, True, True)
 
 
@@ -347,7 +332,6 @@ def test_pre_detect_training_model_runs_the_guard():
     with pytest.raises(ValueError, match = "Nothing to train"):
         _pre_detect_training_model(trainer, config, "model", None, "model", False)
 
-    # Detection still ran first: the guard needs the branch it settles.
     assert len(trainer.pre_detect_calls) == 1
 
 
@@ -361,8 +345,7 @@ def test_pre_detect_training_model_leaves_a_valid_run_alone():
 
 
 def test_mlx_worker_calls_the_guard_in_its_lora_branch():
-    """_run_mlx_training imports mlx, so it cannot be invoked off Apple Silicon. Run its guard
-    statement alone instead, and pin it above the from_pretrained below it."""
+    """_run_mlx_training imports mlx, so off Apple Silicon only its guard statement is run."""
     source = textwrap.dedent(inspect.getsource(_run_mlx_training))
     tree = ast.parse(source)
     calls = [
@@ -401,9 +384,7 @@ def test_mlx_worker_calls_the_guard_in_its_lora_branch():
 
     assert guarded_call(True)
     assert not guarded_call(False)
-    # A continued adapter keeps its own targets, so the requested ones are not checked.
     assert not guarded_call(True, model_format = "adapter")
-    # CPT builds its adapter from target_modules alone, as on CUDA.
     assert not guarded_call(True, is_cpt = True)
 
     from_pretrained_lines = [
@@ -418,7 +399,6 @@ def test_mlx_worker_calls_the_guard_in_its_lora_branch():
 
 
 def test_all_linear_vlm_run_with_the_selectors_off_is_not_rejected():
-    """An all-linear VLM run with the selectors off is valid, since it trains every linear layer."""
     for branch in _CUDA_BRANCHES_READING_SELECTORS:
         config = _request_config("LoRA/QLoRA", branch, SELECTOR_CASES["all_false"], ["all-linear"])
 
@@ -436,8 +416,7 @@ def test_all_linear_as_a_bare_string_is_recognised_too():
 
 
 def test_all_linear_alongside_other_leaves_is_not_the_keyword():
-    """The caller strips "all-linear" out of a longer list and keeps the rest, so the
-    selectors do apply and an empty selection is still nothing to train."""
+    """The caller strips "all-linear" from a longer list, so the selectors still apply."""
     config = _request_config(
         "LoRA/QLoRA", "vlm", SELECTOR_CASES["all_false"], ["all-linear", "lm_head"]
     )
@@ -449,7 +428,7 @@ def test_all_linear_alongside_other_leaves_is_not_the_keyword():
 
 @pytest.mark.parametrize("target_modules", [["lm_head"], ["embed_tokens"], ["lm_head", "Wqkv"]])
 def test_mlx_keeps_a_target_the_loader_trains_whatever_the_flags_say(target_modules):
-    """embed_tokens and lm_head train via get_peft_model CPT, so preflight never refuses them."""
+    """embed_tokens and lm_head train via get_peft_model CPT."""
     config = _request_config("LoRA/QLoRA", "text", SELECTOR_CASES["all_false"], target_modules)
 
     _check_mlx_finetune_targets(config)
@@ -457,13 +436,7 @@ def test_mlx_keeps_a_target_the_loader_trains_whatever_the_flags_say(target_modu
 
 @pytest.mark.parametrize("target_modules", [["Wqkv"], ["c_fc"], ["all-linear"]])
 def test_mlx_refuses_an_all_false_request_whose_targets_need_a_layer_family(target_modules):
-    """Surviving the module-type filter is not the same as training.
-
-    These names are not attention or MLP leaves, so get_peft_model's filter keeps them -- but
-    the text branch then gates the LoRA application on finetune_language_layers, and with all
-    four selectors off the worker's back-fill (which only fires when a module type is on)
-    never turns it back on. The run applies no adapters at all: a warning, and a model with
-    no trainable parameters. A VLM raises, but only after the weights are loaded."""
+    """get_peft_model applies no text adapter without finetune_language_layers."""
     config = _request_config("LoRA/QLoRA", "text", SELECTOR_CASES["all_false"], target_modules)
 
     with pytest.raises(ValueError, match = "Nothing to train"):
@@ -472,9 +445,6 @@ def test_mlx_refuses_an_all_false_request_whose_targets_need_a_layer_family(targ
 
 @pytest.mark.parametrize("target_modules", [["Wqkv"], ["c_fc"], ["all-linear"]])
 def test_mlx_keeps_those_same_targets_once_a_layer_family_is_on(target_modules):
-    """The refusal above is about the layer families, not the names. With
-    finetune_language_layers on, the filter keeps these and they train, so refusing here
-    would turn a working run away."""
     selectors = {**SELECTOR_CASES["all_false"], "finetune_language_layers": True}
     config = _request_config("LoRA/QLoRA", "text", selectors, target_modules)
 
@@ -489,7 +459,6 @@ def test_mlx_still_rejects_an_empty_module_selection_on_the_defaults():
 
 
 def test_the_error_names_every_field_the_caller_has_to_set():
-    """The error must name the request fields, not internal flags, so an API caller can fix it."""
     config = _request_config("LoRA/QLoRA", "vlm", SELECTOR_CASES["all_false"], None)
 
     with pytest.raises(ValueError) as excinfo:
@@ -502,14 +471,13 @@ def test_the_error_names_every_field_the_caller_has_to_set():
 
 
 def test_mlx_reads_the_vision_selector_with_the_mlx_default_not_the_cuda_one():
-    """MLX reads a missing vision selector as False, not the CUDA default True, or old configs pass."""
+    """MLX reads a missing vision selector as False, unlike the CUDA default True."""
     config = {
         "training_type": "LoRA/QLoRA",
         "target_modules": ["Wqkv"],
         "finetune_language_layers": False,
         "finetune_attention_modules": False,
         "finetune_mlp_modules": False,
-        # finetune_vision_layers deliberately absent.
     }
     assert _finetune_selectors(config)[0] is True, "the helper still reports the CUDA default"
 
@@ -518,9 +486,7 @@ def test_mlx_reads_the_vision_selector_with_the_mlx_default_not_the_cuda_one():
 
 
 def test_the_preflight_still_lets_a_vision_only_selection_through():
-    """It runs before detection, so it cannot tell a VLM from a text model. A VLM whose
-    vision tower is the only thing selected does train, and refusing it here would turn a
-    working run away; `_check_mlx_effective_targets` settles it once is_vlm is known."""
+    """The preflight runs before detection, so it cannot tell a VLM from a text model."""
     config = {
         "training_type": "LoRA/QLoRA",
         "target_modules": ["Wqkv"],
@@ -534,7 +500,6 @@ def test_the_preflight_still_lets_a_vision_only_selection_through():
 
 
 def test_the_effective_check_refuses_a_text_run_whose_only_selection_was_vision():
-    """Vision-only selection on a text run leaves no layer family on; get_peft_model applies no adapter."""
     config = {"training_type": "LoRA/QLoRA", "target_modules": ["Wqkv"]}
 
     with pytest.raises(ValueError, match = "Nothing to train"):
@@ -552,15 +517,13 @@ def test_the_effective_check_passes_whenever_a_layer_family_survives(language, v
     "target_modules", [["lm_head"], ["embed_tokens"], ["all-linear", "lm_head"]]
 )
 def test_the_effective_check_still_spares_a_cpt_target(target_modules):
-    """embed_tokens and lm_head train on the CPT path with both layer families off."""
     config = {"training_type": "LoRA/QLoRA", "target_modules": target_modules}
 
     _check_mlx_effective_targets(config, finetune_language = False, finetune_vision = False)
 
 
 def test_the_effective_check_runs_after_the_back_fill_at_the_mlx_call_site():
-    """Structural. Asked before the back-fill it would refuse runs that go on to train, and
-    asked before `finetune_vision` is narrowed by is_vlm it is just the preflight again."""
+    """Must run after the finetune_language back-fill and the is_vlm narrowing of finetune_vision."""
     import inspect
 
     from core.training import worker

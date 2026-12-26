@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Square, low-whitespace emojis fill the round frame; publicAssetUrl for spaces and subpaths.
+// publicAssetUrl handles spaces and subpaths.
 export const SLOTH_AVATARS: readonly string[] = [
   "Sloth emojis/large sloth yay.png",
   "Sloth emojis/large sloth heart.png",

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each model's compile bundle holds its own artifacts, not every artifact torch collected since startup.
-
-Real ``torch.compiler`` save / load and torch's real artifact collector, fed synthetic Inductor artifacts."""
-
 from __future__ import annotations
 
 import types
@@ -22,7 +18,7 @@ _PAYLOAD = 64 << 10
 
 @pytest.fixture
 def collector(monkeypatch, tmp_path):
-    from torch._inductor.codecache import InductorCacheArtifact  # noqa: F401 - registers the type
+    from torch._inductor.codecache import InductorCacheArtifact
 
     monkeypatch.setenv(cc._ENV_MODE, "on")
     monkeypatch.setenv(cc._ENV_SYNC, "1")
@@ -30,7 +26,7 @@ def collector(monkeypatch, tmp_path):
     monkeypatch.delenv(ISOLATE_ENV, raising = False)
     monkeypatch.setattr(cc, "_live_dirs", {})
     # synthetic artifacts never populate a real inductor cache
-    monkeypatch.setattr(_cache.CacheArtifact, "populate_cache", lambda self: None)
+    monkeypatch.setattr(InductorCacheArtifact, "populate_cache", lambda self: None)
     with _cache.CacheArtifactManager.with_fresh_cache():
         yield
 
@@ -67,9 +63,7 @@ def _keys(ctx) -> set:
 def test_each_models_bundle_holds_only_its_own_artifacts(collector):
     ctxs = [_lifecycle(name) for name in ("alpha", "beta", "gamma", "delta")]
     sizes = [c.bundle.stat().st_size for c in ctxs]
-    assert (
-        max(sizes) - min(sizes) < 1024
-    )  # 1 artifact each; torch's collector alone gives 1, 2, 3, 4
+    assert max(sizes) - min(sizes) < 1024
     assert [_keys(c) for c in ctxs] == [{f"{n}-graph"} for n in ("alpha", "beta", "gamma", "delta")]
 
 
@@ -90,7 +84,7 @@ def test_the_isolation_switch_keeps_torchs_accumulating_collector(collector, mon
 
 
 def test_a_bundle_still_live_keeps_the_collector(collector):
-    # a reload overlapping its predecessor's teardown: the live model's pending artifacts are not dropped
+    # A reload may overlap teardown: the live model's pending artifacts must survive.
     first = _lifecycle("alpha", restore = False)
     second = _lifecycle("beta")
     assert _keys(second) == {"alpha-graph", "beta-graph"}
@@ -112,7 +106,7 @@ def test_a_running_compile_is_never_waited_for(collector, monkeypatch):
 
 
 def test_a_torch_without_the_grouped_bundle_helpers_keeps_the_collector(collector, monkeypatch):
-    # clearing without the per-group (de)serializers dropped reused graphs from the next bundle
+    # Clearing without the per-group (de)serializers dropped reused graphs.
     monkeypatch.delattr(_cache, "_serialize_single_cache")
     monkeypatch.delattr(_cache, "_deserialize_single_cache")
     _record("pending")
@@ -120,7 +114,7 @@ def test_a_torch_without_the_grouped_bundle_helpers_keeps_the_collector(collecto
     assert _cache.CacheArtifactManager.need_serialize()
 
 
-# Real CPU Inductor: a later model of the same classes runs earlier graphs from memory and records nothing.
+# A later same-class model reuses in-memory graphs and records nothing.
 
 
 class _Net(torch.nn.Module):
@@ -218,7 +212,6 @@ def test_a_model_reusing_an_earlier_models_compiled_graph_still_gets_a_bundle(
     graphs = _unique_graphs()
     second, second_saved = _compiled_lifecycle("model_b", _Net(2.0, graph_break))
     assert first.key != second.key
-    # model_b compiled nothing: it ran model_a's graphs from Dynamo's in-memory cache
     assert _unique_graphs() == graphs
     assert first_saved and second_saved
     assert _inductor_keys(second) == _inductor_keys(first) != set()
@@ -248,5 +241,4 @@ def test_a_graph_recompiled_at_an_unchanged_entry_count_is_still_kept(real_compi
     second, _ = _compiled_lifecycle("model_b", _Net(2.0), shapes = ((8, 16),), reset_dynamo = True)
     third, saved = _compiled_lifecycle("model_c", _Net(3.0), shapes = ((8, 16),))
     assert saved and _inductor_keys(second) - _inductor_keys(first)
-    # model_a's graph left Dynamo, so its artifacts are not carried
     assert _inductor_keys(third) == _inductor_keys(second)

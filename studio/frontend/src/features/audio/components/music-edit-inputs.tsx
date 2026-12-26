@@ -123,6 +123,7 @@ export function MusicEditInputs({
               durationS={preview.durationS}
               src={preview.src}
               label={preview.label}
+              onError={preview.onError}
               ranges={draft.ranges}
               onChange={(ranges) => onChange({ ranges })}
               maxRanges={maxRanges}
@@ -135,6 +136,7 @@ export function MusicEditInputs({
               durationS={preview.durationS}
               src={preview.src}
               label={preview.label}
+              onError={preview.onError}
               tailS={action === "extend" ? (draggedExtendS ?? draft.extendS) : 0}
             />
           )

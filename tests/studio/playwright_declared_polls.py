@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Observes the idle app in a browser and fails on any poll path missing from the log budget."""
-
 from __future__ import annotations
 
 import json
@@ -37,12 +35,11 @@ SETTLE_S = float(os.environ.get("PW_POLL_SETTLE_S", "20"))
 WATCH_S = float(os.environ.get("PW_POLL_WATCH_S", "75"))
 WALL_TIMEOUT_S = SETTLE_S + WATCH_S + 180
 
-# Three identical idle requests is a timer; anything cleverer is a coin toss on a shared runner.
 POLL_THRESHOLD = 3
 
 SECTIONS = ("Model hub", "Projects", "Images", "Train", "New chat")
 
-# Measured floor: a no-GPU walk repeats exactly /api/inference/monitor and /api/export/status.
+# A no-GPU walk repeats two paths.
 MIN_POLLED_PATHS = int(os.environ.get("PW_POLL_MIN_PATHS", "2"))
 
 
@@ -68,14 +65,12 @@ def api(
 
 
 def normalize(url: str) -> str:
-    """Path only: the query string is part of the middleware dedup identity, but a poll declares a
-    PATH, and a cursor or cache-buster would make every hit look unique, hiding the poll."""
+    """A cache-buster query would hide a poll."""
     return urlsplit(url).path
 
 
 def studio_path(url: str, base: str) -> str | None:
-    """Path of a request to this Studio, else None; huggingface.co calls go straight from the
-    browser, and counting their /api/models by path read as an undeclared poll."""
+    """The browser's huggingface.co /api/models calls are not Studio polls."""
     request, studio = urlsplit(url), urlsplit(base)
     if (request.scheme, request.netloc) != (studio.scheme, studio.netloc):
         return None
@@ -89,7 +84,6 @@ def main() -> int:
         info("FAIL backend never became healthy")
         return 1
 
-    # Tolerate an already-rotated password so a second suite on the same instance can still log in.
     try:
         token = api("/api/auth/login", {"username": "unsloth", "password": OLD})["access_token"]
     except urllib.error.HTTPError as exc:
@@ -112,7 +106,7 @@ def main() -> int:
     )
 
     seen: Counter[str] = Counter()
-    # Count per dwell: a per-view fetch repeated across sections would look like a timer in the total.
+    # Count per dwell, or per-view fetches across sections look like a timer.
     dwell_counts: Counter[str] = Counter()
     per_dwell_max: Counter[str] = Counter()
     counting = False
@@ -146,7 +140,7 @@ def main() -> int:
         page.wait_for_timeout(int(SETTLE_S * 1000))
         counting = True
 
-        # Most timers belong to a section, so dwell on each long enough for a 5s poll to fire several times.
+        # Dwell long enough for a 5s poll to fire several times.
         dwell = max(int(WATCH_S * 1000 / (len(SECTIONS) + 1)), 20_000)
         for label in SECTIONS:
             try:
@@ -199,7 +193,7 @@ def main() -> int:
             info(f"  {path}  {n}x")
         return 1
 
-    # Declared-but-unobserved is not a failure: some polls only run while a pane is open.
+    # Unobserved polls are fine: some run only while a pane is open.
     unobserved = sorted(declared - set(polled))
     if unobserved:
         info(

@@ -111,7 +111,7 @@ def test_half_dtypes_keep_flash(monkeypatch):
 
 
 def test_float32_does_not_reroute_an_explicit_non_flash_request(monkeypatch):
-    """float32 may only veto flash; the flash ladder would re-answer explicit non-flash requests."""
+    """float32 may only veto flash, not re-answer explicit non-flash requests."""
     _set_flex_available(monkeypatch, True)
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
 
@@ -130,7 +130,6 @@ def test_float32_does_not_reroute_an_explicit_non_flash_request(monkeypatch):
 
 
 def test_float32_still_downgrades_an_explicit_flash_request(monkeypatch):
-    """The narrowing above must not let a flash request through on float32."""
     _set_flex_available(monkeypatch, True)
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     config = _config("qwen2")
@@ -147,7 +146,6 @@ def test_float32_still_downgrades_an_explicit_flash_request(monkeypatch):
 
 
 def test_config_disable_reason_still_reroutes_a_non_flash_request(monkeypatch):
-    """Only the float32 reason is narrowed - a config-driven one keeps its old behaviour."""
     _set_flex_available(monkeypatch, True)
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     config = _config("gemma3", head_dim = 512)
@@ -164,7 +162,7 @@ def test_config_disable_reason_still_reroutes_a_non_flash_request(monkeypatch):
 
 
 def test_float32_does_not_let_a_config_seeded_eager_win(monkeypatch):
-    """A checkpoint's attn_implementation eager must not steer float32 off sdpa; bfloat16 stays on sdpa."""
+    """A checkpoint's eager setting must not steer float32 off sdpa."""
     _set_flex_available(monkeypatch, True)
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", False)
 
@@ -182,7 +180,6 @@ def test_float32_does_not_let_a_config_seeded_eager_win(monkeypatch):
 
 
 def test_float32_with_flash_available_and_config_seeded_eager_lands_on_sdpa(monkeypatch):
-    """Same shape, but flash was genuinely on the table - the fallback is sdpa, not eager."""
     _set_flex_available(monkeypatch, True)
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     config = _config("qwen2", _attn_implementation = "eager")
@@ -198,7 +195,6 @@ def test_float32_with_flash_available_and_config_seeded_eager_lands_on_sdpa(monk
 
 
 def test_config_disable_reason_still_honors_a_config_seeded_eager(monkeypatch):
-    """The narrowing is float32-only: a real flash exclusion keeps reading the config."""
     _set_flex_available(monkeypatch, True)
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     config = _config("qwen2", head_dim = 512, _attn_implementation = "eager")

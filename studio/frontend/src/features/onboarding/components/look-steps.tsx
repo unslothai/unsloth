@@ -34,6 +34,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useMemo, useRef, useState } from "react";
+import { LIGHT_CARD } from "../lib/card";
 import {
   WALLPAPER_PRESETS,
   type WallpaperPreset,
@@ -139,7 +140,10 @@ function ModeCard({
       type="button"
       aria-pressed={active}
       onClick={onPick}
-      className="bg-muted/50 hover:bg-muted relative flex flex-col rounded-xl p-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "relative flex flex-col rounded-xl p-1.5 text-left transition-colors outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring dark:bg-muted/50 dark:shadow-none dark:hover:bg-muted",
+        LIGHT_CARD,
+      )}
     >
       <span className="block aspect-[16/9] overflow-hidden rounded-md">
         {mode.value === "system" ? (
@@ -244,7 +248,7 @@ function Swatches() {
   const { palette, setPalette } = usePalette();
   const standard = t("settings.appearance.palette.standard");
   return (
-    <div className="flex flex-wrap items-center justify-end gap-1.5">
+    <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:gap-0">
       {SWATCHES.map((id) => {
         const colors = COLOR_THEMES[id][resolved];
         return (
@@ -255,7 +259,7 @@ function Swatches() {
             aria-label={paletteName(id, standard)}
             title={paletteName(id, standard)}
             onClick={() => setPalette(id)}
-            className="relative flex size-8 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative flex size-8 max-sm:size-7 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span
               className="size-6 rounded-full"

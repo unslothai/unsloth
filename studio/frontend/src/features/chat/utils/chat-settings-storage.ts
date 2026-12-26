@@ -26,6 +26,7 @@ import {
 } from "../presets/preset-policy";
 import type { ReasoningEffort } from "../stores/chat-runtime-store";
 import { MAX_SAMPLING_SEED } from "../types/runtime";
+import { boundedMcpServerIds } from "./thread-scoped-settings.ts";
 import {
   assignSanitizedMirroredSettings,
   hasNoMirroredSettings,
@@ -131,11 +132,9 @@ function loadBool(key: string): boolean | undefined {
   return undefined;
 }
 
-function loadInt(key: string, min: number): number | undefined {
+function loadInt(key: string): number | undefined {
   const raw = getStorageItem(key);
-  if (raw == null || raw.trim() === "") return undefined;
-  const value = Number(raw);
-  return Number.isInteger(value) && value >= min ? value : undefined;
+  return raw?.trim() ? Number(raw) : undefined;
 }
 
 function sanitizeInferenceParams(
@@ -260,6 +259,25 @@ function sanitizeBool(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
+function sanitizeAutoCompactPercent(value: unknown): number | undefined {
+  if (value === 0) return 0;
+  return typeof value === "number" && Number.isInteger(value) && value >= 10 && value <= 100
+    ? value
+    : undefined;
+}
+
+function sanitizeAutoCompactPercentByModel(
+  value: unknown,
+): Record<string, number> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const byModel: Record<string, number> = {};
+  for (const [model, percent] of Object.entries(value)) {
+    const sanitized = sanitizeAutoCompactPercent(percent);
+    if (model && sanitized !== undefined) byModel[model] = sanitized;
+  }
+  return byModel;
+}
+
 function sanitizeInt(value: unknown, min: number): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= min
     ? value
@@ -288,94 +306,82 @@ export function normalizeSavedChatSettings(value: unknown): PersistedChatSetting
   return settings;
 }
 
+function sanitizeForgetInferenceParams(
+  value: unknown,
+): Record<string, string[]> | undefined {
+  if (!isRecord(value)) return undefined;
+  const forget: Record<string, string[]> = {};
+  for (const [id, keys] of Object.entries(value)) {
+    if (!id || !Array.isArray(keys)) continue;
+    const named = keys.filter((key): key is string => typeof key === "string");
+    if (named.length > 0) forget[id] = named;
+  }
+  return hasKeys(forget) ? forget : undefined;
+}
+
+function sanitizeCustomPresetEdits(
+  value: unknown,
+): Record<string, PersistedChatPreset | null> | undefined {
+  if (!isRecord(value)) return undefined;
+  const edits: Record<string, PersistedChatPreset | null> = {};
+  for (const [name, preset] of Object.entries(value)) {
+    const [saved] = sanitizeCustomPresets([preset]) ?? [];
+    if (preset === null) edits[name] = null;
+    else if (saved?.name === name) edits[name] = saved;
+  }
+  return hasKeys(edits) ? edits : undefined;
+}
+
+type SettingSanitizers = {
+  [K in keyof PersistedChatSettings]?: (
+    value: unknown,
+  ) => PersistedChatSettings[K] | undefined;
+};
+
+/** In the order they are sent; the settings mirrored-chat-settings.ts owns follow them. */
+const SETTING_SANITIZERS = {
+  inferenceParams: sanitizeInferenceParams,
+  inferenceParamsByModel: sanitizeInferenceParamsByModel,
+  forgetInferenceParamsByModel: sanitizeForgetInferenceParams,
+  rememberParamsPerModel: sanitizeBool,
+  customPresets: sanitizeCustomPresets,
+  editCustomPresets: sanitizeCustomPresetEdits,
+  activePreset: (value) =>
+    (typeof value === "string" && value.trim()) || undefined,
+  activePresetSource: sanitizePresetSource,
+  presetEditedKeys: sanitizePresetEditedKeys,
+  autoTitle: sanitizeBool,
+  reasoningEffort: sanitizeReasoningEffort,
+  preserveThinking: sanitizeBool,
+  collapseHtmlArtifacts: sanitizeBool,
+  allowArtifactNetworkAccess: sanitizeBool,
+  autoHealToolCalls: sanitizeBool,
+  nudgeToolCalls: sanitizeBool,
+  deduplicateToolCalls: sanitizeBool,
+  autoCompactEnabled: sanitizeBool,
+  autoCompactPercent: sanitizeAutoCompactPercent,
+  autoCompactPercentByModel: sanitizeAutoCompactPercentByModel,
+  keepRunningWhenTabClosed: sanitizeBool,
+  maxToolCallsPerMessage: (value) => sanitizeInt(value, 0),
+  toolCallTimeout: (value) => sanitizeInt(value, 1),
+} satisfies SettingSanitizers;
+
+const SETTING_KEYS = Object.keys(
+  SETTING_SANITIZERS,
+) as (keyof typeof SETTING_SANITIZERS)[];
+
 export function sanitizeChatSettings(value: unknown): PersistedChatSettings {
   if (!isRecord(value)) return {};
 
-  const settings: PersistedChatSettings = {};
-  const inferenceParams = sanitizeInferenceParams(value.inferenceParams);
-  const inferenceParamsByModel = sanitizeInferenceParamsByModel(
-    value.inferenceParamsByModel,
-  );
-  const rememberParamsPerModel = sanitizeBool(value.rememberParamsPerModel);
-  const customPresets = sanitizeCustomPresets(value.customPresets);
-  const activePresetSource = sanitizePresetSource(value.activePresetSource);
-  const presetEditedKeys = sanitizePresetEditedKeys(value.presetEditedKeys);
-  const reasoningEffort = sanitizeReasoningEffort(value.reasoningEffort);
-  const autoTitle = sanitizeBool(value.autoTitle);
-  const preserveThinking = sanitizeBool(value.preserveThinking);
-  const collapseHtmlArtifacts = sanitizeBool(value.collapseHtmlArtifacts);
-  const allowArtifactNetworkAccess = sanitizeBool(
-    value.allowArtifactNetworkAccess,
-  );
-  const autoHealToolCalls = sanitizeBool(value.autoHealToolCalls);
-  const nudgeToolCalls = sanitizeBool(value.nudgeToolCalls);
-  const deduplicateToolCalls = sanitizeBool(value.deduplicateToolCalls);
-  const autoCompactEnabled = sanitizeBool(value.autoCompactEnabled);
-  const keepRunningWhenTabClosed = sanitizeBool(value.keepRunningWhenTabClosed);
-  const maxToolCallsPerMessage = sanitizeInt(value.maxToolCallsPerMessage, 0);
-  const toolCallTimeout = sanitizeInt(value.toolCallTimeout, 1);
-
-  if (inferenceParams) settings.inferenceParams = inferenceParams;
-  if (inferenceParamsByModel) {
-    settings.inferenceParamsByModel = inferenceParamsByModel;
+  const settings: Record<string, unknown> = {};
+  for (const key of SETTING_KEYS) {
+    const sanitized = SETTING_SANITIZERS[key](value[key]);
+    if (sanitized !== undefined) settings[key] = sanitized;
   }
-  if (isRecord(value.forgetInferenceParamsByModel)) {
-    const forget: Record<string, string[]> = {};
-    for (const [id, keys] of Object.entries(value.forgetInferenceParamsByModel)) {
-      if (!id || !Array.isArray(keys)) continue;
-      const named = keys.filter((key): key is string => typeof key === "string");
-      if (named.length > 0) forget[id] = named;
-    }
-    if (hasKeys(forget)) settings.forgetInferenceParamsByModel = forget;
-  }
-  if (rememberParamsPerModel !== undefined) {
-    settings.rememberParamsPerModel = rememberParamsPerModel;
-  }
-  if (customPresets !== undefined) settings.customPresets = customPresets;
-  if (isRecord(value.editCustomPresets)) {
-    const edits: Record<string, PersistedChatPreset | null> = {};
-    for (const [name, preset] of Object.entries(value.editCustomPresets)) {
-      const [saved] = sanitizeCustomPresets([preset]) ?? [];
-      if (preset === null) edits[name] = null;
-      else if (saved?.name === name) edits[name] = saved;
-    }
-    if (hasKeys(edits)) settings.editCustomPresets = edits;
-  }
-  if (typeof value.activePreset === "string" && value.activePreset.trim()) {
-    settings.activePreset = value.activePreset.trim();
-  }
-  if (activePresetSource) settings.activePresetSource = activePresetSource;
-  if (presetEditedKeys) settings.presetEditedKeys = presetEditedKeys;
-  if (autoTitle !== undefined) settings.autoTitle = autoTitle;
-  if (reasoningEffort) settings.reasoningEffort = reasoningEffort;
-  if (preserveThinking !== undefined)
-    settings.preserveThinking = preserveThinking;
-  if (collapseHtmlArtifacts !== undefined) {
-    settings.collapseHtmlArtifacts = collapseHtmlArtifacts;
-  }
-  if (allowArtifactNetworkAccess !== undefined) {
-    settings.allowArtifactNetworkAccess = allowArtifactNetworkAccess;
-  }
-  if (autoHealToolCalls !== undefined) {
-    settings.autoHealToolCalls = autoHealToolCalls;
-  }
-  if (nudgeToolCalls !== undefined) {
-    settings.nudgeToolCalls = nudgeToolCalls;
-  }
-  if (deduplicateToolCalls !== undefined) {
-    settings.deduplicateToolCalls = deduplicateToolCalls;
-  }
-  if (autoCompactEnabled !== undefined) {
-    settings.autoCompactEnabled = autoCompactEnabled;
-  }
-  if (keepRunningWhenTabClosed !== undefined) {
-    settings.keepRunningWhenTabClosed = keepRunningWhenTabClosed;
-  }
-  if (maxToolCallsPerMessage !== undefined) {
-    settings.maxToolCallsPerMessage = maxToolCallsPerMessage;
-  }
-  if (toolCallTimeout !== undefined) settings.toolCallTimeout = toolCallTimeout;
   assignSanitizedMirroredSettings(value, settings);
+  if (Array.isArray(value.mcpChatServerIds)) {
+    settings.mcpChatServerIds = boundedMcpServerIds(value.mcpChatServerIds);
+  }
 
   return settings;
 }
@@ -422,96 +428,49 @@ function loadLegacySystemPromptPresets(
 
 export function isEmptyChatSettings(settings: PersistedChatSettings): boolean {
   return (
-    (!settings.inferenceParams || !hasKeys(settings.inferenceParams)) &&
-    settings.inferenceParamsByModel === undefined &&
-    settings.rememberParamsPerModel === undefined &&
-    settings.customPresets === undefined &&
-    settings.activePreset === undefined &&
-    settings.activePresetSource === undefined &&
-    settings.presetEditedKeys === undefined &&
-    settings.autoTitle === undefined &&
-    settings.reasoningEffort === undefined &&
-    settings.preserveThinking === undefined &&
-    settings.collapseHtmlArtifacts === undefined &&
-    settings.allowArtifactNetworkAccess === undefined &&
-    settings.autoHealToolCalls === undefined &&
-    settings.nudgeToolCalls === undefined &&
-    settings.deduplicateToolCalls === undefined &&
-    settings.autoCompactEnabled === undefined &&
-    settings.keepRunningWhenTabClosed === undefined &&
-    settings.maxToolCallsPerMessage === undefined &&
-    settings.toolCallTimeout === undefined &&
+    !hasKeys(settings.inferenceParams ?? {}) &&
+    SETTING_KEYS.every(
+      (key) =>
+        key === "inferenceParams" ||
+        // Edit instructions for a save: alone they are no settings.
+        key === "forgetInferenceParamsByModel" ||
+        key === "editCustomPresets" ||
+        settings[key] === undefined,
+    ) &&
     hasNoMirroredSettings(settings)
   );
 }
 
 export function loadLegacyChatSettings(): PersistedChatSettings {
-  const settings: PersistedChatSettings = {};
   const rawCustomPresets = getStorageItem(CHAT_PRESETS_KEY);
-  const rawLegacyPromptPresets = getStorageItem(LEGACY_CHAT_SYSTEM_PROMPTS_KEY);
   const hasLegacyPresetStorage =
-    rawCustomPresets !== null || rawLegacyPromptPresets !== null;
-  const inferenceParams = sanitizeInferenceParams(
-    parseJson(getStorageItem(INFERENCE_PARAMS_KEY)),
-  );
-  const customPresets = sanitizeCustomPresets(parseJson(rawCustomPresets));
-  const legacyPromptPresets = loadLegacySystemPromptPresets(
-    customPresets ?? [],
-  );
-  const activePreset = getStorageItem(CHAT_ACTIVE_PRESET_KEY);
-  const activePresetSource = sanitizePresetSource(
-    getStorageItem(CHAT_ACTIVE_PRESET_SOURCE_KEY),
-  );
-  const reasoningEffort = sanitizeReasoningEffort(
-    getStorageItem(REASONING_EFFORT_KEY),
-  );
-  const autoTitle = loadBool(AUTO_TITLE_KEY);
-  const preserveThinking = loadBool(PRESERVE_THINKING_KEY);
-  const collapseHtmlArtifacts = loadBool(COLLAPSE_HTML_ARTIFACTS_KEY);
-  const allowArtifactNetworkAccess = loadBool(ALLOW_ARTIFACT_NETWORK_ACCESS_KEY);
-  const autoHealToolCalls = loadBool(AUTO_HEAL_TOOL_CALLS_KEY);
-  const nudgeToolCalls = loadBool(NUDGE_TOOL_CALLS_KEY);
-  const maxToolCallsPerMessage = loadInt(MAX_TOOL_CALLS_KEY, 0);
-  const toolCallTimeout = loadInt(TOOL_CALL_TIMEOUT_KEY, 1);
-  const allCustomPresets = sanitizeCustomPresets([
-    ...(customPresets ?? []),
-    ...legacyPromptPresets,
-  ]);
+    rawCustomPresets !== null ||
+    getStorageItem(LEGACY_CHAT_SYSTEM_PROMPTS_KEY) !== null;
+  const customPresets = sanitizeCustomPresets(parseJson(rawCustomPresets)) ?? [];
+  const activePresetSource = getStorageItem(CHAT_ACTIVE_PRESET_SOURCE_KEY);
 
-  if (inferenceParams) settings.inferenceParams = inferenceParams;
-  if (hasLegacyPresetStorage && allCustomPresets !== undefined) {
-    settings.customPresets = allCustomPresets;
-  }
-  if (activePreset?.trim()) settings.activePreset = activePreset.trim();
-  if (activePresetSource) settings.activePresetSource = activePresetSource;
-  // Saved before the edited keys existed, when `modified` kept every key.
-  if (activePresetSource === "modified") {
-    settings.presetEditedKeys = Object.fromEntries(
-      RECOMMENDED_SAMPLING_KEYS.map((key) => [key, true]),
-    );
-  }
-  if (autoTitle !== undefined) settings.autoTitle = autoTitle;
-  if (reasoningEffort) settings.reasoningEffort = reasoningEffort;
-  if (preserveThinking !== undefined)
-    settings.preserveThinking = preserveThinking;
-  if (collapseHtmlArtifacts !== undefined) {
-    settings.collapseHtmlArtifacts = collapseHtmlArtifacts;
-  }
-  if (allowArtifactNetworkAccess !== undefined) {
-    settings.allowArtifactNetworkAccess = allowArtifactNetworkAccess;
-  }
-  if (autoHealToolCalls !== undefined) {
-    settings.autoHealToolCalls = autoHealToolCalls;
-  }
-  if (nudgeToolCalls !== undefined) {
-    settings.nudgeToolCalls = nudgeToolCalls;
-  }
-  if (maxToolCallsPerMessage !== undefined) {
-    settings.maxToolCallsPerMessage = maxToolCallsPerMessage;
-  }
-  if (toolCallTimeout !== undefined) settings.toolCallTimeout = toolCallTimeout;
-
-  return normalizeSavedChatSettings(settings);
+  return normalizeSavedChatSettings({
+    inferenceParams: parseJson(getStorageItem(INFERENCE_PARAMS_KEY)),
+    customPresets: hasLegacyPresetStorage
+      ? [...customPresets, ...loadLegacySystemPromptPresets(customPresets)]
+      : undefined,
+    activePreset: getStorageItem(CHAT_ACTIVE_PRESET_KEY),
+    activePresetSource,
+    // Saved before the edited keys existed, when `modified` kept every key.
+    presetEditedKeys:
+      activePresetSource === "modified"
+        ? Object.fromEntries(RECOMMENDED_SAMPLING_KEYS.map((key) => [key, true]))
+        : undefined,
+    autoTitle: loadBool(AUTO_TITLE_KEY),
+    reasoningEffort: getStorageItem(REASONING_EFFORT_KEY),
+    preserveThinking: loadBool(PRESERVE_THINKING_KEY),
+    collapseHtmlArtifacts: loadBool(COLLAPSE_HTML_ARTIFACTS_KEY),
+    allowArtifactNetworkAccess: loadBool(ALLOW_ARTIFACT_NETWORK_ACCESS_KEY),
+    autoHealToolCalls: loadBool(AUTO_HEAL_TOOL_CALLS_KEY),
+    nudgeToolCalls: loadBool(NUDGE_TOOL_CALLS_KEY),
+    maxToolCallsPerMessage: loadInt(MAX_TOOL_CALLS_KEY),
+    toolCallTimeout: loadInt(TOOL_CALL_TIMEOUT_KEY),
+  });
 }
 
 export interface LoadedChatSettings {

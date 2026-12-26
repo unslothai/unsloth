@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vendored from studio_test_kit; stdlib-only, so the shipped zipapp needs nothing beyond Playwright."""
-
 from __future__ import annotations
 
 import base64
@@ -31,7 +29,6 @@ class StudioInstall:
     bootstrap_password: Optional[str] = None
     port: Optional[int] = None
     pid: Optional[int] = None
-    # The commit `branch` resolved to; a branch or movable tag is not a build.
     commit: Optional[str] = None
 
     @property
@@ -39,14 +36,12 @@ class StudioInstall:
         return f"http://127.0.0.1:{self.port}"
 
 
-# Fallback token TTL (backend ACCESS_TOKEN_EXPIRE_MINUTES); the JWT exp claim wins when readable.
+# Matches backend ACCESS_TOKEN_EXPIRE_MINUTES.
 ACCESS_TOKEN_TTL_S = 60 * 60
-# Refresh margin: seeding a 1M-token thread is one request with a 900s timeout.
 TOKEN_REFRESH_MARGIN_S = 15 * 60
 
 
 def jwt_expiry(token: str) -> Optional[float]:
-    """Reads exp without verifying anything; it is a clock for refresh, not authentication."""
     try:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
@@ -59,7 +54,7 @@ def jwt_expiry(token: str) -> Optional[float]:
 
 @dataclass
 class StudioAuth:
-    """Re-logs in before exp, not refresh: refresh tokens are single use, and the page holds one copy."""
+    """Re-login, not refresh: refresh tokens are single use and the page holds one."""
 
     access_token: str
     refresh_token: str
@@ -67,10 +62,10 @@ class StudioAuth:
     username: str
     password: str
     expires_at: Optional[float] = None
-    # Called after rotation; the browser context seeds localStorage from a snapshot and must re-seed.
+    # The page seeds localStorage from a snapshot, so re-seed on rotation.
     on_rotate: Optional[Callable[["StudioAuth"], None]] = None
     rotations: int = field(default = 0, init = False)
-    # Disabled when a fresh token still reads as expiring (clock skew with the server).
+    # Turned off when clock skew makes a fresh token read as expiring.
     proactive: bool = field(default = True, init = False)
     hook_error: Optional[str] = field(default = None, init = False)
 
@@ -86,13 +81,11 @@ class StudioAuth:
         return self.seconds_left() <= margin
 
     def token(self, margin_s: Optional[float] = None) -> str:
-        """The access token to send, re-minted first if it is close to expiring."""
         if self.proactive and self.needs_refresh(margin_s):
             self.rotate()
         return self.access_token
 
     def rotate(self) -> str:
-        """Skip refresh inside the margin, or clock skew would re-login per request."""
         fresh = login(self.base_url, self.username, self.password)
         self.access_token = fresh.access_token
         self.refresh_token = fresh.refresh_token or self.refresh_token
@@ -116,7 +109,6 @@ def auth_request_json(
     body: Optional[dict] = None,
     timeout: float = 30.0,
 ) -> Any:
-    """A 401 is retried once after fresh login; that login is outside the try, so not retried."""
     bearer = auth.token()
     try:
         return request_json(url, method = method, body = body, token = bearer, timeout = timeout)
@@ -129,7 +121,7 @@ def auth_request_json(
 
 @dataclass
 class ProviderSeed:
-    """Must be custom, not openai: openai routes to /v1/responses, which never reaches this pacer."""
+    """openai routes to /v1/responses, which never reaches this pacer."""
 
     provider_type: str
     name: str
@@ -163,10 +155,8 @@ def pacer_provider(
 
 
 def register_provider(base_url: str, auth: StudioAuth, provider: ProviderSeed) -> str:
-    """The SPA checks selections against GET /api/providers/, so the id must be the backend's own."""
     existing = auth_request_json(auth, f"{base_url.rstrip('/')}/api/providers/") or []
     for row in existing:
-        # Idempotent: each run binds a new pacer port, so a stale entry would be a dead duplicate model.
         if row.get("display_name") == provider.name:
             try:
                 auth_request_json(
@@ -193,7 +183,7 @@ def register_provider(base_url: str, auth: StudioAuth, provider: ProviderSeed) -
 
 
 def external_checkpoint_id(provider: ProviderSeed, model_id: str) -> str:
-    """Must use buildExternalModelId's format, which chat-runtime-store reads back on restore."""
+    """Must match buildExternalModelId's format."""
     from urllib.parse import quote
     return f"external::{provider.id}::{quote(model_id, safe = '')}"
 
@@ -261,10 +251,9 @@ def _run(
 
 
 def checkout_ref(repo: Path, ref: str) -> str:
-    """Not git clone --branch: it only accepts branch and tag names, so a commit sha or ref^1 fails."""
+    """git clone --branch rejects commit shas and ref^1."""
     fetched = _run(["git", "fetch", "--tags", "origin", ref], cwd = repo, check = False)
     if fetched.returncode != 0:
-        # The remote may not serve this ref by name (e.g. `ref^1`), so fetch everything and resolve locally.
         _run(["git", "fetch", "--tags", "origin"], cwd = repo, check = False)
     candidates = [] if fetched.returncode != 0 else ["FETCH_HEAD"]
     candidates += [f"origin/{ref}", ref]
@@ -285,7 +274,6 @@ def checkout_ref(repo: Path, ref: str) -> str:
     )
 
 
-# install.sh budget, excluded from tier wall clock; the watchdog adds it to its deadline.
 INSTALL_TIMEOUT_S = 60 * 45
 
 
@@ -302,9 +290,7 @@ def install_studio(
     if not (reuse_clone and (repo / ".git").exists()):
         if repo.exists():
             shutil.rmtree(repo)
-        # Clone without --branch so branches, tags and shas share one checkout path.
         _run(["git", "clone", remote, str(repo)])
-    # Kept so a resumed run can detect that a branch moved underneath it.
     commit = checkout_ref(repo, branch)
     install_sh = repo / "install.sh"
     if not install_sh.exists():
@@ -354,12 +340,11 @@ def _read_bootstrap_password(home: Path, log_path: Path, deadline: float) -> Opt
     return None
 
 
-# Polled because the pid appears only after `setsid -f` returns; tests set it to zero.
 PID_DISCOVERY_TIMEOUT_S = 15.0
 
 
 def _discover_pid(port: int, timeout_s: Optional[float] = None) -> Optional[int]:
-    """The pid Popen returns is setsid's, not the server's, so the server is found by port with pgrep."""
+    """Popen returns setsid's pid, not the server's."""
     if timeout_s is None:
         timeout_s = PID_DISCOVERY_TIMEOUT_S
     deadline = time.time() + max(0.0, timeout_s)
@@ -383,7 +368,7 @@ def port_is_busy(
     host: str = "127.0.0.1",
     timeout_s: float = 1.0,
 ) -> bool:
-    """Connects rather than binds, since the detached server binds later; a busy port is not ours."""
+    """Connect, not bind: the detached server binds later."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout_s)
         try:
@@ -400,7 +385,7 @@ def launch_studio(
     healthz_timeout_s: int = 240,
     password_timeout_s: int = 30,
 ) -> StudioInstall:
-    # Refuse a busy port before launching, or we would measure a stale server left by --keep-studio.
+    # Else we could measure a stale server left by --keep-studio.
     if port_is_busy(port):
         holder = _discover_pid(port, 0.0)
         raise RuntimeError(
@@ -415,7 +400,7 @@ def launch_studio(
     log_path.write_text("")
     bin_path = _find_unsloth_bin(install)
     env = {"UNSLOTH_STUDIO_HOME": str(install.home), **(extra_env or {})}
-    # The opt-in SSRF guard would reject the pacer's 127.0.0.1 base URL.
+    # The opt-in SSRF guard would reject the pacer's 127.0.0.1 URL.
     env.pop("UNSLOTH_STUDIO_BLOCK_PRIVATE_PROVIDER_URLS", None)
     cmd = [
         "setsid",
@@ -435,7 +420,6 @@ def launch_studio(
     install.bootstrap_password = _read_bootstrap_password(
         install.home, log_path, time.time() + password_timeout_s
     )
-    # Discover the pid before the health check so a never-healthy server can still be stopped.
     install.pid = _discover_pid(port)
     healthy = wait_for_healthz(install.base_url, healthz_timeout_s)
     if install.pid is None:
@@ -479,8 +463,7 @@ def authenticate(
     password: str,
     new_password: str = BENCH_PASSWORD,
 ) -> StudioAuth:
-    """Clears must_change_password first: until then every route returns 403 while /healthz returns 200."""
-    # Also try the password a previous run rotated to, so reruns and --resume work.
+    """must_change_password makes routes return 403 while /healthz returns 200."""
     attempts = [password, new_password] if password != new_password else [password]
     auth = None
     last: Optional[Exception] = None
@@ -522,9 +505,7 @@ def authenticate(
     return auth
 
 
-# Update offers (llama.cpp, whisper.cpp, audio.cpp, Unsloth) arrive on the network's schedule and float over
-# the composer from the overlay rail, so a run that happens to get one clicks into it and times out. Mirrors
-# studio/frontend/src/hooks/use-notification-frequency.ts; a selftest keeps the two in step.
+# Must mirror use-notification-frequency.ts; update popups cover the composer.
 QUIET_NOTIFICATION_CHANNELS = ("llama", "whisper", "audio", "unsloth")
 QUIET_NOTIFICATIONS = {
     f"unsloth_{channel}_notification_frequency": "off" for channel in QUIET_NOTIFICATION_CHANNELS
@@ -536,7 +517,6 @@ def seed_init_script(
     providers: list[ProviderSeed],
     extra_local_storage: Optional[dict] = None,
 ) -> str:
-    """Writes unsloth_auth_refresh_token, the app's key; each script writes only a later-expiring token."""
     auth_payload = {
         "unsloth_auth_token": auth.access_token,
         "unsloth_auth_refresh_token": auth.refresh_token,
@@ -551,7 +531,6 @@ def seed_init_script(
     }
     for k, v in (extra_local_storage or {}).items():
         payload[k] = v if isinstance(v, str) else json.dumps(v)
-    # Read exp from the unverified JWT (unpadded base64url); unreadable tokens score 0.
     exp_of = (
         "const expOf = (t) => { try { let p = String(t).split('.')[1]"
         ".replace(/-/g, '+').replace(/_/g, '/'); while (p.length % 4) p += '='; "

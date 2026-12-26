@@ -68,6 +68,11 @@ ITEM = {
 }
 
 
+def _hub_httpx(hf_http):
+    """The httpx flavour huggingface_hub's client is built on: httpx on 1.x, httpx2 on 2.x."""
+    return getattr(hf_http, "httpx2", None) or hf_http.httpx
+
+
 def _upstream(request: httpx.Request) -> httpx.Response:
     path = request.url.path
     if path in ("/Qwen/Tiny.git/info/refs", "/datasets/org/ds.git/info/refs"):
@@ -322,11 +327,11 @@ def test_every_error_reader_names_a_repo_missing_on_modelscope(hub, monkeypatch)
 
     sentence = not_on_modelscope("o/tiny.en-GGUF")
     answer = hub.get("/api/models/o/tiny.en-GGUF")
-    response = hf_http.httpx.Response(
+    response = _hub_httpx(hf_http).Response(
         answer.status_code,
         headers = answer.headers,
         content = answer.content,
-        request = hf_http.httpx.Request("GET", str(answer.url)),
+        request = _hub_httpx(hf_http).Request("GET", str(answer.url)),
     )
     missing = pytest.raises(RepositoryNotFoundError, hf_raise_for_status, response)
     wrapped = RuntimeError("load failed")
@@ -354,11 +359,11 @@ def test_a_commit_modelscope_lacks_is_a_missing_revision_not_a_missing_repo(hub)
     ):
         answer = hub.head(path) if "/resolve/" in path else hub.get(path)
         assert (answer.status_code, answer.headers["x-error-code"]) == (404, "RevisionNotFound")
-    response = hf_http.httpx.Response(
+    response = _hub_httpx(hf_http).Response(
         answer.status_code,
         headers = answer.headers,
         content = answer.content,
-        request = hf_http.httpx.Request("GET", str(answer.url)),
+        request = _hub_httpx(hf_http).Request("GET", str(answer.url)),
     )
     missing = pytest.raises(RevisionNotFoundError, hf_raise_for_status, response)
     assert modelscope_missing(missing.value) is None
@@ -394,7 +399,8 @@ def test_cache_gate_asks_hugging_face_while_modelscope_serves(monkeypatch):
             return hf_http_response(401, url)
 
     def hf_http_response(status, url):
-        return httpx.Response(status, request = httpx.Request("GET", url))
+        lib = _hub_httpx(hf_utils._http)
+        return lib.Response(status, request = lib.Request("GET", url))
 
     monkeypatch.setattr(hf_utils, "get_session", lambda: Session())
     monkeypatch.setattr(hub_settings, "hugging_face_endpoint", lambda: "https://hf.example")

@@ -11,6 +11,8 @@ import pytest
 
 from core.training.low_precision import fp8_not_applied_warning
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 class _Quant:
     def __init__(self, **fields):
@@ -90,7 +92,8 @@ def test_no_model_never_warns():
 
 
 def _trainer(precision, model):
-    from core.training import trainer as trainer_module
+    with stubbed_unsloth():
+        from core.training import trainer as trainer_module
 
     trainer = trainer_module.UnslothTrainer.__new__(trainer_module.UnslothTrainer)
     trainer.lora_base_precision = precision
@@ -115,6 +118,18 @@ def test_report_low_precision_records_the_warning(monkeypatch):
 def test_report_low_precision_quiet_when_fp8_applied(monkeypatch):
     trainer, recorded, module = _trainer("fp8", _model({"quant_method": "fp8"}))
     monkeypatch.setattr(module, "low_precision_module_counts", lambda model: {"FP8Linear": 4})
+    trainer._report_low_precision()
+    assert recorded == []
+
+
+def test_fp8_base_on_int8_kernels_does_not_warn(monkeypatch):
+    trainer, recorded, module = _trainer("fp8", _model({"quant_method": "fp8"}))
+    trainer._applied_base_precision = module.applied_base_precision(
+        "fp8", {"Linear[Float8Tensor]": 196}
+    )
+    monkeypatch.setattr(
+        module, "low_precision_module_counts", lambda model: {"Linear[fp8_lora]": 195}
+    )
     trainer._report_low_precision()
     assert recorded == []
 

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Every Windows AMD family gets the torch 2.11 floor, so reinstalls cannot keep a 2.10 ROCm build."""
 
 import importlib.util
 import re
@@ -28,7 +27,7 @@ def _load_stack_module():
 
 stack_mod = _load_stack_module()
 
-# The families whose per-arch index has Windows wheels and a sub-2.11 build with the bug.
+# Families with Windows wheels and a sub-2.11 build that has the bug.
 _FLOORED_FAMILIES = {"gfx103X-all", "gfx110X-all", "gfx1150", "gfx1151", "gfx1152", "gfx120X-all"}
 _RDNA_WINDOWS_ARCHES = sorted(
     gfx for gfx, fam in stack_mod._GFX_TO_AMD_INDEX_ARCH.items() if fam in _FLOORED_FAMILIES
@@ -59,14 +58,14 @@ class TestPythonRepairMap:
 
     @pytest.mark.parametrize("gfx", _RDNA_WINDOWS_ARCHES)
     def test_the_family_leaf_is_in_the_211_allowlist(self, gfx):
-        """Stale checks key on the leaf, install on the arch: a floor must be in both places."""
+        """Stale checks key on the leaf, install on the arch: a floor must be in both."""
         leaf = stack_mod._GFX_TO_AMD_INDEX_ARCH[gfx].lower()
         assert (
             leaf in stack_mod._ROCM_GFX_TORCH211_LEAVES
         ), f"{gfx} -> {leaf} not in the 2.11 allowlist"
 
     def test_cdna_stays_bare(self):
-        """gfx908/gfx90a: no Windows wheels, unmeasured; Linux uses the floored rocm7.2 index."""
+        """gfx908/gfx90a have no Windows wheels."""
         assert "gfx908" not in stack_mod._ROCM_GFX_TORCH211_LEAVES
         assert "gfx90a" not in stack_mod._ROCM_GFX_TORCH211_LEAVES
         assert "gfx908" not in stack_mod._WINDOWS_ROCM_TORCH_PKG_SPECS

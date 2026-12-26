@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Both apt stages must retry `add-apt-repository ppa:deadsnakes/ppa`, since Launchpad
-intermittently 504s and every push to main builds the image."""
+"""Launchpad intermittently 504s, so both apt stages must retry adding the PPA."""
 
 from __future__ import annotations
 

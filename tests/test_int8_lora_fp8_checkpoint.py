@@ -95,9 +95,27 @@ def test_auto_reason_takes_a_block_fp8_base(geforce):
     assert "GeForce" in f8t.int8_lora_auto_reason(_fp8_model())
     geforce.update(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition")
     assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(_fp8_model())
-    # Data-center cards were measured on 16-bit bases: a loaded FP8 checkpoint keeps its precision.
+    # Data-center cards were measured on 16-bit bases, so a loaded FP8 checkpoint stays FP8.
     geforce.update(name = "NVIDIA L4", cap = (8, 9))
     assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(_fp8_model())
+
+
+def test_the_notice_names_the_fp8_checkpoint_and_its_host_ram(geforce, monkeypatch, capsys):
+    """It called an FP8 checkpoint "LoRA's frozen 16-bit base" and never named the copy in host RAM."""
+    monkeypatch.setattr(f8t, "int8_lora_auto_reason", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        f8t, "_linear_master_bytes", lambda model, from_fp8 = False: 3 * GIB * from_fp8
+    )
+    assert f8t.int8_lora_from_env(_fp8_model()) == f8t.INT8_LORA_RECIPE
+    out = capsys.readouterr().out
+    assert "FP8 checkpoint does not stay FP8" in out and "about 3.0 GB" in out
+    assert "UNSLOTH_LORA_BASE_INT8=0 with use_exact_model_name = True keeps FP8" in out
+
+    plain = torch.nn.Sequential(torch.nn.Linear(256, 256, dtype = torch.bfloat16))
+    plain.config = types.SimpleNamespace(hidden_size = 4096, dtype = torch.bfloat16)
+    assert f8t.int8_lora_from_env(plain) == f8t.INT8_LORA_RECIPE
+    out = capsys.readouterr().out
+    assert "frozen 16-bit base runs in int8" in out and "FP8" not in out
 
 
 def test_fp8_sizes_count_the_16bit_master_and_the_transient_copy():
@@ -123,7 +141,7 @@ def test_layer_conversion_dequantizes_in_place():
 
 
 def test_layer_conversion_uses_the_layer_block_size():
-    # A 64x64 checkpoint read on the default 128x128 grid would pair most blocks with the wrong scale.
+    # A 64x64 checkpoint read on the default 128x128 grid would mispair block scales.
     layer = _FP8Linear(256, 384, block = 64)
     expected = (
         layer.weight.float()
@@ -160,14 +178,12 @@ def test_load_expectation_follows_the_auto_gates(geforce, monkeypatch):
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "0")
     assert not f8t.int8_lora_auto_expected()
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8")
-    # Measured data-center cards are expected (model-size / MoE cutoffs are checked on the config).
     geforce.update(name = "NVIDIA L4", cap = (8, 9))
     assert f8t.int8_lora_auto_expected()
     geforce.update(name = "NVIDIA L40S", cap = (8, 9))
     assert not f8t.int8_lora_auto_expected()
     geforce.update(name = "NVIDIA RTX A6000", cap = (8, 6))
     assert not f8t.int8_lora_auto_expected()
-    # An explicit request runs on any card the int8 kernels support.
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     assert f8t.int8_lora_auto_expected()
 
@@ -232,7 +248,7 @@ def test_mapper_still_swaps_the_fp8_repo_name():
 
 
 def test_grouped_fp8_linear_keeps_the_fp8_base():
-    # transformers' FP8GroupedLinear subclasses FP8Linear but runs n_groups block-diagonal matmuls.
+    # transformers' FP8GroupedLinear subclasses FP8Linear but runs block-diagonal matmuls.
     grouped = _FP8Linear(512, 256)
     grouped.n_groups = 2
     assert not f8t._fp8_block_linear(grouped)
@@ -256,10 +272,9 @@ def test_fp8_experts_and_embeddings_keep_the_fp8_base():
 
 def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     keep = loader_utils._keep_fp8_checkpoint_for_int8
-    # int8 stays off below MIN_HIDDEN (unsloth/Qwen3-0.6B-FP8): keep its 16-bit copy.
     fp8_repo["hidden"] = 1024
     assert not keep("unsloth/Qwen3-0.6B-FP8", "unsloth/Qwen3-0.6B")
-    # On an AMD GPU the floor is wider (ROCM_MIN_HIDDEN): Qwen3-1.7B (2048) keeps its 16-bit copy there.
+    # ROCM_MIN_HIDDEN is wider, so a 2048-wide model keeps its 16-bit copy on AMD.
     from unsloth.kernels import int8_lora as i8
 
     fp8_repo["hidden"] = 2048
@@ -271,19 +286,16 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     assert keep("unsloth/Qwen3-1.7B-FP8", "unsloth/Qwen3-1.7B")
     fp8_repo["hidden"] = 4096
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = torch.bfloat16)
-    # The probe honours an offline load and its cache folder.
     assert keep(
         "unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", cache_dir = "/models", local_files_only = True
     )
     assert fp8_repo["probes"][-1]["cache_dir"] == "/models"
     assert fp8_repo["probes"][-1]["local_files_only"] is True
-    # The dequantized base is bf16 only.
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = torch.float16)
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", dtype = "float32")
     fp8_repo["config_dtype"] = "float16"
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     fp8_repo["config_dtype"] = "bfloat16"
-    # The int8 base needs the model on one CUDA device.
     for device_map in ("cpu", "balanced", "unsloth_balanced", {"a": 0, "b": 1}, {"": "cpu"}):
         assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = device_map)
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 0})
@@ -300,7 +312,7 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
     )
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 0})
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = {"": 1})
-    # An sm_80 current GPU with an sm_90 target: transformers would refuse the FP8 checkpoint on the current one.
+    # transformers would refuse the FP8 checkpoint on an sm_80 current GPU.
     monkeypatch.setattr(
         torch.cuda, "get_device_capability", lambda index = None: (9, 0) if index == 1 else (8, 0)
     )
@@ -311,7 +323,7 @@ def test_mapper_swap_follows_the_post_load_gates(fp8_repo, monkeypatch):
         lambda index = None: (12, 0) if index in (0, None) else (8, 6),
     )
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", device_map = "cuda:1")
-    # Without a host master the FP8 base is not converted (it would be rebuilt from FP8): load the 16-bit copy.
+    # Without a host master the FP8 base is not converted.
     from unsloth.kernels import fp8_lora
 
     monkeypatch.setattr(fp8_lora, "offload_supported", lambda: False)
@@ -327,7 +339,6 @@ def test_load_expectation_reads_the_target_gpu(geforce, monkeypatch):
     )
     assert f8t.int8_lora_auto_expected(device = 0)
     assert not f8t.int8_lora_auto_expected(device = 1)
-    # An explicit request is ignored under a parallel layout, so the 16-bit copy loads.
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: True)
     assert not f8t.int8_lora_auto_expected()
@@ -358,7 +369,7 @@ def test_kept_checkpoint_goes_16bit_when_the_int8_base_stays_off():
     assert model.a.weight.dtype == torch.bfloat16 and model.b.weight.dtype == torch.bfloat16
     assert getattr(model.config, "quantization_config", None) is None
     assert model.is_quantized is False
-    # The int8 base converts it later; a checkpoint the user loaded as FP8 is left alone.
+    # A checkpoint the user loaded as FP8 is left alone.
     model = f8t.fp8_checkpoint_kept_for_int8(_kept_model(), f8t.INT8_LORA_RECIPE)
     assert f8t._fp8_block_linear(model.a)
     assert f8t._fp8_checkpoint_to_16bit(model) == 2
@@ -398,11 +409,27 @@ def test_partial_int8_conversion_of_a_kept_checkpoint_goes_16bit(monkeypatch):
     model._unsloth_fp8_kept_for_int8 = True
     loader_utils._patch_peft_for_native_fp8(model)
     inject_adapter_in_model(LoraConfig(r = 8, target_modules = ["a"]), model)
-    # Only `a` is a LoRA base: the int8 kernels cannot take the whole FP8 checkpoint.
     monkeypatch.setattr(f8t, "_int8_fp8_bases", lambda *a, **k: None)
     f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True)
     assert not f8t._fp8_block_linear(model.b) and model.b.weight.dtype == torch.bfloat16
     assert getattr(model.config, "quantization_config", None) is None
+
+
+def test_the_layer_left_out_of_int8_goes_16bit(monkeypatch):
+    from peft import LoraConfig, inject_adapter_in_model
+
+    model = _kept_model()
+    model._unsloth_fp8_kept_for_int8 = True
+    loader_utils._patch_peft_for_native_fp8(model)
+    inject_adapter_in_model(LoraConfig(r = 8, target_modules = ["a", "b"]), model)
+    a, b = model.a.base_layer, model.b.base_layer
+    monkeypatch.setattr(
+        f8t, "_int8_fp8_bases", lambda *x, **k: {id(m): torch.bfloat16 for m in (a, b)}
+    )
+    monkeypatch.setattr(f8t, "int8_exact_linears", lambda model: frozenset({id(a)}))
+    assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == ["b"]
+    assert not f8t._fp8_block_linear(a) and a.weight.dtype == torch.bfloat16
+    assert "_unsloth_fp8_lora" not in a.__dict__ and "_unsloth_fp8_lora" in b.__dict__
 
 
 def test_lora_init_is_not_rounded_through_the_fp8_base():
@@ -422,13 +449,78 @@ def test_mapper_swap_follows_the_datacenter_cutoffs(fp8_repo, monkeypatch):
     state = {"name": "NVIDIA L4"}
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: state["name"])
     fp8_repo["cap"] = (8, 9)
-    # Automatic data-center int8 converts the 16-bit copy (the FP8 checkpoint measured slower on L4).
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
-    # As on main: off GeForce only UNSLOTH_LORA_BASE_INT8=1 keeps the FP8 checkpoint.
+    # Off GeForce, only UNSLOTH_LORA_BASE_INT8=1 keeps the FP8 checkpoint.
     assert not keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B", fp8_lora = f8t.INT8_LORA_RECIPE)
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8")
-    # The GeForce rule is unchanged.
     state["name"] = "NVIDIA GeForce RTX 4090"
     assert keep("unsloth/Qwen3-8B-FP8", "unsloth/Qwen3-8B")
+
+
+@pytest.fixture
+def fp8_hardware(monkeypatch):
+    hardware = pytest.importorskip("torchao.float8.inference", exc_type = ImportError)
+    for check in ("is_sm_at_least_89", "is_MI300"):  # quantizing itself runs on the CPU
+        monkeypatch.setattr(hardware, check, lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (12, 0))
+    quant_api = pytest.importorskip("torchao.quantization.quant_api", exc_type = ImportError)
+    for name in ("is_sm_at_least_89", "is_MI300", "is_MI350"):
+        if hasattr(quant_api, name):
+            monkeypatch.setattr(quant_api, name, lambda: True)
+
+
+def _converted_model(mode, dtype = torch.bfloat16):
+    """What load_in_fp8 makes of a 16-bit model: torchao Float8Tensor weights whose dtype reads as bfloat16."""
+    pytest.importorskip("torchao.quantization", exc_type = ImportError)
+    from torchao.quantization import quantize_
+
+    model = torch.nn.Sequential(
+        torch.nn.Linear(256, 256, bias = False, dtype = dtype),
+        torch.nn.Linear(256, 512, bias = False, dtype = dtype),
+    )
+    quantize_(model, loader_utils._get_torchao_fp8_config(mode))
+    if type(model[0].weight).__name__ != "Float8Tensor":
+        pytest.skip("this torchao has no Float8Tensor")
+    loader_utils._enable_float8_tensor_backward(model)
+    model.config = types.SimpleNamespace(hidden_size = 4096, dtype = dtype)
+    return model
+
+
+@pytest.mark.parametrize("mode", ["row", "block"])
+def test_a_model_load_in_fp8_converted_takes_the_int8_base(fp8_hardware, geforce, mode):
+    model = _converted_model(mode)
+    assert model[0].weight.dtype == torch.bfloat16
+    assert f8t._loaded_base_kind(model) == "quantized"
+    assert f8t._fp8_base_convertible(model)
+    assert f8t.int8_lora_auto_reason(model) is None
+    assert f8t._linear_master_bytes(model, from_fp8 = True) >= 2 * (256 * 256 + 512 * 256)
+    geforce.update(name = "NVIDIA L4", cap = (8, 9))
+    assert "FP8 checkpoint" in f8t.int8_lora_auto_reason(model)
+
+
+@pytest.mark.parametrize("mode", ["row", "block"])
+def test_a_converted_layer_becomes_a_plain_16bit_linear(fp8_hardware, mode):
+    from unsloth.kernels import int8_lora
+
+    layer = _converted_model(mode)[1]
+    x = torch.randn(4, 256, dtype = torch.bfloat16)
+    expected = layer.weight.dequantize().to(torch.bfloat16)
+    assert "Float8Tensor" in int8_lora._fp8.eligible_base(layer)
+    f8t._fp8_linear_to_16bit(layer, torch.bfloat16)
+    assert type(layer.weight) is torch.nn.Parameter and not layer.weight.requires_grad
+    assert "forward" not in layer.__dict__
+    assert int8_lora._fp8.eligible_base(layer) is None
+    torch.testing.assert_close(layer.weight.data, expected, rtol = 0, atol = 0)
+    torch.testing.assert_close(layer(x), torch.nn.functional.linear(x, expected))
+
+
+def test_a_float8_tensor_outside_a_linear_keeps_the_fp8_base(fp8_hardware):
+    model = _converted_model("row")
+    holder = torch.nn.Module()
+    holder.experts = torch.nn.Parameter(model[0].weight, requires_grad = False)
+    model.append(holder)
+    assert f8t._owns_fp8_tensor(holder)
+    assert not f8t._fp8_base_convertible(model)

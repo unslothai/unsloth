@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Planner's packed-expert price vs. bytes held per gloo rank; the dequant workspace is a buffer, not storage."""
 
 import importlib
 import multiprocessing
@@ -75,7 +74,6 @@ def _case_price(
 
 
 def _case_fp8_price(rank, world, tmp):
-    """Block FP8 kept FP8 (transformers' FP8Experts, run on CPU as test_ep_expert_shapes_gloo does)."""
     import glob
 
     import torch.distributed as dist
@@ -172,7 +170,6 @@ def _spawn(
 
 @pytest.mark.parametrize("fmt, packed", [("nvfp4", True), ("mxfp8", True), ("nvfp4", False)])
 def test_planner_price_matches_expert_parallel_loading_per_rank(fmt, packed):
-    """Packed: codes + scales as stored, plus the workspace. UNSLOTH_PACKED_EXPERTS=0: 16-bit stacks, no workspace."""
     results = _spawn("_case_price", fmt = fmt, packed = packed)
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:

@@ -7,8 +7,7 @@ import pytest
 
 
 def test_unmapped_lora_base_skips_the_remote_mapper(monkeypatch):
-    # Not importorskip("unsloth"): an earlier file in the worker may have stubbed it as a plain module.
-    # exc_type: the real package raises a plain ImportError when unsloth_zoo is missing.
+    # An earlier file may stub unsloth; without unsloth_zoo it raises a plain ImportError.
     loader_utils = pytest.importorskip("unsloth.models.loader_utils", exc_type = ImportError)
     from core.inference import worker
 

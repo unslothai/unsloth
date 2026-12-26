@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A rounded QAT base weight that is an inference tensor (built under torch.inference_mode, as weights shared with
-vLLM are) has no version counter: a reload into the same storage under inference mode kept its (pointer, None)
-state, so the load hook and round_frozen_qat_weights both took it as unchanged and left the raw incoming weight
-in service with fake quantization off. CPU only."""
-
 import os
 
 import pytest
@@ -36,9 +31,8 @@ def test_inference_weight_reloaded_in_place_is_rounded_again(via, monkeypatch):
             else:
                 _base(m).weight.copy_(_replacement())
         qr.round_frozen_qat_weights(model)
-        # Same as per call fake quantization of the reloaded weight (UNSLOTH_QAT_ROUND_INPLACE=0).
         assert torch.equal(_out(model, x), _out(ref, x))
-        assert layer.weight_fake_quantizer.enabled is False  # rounded again, in place
+        assert layer.weight_fake_quantizer.enabled is False
 
 
 def test_unchanged_inference_weight_stays_rounded(monkeypatch):

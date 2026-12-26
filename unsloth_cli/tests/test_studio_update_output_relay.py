@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The desktop waits for EOF on the update's pipes (#23086): a process setup or a PowerShell profile
-leaves behind must not hold them open after the update exited."""
+"""#23086: the desktop waits for pipe EOF, so leftover processes must not hold the pipes open."""
 
 import io
 import json
@@ -24,7 +23,6 @@ def _studio():
 
 
 def _leftover_holder_argv(seconds: int) -> list:
-    """A child that exits at once, leaving a process that inherited its stdout running."""
     if WINDOWS:
         return [
             "powershell.exe",
@@ -102,7 +100,7 @@ def _setup_tree(tmp_path: Path, seconds: int) -> Path:
 
 @pytest.mark.parametrize("desktop", [True, False])
 def test_a_desktop_update_closes_its_pipes_when_setup_leaves_a_process_behind(tmp_path, desktop):
-    """Run setup the way update.rs does (piped, UNSLOTH_TAURI_UPDATE=1) and time EOF, not exit."""
+    """Time EOF, not exit, running setup the way update.rs does."""
     holder_seconds = 45
     repo_root = _setup_tree(tmp_path, holder_seconds)
     env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_TAURI_UPDATE"}

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A shared provider keeps its own nonce, composer and pause guards, since nothing remounts it."""
+"""A shared provider is never remounted, so it keeps its own nonce, composer and pause guards."""
 
 from __future__ import annotations
 
@@ -18,15 +18,17 @@ from _node_harness import (
     run_harness,
     slice_between,
     source_path,
+    store_defaults,
 )
 
 PROVIDER = source_path("studio/frontend/src/features/chat/runtime-provider.tsx")
 STORE = source_path("studio/frontend/src/features/chat/stores/chat-runtime-store.ts")
 QUEUE = source_path("studio/frontend/src/features/chat/utils/prompt-queue-boundary.ts")
+DRAFT_PICK = source_path("studio/frontend/src/features/chat/utils/draft-project-pick.ts")
 
 TEMP = WORKDIR / "temp" / "project_chat_view_switch"
 
-SOURCES = (PROVIDER, STORE, QUEUE)
+SOURCES = (PROVIDER, STORE, QUEUE, DRAFT_PICK)
 
 BOUND_NAMES = {
     "aui",
@@ -42,6 +44,7 @@ BOUND_NAMES = {
     "nonce",
     "onSwitchFailed",
     "paused",
+    "projectId",
     "runActive",
     "syncActiveThreadId",
     "threadId",
@@ -51,7 +54,6 @@ EFFECT_PATTERN = r"useEffect\(\(\) => \{\n(.*?)\n  \}, \[([^\]]*)\]\);"
 
 
 def _effects(text: str, label: str) -> list[tuple[list[str], str]]:
-    """Every ``useEffect`` in a slice as (dependency names, verbatim body)."""
     matches = re.findall(EFFECT_PATTERN, text, re.S)
     assert matches, f"{label}: no effects found; the slice markers have moved"
     effects = [
@@ -76,7 +78,6 @@ def _new_chat_source() -> str:
 
 
 def _provider_switch_state_source() -> str:
-    """The provider's shared switch-state ref and the effect that marks it, verbatim."""
     return slice_between(
         read(PROVIDER),
         "  const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({",
@@ -85,7 +86,6 @@ def _provider_switch_state_source() -> str:
 
 
 def _provider_ref_initial_value() -> str:
-    """The object literal the provider's ``useRef`` is created with, verbatim."""
     match = re.search(
         r"useRef<NewThreadSwitchState>\((\{.*?\})\);", _provider_switch_state_source(), re.S
     )
@@ -94,15 +94,13 @@ def _provider_ref_initial_value() -> str:
 
 
 def _pending_switch_cap() -> str:
-    """The bound on outstanding saved-thread claims, verbatim, so the emulator enforces the
-    number the source actually uses rather than a copy that can drift."""
+    """The cap is read from the source so the emulator's copy cannot drift."""
     match = re.search(r"^const MAX_PENDING_SAVED_THREAD_SWITCHES = \d+;$", read(PROVIDER), re.M)
     assert match, "the pending-switch cap is no longer a module-level const"
     return match.group(0)
 
 
 def _provider_jsx() -> str:
-    """The provider subtree that wires the two children, for the wiring guard."""
     return slice_between(
         read(PROVIDER),
         "      <ToolPaneScopeContext.Provider",
@@ -111,10 +109,9 @@ def _provider_jsx() -> str:
 
 
 def _set_active_thread_id_reducer() -> str:
-    """The one store reducer both components write through, verbatim."""
     return slice_between(
         read(STORE),
-        "setActiveThreadId: (activeThreadId) =>",
+        "setActiveThreadId: (activeThreadId",
         "applyThreadScopedSettings:",
     ).strip()
 
@@ -126,7 +123,7 @@ _REEXPORT = re.compile(
 
 
 def _prompt_queue_boundary_body() -> str:
-    """Body after the import marker, minus re-export lines, which the harness cannot resolve."""
+    """Re-export lines are stripped because the harness cannot resolve them."""
     text = read(QUEUE)
     marker = 'from "./prompt-queue-model-boundary";'
     body = text[text.index(marker) + len(marker) :]
@@ -183,6 +180,7 @@ function isChatThreadDeleted(threadId: string): boolean {
 }
 
 const state: any = {
+__STORE_DEFAULTS__
   activeThreadId: null,
   activeThreadEpoch: 0,
   contextUsage: null,
@@ -193,6 +191,7 @@ const state: any = {
   runningByThreadId: {},
   chatFullAccessGrants: {},
   chatFullAccessPreviousMode: null,
+  codexFastMode: false,
 };
 
 function set(updater: any): void {
@@ -201,6 +200,15 @@ function set(updater: any): void {
 }
 
 const actions: any = {
+  // Called by the New Chat switch between two drafts. Mirrors the real action's unconditional
+  // reset (clearDraftChatSettings); the real one also flushes thread-scoped settings and
+  // restores the draft's MCP pills, which this harness does not model.
+  resetDraftChatSettings: () =>
+    set((current: any) => ({
+      codexFastMode: false,
+      mcpChatServerIds: undefined,
+      mcpChatEpoch: (current.mcpChatEpoch ?? 0) + 1,
+    })),
   __SET_ACTIVE_THREAD_ID__
 };
 
@@ -266,8 +274,12 @@ async function refreshContextUsage(): Promise<void> {
   world.refreshes += 1;
 }
 
+// temporary-chat-settings.test.ts checks which chats are ended.
+async function endTemporaryChat(): Promise<void> {}
+
 const auiFixture: any = {
   threads: () => ({
+    getState: () => ({ mainThreadId: world.mainThreadId ?? undefined }),
     __internal_getAssistantRuntime: () => ({
       threads: {
         // Throws for an unknown id rather than returning undefined, as assistant-ui does:
@@ -371,11 +383,13 @@ const newThreadSwitchStateRef: any = { current: __REF_INITIAL_VALUE__ };
 // `landedAttempt` are deliberately NOT among them: both are bookkeeping for the reattach
 // correction, their values are whatever thread and attempt a given test happens to be on,
 // and folding them into twenty unrelated pins would add churn rather than coverage. Each
-// has its own accessor, and its own tests.
+// has its own accessor, and its own tests. `draftAttempt` is left out too: it only decides whether
+// attached files stay, which test_new_chat_context_recount.py checks.
 export function switchState(): any {
   const {
     nonceThread: _ignored,
     landedAttempt: _alsoIgnored,
+    draftAttempt: _ignoredToo,
     ...pinned
   } = newThreadSwitchStateRef.current;
   return pinned;
@@ -442,6 +456,7 @@ __AUTO_SWITCH_EFFECTS__
 
 function renderThreadNewChatSwitch(props: any): void {
   const nonce: string = props.newThreadNonce;
+  const projectId = props.projectId;
   const paused = Boolean(props.backgrounded);
   const isLoading = props.isLoading ?? false;
   // Read through useChatRuntimeStore selectors, so a re-render sees the store as it stands.
@@ -457,6 +472,7 @@ function renderThreadNewChatSwitch(props: any): void {
     mainThreadId,
     newThreadSwitchStateRef,
     nonce,
+    projectId,
     paused,
     checkpoint,
     loadedContextLength,
@@ -544,7 +560,10 @@ def _rendered_effects(effects: list[tuple[list[str], str]]) -> str:
 
 
 def _harness_source() -> str:
-    prelude = HARNESS_PRELUDE.replace("__SET_ACTIVE_THREAD_ID__", _set_active_thread_id_reducer())
+    reducers = _set_active_thread_id_reducer()
+    prelude = HARNESS_PRELUDE.replace("__SET_ACTIVE_THREAD_ID__", reducers).replace(
+        "__STORE_DEFAULTS__", store_defaults(read(STORE), reducers)
+    )
     render = (
         HARNESS_RENDER.replace("__PENDING_SWITCH_CAP__", _pending_switch_cap())
         .replace("__REF_INITIAL_VALUE__", _provider_ref_initial_value())
@@ -561,7 +580,7 @@ def _harness_source() -> str:
             _rendered_effects(_effects(_new_chat_source(), "ThreadNewChatSwitch")),
         )
     )
-    return prelude + _prompt_queue_boundary_body() + render
+    return prelude + _prompt_queue_boundary_body() + read(DRAFT_PICK) + render
 
 
 # A rejected switchToNewThread() is uncaught on the immediate path and would abort node.
@@ -593,7 +612,7 @@ LOADED_MODEL = """
 
 
 def test_the_provider_wires_the_pause_and_the_shared_ref():
-    """Checks the JSX wiring directly, since renderProvider restates it and would pass without it."""
+    """The JSX is checked directly because renderProvider restates it and would pass without it."""
     jsx = _provider_jsx()
     assert "{initialThreadId && (" in jsx, "ThreadAutoSwitch must render only for a saved thread"
     assert "{!initialThreadId && newThreadNonce && (" in jsx, (
@@ -624,7 +643,7 @@ def test_the_provider_wires_the_pause_and_the_shared_ref():
 
 
 def test_the_harness_stubs_every_name_the_queue_boundary_imports():
-    """Every name prompt-queue-boundary imports must be stubbed, or a ReferenceError reads as no stop."""
+    """An unstubbed import raises a ReferenceError that reads as no stop."""
     text = read(QUEUE)
     imported = re.findall(r"import \{ ([^}]+) \} from", text)
     names = [name.strip() for block in imported for name in block.split(",") if name.strip()]
@@ -636,9 +655,6 @@ def test_the_harness_stubs_every_name_the_queue_boundary_imports():
 
 
 def test_a_first_new_chat_switches_once_and_clears_nothing():
-    """The provider is shared now, so the first nonce it ever sees still has to open a fresh
-    thread -- and must not clear a composer the user may already have staged a file into,
-    since nothing has been carried over yet."""
     out = _run(
         "renderSettled, snapshot, switchState, world",
         """
@@ -667,9 +683,6 @@ def test_a_first_new_chat_switches_once_and_clears_nothing():
 
 
 def test_re_rendering_at_the_same_nonce_never_switches_again():
-    """A shared provider re-renders constantly (a store write anywhere above it is enough).
-    Only the nonce marks a new chat, so an unchanged one must be inert -- re-switching would
-    throw away the thread the user is typing into."""
     out = _run(
         "renderSettled, world",
         """
@@ -689,9 +702,6 @@ def test_re_rendering_at_the_same_nonce_never_switches_again():
 
 
 def test_a_nonce_rotation_while_visible_switches_and_clears_at_once():
-    """New Chat clicked while the view is on screen. ``activeNonce`` is not null, so the
-    clear does not wait for the switch: the composer being reused is the one on screen, and
-    it is emptied before the new thread arrives rather than after."""
     out = _run(
         "renderProvider, renderSettled, world",
         """
@@ -727,9 +737,6 @@ def test_a_nonce_rotation_while_visible_switches_and_clears_at_once():
 
 
 def test_a_nonce_that_rotates_while_paused_is_honoured_when_the_view_returns():
-    """Compare keeps this provider mounted so a project run stays attached; the project
-    landing behind it can rotate its nonce meanwhile (a new project, a created chat left
-    behind). The switch owes that rotation once the pause lifts, and owes it exactly once."""
     out = _run(
         "renderSettled, seed, world",
         f"""
@@ -764,9 +771,6 @@ def test_a_nonce_that_rotates_while_paused_is_honoured_when_the_view_returns():
 
 
 def test_resuming_at_the_same_nonce_does_not_switch_again():
-    """Entering and leaving compare with nothing else happening. The ref survives the pause,
-    so the returning view recognises its own nonce and leaves the thread it already opened
-    alone -- which is the point of keeping the provider mounted in the first place."""
     out = _run(
         "renderSettled, snapshot, switchState, world",
         """
@@ -795,8 +799,6 @@ def test_resuming_at_the_same_nonce_does_not_switch_again():
 
 
 def test_a_paused_new_chat_does_not_touch_the_visible_views_thread():
-    """Mounted is not on screen. While it is paused the switch leaves the shared single-chat
-    state to the view the user is actually looking at."""
     out = _run(
         "renderSettled, seed, snapshot, world",
         f"""
@@ -818,7 +820,6 @@ def test_a_paused_new_chat_does_not_touch_the_visible_views_thread():
 
 
 def test_a_paused_new_chat_does_not_price_the_shared_context_bar():
-    """A paused view must not price onto the shared bar; the count is deferred until the pause lifts."""
     out = _run(
         "renderSettled, seed, world",
         f"""
@@ -843,7 +844,6 @@ def test_a_paused_new_chat_does_not_price_the_shared_context_bar():
 
 
 def test_an_implicit_new_chat_defers_the_clear_until_the_new_thread_arrives():
-    """Clearing early would empty the outgoing composer, so an implicit new chat defers it."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -885,9 +885,7 @@ def test_an_implicit_new_chat_defers_the_clear_until_the_new_thread_arrives():
 
 
 def test_a_composer_that_is_not_mounted_yet_does_not_break_the_switch():
-    """The clear reaches for a composer that may not exist. Its try/catch has to hold on
-    both paths, or the switch below it never runs and the view is stranded on the old
-    thread with a blank bar."""
+    """The clear's try/catch must hold on both paths, or the switch after it never runs."""
     out = _run(
         "renderSettled, world",
         """
@@ -956,9 +954,7 @@ def test_an_attachment_remove_that_fails_is_not_an_unhandled_rejection(setup, pa
 
 
 def test_opening_a_saved_thread_releases_the_nonce_so_the_same_one_switches_again():
-    """The sidebar hands the same landing nonce back after a saved chat. Without the reset
-    the returning view would recognise its own nonce, decline to switch, and leave the user
-    looking at the saved thread's messages under a New Chat header."""
+    """The sidebar hands the same landing nonce back after a saved chat."""
     out = _run(
         "renderSettled, switchState, world",
         """
@@ -991,9 +987,6 @@ def test_opening_a_saved_thread_releases_the_nonce_so_the_same_one_switches_agai
 
 
 def test_new_chat_then_a_saved_thread_then_new_chat_clears_the_staged_attachment():
-    """The full round trip, which is what a shared provider made possible and what makes
-    the composer stale: the new thread it switches back to is the same uninitialized one,
-    still holding whatever was staged before the detour."""
     out = _run(
         "renderProvider, renderSettled, world",
         """
@@ -1058,9 +1051,6 @@ def test_a_saved_thread_that_is_already_the_main_one_still_releases_the_nonce():
 
 
 def test_a_deferred_clear_for_a_nonce_that_moved_on_is_dropped():
-    """The deferred clear lands after an await, by which time the user may be two views
-    further on. Clearing then would empty a composer they have since staged a file into,
-    so the guard re-reads the shared ref and drops the callback."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1111,8 +1101,6 @@ def test_a_deferred_clear_for_a_nonce_that_moved_on_is_dropped():
 
 
 def test_three_nonces_faster_than_the_switch_resolves_clear_once_each_at_most():
-    """Clicking New Chat repeatedly. Each nonce owes one thread; only the first is deferred,
-    and only the last deferral could still be the live one."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1156,7 +1144,6 @@ def test_three_nonces_faster_than_the_switch_resolves_clear_once_each_at_most():
 
 
 def test_a_rejected_switch_releases_the_nonce_so_the_same_one_can_be_retried():
-    """A rejection must restore activeNonce, or the same New Chat can never be served again."""
     out = _run(
         "renderProvider, renderSettled, snapshot, switchState, world",
         """
@@ -1218,7 +1205,6 @@ def test_a_rejected_switch_releases_the_nonce_so_the_same_one_can_be_retried():
 
 
 def test_a_rejected_switch_on_the_deferred_path_keeps_the_draft_and_releases_the_nonce():
-    """A failed deferred switch keeps the staged draft but still releases the nonce, so a retry can run."""
     out = _run(
         "renderSettled, switchState, world",
         """
@@ -1269,7 +1255,6 @@ def test_a_rejected_switch_on_the_deferred_path_keeps_the_draft_and_releases_the
 
 
 def test_a_late_rejection_cannot_disturb_a_nonce_that_has_since_moved_on():
-    """A late rejection releases only the nonce its own switch started for, not a later one."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1318,7 +1303,7 @@ def test_a_late_rejection_cannot_disturb_a_nonce_that_has_since_moved_on():
 
 
 def test_a_late_failure_cannot_release_a_nonce_a_newer_attempt_owns():
-    """Two switches can share one nonce, so the rejection must match the attempt, not just the nonce."""
+    """Two switches can share one nonce, so the rejection must match the attempt too."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1428,7 +1413,7 @@ def test_a_late_failure_cannot_release_a_nonce_a_newer_attempt_owns():
 
 
 def test_a_late_deferred_clear_cannot_wipe_an_attachment_a_newer_attempt_staged():
-    """A late success must not clear the attachment a newer attempt staged; key the clear on the attempt."""
+    """The clear must be keyed on the attempt, or a late success wipes a newer attempt's attachment."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1483,7 +1468,6 @@ def test_a_late_deferred_clear_cannot_wipe_an_attachment_a_newer_attempt_staged(
 
 
 def test_every_switch_the_effect_starts_bumps_the_attempt_exactly_once():
-    """Attempt advances once per switch started, saved-thread ones included, or two share a token."""
     out = _run(
         "renderSettled, switchState, world",
         """
@@ -1518,9 +1502,6 @@ def test_every_switch_the_effect_starts_bumps_the_attempt_exactly_once():
 
 
 def test_a_rejected_saved_thread_switch_blanks_the_bar_only_while_visible():
-    """ThreadAutoSwitch's own failure path, for contrast: it catches, and the catch is
-    already gated on syncActiveThreadId, so a backgrounded provider cannot blank the active
-    thread the visible view owns even when its switch fails."""
     out = _run(
         "renderSettled, seed, snapshot, world",
         """
@@ -1550,12 +1531,13 @@ def test_a_rejected_saved_thread_switch_blanks_the_bar_only_while_visible():
 
 
 def test_a_full_compare_round_trip_stops_the_temporary_queue_once():
-    """The stop discards an incognito queue that is about to become unreachable. Pausing and
-    resuming abandons nothing, so the only stop in the whole cycle is the one the New Chat
-    itself owed."""
     out = _run(
         "renderSettled, world",
         """
+        world.promptQueues = {
+          "temp-chat": { temporary: true },
+          "saved-chat": { temporary: false },
+        };
         await renderSettled({ newThreadNonce: "n1" });
         await renderSettled({ newThreadNonce: "n1", backgrounded: true });
         await renderSettled({ newThreadNonce: "n1", backgrounded: true });
@@ -1563,16 +1545,19 @@ def test_a_full_compare_round_trip_stops_the_temporary_queue_once():
         await renderSettled({ newThreadNonce: "n1" });
         console.log(JSON.stringify({
           stops: world.stopEvents.length,
-          firedBy: world.stopEvents.map((event: any) => event.firedBy),
+          events: world.stopEvents,
         }));
         """,
     )
     assert out["stops"] == 1, "a pause and resume must not re-stop the queue"
-    assert out["firedBy"] == ["ThreadNewChatSwitch"]
+    event = out["events"][0]
+    assert event["firedBy"] == "ThreadNewChatSwitch"
+    assert event["detail"]["temporaryOnly"] is True
+    assert event["detail"]["threadIds"] == ["temp-chat"]
 
 
-def test_a_backgrounded_saved_thread_switch_stops_nothing_and_pays_on_resume():
-    """requestTemporaryPromptQueueStop hits every queue on the page; a paused view defers it to resume."""
+def test_a_backgrounded_saved_thread_switch_waits_for_resume_and_stops_no_queue():
+    """Back can still open the temporary chat, so opening a saved one keeps its queue."""
     out = _run(
         "renderSettled, seedMainThread, snapshot, switchState, world",
         """
@@ -1594,26 +1579,19 @@ def test_a_backgrounded_saved_thread_switch_stops_nothing_and_pays_on_resume():
         console.log(JSON.stringify({
           backgroundedRun,
           stops: world.stopEvents.length,
-          events: world.stopEvents,
           switchedTo: world.switchedToThread,
           activeThreadId: snapshot().activeThreadId,
           state: switchState(),
         }));
         """,
     )
-    assert (
-        out["backgroundedRun"]["stops"] == 0
-    ), "a backgrounded ThreadAutoSwitch must not reach a stop that names the visible view's queue"
-    assert out["backgroundedRun"]["switchedTo"] == [], "nor switch a thread off screen"
+    assert out["backgroundedRun"]["stops"] == 0
+    assert out["backgroundedRun"]["switchedTo"] == [], "no thread is switched off screen"
     assert (
         out["backgroundedRun"]["activeThreadId"] is None
     ), "and the second effect stays gated through syncActiveThreadId"
-    assert out["stops"] == 1, "the resume pays the stop the pause deferred, exactly once"
-    event = out["events"][0]
-    assert event["firedBy"] == "ThreadAutoSwitch"
-    assert event["detail"]["temporaryOnly"] is True
-    assert event["detail"]["threadIds"] == ["temp-chat"]
-    assert out["switchedTo"] == ["thread-a"], "and the switch the pause deferred"
+    assert out["stops"] == 0, "opening a saved chat stops no queue"
+    assert out["switchedTo"] == ["thread-a"], "the resume pays the switch the pause deferred"
     assert out["activeThreadId"] == "thread-a"
     assert out["state"] == {
         "activeNonce": None,
@@ -1624,7 +1602,6 @@ def test_a_backgrounded_saved_thread_switch_stops_nothing_and_pays_on_resume():
 
 
 def test_a_failed_saved_thread_switch_retries_only_while_the_view_is_on_screen():
-    """A failed switch retries only on screen: the compare half of the toggle would stop a queue."""
     out = _run(
         "renderSettled, seedMainThread, world",
         """
@@ -1648,25 +1625,22 @@ def test_a_failed_saved_thread_switch_retries_only_while_the_view_is_on_screen()
           visible,
           inCompare,
           stops: world.stopEvents.length,
-          firedBy: world.stopEvents.map((event: any) => event.firedBy),
           switchedTo: world.switchedToThread.length,
           unhandled: unhandled.length,
         }));
         """,
     )
-    assert out["visible"] == {"stops": 1, "switchedTo": 1}, "the first attempt is legitimate"
-    assert out["inCompare"] == {"stops": 1, "switchedTo": 1}, (
-        "opening compare re-runs the effect, and the pause gate is what stops it from "
-        "killing the compare pane's own incognito queue"
-    )
-    assert out["stops"] == 2, "closing compare retries, on screen, where the retry belongs"
-    assert out["firedBy"] == ["ThreadAutoSwitch", "ThreadAutoSwitch"]
-    assert out["switchedTo"] == 2
+    assert out["visible"] == {"stops": 0, "switchedTo": 1}, "the first attempt is legitimate"
+    assert out["inCompare"] == {
+        "stops": 0,
+        "switchedTo": 1,
+    }, "opening compare re-runs the effect, and the pause gate is what stops it from retrying"
+    assert out["switchedTo"] == 2, "closing compare retries, on screen, where the retry belongs"
+    assert out["stops"] == 0, "a saved-chat switch stops no queue, failed or not"
     assert out["unhandled"] == 0
 
 
 def test_a_hundred_and_twenty_view_switches_stay_bounded():
-    """The provider outlives every switch, so each switch may leave only a fixed, small amount behind."""
     out = _run(
         "renderSettled, switchState, world",
         """
@@ -1695,7 +1669,7 @@ def test_a_hundred_and_twenty_view_switches_stay_bounded():
     assert (
         out["cleared"] == passes - 1
     ), "one clear per return to the landing, and none on the first arrival"
-    assert out["stops"] == 2 * passes, "one stop per switch, not a growing number per switch"
+    assert out["stops"] == passes, "one stop per new chat, not a growing number per switch"
     assert out["listeners"] == 0, "no listener may survive a view switch"
     assert out["pending"] == 0, "no switch callback may be left waiting"
     assert out["state"] == {
@@ -1709,8 +1683,7 @@ def test_a_hundred_and_twenty_view_switches_stay_bounded():
 
 @pytest.mark.parametrize("switches", [20, 120])
 def test_the_work_per_view_switch_does_not_grow_with_the_session(switches):
-    """The same run at two lengths. Totals that stay linear in the number of switches are
-    what rules out per-switch accumulation; a single length cannot tell O(1) from O(n)."""
+    """Two lengths are run because a single one cannot tell O(1) from O(n) work per switch."""
     out = _run(
         "renderSettled, world",
         f"""
@@ -1727,13 +1700,13 @@ def test_the_work_per_view_switch_does_not_grow_with_the_session(switches):
         """,
     )
     passes = switches // 2
-    assert out["stops"] == 2 * passes
+    assert out["stops"] == passes
     assert out["cleared"] == passes - 1
     assert out["switched"] == passes
 
 
 def test_a_saved_switch_that_lands_after_the_route_moved_does_not_take_the_view():
-    """A late saved switch is corrected by the nonce view, since assistant-ui cannot see the route move."""
+    """assistant-ui cannot see the route move, so the nonce view must correct a late saved switch."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1784,8 +1757,6 @@ def test_a_saved_switch_that_lands_after_the_route_moved_does_not_take_the_view(
 
 
 def test_a_saved_switch_that_lands_in_time_is_left_alone():
-    """The complement, and the one a blunter guard gets wrong: the user really is on the
-    saved chat when it settles, so nothing may switch away from it."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1806,7 +1777,6 @@ def test_a_saved_switch_that_lands_in_time_is_left_alone():
 
 
 def test_a_saved_switch_that_fails_late_does_not_detach_the_view_that_replaced_it():
-    """The rejection arm needs the staleness guard, or a late saved failure clears the new active id."""
     out = _run(
         "renderProvider, renderSettled, seed, snapshot, world",
         """
@@ -1842,7 +1812,7 @@ def test_a_saved_switch_that_fails_late_does_not_detach_the_view_that_replaced_i
 
 
 def test_two_saved_switches_in_flight_are_both_corrected():
-    """A single scalar claim is spent by the first landing, so each in-flight saved switch needs its own."""
+    """A single scalar claim is spent by the first landing."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1902,9 +1872,7 @@ def test_two_saved_switches_in_flight_are_both_corrected():
 
 
 def test_outstanding_claims_stay_bounded():
-    """A claim is only spent when its id arrives, so a switch that never settles never
-    spends one. Nothing here is a real session -- it takes that many saved-chat clicks with
-    not one switch resolving -- but the list must not grow for the life of the tab."""
+    """A switch that never settles never spends its claim, so the list must be bounded."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -1934,7 +1902,7 @@ def test_outstanding_claims_stay_bounded():
 
 
 def test_the_same_saved_thread_opened_twice_is_corrected_twice():
-    """A claim belongs to a switch, not a thread id, so the same saved thread opened twice needs two."""
+    """A claim belongs to a switch, not to a thread id."""
     out = _run(
         "renderProvider, renderSettled, switchState, world",
         """
@@ -2083,7 +2051,6 @@ def test_a_claim_whose_switch_settled_off_view_does_not_outlive_it():
 
 
 def test_a_stale_arrival_reattaches_the_chat_the_user_started():
-    """Once sent to, a stale arrival must reattach the owned thread, not mint a second blank one."""
     out = _run(
         "renderProvider, renderSettled, nonceThreadId, world",
         """
@@ -2142,7 +2109,7 @@ def test_a_stale_arrival_reattaches_the_chat_the_user_started():
 
 
 def test_a_superseded_failure_still_releases_the_reload_shell():
-    """Release the reload shell before the staleness guard, or a superseded switch leaves it up forever."""
+    """The reload shell must be released before the staleness guard, or it can stay up forever."""
     out = _run(
         "renderProvider, renderSettled, snapshot, world",
         """
@@ -2215,7 +2182,6 @@ def test_returning_to_a_nonce_reopens_the_chat_started_under_it():
 
 
 def test_a_reopen_that_lands_after_the_nonce_rotated_does_not_take_the_view():
-    """The reopen starts on the old nonce before rotation, so it must be cancellable like a saved switch."""
     out = _run(
         "renderProvider, renderSettled, world",
         """
@@ -2261,7 +2227,6 @@ def test_a_reopen_that_lands_after_the_nonce_rotated_does_not_take_the_view():
 
 
 def test_a_nonce_does_not_adopt_the_chat_the_user_came_from():
-    """Ownership comes only from the nonce's own switch, never from the saved chat the user came from."""
     out = _run(
         "renderProvider, renderSettled, nonceThreadId, nonceOwnershipIsSettled, world",
         """
@@ -2307,9 +2272,6 @@ def test_a_nonce_does_not_adopt_the_chat_the_user_came_from():
 
 
 def test_a_nonce_still_owns_the_thread_its_own_switch_opened():
-    """The other half: once the nonce's switch HAS landed, the thread it opened is its own,
-    including after materialization renames it. Without this the reopen never arms and
-    ``test_returning_to_a_nonce_reopens_the_chat_started_under_it`` is the regression."""
     out = _run(
         "renderSettled, nonceThreadId, nonceOwnershipIsSettled, world",
         """
@@ -2351,9 +2313,6 @@ def test_a_nonce_still_owns_the_thread_its_own_switch_opened():
 
 
 def test_a_superseded_landing_does_not_hand_ownership_to_a_newer_attempt():
-    """A switch that lands after a newer one started must not mark the newer attempt as
-    settled: the newer switch is still in flight, and its view is still on whatever the
-    older one left behind."""
     out = _run(
         "renderProvider, renderSettled, nonceOwnershipIsSettled, world",
         """
@@ -2389,7 +2348,7 @@ def test_a_superseded_landing_does_not_hand_ownership_to_a_newer_attempt():
 
 
 def test_a_remembered_thread_the_store_has_dropped_does_not_take_the_app_down():
-    """getItemById throws for an unknown id, not undefined, so the optional chain cannot catch it."""
+    """getItemById throws for an unknown id, so the optional chain cannot catch it."""
     out = _run(
         "renderSettled, world",
         """
@@ -2425,7 +2384,6 @@ def test_a_remembered_thread_the_store_has_dropped_does_not_take_the_app_down():
 
 
 def test_back_from_a_nonce_chats_own_row_keeps_that_chat():
-    """A reopen claim for the already-current chat must not be read as a stale arrival."""
     out = _run(
         "renderSettled, world",
         """
@@ -2477,7 +2435,7 @@ console.log(JSON.stringify({
 
 
 def test_returning_to_the_same_saved_thread_after_leaving_chat_reattaches_it():
-    """Back on the same ?thread=, none of the switch deps change, so only the resume effect can restore the id."""
+    """None of the switch deps change on return, so only the resume effect can restore the id."""
     out = _run(
         "renderSettled, world, seed, snapshot",
         LEAVE_AND_RETURN.replace("__BEFORE_RETURN__", ""),

@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streamed weights pinned in packed power-of-two slabs, since torch rounds each per-tensor pin up."""
+"""torch rounds each per-tensor pin up to a power of two, so weights are packed into slabs."""
 
 from __future__ import annotations
 
 import contextlib
 import os
 from typing import Any, Callable, Iterator, Optional
+
+from .diffusion_load_stop import raise_if_load_stopped
 
 PIN_ARENA_ENV = "UNSLOTH_DIFFUSION_PIN_ARENA"
 DEFAULT_SLAB_BYTES = 1 << 30
@@ -24,7 +26,6 @@ def pin_arena_enabled() -> bool:
 
 
 def _alloc_slab(nbytes: int) -> Any:
-    """One pinned slab: registered memory, else a power-of-two torch pinned request (no rounding)."""
     import torch
 
     from .diffusion_memory import registered_pinned_empty
@@ -36,7 +37,7 @@ def _alloc_slab(nbytes: int) -> Any:
 
 
 def _alloc_exact(nbytes: int) -> Any:
-    """One registered slab of exactly ``nbytes`` (page granular), else None: torch's pinned allocator would round it."""
+    """Registered memory is page granular; torch's pinned allocator would round it."""
     from .diffusion_memory import registered_pinned_empty
     return registered_pinned_empty(nbytes)
 
@@ -69,7 +70,6 @@ def _pow2_ceil(n: int) -> int:
 
 
 def _slab_size(nbytes: int, slab_bytes: int, remaining: Optional[int]) -> int:
-    """Tail slabs take the largest power of two not above remaining, not one slab per module."""
     size = slab_bytes
     if remaining is not None and remaining < slab_bytes:
         size = 1 << (max(int(remaining), 1).bit_length() - 1)
@@ -79,7 +79,6 @@ def _slab_size(nbytes: int, slab_bytes: int, remaining: Optional[int]) -> int:
 def _first_fit(
     entries: list[list[Any]], nbytes: int, capacity: Callable[[Any], int]
 ) -> Optional[tuple[int, int]]:
-    """(slab index, offset) of ``nbytes`` in the first ``[slab, used]`` entry with room, marked taken; else None."""
     for index, entry in enumerate(entries):
         start = (entry[1] + _ALIGN - 1) // _ALIGN * _ALIGN
         if start + nbytes <= capacity(entry[0]):
@@ -88,8 +87,21 @@ def _first_fit(
     return None
 
 
+def slabs_reserved_bytes(sizes: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> int:
+    """Must mirror how ``PinnedArena`` packs ``sizes`` in this order."""
+    sizes = [int(n) for n in sizes if int(n) > 0]
+    slab_bytes = _pow2_ceil(slab_bytes)
+    left = sum(sizes)
+    slabs: list[list[int]] = []  # [capacity, used]
+    for nbytes in sizes:
+        if _first_fit(slabs, nbytes, int) is None:
+            slabs.append([_slab_size(nbytes, slab_bytes, max(nbytes, left)), nbytes])
+        left -= nbytes
+    return sum(cap for cap, _ in slabs)
+
+
 def _packable(tensor: Any) -> bool:
-    # Only CPU tensors: group offload's ``_to_cpu`` hands a device-resident one to the stock per-tensor pin.
+    # Group offload's ``_to_cpu`` hands a device-resident tensor to the stock per-tensor pin.
     return (
         tensor.device.type == "cpu"
         and tensor.is_contiguous()
@@ -99,10 +111,7 @@ def _packable(tensor: Any) -> bool:
 
 
 class PinnedArena:
-    """First-fit bump allocator over pinned uint8 slabs. Views keep their slab alive, so dropping the
-    last tensor that points into a slab returns it to torch's host cache like any pinned tensor.
-
-    ``exact_slabs``: registered slabs of exactly the sizes ``exact_slabs()`` returns."""
+    """Views keep their slab alive: dropping the last one returns it to torch's host cache."""
 
     def __init__(
         self,
@@ -141,6 +150,26 @@ class PinnedArena:
         self._slabs.append([slab, nbytes])
         return slab[:nbytes]
 
+    def empty(self, nbytes: int) -> Any:
+        room = self._take(int(nbytes))
+        self.payload_bytes += int(nbytes)
+        return room
+
+    def growth(self, nbytes: int) -> int:
+        entries = [list(entry) for entry in self._slabs]
+        if _first_fit(entries, int(nbytes), lambda slab: int(slab.numel())) is not None:
+            return 0
+        return _slab_size(int(nbytes), self.slab_bytes, None)
+
+    def give_back(self, room: Any) -> None:
+        """``room`` must come from ``empty`` and be unused."""
+        self._slabs.insert(0, [room, 0])
+        self.payload_bytes -= int(room.numel())
+
+    @property
+    def has_returned_room(self) -> bool:
+        return any(used == 0 for _slab, used in self._slabs)
+
     def pin_plain(self, tensor: Any) -> Any:
         if tensor.device.type != "cpu" or not _packable(tensor):
             return tensor.pin_memory()
@@ -162,9 +191,7 @@ class PinnedArena:
 
 
 def _plain_leaves(tensor: Any, depth: int = 0) -> list:
-    """The plain tensors ``PinnedArena.pin`` would copy for ``tensor`` (inner tensors of a wrapper subclass)."""
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
-
     if depth < 4 and is_traceable_wrapper_subclass(tensor):
         names, _ = tensor.__tensor_flatten__()
         return [leaf for name in names for leaf in _plain_leaves(getattr(tensor, name), depth + 1)]
@@ -172,7 +199,6 @@ def _plain_leaves(tensor: Any, depth: int = 0) -> list:
 
 
 def packable_bytes(tensors: Any) -> int:
-    """Bytes of ``tensors`` the arena packs (the rest goes to ``pin_memory()``): its ``expected_bytes``."""
     return sum(
         int(leaf.numel()) * int(leaf.element_size())
         for tensor in tensors
@@ -182,12 +208,9 @@ def packable_bytes(tensors: Any) -> int:
 
 
 def arena_reserved_bytes(tensors: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> int:
-    """Reserved bytes: packing replayed in order; pin_memory() tensors priced at pow2 rounding."""
-    tensors = list(tensors)
-    slab_bytes = _pow2_ceil(slab_bytes)
-    expected = packable_bytes(tensors)
-    slabs: list[list[int]] = []  # [capacity, used]
-    loose = placed = 0
+    """pin_memory() tensors are priced at power-of-two rounding."""
+    sizes: list[int] = []
+    loose = 0
     for tensor in tensors:
         for leaf in _plain_leaves(tensor):
             nbytes = int(leaf.numel()) * int(leaf.element_size())
@@ -196,16 +219,11 @@ def arena_reserved_bytes(tensors: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> 
             if not _packable(leaf):
                 loose += _pow2_ceil(nbytes)
                 continue
-            if _first_fit(slabs, nbytes, int) is None:
-                slabs.append(
-                    [_slab_size(nbytes, slab_bytes, max(nbytes, expected - placed)), nbytes]
-                )
-            placed += nbytes
-    return loose + sum(cap for cap, _ in slabs)
+            sizes.append(nbytes)
+    return loose + slabs_reserved_bytes(sizes, slab_bytes)
 
 
 def _repoint(param: Any, pinned: Any) -> None:
-    """Repoint param at its pinned copy, freeing pageable storage; group offload does likewise."""
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
     if is_traceable_wrapper_subclass(param):
         names, _ = pinned.__tensor_flatten__()
@@ -222,7 +240,6 @@ def pinned_arena_for_group_offload(
     slab_bytes: int = DEFAULT_SLAB_BYTES,
     expected_bytes: Optional[int] = None,
 ) -> Iterator[Optional[PinnedArena]]:
-    """Routes group-offload pinned copies through one arena while active; yields None when disabled."""
     if enabled is None:
         enabled = pin_arena_enabled()
     if not enabled:
@@ -247,18 +264,28 @@ def pinned_arena_for_group_offload(
             or tensor.device.type != "cpu"
         ):
             return original.__func__(tensor, low_cpu_mem_usage)
+        raise_if_load_stopped()  # outside the try: a cancelled load must not take the stock pin instead
         try:
             pinned = arena.pin(tensor)
         except Exception:  # noqa: BLE001 -- any surprise keeps the stock per-tensor pin
-            return original.__func__(tensor, low_cpu_mem_usage)
+            try:
+                return original.__func__(tensor, low_cpu_mem_usage)
+            except RuntimeError as exc:
+                from .diffusion_memory import wsl2_pin_refused
+                if not wsl2_pin_refused(exc):
+                    raise
+                return original.__func__(tensor, True)
         try:
             _repoint(tensor, pinned)
         except Exception:  # noqa: BLE001 -- the stock path re-points at the first offload anyway
             pass
         return pinned
 
+    from .diffusion_memory import wsl2_pin_headroom
+
     group_cls._to_cpu = staticmethod(_to_cpu)
     try:
-        yield arena
+        with wsl2_pin_headroom():
+            yield arena
     finally:
         group_cls._to_cpu = original

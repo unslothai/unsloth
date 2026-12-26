@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CFG batching (diffusion_cfg_batch): both guidance branches through one forward (offloaded or resident), CPU fakes."""
-
 from __future__ import annotations
 
 import types
@@ -14,8 +12,6 @@ from core.inference import diffusion_cfg_batch as cb
 
 
 class Flux2Transformer2DModel(torch.nn.Module):
-    """Stateless per-sample forward in the FLUX.2-klein call shape (hidden, timestep, text, ids)."""
-
     def __init__(self):
         super().__init__()
         self.w = torch.nn.Parameter(torch.linspace(0.5, 1.5, 8))
@@ -45,8 +41,6 @@ class Flux2Transformer2DModel(torch.nn.Module):
 
 
 class QwenImageTransformer2DModel(torch.nn.Module):
-    """Qwen-Image call: per-prompt-length text with a mask, and a per-sample img_shapes list."""
-
     def __init__(self):
         super().__init__()
         self.w = torch.nn.Parameter(torch.full((8,), 0.75))
@@ -75,7 +69,7 @@ for cls in (Flux2Transformer2DModel, QwenImageTransformer2DModel):
 
 
 def _offloaded(module):
-    # what the decline reads as offload machinery: a diffusers group-offloading registry on a submodule
+    # Fakes the diffusers group-offload hook that the router reads as an offloaded load.
     sub = torch.nn.Linear(1, 1)
     module.add_module("offloaded_group", sub)
     sub._diffusers_hook = types.SimpleNamespace(hooks = {"group_offloading": object()})
@@ -96,7 +90,6 @@ def _flux_loop(
     between = None,
     device = "cpu",
 ):
-    """The diffusers FLUX.2-klein loop: per step one latent object, cond then uncond call, CFG combine."""
     torch.manual_seed(0)
     latents = torch.randn(1, 4, 8).to(device)
     pos = torch.randn(1, 5, 8).to(device)
@@ -151,7 +144,6 @@ def test_batched_steps_match_two_calls_and_engage(monkeypatch):
     pipe, router = _armed(model, monkeypatch)
     got, _ = _flux_loop(model)
     torch.testing.assert_close(got, ref)
-    # offloaded: no timing trial, step 1 records the second call, steps 2-6 run doubled
     assert router.stats["batched_steps"] == 5 and router.stats["hits"] == 5
     assert model.calls == [1, 1] + [2] * 5
     assert cb.cfg_batch_status(pipe)["batched_steps"] == 5
@@ -179,8 +171,6 @@ def test_cuda_latents_time_the_step_two_pair_and_keep_the_image(monkeypatch):
 
 
 def test_wan_expanded_timesteps_serve_the_second_branch(monkeypatch):
-    """WanPipeline's stride-0 ``t.expand(batch)`` timestep must compare equal, not disable batching."""
-
     def loop(model):
         torch.manual_seed(0)
         latents = torch.randn(1, 4, 8)
@@ -237,7 +227,6 @@ def test_qwen_unequal_prompt_lengths_and_img_shapes_batch(monkeypatch):
 
 
 def test_a_changed_second_branch_reruns_plain_and_stops_after_three_misses(monkeypatch):
-    # uncond prompt rewritten in place: the doubled call must miss, rerun plain, and match the two-call result
     def between(i, neg):
         if i >= 3:
             neg.add_(0.5)
@@ -259,7 +248,7 @@ def test_guidance_ending_wastes_at_most_one_doubled_call(monkeypatch):
     ref, _ = _flux_loop(_offloaded(Flux2Transformer2DModel()), steps = 8, guided = lambda i: i < 5)
     got, _ = _flux_loop(model, steps = 8, guided = lambda i: i < 5)
     torch.testing.assert_close(got, ref)
-    assert router.stats["misses"] == 1  # step 6's doubled call found no second branch
+    assert router.stats["misses"] == 1
     assert model.calls[-2:] == [1, 1]
 
 
@@ -294,12 +283,12 @@ def test_install_uninstall_restores_the_forward_slot(monkeypatch):
     assert isinstance(model.__dict__["forward"], cb.CfgBatchRouter)
     cb.uninstall_cfg_batch(pipe)
     assert "forward" not in model.__dict__ and model.forward == wrapper
-    cb.end_cfg_batch_render(pipe)  # no router: nothing to do
+    cb.end_cfg_batch_render(pipe)
     assert cb.cfg_batch_status(pipe) is None
 
 
 def test_the_router_keeps_the_forward_signature(monkeypatch):
-    # FLUX.3's modular denoise step passes only the kwargs named in transformer.forward's signature (img_ids)
+    # FLUX.3's denoise step passes only the kwargs named in forward's signature.
     import inspect
 
     model = Flux2Transformer2DModel()
@@ -333,8 +322,7 @@ def test_a_resident_denoiser_is_armed_by_default(monkeypatch):
 
 
 def test_a_resident_denoiser_off_cuda_stays_plain_unless_forced(monkeypatch):
-    """CPU / MPS loads have no device timer, so the trial cannot price the doubled call: the shape stays plain and the
-    render matches two plain calls exactly. ``force`` still batches."""
+    """CPU and MPS have no device timer, so the trial cannot price the doubled call."""
     model = Flux2Transformer2DModel()
     pipe = _Pipe(model)
     assert cb.install_cfg_batch(pipe, offload_policy = "none") is None
@@ -357,8 +345,6 @@ def test_a_resident_denoiser_off_cuda_stays_plain_unless_forced(monkeypatch):
 
 
 class _Clock:
-    """A fake device timer: each forward costs ``cost(batch)`` seconds of the router's perf_counter."""
-
     def __init__(self, cost):
         self.now = 0.0
         self.cost = cost
@@ -428,7 +414,7 @@ def test_a_shape_that_stays_plain_records_no_prediction(monkeypatch):
 
 
 def _quiet_flux():
-    """The fake FLUX.2 transformer without its call log (a list append Dynamo would have to trace)."""
+    """No call log: a list append would make Dynamo trace a side effect."""
 
     def forward(
         self,
@@ -496,24 +482,20 @@ def test_a_compile_on_a_resident_denoiser_after_install_keeps_every_render_plain
 def test_an_offloaded_shape_judged_before_a_compile_rejudges_in_the_compile_render(monkeypatch):
     model = Flux2Transformer2DModel()
     pipe, router = _armed(model, monkeypatch)
-    _flux_loop(model)  # eager render: step 1 plain, steps 2-6 batched
+    _flux_loop(model)
     cb.end_cfg_batch_render(pipe)
     assert router.stats["batched_steps"] == 5
-    model._unsloth_regional_compile_kwargs = {
-        "dynamic": False
-    }  # compiled below the offload hooks afterwards (the deferred profile)
+    model._unsloth_regional_compile_kwargs = {"dynamic": False}
     del model.calls[:]
     graphs = iter(range(1000))
-    monkeypatch.setattr(cb, "_graph_count", lambda: next(graphs))  # every doubled call "compiles"
+    monkeypatch.setattr(cb, "_graph_count", lambda: next(graphs))
     _flux_loop(model)
-    # the compile render is the shape's warm-up again: step 1 plain, then doubled (its batch-2 graph compiles here)
+    # The compile render repeats the shape's warm-up: its batch-2 graph compiles here.
     assert model.calls == [1, 1] + [2] * 5
     assert router.last_shape.off is None and router.last_shape.compiled_at_trial
     cb.end_cfg_batch_render(pipe)
     assert router.disabled is None
-    monkeypatch.setattr(
-        cb, "_graph_count", lambda: 7
-    )  # warm: nothing compiles on a follow-up prompt
+    monkeypatch.setattr(cb, "_graph_count", lambda: 7)
     del model.calls[:]
     _flux_loop(model)
     assert model.calls == [1, 1] + [2] * 5 and router.disabled is None
@@ -550,12 +532,10 @@ def test_a_doubled_call_compiling_on_a_follow_up_render_ends_batching_after_that
     _flux_loop(model)
     cb.end_cfg_batch_render(pipe)
     graphs = iter(range(1000))
-    monkeypatch.setattr(
-        cb, "_graph_count", lambda: next(graphs)
-    )  # every doubled call "compiles" from now on
+    monkeypatch.setattr(cb, "_graph_count", lambda: next(graphs))
     del model.calls[:]
     _flux_loop(model)
-    assert model.calls == [1, 1] + [2] * 5  # render 2 stays on its one path
+    assert model.calls == [1, 1] + [2] * 5
     cb.end_cfg_batch_render(pipe)
     assert "after its warm-up render" in router.disabled
     del model.calls[:]
@@ -572,9 +552,7 @@ def test_a_doubled_call_that_compiles_a_graph_turns_batching_off(monkeypatch):
     _flux_loop(model)
     router = cb.router_for(pipe)
     assert "compiled a new graph" in router.disabled
-    assert (
-        model.calls[:4] == [1, 1, 1, 1] and model.calls[-8:] == [1] * 8
-    )  # nothing batched after the trial
+    assert model.calls[:4] == [1, 1, 1, 1] and model.calls[-8:] == [1] * 8
 
 
 def test_a_router_traced_by_dynamo_passes_straight_through():
@@ -596,9 +574,7 @@ def test_a_router_traced_by_dynamo_passes_straight_through():
             out,
             model.forward.orig_forward(hidden_states = x, **{**kw, "timestep": torch.ones(batch)})[0],
         )
-    assert (
-        cb.router_for(pipe).stats["plain_calls"] == 0
-    )  # the traced calls never ran the router's own logic
+    assert cb.router_for(pipe).stats["plain_calls"] == 0
 
 
 @pytest.mark.parametrize("pair_s, gated", [(0.3, True), (0.1, False)])
@@ -612,7 +588,7 @@ def test_a_compute_bound_resident_pair_skips_the_trial(monkeypatch, pair_s, gate
     if gated:
         assert "compute-bound" in off and model.calls == [1] * 12
     else:
-        assert "measured no gain" in off and 2 in model.calls  # the trial ran its doubled calls
+        assert "measured no gain" in off and 2 in model.calls
 
 
 def test_an_offloaded_pair_is_never_gated_as_compute_bound(monkeypatch):
@@ -739,7 +715,7 @@ def test_an_oom_preparing_the_doubled_call_reruns_plain_and_clears_next_render(m
 
     monkeypatch.setattr(cb, "merge_branches", oom)
     got, _ = _flux_loop(model)
-    torch.testing.assert_close(got, ref, rtol = 0, atol = 0)  # the render ran plain, it did not abort
+    torch.testing.assert_close(got, ref, rtol = 0, atol = 0)
     assert router.stats["batched_steps"] == 0 and "out of memory" in router.shape.off
     cb.end_cfg_batch_render(pipe)
     monkeypatch.setattr(cb, "merge_branches", real)
@@ -770,7 +746,7 @@ def test_a_new_request_shape_starts_without_the_previous_shapes_template(monkeyp
     _flux_loop(model)
     first = router.last_shape
     assert router.template is not None
-    router.prev_latent = None  # a new chunk: a different latent object
+    router.prev_latent = None
     big = torch.randn(2, 4, 8)
     router._new_step((), {"hidden_states": big}, big)
     assert router.last_shape is not first and router.template is None
@@ -807,7 +783,7 @@ def test_an_explicit_speed_off_request_keeps_one_branch_per_call(monkeypatch, of
     assert "speed_mode=off" in cb.cfg_batch_decline(
         pipe(), offload_policy = offload_policy, speed_mode = " OFF "
     )
-    for speed in (None, "default", "max"):  # unset keeps the default-on lever
+    for speed in (None, "default", "max"):
         assert cb.cfg_batch_decline(pipe(), offload_policy = offload_policy, speed_mode = speed) is None
     monkeypatch.setenv(cb.CFG_BATCH_ENV, "force")
     assert cb.cfg_batch_decline(pipe(), offload_policy = offload_policy, speed_mode = "off") is None
@@ -815,11 +791,17 @@ def test_an_explicit_speed_off_request_keeps_one_branch_per_call(monkeypatch, of
 
 def test_both_backends_pass_the_requested_speed_mode():
     import inspect
+    import re
 
     from core.inference import diffusion, video
+
     for module in (diffusion, video):
         src = inspect.getsource(module)
-        calls = [c for c in src.split("install_cfg_batch(")[1:] if not c.startswith("pipe: Any")]
+        calls = [
+            c
+            for c in re.split(r"(?<!un)install_cfg_batch\(", src)[1:]
+            if not c.startswith("pipe: Any")
+        ]
         assert calls and all(
             "speed_mode = speed_mode" in c.split(")")[0] for c in calls
         ), module.__name__
@@ -832,7 +814,7 @@ _TRIAL = [
     1,
     1,
     2,
-]  # the discarded trial after steps 1-2 (two plain pairs, two doubled calls)
+]  # The discarded timing trial: two plain pairs, then two doubled calls.
 
 
 def _switchable(
@@ -840,8 +822,7 @@ def _switchable(
     tmp_path,
     card = "FakeGPU",
 ):
-    """A timed fake whose doubled-call cost the test moves (timing noise around the gate), on a named card, with
-    the verdict store in ``tmp_path``. ``raising = False``: main has no store, so the behaviour is what fails there."""
+    """Tests move the doubled-call cost to simulate timing noise around the gate."""
     cost = {"batched": 1.2}
     model = _timed(monkeypatch, lambda b: 1.0 if b == 1 else cost["batched"])
     monkeypatch.setenv(cb.CFG_BATCH_ENV, "timed")
@@ -858,7 +839,7 @@ def _render(pipe, model):
 
 
 def _fresh_load(model_cls):
-    """A new load of the same model (another process: only the verdict store survives)."""
+    """A new load in another process: only the verdict store carries over."""
     model = model_cls()
     pipe = _Pipe(model)
     assert cb.install_cfg_batch(pipe, offload_policy = "none") is None
@@ -876,12 +857,12 @@ def test_a_borderline_shape_takes_one_path_in_every_process(monkeypatch, tmp_pat
     first = _render(pipe, model)
     assert first[4:10] == _TRIAL
     first_path = first[:4] + first[10:]
-    # the next process times the same shape on the other side of the gate (noise): it must not re-decide
+    # The next process sees the other side of the gate but must not re-decide the shape.
     cost["batched"] = 1.9 if first_wins else 1.8
     for _ in range(2):
         pipe2, model2 = _fresh_load(type(model))
         later = _render(pipe2, model2)
-        assert later == first_path  # no trial, the stored path
+        assert later == first_path
         assert cb.router_for(pipe2).last_shape.verdict == ("batch" if first_wins else "plain")
     assert first_path == ([1] * 4 + [2] * 4 if first_wins else [1] * 12)
 
@@ -903,7 +884,7 @@ def test_memory_pressure_never_re_times_a_judged_shape(monkeypatch, tmp_path):
         return real(*a, **k)
 
     router.orig_forward = oom_once
-    assert _render(pipe, model) == [1] * 12  # the OOM render fell back to plain
+    assert _render(pipe, model) == [1] * 12
     router.orig_forward = real
     cost["batched"] = 1.9  # a re-timing now would turn the shape plain for good
     assert _render(pipe, model) == [1] * 4 + [2] * 4
@@ -917,9 +898,9 @@ def test_no_room_mid_render_keeps_the_rest_of_that_render_plain(monkeypatch, tmp
     pipe = _Pipe(model)
     assert cb.install_cfg_batch(pipe, offload_policy = "none") is None
     calls = _render(pipe, model)
-    # trial gate, verdict gate, step 3 batched, step 4 no room: steps 4-6 plain (not batched again at step 5)
+    # Once there is no room, the rest of the render stays plain, even if room returns.
     assert calls[10:] == [2] + [1] * 6
-    assert _render(pipe, model) == [1] * 4 + [2] * 4  # the next render batches again, untimed
+    assert _render(pipe, model) == [1] * 4 + [2] * 4
 
 
 def test_the_verdict_store_is_keyed_on_the_card_and_skipped_off_cuda(monkeypatch, tmp_path):
@@ -931,9 +912,9 @@ def test_the_verdict_store_is_keyed_on_the_card_and_skipped_off_cuda(monkeypatch
     cost["batched"] = 1.9
     monkeypatch.setattr(cb, "_card_name", lambda latent: "OtherGPU")
     pipe2, model2 = _fresh_load(type(model))
-    assert _render(pipe2, model2)[4:10] == _TRIAL  # another card is priced on its own
+    assert _render(pipe2, model2)[4:10] == _TRIAL
     assert "measured no gain" in cb.router_for(pipe2).last_shape.off
-    monkeypatch.setattr(cb, "_card_name", lambda latent: None)  # off CUDA: nothing timed is stored
+    monkeypatch.setattr(cb, "_card_name", lambda latent: None)
     before = (tmp_path / "verdicts.json").read_text()
     pipe3, model3 = _fresh_load(type(model))
     assert _render(pipe3, model3)[4:10] == _TRIAL
@@ -1066,10 +1047,10 @@ def test_the_default_times_a_resident_eager_load_and_skips_the_trial_offloaded(
     pipe = _Pipe(model)
     assert cb.install_cfg_batch(pipe, offload_policy = "none") is None
     calls = _render(pipe, model)
-    assert calls[4:10] == _TRIAL  # resident eager: the trial still prices the shape
+    assert calls[4:10] == _TRIAL
     assert calls[10:] == ([2] * 4 if wins else [1] * 8)
-    off = _timed(monkeypatch, lambda b: 1.0 if b == 1 else 2.0)  # slower batched, but offloaded
+    off = _timed(monkeypatch, lambda b: 1.0 if b == 1 else 2.0)
     monkeypatch.delenv(cb.CFG_BATCH_ENV, raising = False)
     opipe = _Pipe(_offloaded(off))
     assert cb.install_cfg_batch(opipe, offload_policy = "group") is None
-    assert _render(opipe, off) == [1, 1] + [2] * 5  # no trial: batched from step 2
+    assert _render(opipe, off) == [1, 1] + [2] * 5

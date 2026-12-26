@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The live offload panel's strip: layers never offloaded stay resident, the running layer and the
-// next `depth` offloaded ones are on the card, every other offloaded layer is in system RAM.
+// Never-offloaded layers stay resident; the running and next `depth` offloaded ones are on the card.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -15,7 +14,6 @@ const { groupLayersByCard, layerPlacement, offloadCountFromInput, vramUsage } = 
 );
 
 test("the window follows the offloaded order, not the layer index", () => {
-  // Spread placement: every other layer offloaded.
   const cells = layerPlacement(8, [1, 3, 5, 7], 2, 1);
   assert.deepEqual(cells, [
     "resident", "host", "resident", "running", "resident", "copying", "resident", "copying",

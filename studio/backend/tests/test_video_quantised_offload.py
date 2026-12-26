@@ -37,7 +37,7 @@ EXPECTED = {
         12: ("model", _W8),
         16: ("model", _W8),
         24: ("dit", _AO),
-        # bf16 where it stays resident: INT8 failed the 0.05 video bar (0.213 LPIPS vs bf16, see video_families).
+        # bf16 stays where it fits: INT8 failed the 0.05 LPIPS video bar (see video_families).
         32: ("dit", _BF),
         48: ("none", _BF),
         80: ("none", _BF),
@@ -50,7 +50,7 @@ EXPECTED = {
         32: ("model", _W8),
         # Hosted INT8 where bf16 does not stay resident (the 57 GB bf16 pair).
         48: ("dit", _AO),
-        # bf16 where it stays resident: INT8 failed the 0.05 video bar (see video_families), text encoder streamed.
+        # bf16 where it stays resident: INT8 failed the 0.05 video bar (see video_families).
         80: ("dit", _BF),
     },
     "hv15-480p": {
@@ -125,7 +125,7 @@ def _spoof(
     monkeypatch.setattr(tq, "native_quant_host", lambda t: False)
     monkeypatch.setattr(tq, "native_offload_host", lambda t: True)
     monkeypatch.setattr(V, "stored_denoiser_precision", lambda *a, **k: None)
-    # A roomy host unless a test pins one: Auto reads host RAM before keeping the dense A14B pair (CI runners are small).
+    # A roomy host unless a test pins one: Auto reads host RAM, and CI runners are small.
     import core.inference.diffusion_small_host as small_host
 
     monkeypatch.setattr(small_host, "host_ram_mib", lambda: (1 << 30, 1 << 30))
@@ -193,7 +193,6 @@ def _precision_code(spy, status) -> str:
 @pytest.mark.parametrize("tier_gib", TIERS)
 @pytest.mark.parametrize("family", list(FAMILIES))
 def test_auto_planner_table(fake_runtime, monkeypatch, family, tier_gib, cap_name):
-    """Every conventional family at every card size: tier, precision, compile on, admitted."""
     spy = _spoof(monkeypatch, tier_gib = tier_gib, cap = CAPS[cap_name])
     status = VideoBackend().load_pipeline(FAMILIES[family])
     tier, precision = EXPECTED[family][tier_gib]
@@ -207,7 +206,6 @@ def test_auto_planner_table(fake_runtime, monkeypatch, family, tier_gib, cap_nam
 
 @pytest.mark.parametrize("family", ["ltx-2"])
 def test_auto_keeps_bf16_where_the_dit_stays_resident_at_80(fake_runtime, monkeypatch, family):
-    """80 GiB: bf16 DiT stays resident with the text encoder streamed, so auto keeps bf16."""
     spy = _spoof(monkeypatch, tier_gib = 80)
     status = VideoBackend().load_pipeline(FAMILIES[family])
     assert _tier_code(spy.plans[-1]) == "dit"
@@ -216,8 +214,6 @@ def test_auto_keeps_bf16_where_the_dit_stays_resident_at_80(fake_runtime, monkey
 
 
 def test_explicit_fp8_resident_dit_beside_streamed_text_encoder(fake_runtime, monkeypatch):
-    """A torchao fp8 DiT on 24 GiB engages once the text encoder streams. Wan hosts its fp8 artifact, so the explicit
-    request seeds it rather than quantising the released shards at load."""
     spy = _spoof(monkeypatch, tier_gib = 24)
     status = VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "fp8")
     assert _tier_code(spy.plans[-1]) == "dit"
@@ -227,7 +223,6 @@ def test_explicit_fp8_resident_dit_beside_streamed_text_encoder(fake_runtime, mo
 
 
 def test_explicit_fp8_runtime_quant_without_a_hosted_artifact(fake_runtime, monkeypatch):
-    """Where no fp8 artifact is hosted (HunyuanVideo-1.5) the same request quantises at load, DiT resident."""
     spy = _spoof(monkeypatch, tier_gib = 24)
     status = VideoBackend().load_pipeline(FAMILIES["hv15-480p"], transformer_quant = "fp8")
     assert _tier_code(spy.plans[-1]) == "dit"
@@ -241,8 +236,6 @@ def test_explicit_fp8_runtime_quant_without_a_hosted_artifact(fake_runtime, monk
 def test_auto_seeds_the_hosted_artifact_only_where_it_would_quantise(
     fake_runtime, monkeypatch, family, tier_gib
 ):
-    """Auto quantises a Wan DiT only where bf16 does not stay resident; there the hosted int8 is seeded instead of a
-    runtime quantise, and where bf16 fits (the planner table) nothing is seeded."""
     spy = _spoof(monkeypatch, tier_gib = tier_gib)
     status = VideoBackend().load_pipeline(FAMILIES[family])
     tier, precision = EXPECTED[family][tier_gib]
@@ -254,7 +247,6 @@ def test_auto_seeds_the_hosted_artifact_only_where_it_would_quantise(
 
 
 def test_explicit_int8_still_seeds_the_hosted_a14b_pair_where_bf16_fits(fake_runtime, monkeypatch):
-    """Auto keeps bf16 on an 80 GiB card, but an explicit INT8 pick still loads the hosted INT8 expert pair."""
     spy = _spoof(monkeypatch, tier_gib = 80)
     status = VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"], transformer_quant = "int8")
     assert status["transformer_quant"] == "int8"
@@ -267,9 +259,7 @@ def test_explicit_int8_still_seeds_the_hosted_a14b_pair_where_bf16_fits(fake_run
 def test_a14b_auto_at_80_keeps_the_hosted_int8_pair_where_dense_bf16_misses_host_ram(
     fake_runtime, monkeypatch, host_gib, precision
 ):
-    """80 GiB card: Auto keeps the bf16 pair only where its dense load (57.2 + 11.4 + 0.5 GB bf16 plus the small-host
-    reserve) fits available host RAM; a smaller host keeps the hosted INT8 pair (14.7 GiB peak RSS measured on A100
-    against 133 GiB for bf16) instead of risking an OOM kill."""
+    """Auto keeps bf16 only if its dense load fits available host RAM, else INT8, to avoid an OOM kill."""
     import core.inference.diffusion_small_host as small_host
 
     spy = _spoof(monkeypatch, tier_gib = 80)
@@ -295,7 +285,7 @@ def test_a14b_host_ram_check_opt_out_keeps_bf16(fake_runtime, monkeypatch):
 
 
 def _streaming_supported(monkeypatch):
-    """torchao / diffusers versions and host RAM decide streaming; pin them so the host's install does not."""
+    """Pin what torchao / diffusers versions and host RAM would otherwise decide about streaming."""
     import core.inference.diffusion_memory as dm
 
     monkeypatch.setattr(dm, "torchao_scheme_streams", lambda scheme, **kw: True)
@@ -303,7 +293,6 @@ def _streaming_supported(monkeypatch):
 
 
 def test_explicit_fp8_refused_with_reason_when_the_dit_must_move(fake_runtime, monkeypatch):
-    """UNSLOTH_VIDEO_FP8_STREAM=0 restores the refusal of an fp8 DiT the plan moves."""
     _streaming_supported(monkeypatch)
     monkeypatch.setenv("UNSLOTH_VIDEO_FP8_STREAM", "0")
     _spoof(monkeypatch, tier_gib = 16)
@@ -312,7 +301,6 @@ def test_explicit_fp8_refused_with_reason_when_the_dit_must_move(fake_runtime, m
 
 
 def test_explicit_fp8_refused_where_the_card_has_no_fp8_gemm(fake_runtime, monkeypatch):
-    """Without Studio's fp8 GEMM (sm_80) a moved DiT cannot stream torchao fp8 weights: still refused."""
     _streaming_supported(monkeypatch)
     monkeypatch.setitem(SUPPORTED, (8, 0), {"int8"})
     _spoof(monkeypatch, tier_gib = 16, cap = (8, 0))
@@ -323,8 +311,6 @@ def test_explicit_fp8_refused_where_the_card_has_no_fp8_gemm(fake_runtime, monke
 def test_explicit_fp8_streams_the_hosted_torchao_dit_when_the_dit_must_move(
     fake_runtime, monkeypatch
 ):
-    """sm_89+: the hosted fp8 checkpoint is seeded and streamed (torchao_offload_plan), not refused, and the dense
-    shards are not quantised at load."""
     _streaming_supported(monkeypatch)
     spy = _spoof(monkeypatch, tier_gib = 16, cap = (8, 9))
     status = VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "fp8")
@@ -332,7 +318,7 @@ def test_explicit_fp8_streams_the_hosted_torchao_dit_when_the_dit_must_move(
     assert spy.seeded == ["fp8"]
     assert not spy.quant
     assert spy.plans[-1].offload_policy in ("group", "streaming")
-    # built on the host: the offload hooks move it block by block (on the card first it OOMed a 16 GiB budget)
+    # Built on the host for block-by-block offload; on the card first it OOMed a 16 GiB budget.
     assert spy.seed_kw[0]["placement_device"] == "cpu"
 
 
@@ -351,7 +337,7 @@ def test_explicit_int8_under_streamed_dit_is_torchao_free(fake_runtime, monkeypa
 
 
 def test_speed_off_keeps_bf16_under_offload(fake_runtime, monkeypatch):
-    """speed_mode='off' is the bit-exact contract: no auto quant even where the DiT has to move."""
+    """speed_mode='off' is the bit-exact contract: no auto quant even where the DiT moves."""
     spy = _spoof(monkeypatch, tier_gib = 16)
     status = VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], speed_mode = "off")
     assert status["transformer_quant"] in (None, "off")
@@ -359,7 +345,6 @@ def test_speed_off_keeps_bf16_under_offload(fake_runtime, monkeypatch):
 
 
 def test_explicit_nvfp4_is_refused_on_the_wan_5b_that_failed_the_gate(fake_runtime, monkeypatch):
-    """Wan2.2-TI2V-5B's hosted NVFP4 build measured above the accuracy-gate bar, so an explicit pick is refused."""
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
     spy = _spoof(monkeypatch, tier_gib = 32)
     with pytest.raises(RuntimeError, match = "measured deny list"):
@@ -368,8 +353,7 @@ def test_explicit_nvfp4_is_refused_on_the_wan_5b_that_failed_the_gate(fake_runti
 
 
 def _lift_wan5b_nvfp4_deny(monkeypatch):
-    """The placement tests below exercise a hosted NVFP4 seed, which only Wan2.2-5B's size class shows; lift its
-    measured nvfp4 deny (both the selection table and the profile the hosted-scheme list filters on)."""
+    """Lift Wan 5B's nvfp4 deny in both the selection table and the profile the hosted list filters on."""
     import core.inference.diffusion_transformer_quant as tq
     from core.inference import video_families as vf
 
@@ -385,7 +369,6 @@ def _lift_wan5b_nvfp4_deny(monkeypatch):
 
 
 def test_hosted_nvfp4_seeds_beside_streamed_text_encoder(fake_runtime, monkeypatch):
-    """Wan2.2-5B NVFP4 on 32 GiB: the split keeps the DiT resident and streams the 11.4 GB encoder."""
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
     _lift_wan5b_nvfp4_deny(monkeypatch)
     spy = _spoof(monkeypatch, tier_gib = 32)
@@ -532,7 +515,7 @@ def test_vram_floor_counts_what_each_tier_holds_at_once():
 
 
 def test_vram_floor_adds_the_largest_onloaded_block_or_leaf():
-    """Streamed tiers hold the unmatched group plus the current and prefetched block (or leaf) on the device."""
+    """Streamed tiers hold the unmatched group plus current and prefetched block or leaf on the device."""
     torch = pytest.importorskip("torch")
     from core.inference.video import _video_offload_vram_floor_mib
 
@@ -622,7 +605,6 @@ def test_generate_requirement_grows_with_the_requested_clip():
 
 
 def test_load_refuses_a_tier_whose_weights_cannot_fit(fake_runtime, monkeypatch):
-    """A tier whose co-resident weights exceed the card is refused before placement, not at the first onload."""
     import core.inference.video as V
 
     spy = _spoof(monkeypatch, tier_gib = 24)
@@ -728,7 +710,6 @@ def test_video_load_refuses_a_tier_only_the_reserve_rules_out(fraction, fake_run
 
 
 def test_quantise_stages_what_fits_on_the_card_and_unstages_it(monkeypatch):
-    """The DiT is quantised on the card block by block and sent back to the host when the plan moves it."""
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA device")
@@ -761,7 +742,7 @@ def test_quantise_stages_what_fits_on_the_card_and_unstages_it(monkeypatch):
 
 
 def test_leaf_streaming_peak_keeps_an_enclosing_parent_group_onloaded():
-    """A parent's own params stay onloaded across its descendant leaves, so they add to the two-leaf window."""
+    """A parent's own params stay onloaded across its descendant leaves, adding to the two-leaf window."""
     torch = pytest.importorskip("torch")
     from core.inference.video import _video_streamed_peak_bytes
 
@@ -786,7 +767,6 @@ def test_leaf_streaming_peak_keeps_an_enclosing_parent_group_onloaded():
 
 
 def test_decoded_clip_share_sits_beside_the_decode_floor_not_the_streamed_dit():
-    """Denoise and VAE decode are separate phases: the clip share never stacks on the streamed DiT's weights."""
     import inspect
     import re
 
@@ -807,7 +787,7 @@ def test_decoded_clip_share_sits_beside_the_decode_floor_not_the_streamed_dit():
 
 
 def test_leaf_streaming_peak_does_not_stack_sibling_branch_groups():
-    """A sibling branch has offloaded its own params before the next runs: only the enclosing chain stacks."""
+    """A sibling branch offloads its params before the next runs: only the enclosing chain stacks."""
     torch = pytest.importorskip("torch")
     from core.inference.video import _video_streamed_peak_bytes
 
@@ -829,7 +809,6 @@ def test_leaf_streaming_peak_does_not_stack_sibling_branch_groups():
 
 
 def test_applied_floor_is_recorded_even_when_lower_than_planned():
-    """The fallback can stream a DiT the plan kept resident: the lower applied floor must replace the planned one."""
     import inspect
 
     import core.inference.video as V
@@ -843,7 +822,6 @@ def test_applied_floor_is_recorded_even_when_lower_than_planned():
 
 
 def test_whole_module_vae_phase_counts_only_the_decoded_clip_share():
-    """The VAE phase holds the decoded clip, not the denoise-side base the DiT phase already carries."""
     import dataclasses as dc
 
     import core.inference.video as V
@@ -869,7 +847,6 @@ def test_whole_module_vae_phase_counts_only_the_decoded_clip_share():
 
 
 def test_quantised_replan_prices_companions_like_the_split_it_passes():
-    """The replan hands the planner the dtype-scaled text encoder, so its total must use the same scaled companions."""
     import inspect
 
     import core.inference.video as V
@@ -880,7 +857,7 @@ def test_quantised_replan_prices_companions_like_the_split_it_passes():
 
 
 def test_leaf_streaming_peak_counts_a_large_parent_group_once():
-    """A parent's loose params are held once under its leaves; they are not also a second prefetch candidate."""
+    """A parent's loose params are held once, not also counted as a second prefetch candidate."""
     torch = pytest.importorskip("torch")
     from core.inference.video import _video_streamed_peak_bytes
 
@@ -899,7 +876,7 @@ def test_leaf_streaming_peak_counts_a_large_parent_group_once():
 
 
 def test_applied_floor_counts_an_encoder_that_refused_leaf_offload():
-    """_apply_group_offload keeps a refusing encoder resident under the same policy; the floor must follow the hooks."""
+    """_apply_group_offload keeps a refusing encoder resident under the same policy."""
     torch = pytest.importorskip("torch")
     import inspect
 
@@ -950,7 +927,7 @@ def test_failed_staging_leaves_nothing_on_the_card(monkeypatch):
 
 
 def test_applied_floor_counts_a_dit_the_fallback_hooked():
-    """A refusing encoder can make _apply_group_offload hook the DiT the plan kept resident; count it as streamed."""
+    """A refusing encoder can make _apply_group_offload hook a DiT the plan kept resident."""
     torch = pytest.importorskip("torch")
     import core.inference.video as V
 
@@ -985,7 +962,7 @@ def test_a_declined_quant_unstages_before_any_bf16_rollback():
 
 
 def test_a_render_starts_only_after_the_background_pins_finish(fake_runtime, monkeypatch, tmp_path):
-    """A render overlapping the post-load pinner ran every later render 2.5-3 s slower (LTX-2.3, A100): wait first."""
+    """A render overlapping the post-load pinner slowed every later render, so it must wait."""
     import core.inference.diffusion_memory as mem
 
     backend = VideoBackend()
@@ -1024,7 +1001,6 @@ def test_a_render_starts_only_after_the_background_pins_finish(fake_runtime, mon
 def test_a_cancel_during_the_background_pin_wait_ends_the_render_promptly(
     fake_runtime, monkeypatch, tmp_path
 ):
-    """The wait held _generate_lock for the whole pin (minutes on LTX-2.3), so Cancel and unload waited too."""
     import re
     import threading
     import time
@@ -1073,8 +1049,7 @@ def test_a_cancel_during_the_background_pin_wait_ends_the_render_promptly(
 
 
 def test_refine_prices_the_denoise_phase_not_the_decoded_clip():
-    """The whole-module refine charges the DiT the denoise share only: a plan _video_prefer_whole_module kept (10000 MiB
-    DiT at 17000 MiB, 1280x704x121) stays whole-module; the LTX-2.5 Q4 DiT at a 16 GiB budget (OOM on main) streams."""
+    """10000 MiB DiT at 17000 MiB stays whole-module; the LTX-2.5 Q4 DiT at 16 GiB streams."""
     import types
 
     import core.inference.video as V

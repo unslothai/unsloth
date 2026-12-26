@@ -42,7 +42,7 @@ export function switchSide(
   };
 }
 
-/** A position at or past the end restarts from the top rather than ending at once. */
+/** A position at or past the end restarts from the top. */
 export function resumeAfterLoad(
   state: ABState,
   mediaDuration: number | null | undefined,

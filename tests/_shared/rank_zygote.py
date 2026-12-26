@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Forks spawned gloo test ranks from a zygote (a forkserver that already imported unsloth), under
-``UNSLOTH_TEST_RANK_ZYGOTE=1`` (distributed-cpu-ci.yml only): a spawned rank spends ~9 of 11 CPU s importing.
-
-A forked rank must end up as a spawned rank would. It starts with the parent environment, the conftest run's
-modules hidden and the base attributes they changed restored; the zygote's conftest run is reused only if the rank
-imported none of the hidden modules itself, every env variable and scan the run did matches, and the base
-attributes are untouched. Anything else re-executes the rank as a fresh spawn (same pid, same pipes). Ranks
-alternate between two zygotes with different hash seeds, as spawned ranks each draw their own.
-``python tests/_shared/rank_zygote.py --summary DIR`` prints how many ranks took which path.
-"""
+"""Forks gloo ranks from a zygote; `rank_zygote.py --summary DIR` reports."""
 
 from __future__ import annotations
 
@@ -29,10 +20,9 @@ _REPO = os.path.dirname(os.path.dirname(_HERE))
 CONFTEST = os.path.realpath(os.path.join(_REPO, "tests", "conftest.py"))
 _MISSING = object()
 
-# Base: what every gloo test module imports first; a rank importing one itself is no reason to restart.
 _BASE_MODULES = ("torch", "torch.distributed", "torch.multiprocessing", "pytest", "numpy")
 
-# WORLD_SIZE / LOCAL_RANK reads that cannot change the import with no CUDA device: (variable, reader, caller).
+# These reads cannot change the import with no CUDA device: (variable, reader, caller).
 _RANK_NEUTRAL_READS = {
     (
         "WORLD_SIZE",
@@ -54,16 +44,35 @@ _RANK_NEUTRAL_READS = {
         "unsloth/device_type.py:distributed_launch",
         "unsloth/models/_utils.py:<module>",
     ),
+    # _SHARED_BF16: only _bf16_on_device reads it, for a CUDA tensor's card.
+    (
+        "WORLD_SIZE",
+        "unsloth/device_type.py:distributed_launch",
+        "unsloth/utils/attention_dispatch.py:<module>",
+    ),
+    # Expert outputs never stay in host RAM without exactly one CUDA device.
+    (
+        "WORLD_SIZE",
+        "unsloth_zoo/kept_outputs.py:measured_platform",
+        "unsloth_zoo/temporary_patches/moe_frozen_experts.py:_switch",
+    ),
 }
-# Read by the CUDA / ROCm runtimes outside os.environ, so compared whatever the recorder saw.
-_DEVICE_MASKS = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
-# Environment scans during the import that only look at names with a prefix: (scanning function) -> prefix.
+# Read by CUDA / ROCm outside os.environ, so compared whatever the recorder saw.
+_DEVICE_MASKS = (
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "ZE_AFFINITY_MASK",
+)
+# hide_accelerators() may set -1 in ranks; it equals unset on a host with no GPU.
+_HIDES_ALL = {"ZE_AFFINITY_MASK": (None, "", "-1")}
 _PREFIX_SCANS = {
     "unsloth_zoo/disk_utils.py:is_colab_environment": "COLAB_",
     "tqdm/utils.py:__init__": "TQDM_",
     "networkx/utils/backends.py:_set_configs_from_environment": "NETWORKX_",
     "fsspec/config.py:set_conf_env": "FSSPEC_",
     "unsloth/parallel_env.py:apply_parallel_env": "UNSLOTH_",
+    "unsloth_zoo/patching_utils.py:allow_sdpa_guards_in_aot_cache": "UNSLOTH_",
 }
 
 
@@ -77,7 +86,6 @@ def enabled(environ = None) -> bool:
 
 
 def _record(kind: str, **fields) -> None:
-    """One JSON line per rank event in $UNSLOTH_TEST_RANK_ZYGOTE_STATS/<pid>.jsonl; never raises."""
     root = os.environ.get(STATS_ENV)
     if not root:
         return
@@ -97,42 +105,38 @@ def _record(kind: str, **fields) -> None:
         pass
 
 
-# Parent side
-
 _IN_ZYGOTE = False
 _original_popen = None
-# Zygotes of this process by the layout variables their import saw, least recently used first.
 _servers = {}
 _retired = []
-_turns = {}  # (layout, mode) -> ranks asked for it: the hash seed alternation, and which zygotes to keep
-_tests = {}  # (layout, mode) -> the tests that asked for it
-# Tests whose ranks of one kind are spawned as before, ahead of its first zygote.
+_turns = {}
+_tests = {}
+# Up to this many tests, a kind of rank is spawned and gets no zygote.
 _HOT = int(os.environ.get("UNSLOTH_TEST_RANK_ZYGOTE_HOT", "1") or "1")
 MAX_ZYGOTES_ENV = "UNSLOTH_TEST_RANK_ZYGOTE_MAX"
 
 
 def install() -> bool:
-    """Route this process's multiprocessing spawn starts through the zygote; False when it does not apply."""
     global _original_popen
     import multiprocessing
 
     if not enabled() or _IN_ZYGOTE or multiprocessing.parent_process() is not None:
-        return False  # the pytest process only: not the zygote's own conftest run, not a rank's
+        return False
     from multiprocessing import popen_spawn_posix
 
+    import spawned_exit
+
+    spawned_exit.install()
     if _original_popen is None:
         global _OBSERVED, _ObservingPopen
         import tempfile
 
         _original_popen = popen_spawn_posix.Popen
-        # One directory for the whole pytest run, so every xdist worker learns from any worker's ranks.
         run = os.environ.get("PYTEST_XDIST_TESTRUNUID") or str(os.getpid())
         _OBSERVED = os.path.join(tempfile.gettempdir(), f"unsloth_rank_zygote_observed_{run}")
         os.makedirs(_OBSERVED, exist_ok = True)
 
         class _ObservingPopen(_original_popen):
-            """The stdlib spawn, with the process object wrapped so the child notes its imports for us."""
-
             def __init__(self, process_obj, key):
                 self._observed_key = key
                 super().__init__(process_obj)
@@ -148,7 +152,7 @@ _ObservingPopen = None
 
 
 class _Observed:
-    """Unpickles as an _Observer, then the real process object, so the observer sees the test module import."""
+    """Unpickles _Observer first, to see the test module import."""
 
     def __init__(self, process_obj, key):
         self.process_obj, self.key, self._name = process_obj, key, process_obj._name
@@ -169,15 +173,14 @@ def _observed_rebuild(ranks_file, key, data):
     return process_obj
 
 
-# Per rank function + case: "first" = its test module's imports (the zygote imports them ahead, in order);
-# "pure" = never runs the conftest first, so the zygote stops before the conftest.
+# "first": test module imports, in order; "pure": zygote stops before the conftest.
 _plans = {}
-_closures = {}  # rank function -> its test module's imports, from any observed case of it
-_cases = {}  # rank function -> {case key: (ran the conftest, unsloth first, imports before the conftest)}
-_offsets = {}  # ranks.jsonl path -> bytes read
+_closures = {}
+_cases = {}  # rank function -> {case key: (ran conftest, unsloth first, pre-conftest imports)}
+_offsets = {}
 _GIVE_UP = 6  # starts again with no fork kept: the function's ranks are spawned as before
-_WORTH = 300  # modules a zygote that stops before the conftest must import ahead to be worth its own import
-_OBSERVED = os.path.join(_HERE, ".")  # placeholder, replaced by install()
+_WORTH = 300  # Imports ahead needed for a pre-conftest zygote.
+_OBSERVED = os.path.join(_HERE, ".")
 
 
 def _plan(key):
@@ -198,7 +201,7 @@ def _learn():
         except OSError:
             continue
         if lines and not lines[-1].endswith("\n"):
-            lines.pop()  # still being written: read it next time
+            lines.pop()
         _offsets[path] = _offsets.get(path, 0) + sum(len(line.encode("utf-8")) for line in lines)
         for line in lines:
             try:
@@ -231,7 +234,6 @@ def _learn():
 
 
 def _pure(target) -> bool:
-    """Whether a function's zygote stops before the conftest: unless every case ran the conftest first."""
     base = _base_tops() or {"torch", "numpy", "pytest", "_pytest", "pluggy", "bitsandbytes"}
     cases = _cases.get(target) or {}
     return not cases or any(
@@ -256,7 +258,7 @@ def _popen(process_obj):
     global _LOCK
     if _LOCK is None:
         _LOCK = threading.RLock()
-    with _LOCK:  # ranks started from several threads share the plans and the zygotes
+    with _LOCK:
         return _popen_locked(process_obj)
 
 
@@ -277,7 +279,6 @@ def _popen_locked(process_obj):
     if plan["restarts"] >= _GIVE_UP and plan["hits"] == 0:
         _record("spawn", target = key, why = "its forks kept starting again")
         return _original_popen(process_obj)
-    # Functions whose cases all ran the conftest first reuse its run; others fork from a pre-conftest zygote.
     mode = {"first": closure, "pure": _pure(_target_name(process_obj))}
     if mode["pure"] and len(closure) < _WORTH:
         _record("spawn", target = key, why = "too little to import ahead")
@@ -289,14 +290,12 @@ def _popen_locked(process_obj):
         return _original_popen(process_obj)
     differs = _early_differs(zygote)
     if differs:
-        # The zygote imported ahead under another value: a fork would only restart.
         _record("spawn", target = key, why = f"env {differs} differs from the zygote's")
         return _original_popen(process_obj)
     return _ZygotePopen(process_obj, zygote, key)
 
 
 def _early_differs(zygote):
-    """A variable the zygote's imports ahead read whose value the rank would not start with, or None."""
     early = zygote.status().get("early_inputs")
     if early is None:
         return None  # still importing: the rank itself checks when it starts
@@ -309,7 +308,6 @@ def _early_differs(zygote):
 
 
 def _plan_key(process_obj) -> str:
-    """The rank function, plus the short identifier-like string arguments that choose its case."""
     args = list(getattr(process_obj, "_args", ()) or ())
     if getattr(getattr(process_obj, "_target", None), "__name__", "") == "_wrap" and len(args) >= 3:
         args = list(args[2]) if isinstance(args[2], (list, tuple)) else []
@@ -318,7 +316,6 @@ def _plan_key(process_obj) -> str:
 
 
 def _env_args(process_obj) -> dict:
-    """The rank's expected env: every str -> str dict of upper-case names in its arguments (only a guess)."""
     found = {}
     values = list(getattr(process_obj, "_args", ()) or ()) + list(
         (getattr(process_obj, "_kwargs", {}) or {}).values()
@@ -341,8 +338,6 @@ _WORLD_PARAMS = ("world", "world_size", "nprocs", "n_ranks", "ranks")
 
 
 def _world_arg(process_obj):
-    """The world size a harness passes its rank function (a parameter named world / world_size / ...), or None.
-    torch.multiprocessing.spawn's ``_wrap(fn, i, args, error_file)`` is looked through to ``fn(i, *args)``."""
     import inspect
 
     target = getattr(process_obj, "_target", None)
@@ -362,7 +357,6 @@ def _world_arg(process_obj):
 
 
 def _zygote_for(process_obj, mode):
-    """The zygote whose import environment matches what this rank is expected to have, started if needed."""
     env = dict(os.environ)
     env["CUDA_VISIBLE_DEVICES"] = ""  # what every gloo test module sets in its ranks before torch
     guess = _env_args(process_obj)
@@ -373,20 +367,17 @@ def _zygote_for(process_obj, mode):
             break
     if inputs is not None:
         guess = {k: v for k, v in guess.items() if k in inputs}
-    layout = [list(kv) for kv in sorted(guess.items())]
-    known = next(
-        (z for k, z in _servers.items() if json.loads(k)[:2] == [layout, mode] and z.status()), None
-    )
     world = _world_arg(process_obj)
-    if known is not None and world is not None and known.status().get("rank_inputs"):
+    if world is not None:
+        # unsloth builds TRL's trainers at import when WORLD_SIZE > 1, else when asked (models/_lazy_trainers.py).
         guess["WORLD_SIZE"] = str(world)
-        layout = [list(kv) for kv in sorted(guess.items())]
+    layout = [list(kv) for kv in sorted(guess.items())]
     if mode["pure"]:
-        guess = {}  # it stops before the conftest, the only import that reads the layout
+        guess = {}
         layout = []
     elif any(os.sep in v for v in guess.values()):
-        return None  # a path the import reads (a per-test cache directory): no other rank would share it
-    # Spawned ranks each draw their own hash seed, so set order differs; forks alternate two seeded zygotes.
+        return None  # a path the import reads, such as a per-test cache dir: no rank would share it
+    # Forks alternate two zygotes, as spawned ranks differ in hash seed and set order.
     fixed = os.environ.get("PYTHONHASHSEED", "random") != "random"
     turns = json.dumps([layout, mode])
     turn = _turns[turns] = _turns.get(turns, -1) + 1
@@ -396,12 +387,12 @@ def _zygote_for(process_obj, mode):
     zygote = _servers.pop(key, None)
     if zygote is None:
         if len(tests) <= _HOT:
-            # A zygote only for a kind a second test asks for; counted in tests so one test's ranks start alike.
+            # Counted in tests, so one test's ranks all start alike.
             return None
         limit = _limit()
         if _mem_available_gb() < _MEM_FLOOR_GB:
-            limit = 0  # memory is short: every idle zygote goes, and no new one starts
-        # Least used first, among those with no live rank (a rank's exit code comes back through its zygote).
+            limit = 0
+        # Evict only idle zygotes: a rank's exit code comes back through its zygote.
         for old_key in sorted(_servers, key = lambda k: _turns.get(json.dumps(json.loads(k)[:2]), 0)):
             if len(_servers) < limit:
                 break
@@ -410,7 +401,7 @@ def _zygote_for(process_obj, mode):
                 old.stop()
                 _retired.append(old)
         if len(_servers) >= limit:
-            return None  # every zygote still has a live rank: a plain spawn
+            return None
         zygote = _Zygote(env, mode, guess)
         twin = json.dumps([layout, mode, 1 - json.loads(key)[2]])
         if not fixed and twin not in _servers and len(_servers) + 1 < limit:
@@ -423,7 +414,6 @@ _MEM_FLOOR_GB = float(os.environ.get("UNSLOTH_TEST_RANK_ZYGOTE_MIN_FREE_GB", "4"
 
 
 def _mem_available_gb() -> float:
-    """MemAvailable from /proc/meminfo, in GB (inf when unreadable): a zygote is a whole import."""
     try:
         with open("/proc/meminfo", encoding = "utf-8") as f:
             for line in f:
@@ -435,7 +425,6 @@ def _mem_available_gb() -> float:
 
 
 def _limit() -> int:
-    """Zygotes per pytest process: each holds a whole import (0.5 to 0.8 GB), so 8 over the xdist workers."""
     if os.environ.get(MAX_ZYGOTES_ENV):
         return max(1, int(os.environ[MAX_ZYGOTES_ENV]))
     workers = int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1") or "1")
@@ -443,8 +432,6 @@ def _limit() -> int:
 
 
 class _Zygote:
-    """One forkserver whose preload imported unsloth under ``env``."""
-
     _count = 0
 
     def __init__(self, env, mode, layout):
@@ -504,7 +491,7 @@ class _Zygote:
                 with open(os.path.join(self.dir, "status.json"), encoding = "utf-8") as f:
                     self._status = json.load(f)
             except (OSError, ValueError):
-                return {}  # still importing
+                return {}
         return self._status
 
     def idle(self) -> bool:
@@ -519,16 +506,14 @@ class _Zygote:
 
 try:
     from multiprocessing import popen_forkserver as _pf
-except ImportError:  # no fd passing on this platform
+except ImportError:
     _pf = None
 
 
 if _pf is not None:
 
     class _ZygotePopen(_pf.Popen):
-        """popen_forkserver.Popen against a zygote, with a header the rank applies first."""
-
-        method = "spawn"  # what the caller asked for; the context checks compare against it
+        method = "spawn"  # what the caller asked for; context checks compare it
 
         def __init__(self, process_obj, zygote, key):
             self._zygote, self._key = zygote, key
@@ -538,7 +523,7 @@ if _pf is not None:
             from multiprocessing import forkserver, spawn, util
             from multiprocessing.context import reduction, set_spawning_popen
 
-            # The current stdout / stderr first: pytest's capture of the running test, as a spawned rank has.
+            # stdout / stderr go first, so the rank gets pytest's capture.
             self._fds = [1, 2]
             prep_data = spawn.get_preparation_data(process_obj._name)
             buf = io.BytesIO()
@@ -576,6 +561,8 @@ else:  # pragma: no cover
 def _no_gpu_host() -> bool:
     try:
         import torch
+        if hasattr(torch, "xpu") and torch.xpu.is_available():
+            return False
         return torch.cuda.device_count() == 0 and not getattr(torch.version, "hip", None)
     except Exception:
         return False
@@ -585,22 +572,18 @@ def _target_name(process_obj) -> str:
     target = getattr(process_obj, "_target", None)
     args = tuple(getattr(process_obj, "_args", ()) or ())
     if getattr(target, "__name__", "") == "_wrap" and args and callable(args[0]):
-        target = args[0]  # torch.multiprocessing.spawn's wrapper: name the rank function
+        target = args[0]
     return f"{getattr(target, '__module__', '?')}.{getattr(target, '__qualname__', repr(target))}"
 
 
-# Zygote side (forkserver preload)
-
-_Z = None  # the zygote's record, inherited by every forked rank
+_Z = None
 
 
 class _EnvRecorder:
-    """Every os.environ access while active: the first access per name, and who read it."""
-
     def __init__(self):
         self.first = {}  # name -> ("read", value or None) | ("write", None)
-        self.readers = {}  # name -> {(reader, caller)}
-        self.scans = set()  # functions that iterated the whole environment
+        self.readers = {}
+        self.scans = set()
         self._depth = 0
         self._saved = None
 
@@ -611,7 +594,8 @@ class _EnvRecorder:
         sites = []
         while f is not None and len(sites) < 2:
             name = f.f_code.co_filename
-            if not any(s in name for s in skip):
+            # A generator expression counts as the function that runs it: its own name says nothing.
+            if f.f_code.co_name != "<genexpr>" and not any(s in name for s in skip):
                 sites.append(f"{_short(name)}:{f.f_code.co_name}")
             f = f.f_back
         while len(sites) < 2:
@@ -669,7 +653,6 @@ class _EnvRecorder:
 
 
 def _short(filename: str) -> str:
-    """unsloth/x.py, unsloth_zoo/x.py, tests/x.py or site-packages-relative, as the allow lists name them."""
     filename = filename.replace(os.sep, "/")
     for marker in ("/site-packages/", "/dist-packages/"):
         if marker in filename:
@@ -681,10 +664,9 @@ def _short(filename: str) -> str:
 
 
 def _owners():
-    """Every base module and every class reachable from one: whose attributes the import may rebind."""
     import warnings
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # isinstance on deprecated module attributes warns
+        warnings.simplefilter("ignore")
         return _owners_quiet()
 
 
@@ -746,8 +728,22 @@ def _apply_globals(snap):
     sys.path_importer_cache.clear()
 
 
+def _stop_tqdm_monitor():
+    """tqdm's monitor thread would mark the zygote broken; tqdm restarts it."""
+    import threading
+
+    monitor_type = getattr(sys.modules.get("tqdm._monitor"), "TMonitor", None)
+    if monitor_type is None:
+        return
+    for thread in threading.enumerate():
+        if isinstance(thread, monitor_type):
+            thread.exit()
+            owner = getattr(thread, "tqdm_cls", None)
+            if owner is not None and owner.__dict__.get("monitor") is thread:
+                owner.monitor = None
+
+
 def _stdlib_imported_by_the_conftest() -> list:
-    """Standard library modules a conftest run + ``import unsloth`` adds, in import order, from a throwaway fork."""
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -814,7 +810,6 @@ def _preload(spec_path: str) -> None:
                     pass
         finally:
             closure_recorder.stop()
-        # The rank's layout variables, then the conftest, unless this zygote stops before it.
         os.environ.update(spec.get("layout") or {})
         late_recorder = _EnvRecorder()
         late_recorder.start()
@@ -864,7 +859,6 @@ def _preload(spec_path: str) -> None:
             **{k: v for k, (kind, v) in closure_recorder.first.items() if kind == "read"},
             **{k: v for k, (kind, v) in base_recorder.first.items() if kind == "read"},
         }
-        # torch, numpy, pytest first, as in a rank; the late ones after the variables it sets.
         written = sorted(
             set(late_inputs) & {k for k, (kind, _) in recorder.first.items() if kind == "write"}
         )
@@ -919,7 +913,8 @@ def _preload(spec_path: str) -> None:
         )
         import threading
 
-        # A live Python thread could hold a lock the forked rank waits on forever: no zygote.
+        _stop_tqdm_monitor()
+        # A Python thread may hold a lock the forked rank waits on forever: no zygote.
         status["native_threads"] = len(os.listdir("/proc/self/task"))
         if threading.active_count() != 1:
             status["broken"] = (
@@ -939,13 +934,10 @@ def _preload(spec_path: str) -> None:
     spawn._main = _rank_main
 
 
-# Rank side
-
 _rank = None  # {"data": bytes, "env": dict, "sentinel": fd, "decided": None | "hit" | reason}
 
 
 def _rank_main(fd, parent_sentinel):
-    """spawn._main for a forked rank: header, then the spawn payload, read whole so a re-exec can replay it."""
     global _rank
     from multiprocessing import process, spawn
 
@@ -973,7 +965,7 @@ def _rank_main(fd, parent_sentinel):
     for key, value in frozen.items():
         if os.environ.get(key) != value:
             _respawn(f"env {key}, which the imports ahead read")
-    # Imports ahead ran under these values: a variable the test module sets before them restarts the rank.
+    # The imports ahead ran under these values: setting one differently restarts the rank.
     _rank["frozen"] = frozen
     _guard_env()
     _guard_process_groups()
@@ -989,10 +981,9 @@ def _rank_main(fd, parent_sentinel):
         del process.current_process()._inheriting
     target = getattr(self, "_target", None)
     if getattr(target, "__name__", "") == "_wrap" and getattr(self, "_args", None):
-        target = self._args[0]  # torch.multiprocessing.spawn's wrapper
+        target = self._args[0]
     target_module = sys.modules.get(getattr(target, "__module__", None))
     if target_module is None or not isinstance(vars(target_module).get("torch"), type(sys)):
-        # torch comes later in this rank (after what it set first): restart now.
         _respawn("the test module does not import torch itself")
     _rank["frozen"] = None
     code = self._bootstrap(parent_sentinel)
@@ -1001,9 +992,7 @@ def _rank_main(fd, parent_sentinel):
 
 
 def _exit_like_a_spawned_rank():
-    """A spawned rank leaves through sys.exit: interpreter shutdown waits for its non-daemon threads, then runs
-    its atexit handlers. The forkserver ends a forked rank with os._exit as soon as this returns, so both happen
-    here first. (Finalizing modules and objects is the one step a forked rank still skips.)"""
+    """Run thread shutdown and atexit here: the forkserver ends a forked rank with os._exit."""
     import atexit
     import threading
 
@@ -1019,8 +1008,12 @@ def _exit_like_a_spawned_rank():
             pass
 
 
+def _leave(code):
+    _exit_like_a_spawned_rank()
+    os._exit(code & 0xFF)
+
+
 def _guard_env():
-    """Re-execute the rank when it sets a variable the zygote's imports before the conftest read."""
     E = type(os.environ)
     setitem, delitem = E.__setitem__, E.__delitem__
 
@@ -1043,11 +1036,7 @@ def _guard_env():
 
 
 def _guard_process_groups():
-    """Re-execute the rank at its first rendezvous or process group while it still can: after that its peers hold
-    connections to it (a TCPStore server on rank 0, the group's sockets) and the store holds its keys, so a later
-    re-exec rendezvouses again against the first round and the group hangs half connected (gloo-ep-2: a case
-    imported transformers after init_process_group). init_process_group, new_group and DeviceMesh look both names
-    up in distributed_c10d at call time."""
+    """Re-exec at the first rendezvous or group; later would hang the half-connected group."""
     c10d = sys.modules.get("torch.distributed.distributed_c10d")
     for name, reason in (
         ("rendezvous", "a rendezvous before the conftest"),
@@ -1072,8 +1061,6 @@ def _guard_process_groups():
 
 
 class _HiddenFinder:
-    """Sees the first import of a hidden module: the rank imports on its own, so it re-executes."""
-
     @staticmethod
     def find_spec(
         name,
@@ -1086,7 +1073,6 @@ class _HiddenFinder:
 
 
 def _hide():
-    """The rank's start: hidden modules out of sys.modules, base attributes as before the import."""
     import importlib._bootstrap_external as ext
 
     for name in _Z["hidden"]:
@@ -1119,7 +1105,6 @@ def _is_conftest(path):
 
 
 def _why_not(module) -> str | None:
-    """None when the zygote's conftest run is what this rank's would be, else the first reason it is not."""
     for name in _Z["hidden"]:
         if name in sys.modules:
             return f"{name} already imported"
@@ -1136,16 +1121,18 @@ def _why_not(module) -> str | None:
         if (
             key in _DEVICE_MASKS
             and _Z["spec"]["no_gpu_host"]
-            and env.get(key) in (None, "")
-            and value in (None, "")
+            and env.get(key) in _HIDES_ALL.get(key, (None, ""))
+            and value in _HIDES_ALL.get(key, (None, ""))
         ):
             continue
-        if _Z["rank_neutral"] and all(
-            (key, reader, caller) in _RANK_NEUTRAL_READS
+        unlisted = sorted(
+            f"{reader} from {caller}"
             for reader, caller in _Z["env_readers"].get(key, ())
-        ):
+            if (key, reader, caller) not in _RANK_NEUTRAL_READS
+        )
+        if _Z["rank_neutral"] and not unlisted:
             continue
-        return f"env {key}"
+        return f"env {key}" + (f" (read by {', '.join(unlisted)})" if unlisted else "")
     for scan in _Z["env_scans"]:
         prefix = _PREFIX_SCANS.get(scan)
         if prefix is None:
@@ -1172,7 +1159,7 @@ def _decide(module):
     if reason is not None:
         _respawn(reason)
     _rank["decided"] = "hit"
-    _rank["frozen"] = None  # the rank is where the conftest leaves it, as a spawned one would be
+    _rank["frozen"] = None
     import importlib._bootstrap_external as ext
 
     ext.SourceFileLoader.exec_module = ext.SourceFileLoader.exec_module._rank_zygote_original
@@ -1191,7 +1178,7 @@ def _decide(module):
     sys.meta_path[:] = after["meta_path"]
     sys.path_hooks[:] = after["path_hooks"]
     sys.path_importer_cache.clear()
-    # The conftest's filters go in front of the rank's own, as they would have been added after them.
+    # Prepend: the conftest's filters would have been added after the rank's own.
     warnings.filters[:0] = [f for f in after["warnings"] if f not in before["warnings"]]
     if hasattr(warnings, "_filters_mutated"):
         warnings._filters_mutated()
@@ -1215,7 +1202,6 @@ def _decide(module):
 
 
 def _tell_parent(event, reason = None):
-    """What this rank did, for the parent's choice of path for the next rank of the same function."""
     try:
         with open(
             os.path.join(os.path.dirname(_Z["spec"]["status"]), "ranks.jsonl"),
@@ -1230,7 +1216,6 @@ def _tell_parent(event, reason = None):
 
 
 def _respawn(reason: str):
-    """Re-execute this rank as a fresh spawned interpreter: same pid, same pipes, the parent's environment."""
     from multiprocessing import forkserver, resource_tracker, util
 
     dist = sys.modules.get("torch.distributed")
@@ -1275,14 +1260,13 @@ def _respawn(reason: str):
 
 
 def _respawned(args_json: str):
-    """The re-executed rank: what spawn_main does, on the payload the zygote received."""
     from multiprocessing import forkserver, process, resource_tracker, spawn
 
     args = json.loads(args_json)
     forkserver._forkserver._inherited_fds = args["inherited"]
     resource_tracker._resource_tracker._fd = args["tracker"]
     if not args.get("ranks"):
-        sys.exit(spawn._main(args["data"], args["sentinel"]))
+        _leave(spawn._main(args["data"], args["sentinel"]))
     seen = _Observer(args["ranks"], args["target"])
     with os.fdopen(args["data"], "rb", closefd = True) as from_parent:
         process.current_process()._inheriting = True
@@ -1293,12 +1277,10 @@ def _respawned(args_json: str):
             seen.loaded()
         finally:
             del process.current_process()._inheriting
-    sys.exit(self._bootstrap(args["sentinel"]))
+    _leave(self._bootstrap(args["sentinel"]))
 
 
 class _Observer:
-    """In a plain or re-executed rank: records its imports and conftest use for the next zygote of its function."""
-
     def __init__(self, ranks_file, key):
         self.ranks_file, self.key = ranks_file, key
         self.first, self.before_conftest = None, []
@@ -1381,13 +1363,10 @@ class _Observer:
             pass
 
 
-# --------------------------------------------------------------------------------------------------
-
-
 def summary(root: str) -> dict:
     counts = {"start": 0, "hit": 0, "respawn": 0}
     reasons = {}
-    lowest = []  # (MemAvailable GB, test) at the events where the host had the least memory left
+    lowest = []  # (MemAvailable GB, test)
     for name in os.listdir(root) if os.path.isdir(root) else []:
         with open(os.path.join(root, name), encoding = "utf-8") as f:
             for line in f:
@@ -1420,4 +1399,9 @@ if os.environ.get(_SPEC_ENV) and __name__ == "rank_zygote":
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--summary":
-        print(json.dumps(summary(sys.argv[2]), indent = 2))
+        found = summary(sys.argv[2])
+        print(json.dumps(found, indent = 2))
+        if found["counts"]["respawn"] and not found["counts"]["hit"]:
+            print(
+                "::warning title=Rank zygote unused::every forked rank that ran the conftest started again"
+            )

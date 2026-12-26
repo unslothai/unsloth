@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Adapters merged into a ComfyUI-quantized file's weights: int8 ConvRot, fp8 per row / per tensor, dense."""
-
 from __future__ import annotations
 
 import pytest
@@ -23,7 +21,7 @@ def _roomy_host(monkeypatch):
     # The host's own free RAM can sit below the backup reserve (7 GB CI runners).
     from core.inference import diffusion_memory
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
-    # Resident merges have no group offloading to re-apply; the refresh imports diffusers, absent on CPU CI.
+    # Resident merges need no group offload refresh, which imports diffusers, absent on CPU CI.
     monkeypatch.setattr(lf, "_refresh_group_offload", lambda roots: None)
 
 
@@ -127,7 +125,7 @@ def test_weight_zero_restores_the_original_codes_and_a_weight_merges_the_same_tw
 
 
 def test_the_merge_keeps_each_layers_tensors_in_place():
-    """Compiled code and captured graphs read the qdata / scale tensors: a weight change must write into them."""
+    """Compiled code and captured graphs read qdata / scale, so write them in place."""
     net = _Net("int8")
     pipe = _Pipe(net)
     _lokr(net, pipe)
@@ -140,7 +138,6 @@ def test_the_merge_keeps_each_layers_tensors_in_place():
 
 
 def test_a_row_slice_lokr_merges_only_its_rows():
-    """MOSS-Image's fused qkv LoKR: each of q / k / v takes its own rows of the Kronecker product."""
     net = _Net("dense", out_features = 16)
     pipe = _Pipe(net)
     base = _weight(net)
@@ -216,7 +213,6 @@ def test_a_peft_lora_merges_at_its_alpha_scale():
 
 
 def test_a_wrapped_linear_keeps_its_adapter_layers():
-    """A wrapper exposing ``weight`` as a computed view: a write there would never reach the forward."""
     net = _Net("dense")
     pipe = _Pipe(net)
     inner = net.proj["q"]
@@ -251,8 +247,6 @@ def test_no_room_for_the_backups_keeps_the_adapter_layers(monkeypatch):
 
 
 def test_max_speed_never_fuses_qkv_over_merged_weights():
-    """A fused to_qkv is a copy of to_q / to_k / to_v: a weight change re-merges those, and the copy would keep the old
-    adapter weight (at weight 0 the adapter would still run)."""
     from core.inference import diffusion_speed as ds
 
     net = _Net("int8")
@@ -289,9 +283,9 @@ def test_a_failed_backup_allocation_keeps_the_adapter_layers(monkeypatch):
     assert not qm.merged(pipe)
 
 
-@pytest.mark.parametrize("kind", ["int8", "fp8"])
-def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind):
-    # diffusers' own loader on the torchao weights a quantised single file rebuilds (peft 0.19 raised a TypeError here)
+@pytest.mark.parametrize("kind, bias", [("int8", False), ("int8", True), ("fp8", False)])
+def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind, bias):
+    # peft 0.19 raised a TypeError on the torchao weights of a quantised single file.
     pytest.importorskip("peft")
     pytest.importorskip("diffusers")
     from diffusers.loaders import PeftAdapterMixin
@@ -308,8 +302,13 @@ def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind):
     x = torch.randn(3, 64, dtype = torch.bfloat16)
     torch.manual_seed(2)
     a, b = torch.randn(2, 64) * 0.1, torch.randn(32, 2) * 0.1
+    c = torch.randn(32) * 0.1 if bias else torch.zeros(32)
     net.load_lora_adapter(
-        {"transformer.proj.q.lora_A.weight": a, "transformer.proj.q.lora_B.weight": b},
+        {
+            "transformer.proj.q.lora_A.weight": a,
+            "transformer.proj.q.lora_B.weight": b,
+            **({"transformer.proj.q.lora_B.bias": c} if bias else {}),
+        },
         adapter_name = "l",
         prefix = "transformer",
     )
@@ -320,5 +319,18 @@ def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind):
     with torch.no_grad():
         got = layer(x).float()
         base_out = layer.get_base_layer()(x).float()
-    want = base_out + (x.float() @ a.T.bfloat16().float() @ b.T.bfloat16().float())
+    want = base_out + (x.float() @ a.T.bfloat16().float() @ b.T.bfloat16().float()) + c
     assert (got - want).norm() / want.norm() < 0.02
+
+
+@pytest.mark.parametrize("kind", ["int8", "fp8"])
+def test_group_offload_can_move_a_quantized_files_weight_under_an_adapter(kind):
+    """Block streaming uses torch.utils.swap_tensors, which refuses a weight that has a weakref."""
+    net = _Net(kind)
+    pipe = _Pipe(net)
+    pipe._lora_loadable_modules = ("transformer",)
+    weight = net.proj["q"].weight
+    lf._remember_requires_grad(pipe)
+    torch.utils.swap_tensors(
+        weight, torch.nn.Parameter(weight.detach().clone(), requires_grad = False)
+    )

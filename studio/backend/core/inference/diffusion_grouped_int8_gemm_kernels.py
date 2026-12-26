@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton kernel behind ``diffusion_grouped_int8_gemm``: int8 activations times packed W4A8 / W6A8 weights, the
-weight tile decoded to int8 in registers inside the K loop. Imported only once Triton is known to import.
-
-Layout: see ``diffusion_grouped_int8``. The sum over K is order free, so the phase loop splits each K block into the
-four column phases ``c = 4j + t``: no unpacked tile is interleaved or gathered."""
+"""The sum over K is order free, so the phase loop splits each K block into four column phases c = 4j + t."""
 
 import triton
 import triton.language as tl
@@ -14,8 +10,7 @@ from .diffusion_grouped_int8_kernels import _e4m3, _rint_clamp
 
 
 def block_ptr_removed(language = tl) -> bool:
-    """True when ``tl.make_block_ptr`` / ``tl.advance`` are missing or Triton 3.9's raise-only stubs (triton-lang/triton#10833).
-    Docstrings do not count: the stub's raise message is a body constant."""
+    """Triton 3.9 leaves raise-only stubs (triton-lang/triton#10833), found by their message constant."""
     import inspect
 
     for name in ("make_block_ptr", "advance"):
@@ -270,8 +265,7 @@ def _phase_loop_ptr(
     BLOCK_K: tl.constexpr,
 ):
     Q: tl.constexpr = BLOCK_K // 4
-    # _phase_loop with plain pointers, for a Triton without block pointers (3.9 removed tl.make_block_ptr /
-    # tl.advance). Not the default: block pointers are a few percent faster on sm120 under Triton 3.8.
+    # Plain pointers for Triton 3.9, which removed block pointers.
     rows_m = pid_m.to(tl.int64) * BLOCK_M + tl.arange(0, BLOCK_M)
     rows_n = pid_n.to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
     mask_m = (rows_m < M)[:, None]

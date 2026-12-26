@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which model loads a request may cause, decided by the credential that authenticated it."""
-
 from __future__ import annotations
 
 from enum import Enum
@@ -10,7 +8,7 @@ from enum import Enum
 
 class LoadPolicy(str, Enum):
     ANY = "any"
-    # Only a load that cannot unload the model serving chat (one beside it).
+    # Only a load that cannot unload the chat model.
     BESIDE_ONLY = "beside_only"
     NEVER = "never"
 
@@ -21,7 +19,6 @@ def policy_for_credential(
     key_name: object,
     access: object = None,
 ) -> LoadPolicy:
-    """The chat's own tools key acts inside a chat, so it must never unload the model answering it."""
     from auth.storage import (
         API_KEY_ACCESS_INFERENCE,
         STUDIO_CHAT_TOOLS_API_KEY_NAME,
@@ -35,9 +32,14 @@ def policy_for_credential(
     return LoadPolicy.ANY
 
 
+def may_switch_chat_model() -> bool:
+    """An opted-in inference-only key stays LoadPolicy.NEVER."""
+    from utils.account_context import current_account
+    return current_load_policy() is LoadPolicy.ANY or current_account().model_switch
+
+
 def owner_chat_loads_beside() -> bool:
-    """The owner's own chat may load beside its model without "Switch model by request": this key
-    can never unload the chat model, and only a signed-in owner session (not an API key) mints it."""
+    """Allowed without "Switch model by request": it never unloads the chat model."""
     from utils.account_context import current_account, is_owner_context
     return (
         current_load_policy() is LoadPolicy.BESIDE_ONLY
@@ -46,7 +48,6 @@ def owner_chat_loads_beside() -> bool:
     )
 
 
-# Chat tools keys whose calling chat is in the keep-warm count, so a switch may discount exactly that chat.
 _counted_parents: set[int] = set()
 
 
@@ -69,5 +70,4 @@ def current_load_policy() -> LoadPolicy:
     try:
         return LoadPolicy(current_account().load_policy)
     except ValueError:
-        # An unknown value is the strictest reading, never a wider one.
         return LoadPolicy.NEVER

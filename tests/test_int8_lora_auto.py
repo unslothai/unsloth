@@ -15,7 +15,6 @@ _REAL_SINGLE_CUDA_DEVICE = f8t._single_cuda_device
 
 
 def _gpu_class_stub(gpu):
-    # Takes exactly the arguments the real current_gpu_class takes, so a changed call fails with a clear bind error.
     sig = inspect.signature(P.current_gpu_class)
 
     def stub(*args, **kwargs):
@@ -89,13 +88,10 @@ def test_measured_geforce_16bit_lora_picks_int8(geforce, capsys, name, cap):
 @pytest.mark.parametrize(
     "change, said",
     [
-        # An sm_120 workstation part other than the measured RTX PRO 6000.
         (dict(name = "NVIDIA RTX PRO 5000 Blackwell"), "GeForce"),
         (dict(name = "NVIDIA RTX PRO 6000D Blackwell"), "GeForce"),
         (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb"), "GeForce"),
-        # Same capability as a measured GeForce card, but an unmeasured workstation part.
         (dict(name = "NVIDIA RTX A6000", cap = (8, 6)), "GeForce"),
-        # Same capability as a measured data-center card, but not that card.
         (dict(name = "NVIDIA L40S", cap = (8, 9)), "data-center"),
         (dict(name = "NVIDIA RTX 6000 Ada Generation", cap = (8, 9)), "data-center"),
         (dict(name = "NVIDIA A30", cap = (8, 0)), "sm_80"),
@@ -145,6 +141,57 @@ def test_multi_gpu_stays_16bit(geforce, monkeypatch):
     monkeypatch.delenv("WORLD_SIZE")
     monkeypatch.setattr(f8t, "_single_cuda_device", lambda model: None)
     assert "one CUDA device" in f8t.int8_lora_auto_reason(_model())
+
+
+@pytest.fixture
+def ddp(geforce, monkeypatch):
+    for key, value in (
+        ("WORLD_SIZE", "4"),
+        ("LOCAL_WORLD_SIZE", "4"),
+        ("LOCAL_RANK", "0"),
+        ("RANK", "0"),
+    ):
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        f8t,
+        "_load_fp8_lora_kernels",
+        lambda: types.SimpleNamespace(
+            offload_supported = lambda ddp = False: ddp and geforce["offload"]
+        ),
+    )
+    return geforce
+
+
+def test_ddp_waits_for_the_first_step(ddp, capsys):
+    model = _model()
+    assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
+    model._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
+    assert model._unsloth_int8_lora_ddp == "pending"
+    assert "on every GPU or on none" in capsys.readouterr().out
+    assert f8t.enable_fp8_lora(model) == []
+    assert model._unsloth_fp8_lora_bases == ()
+
+
+def test_ddp_counts_the_masters_of_every_local_rank(ddp, monkeypatch):
+    monkeypatch.setattr(f8t, "_linear_master_bytes", lambda model, from_fp8 = False: 10 * GIB)
+    room = 40 * GIB + f8t._INT8_LORA_AUTO_HOST_MARGIN
+    monkeypatch.setattr(f8t, "_host_ram_available", lambda: room)
+    assert f8t.int8_lora_auto_reason(_model()) is None
+    monkeypatch.setattr(f8t, "_host_ram_available", lambda: room - 1)
+    assert "free host RAM" in f8t.int8_lora_auto_reason(_model())
+
+
+@pytest.mark.parametrize(
+    "key", ["ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED", "UNSLOTH_FSDP2"]
+)
+def test_sharded_backends_stay_16bit(ddp, monkeypatch, key):
+    monkeypatch.setenv(key, "1")
+    assert f8t.int8_lora_auto_reason(_model()) == "multi-GPU run"
+
+
+def test_parallel_layouts_stay_16bit(ddp, monkeypatch):
+    monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: True)
+    assert f8t.int8_lora_auto_reason(_model()) == "multi-GPU run"
 
 
 @pytest.mark.parametrize("value", ["0", "false", "off", "no"])
@@ -235,9 +282,9 @@ def _lora(dora):
             True,
             True,
             False,
-        ),  # DoRA reads the master on the GPU: int8 codes would only add memory
+        ),
         (True, False, False, False),
-        (False, True, True, True),  # UNSLOTH_LORA_BASE_INT8=1 still converts it
+        (False, True, True, True),
     ],
 )
 def test_auto_keeps_layers_whose_master_stays_on_gpu(monkeypatch, auto, dora, offload, converts):
@@ -263,7 +310,6 @@ _REAL_INT8_LORA_UNAVAILABLE = f8t.int8_lora_unavailable
 
 
 def test_host_ram_gate_reads_the_process_limit(geforce, monkeypatch):
-    # psutil says 64 GiB free host wide; a cgroup leaves this process 1 MiB.
     from unsloth_zoo import memory_budget
 
     monkeypatch.setattr(memory_budget, "host_memory_bytes", lambda: (128 * GIB, 1 << 20))
@@ -290,8 +336,7 @@ class _PlacedParameter:
 
 
 def _placed(*layers):
-    """A model whose parameters report the given devices without allocating there: CPU-only torch builds
-    (the CPU CI shards) cannot create a CUDA tensor, not even under FakeTensorMode."""
+    """CPU-only torch cannot create CUDA tensors, even under FakeTensorMode."""
     model = torch.nn.Sequential(*(layer for layer, _ in layers))
     for layer, device in layers:
         for name in list(layer._parameters):
@@ -311,7 +356,6 @@ def test_split_placements_are_not_one_device():
     host_linear = _placed((embedding(), "cuda:1"), (linear(), "cpu"))
     same = _placed((embedding(), "cuda:1"), (linear(), "cuda:1"))
     assert _REAL_SINGLE_CUDA_DEVICE(model) is None
-    # offload_embedding moves the input embedding to host RAM before this runs: still one GPU.
     assert _REAL_SINGLE_CUDA_DEVICE(host_embedding) == torch.device("cuda", 1)
     assert _REAL_SINGLE_CUDA_DEVICE(host_linear) is None
     assert _REAL_SINGLE_CUDA_DEVICE(same) == torch.device("cuda", 1)
@@ -361,11 +405,9 @@ def test_measured_datacenter_dense_lora_picks_int8(geforce, capsys, name, cap, h
 @pytest.mark.parametrize(
     "name, cap, model, said",
     [
-        # Under the A100 cutoff (Qwen3-1.7B: hidden 2048) the int8 base was not measured faster.
         ("NVIDIA A100-SXM4-40GB", (8, 0), _model(hidden = 2048), "below 2560"),
         ("NVIDIA A100-SXM4-40GB", (8, 0), _moe_model(), "mixture-of-experts"),
         ("NVIDIA L4", (8, 9), _moe_model(), "mixture-of-experts"),
-        # Under the RTX PRO 6000 cutoff (Qwen3-1.7B) the int8 base was not measured faster.
         (
             "NVIDIA RTX PRO 6000 Blackwell Server Edition",
             (12, 0),
@@ -388,7 +430,6 @@ def test_datacenter_skips_small_and_moe_models(geforce, capsys, name, cap, model
 
 
 def test_geforce_keeps_its_rule_for_moe_and_small_models(geforce):
-    # The data-center cutoffs do not change the measured GeForce rule.
     geforce.update(name = "NVIDIA GeForce RTX 4090", cap = (8, 9))
     assert f8t.int8_lora_auto_reason(_moe_model()) is None
     assert f8t.int8_lora_auto_reason(_model(hidden = 2048)) is None
@@ -405,7 +446,6 @@ def test_datacenter_kill_switch(geforce, value, monkeypatch):
 
 
 def test_datacenter_explicit_request_still_runs_on_moe(geforce, monkeypatch, capsys):
-    # UNSLOTH_LORA_BASE_INT8=1 is an explicit request: the automatic cutoffs do not apply.
     geforce.update(name = "NVIDIA A100-SXM4-80GB", cap = (8, 0))
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     monkeypatch.setattr(f8t._precision, "current_gpu_class", _gpu_class_stub("sm80"))
@@ -430,7 +470,6 @@ def test_free_vram_honours_the_per_process_memory_fraction(monkeypatch):
         torch.cuda, "get_per_process_memory_fraction", lambda *a: 1.0, raising = False
     )
     assert f8t._cuda_free_bytes(0) == 41 * GIB
-    # A 2 GiB process cap leaves 1 GiB, though the card has 40 GiB free.
     monkeypatch.setattr(
         torch.cuda, "get_per_process_memory_fraction", lambda *a: 2 / 80, raising = False
     )
@@ -447,7 +486,6 @@ def test_free_vram_honours_the_per_process_memory_fraction(monkeypatch):
     ],
 )
 def test_datacenter_auto_only_for_measured_families(geforce, capsys, family, name, cap):
-    # Gemma-4 measured KLD 0.023-0.027 on L4 (Qwen3-4B 0.0036): only measured families turn on automatically.
     geforce.update(name = name, cap = cap)
     model = _model()
     model.config.model_type = family
@@ -459,7 +497,6 @@ def test_datacenter_auto_only_for_measured_families(geforce, capsys, family, nam
 
 
 def test_strict_engage_lets_an_automatic_pick_convert_nothing(monkeypatch):
-    # DoRA keeps every master on the GPU: the automatic pick converts nothing, which is not a requested recipe failing.
     from unsloth.kernels import fp8_lora as FL
 
     monkeypatch.setattr(FL, "offload_supported", lambda: True)
@@ -467,7 +504,6 @@ def test_strict_engage_lets_an_automatic_pick_convert_nothing(monkeypatch):
     model = _lora(True)
     model.base_model.model._unsloth_int8_lora_auto = True
     assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == []
-    # A requested recipe that converts nothing still fails under strict engagement.
     with pytest.raises(P.EngagementError):
         f8t.enable_fp8_lora(torch.nn.Sequential(), f8t.INT8_LORA_RECIPE, allow_cpu = True)
 
@@ -523,7 +559,6 @@ def test_per_block_block_swap_leaves_an_explicit_int8_request_alone(geforce, mon
 
 
 def test_master_bytes_charge_the_pinned_block(monkeypatch):
-    # 17408 x 5120 bf16 (a Qwen3-14B MLP weight) pins a 256 MiB block, not its 170 MiB.
     from unsloth.optimizers import state_offload
 
     model = torch.nn.Sequential(
@@ -541,7 +576,7 @@ def test_host_ram_gate_counts_rounded_masters(geforce, monkeypatch):
     monkeypatch.setattr(state_offload, "_pinned_size", lambda n: 1 << (n - 1).bit_length())
     model = _model()
     model[0] = torch.nn.Linear(5120, 17408, bias = False, device = "meta", dtype = torch.bfloat16)
-    # Fits the raw 170 MiB master plus the margin, not the 256 MiB pinned block.
+    # Fits the raw 170 MiB master plus margin, not the 256 MiB pinned block.
     geforce["free"] = f8t._INT8_LORA_AUTO_HOST_MARGIN + (200 << 20)
     assert "host RAM" in f8t.int8_lora_auto_reason(model)
     geforce["free"] = f8t._INT8_LORA_AUTO_HOST_MARGIN + (300 << 20)

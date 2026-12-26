@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 embedded MTP heads are skipped without --spec-type draft-mtp, so an MTP-less load must not charge them."""
-
 from __future__ import annotations
 
 import sys
@@ -39,7 +37,7 @@ def test_the_unloaded_head_experts_are_counted_alone(tmp_path):
 
 
 def test_a_spilled_context_does_not_discount_the_head_experts_twice():
-    """subset_bytes already lacks the unloaded head, experts included; the spillable experts must lack them too."""
+    """subset_bytes already lacks the unloaded head's experts."""
     gib = 1024**3
     b = LlamaCppBackend(manages_processes = False)
     b._n_experts = 256
@@ -55,7 +53,6 @@ def test_a_spilled_context_does_not_discount_the_head_experts_twice():
     ctx = b._spilled_moe_context(
         "m.gguf", 8192, 1 << 23, [(1, [(0, 0)])], unloaded_expert_bytes = head_experts, **kw
     )
-    # The budget binds: the context takes what the real dense weights leave, not 2 GiB more.
     assert dense + ctx * 1024 <= 24 * gib < dense + (ctx + 256) * 1024
     doubled = b._spilled_moe_context("m.gguf", 8192, 1 << 23, [(1, [(0, 0)])], **kw)
     assert doubled > ctx

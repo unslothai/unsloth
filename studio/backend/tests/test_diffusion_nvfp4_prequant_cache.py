@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The local prequant cache holds whole-model NVFP4 builds: key, round trip, policy families, weight quantiser.
-
-Hermetic: a hand-built bf16 module quantized to NVFP4 on the CPU (torchao's sm100 assert is lifted for the weight
-pass only), a base "repo" that is a local directory with one safetensors shard, and a private cache root per test.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -52,10 +46,9 @@ def env(tmp_path, monkeypatch):
         import torchao.prototype.mx_formats.inference_workflow as iw
     except Exception:  # noqa: BLE001
         pytest.skip("torchao has no NVFP4 inference workflow")
-    # The weight pass is plain torch; only the dynamic-activation GEMM needs sm100.
+    # Only the dynamic-activation GEMM needs sm100, not the weight pass.
     monkeypatch.setattr(iw, "is_sm_at_least_100", lambda: True, raising = False)
-    # _quantize runs the real quantize_transformer, which rewrites NVFP4Tensor.to_nvfp4 for the
-    # whole process; pinning the current one here puts torchao's back at teardown.
+    # quantize_transformer patches NVFP4Tensor.to_nvfp4 process-wide; this restores it at teardown.
     from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor
 
     monkeypatch.setattr(NVFP4Tensor, "to_nvfp4", NVFP4Tensor.__dict__["to_nvfp4"])
@@ -90,7 +83,6 @@ def _write_base(tmp_path: Path, seed: int = 0) -> tuple[Path, Tiny]:
 
 
 def _quantize(model: Tiny, monkeypatch) -> Tiny:
-    """The real runtime path (quantize_transformer), so the cache sees exactly what a load stamps."""
     import core.inference.diffusion_transformer_quant as Q
 
     monkeypatch.setattr(Q, "select_transformer_quant_scheme", lambda *a, **k: "nvfp4")
@@ -148,7 +140,6 @@ def test_a_whole_model_nvfp4_build_round_trips_bit_identically(env, tmp_path, mo
 
 
 def test_a_returning_load_reads_the_nvfp4_build_into_the_dense_module(env, tmp_path, monkeypatch):
-    """The cached-load path a second Images load takes: the dense module gets the first load's exact bytes."""
     from core.inference import diffusion as D
 
     base, model = _write_base(tmp_path)
@@ -189,7 +180,6 @@ def test_the_key_carries_the_weight_quantiser_and_its_version(env, tmp_path, mon
 
     monkeypatch.setenv(WQ.WEIGHT_QUANT_ENV, "max6")
     assert C.lookup(fam, "nvfp4", base_repo = str(base), quant_device = "cpu") is None
-    # A build stamped with one quantiser is never filed under the other.
     assert C.save_runtime_quant(model, fam, base_repo = str(base), nvfp4_readback = True) is None
     monkeypatch.delenv(WQ.WEIGHT_QUANT_ENV)
     assert C.lookup(fam, "nvfp4", base_repo = str(base), quant_device = "cpu")
@@ -220,7 +210,7 @@ def test_int8_and_fp8_keys_are_unchanged():
 def test_policy_families_and_the_kill_switch_never_key(env, tmp_path, monkeypatch):
     base, _model = _write_base(tmp_path)
     assert C._key_for(_fam(base), "nvfp4", str(base), "transformer", quant_device = "cpu") is not None
-    # z-image's base takes a per-layer nvfp4 / fp8 / bf16 policy: that build is not the cached whole-model one.
+    # z-image's per-layer nvfp4 / fp8 / bf16 policy build is not the cached whole-model one.
     policy = _fam(base, "z-image")
     assert (
         C._key_for(
@@ -256,8 +246,7 @@ def test_quantize_stamps_where_the_weights_were_quantized(env, tmp_path, monkeyp
 def test_the_key_carries_the_quantize_device_and_a_split_build_is_not_saved(
     env, tmp_path, monkeypatch
 ):
-    """4over6 compares fp32 reductions, so a CPU build and a CUDA build of the same weights differ in a few blocks:
-    a hit must come from a quantize on the device type this load would quantize on."""
+    """CPU and CUDA 4over6 builds differ, so a hit must come from this load's quantize device type."""
     base, model = _write_base(tmp_path)
     _quantize(model, monkeypatch)
     fam = _fam(base)
@@ -265,7 +254,6 @@ def test_the_key_carries_the_quantize_device_and_a_split_build_is_not_saved(
     info["nvfp4_quant_device"] = None  # weights split across CPU and CUDA
     assert C.save_runtime_quant(model, fam, base_repo = str(base), nvfp4_readback = True) is None
     info["nvfp4_quant_device"] = "cpu"
-    # A load path that never reads nvfp4 back does not write it either.
     assert C.save_runtime_quant(model, fam, base_repo = str(base)) is None
     assert C.save_runtime_quant(model, fam, base_repo = str(base), nvfp4_readback = True)
     assert C.lookup(fam, "nvfp4", base_repo = str(base), quant_device = "cpu")
@@ -276,7 +264,6 @@ def test_the_key_carries_the_quantize_device_and_a_split_build_is_not_saved(
 
 
 def test_a_build_without_baked_activation_scales_skips_the_flashinfer_preflight(monkeypatch):
-    """Only baked activation scales move to flashinfer; a runtime build (what the cache holds) never probes it."""
     from core.inference import diffusion_nvfp4_ops as ops
     from core.inference import diffusion_prequant as P
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hires fix and model upscalers."""
-
 from __future__ import annotations
 
 import inspect
@@ -115,7 +113,7 @@ def test_refine_runs_exactly_the_requested_steps(rule, steps, denoise):
 
 
 def test_denoise_below_the_a1111_comfyui_step_is_refused():
-    # A1111 "Denoising strength" and ComfyUI KSampler denoise step by 0.01; below it steps / denoise is unbounded.
+    # A1111 and ComfyUI step denoise by 0.01; below it, steps / denoise is unbounded.
     for bad in (0.00001, 1e-300, 0.009):
         with pytest.raises(ValueError, match = "at least 0.01"):
             hires.resolve_params(hires.HiresParams(denoise = bad, upscaler = "lanczos"), "flux.1")
@@ -142,7 +140,7 @@ def test_upscaler_stop_raises_the_canonical_cancellation():
 
 
 def test_comfyui_example_numbers():
-    # hiresfix_latent_workflow.png: 768 -> 1152, KSampler 14 steps at denoise 0.5 (28-step schedule, last 14).
+    # hiresfix_latent_workflow.png: 768 -> 1152, 14 steps at denoise 0.5 is the last half of 28.
     assert hires.hires_target_size(768, 768, 1.5) == (1152, 1152)
     assert hires.refine_inference_steps(14, 0.5, hires.RULE_FLOOR) == 28
     assert hires.refine_inference_steps(14, 0.5, hires.RULE_FLOW) == 28
@@ -223,9 +221,7 @@ def test_local_drop_in_resolves_only_inside_the_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(ups, "models_dir", lambda: tmp_path)
     (tmp_path / "4x_Remacri.pth").write_bytes(b"x")
     (tmp_path / "notes.txt").write_text("x")
-    (tmp_path / "RealESRGAN_x4plus.pth").write_bytes(
-        b"x"
-    )  # a catalog file shows under its catalog id
+    (tmp_path / "RealESRGAN_x4plus.pth").write_bytes(b"x")
     assert set(ups._local_files()) == {"4x_Remacri"}
     assert ups.resolve_model_path("local:4x_Remacri") == tmp_path / "4x_Remacri.pth"
     with pytest.raises(ValueError, match = "not in the upscale_models folder"):
@@ -254,7 +250,7 @@ def test_catalog_download_is_verified(tmp_path, monkeypatch):
     monkeypatch.setattr(ups.urllib.request, "urlopen", lambda *a, **k: _Resp())
     with pytest.raises(RuntimeError, match = "integrity check"):
         ups.resolve_model_path(entry.id)
-    assert not any(tmp_path.iterdir())  # no partial file is left behind
+    assert not any(tmp_path.iterdir())
     import threading
 
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -423,7 +419,7 @@ def test_tile_starts_cover_with_the_overlap(length, tile, overlap):
         covered.update(range(s, s + win))
     assert covered == set(range(length))
     for a, b in zip(starts, starts[1:]):
-        assert a + win - b >= overlap  # neighbours share at least the overlap
+        assert a + win - b >= overlap
 
 
 def test_tiled_apply_matches_untiled_for_a_local_operator():
@@ -454,7 +450,7 @@ def test_stop_during_the_last_upscaler_tile_is_honoured(tile):
     def up_then_stop(x):
         calls.append(1)
         if len(calls) == len(ups.tile_boxes(97, 150, tile, 8)):
-            cancel.set()  # Stop lands while the final (or only) tile runs
+            cancel.set()
         return torch.nn.functional.interpolate(x, scale_factor = 2, mode = "nearest")
 
     with pytest.raises(RuntimeError) as exc:
@@ -496,12 +492,12 @@ def test_tiled_esrgan_matches_untiled_on_a_tiny_random_model(tmp_path, monkeypat
     b = np.asarray(tiled.image, dtype = np.int16)
     # The receptive field crosses the seams, so feathered blending is close, not exact.
     assert np.abs(a - b).mean() < 2.0
-    assert untiled.released and not ups._resident  # freed after use when not asked to stay
+    assert untiled.released and not ups._resident
     assert seen_devices == ["cpu", "cpu"]  # the full-scale result accumulates in host memory
 
 
 class _LiveBytes:
-    """Peak bytes of the storages ops create inside the block while any tensor on them is alive."""
+    """Peak bytes of storages created by ops in the block while a tensor on them is alive."""
 
     def __enter__(self):
         import weakref
@@ -582,7 +578,7 @@ def test_inplace_finalise_never_writes_the_source():
     torch = pytest.importorskip("torch")
     x = torch.rand(1, 3, 16, 16) * 2 - 0.5
     before = x.clone()
-    out = ups._to_uint8_hwc(x, x)  # a result sharing the source's storage
+    out = ups._to_uint8_hwc(x, x)
     assert torch.equal(x, before)
     assert out.dtype.name == "uint8" and out.shape == (16, 16, 3)
 
@@ -768,7 +764,6 @@ def test_tiny_sdxl_hires_sequencing(tiny_sdxl, monkeypatch):
     )
     plain = b.generate(**kw)
     again = b.generate(**kw, hires = None)
-    # hires=None is the unchanged path: same seed, same pixels, no img2img call.
     assert np.array_equal(np.asarray(plain["images"][0]), np.asarray(again["images"][0]))
     assert calls == [] and "hires" not in plain
 
@@ -781,7 +776,7 @@ def test_tiny_sdxl_hires_sequencing(tiny_sdxl, monkeypatch):
     # One refine pass on 4-channel latents: 3 steps of a 6-step schedule at strength 0.5.
     f = tiny_sdxl.vae_scale_factor
     assert calls == [(6, 0.5, (1, 4, 384 // f, 384 // f), 3)]
-    # Progress counts the 3 steps the refine runs, not the 6-step schedule it enters halfway.
+    # Progress counts the steps the refine runs, not the schedule it enters halfway.
     assert totals == [3, 3, 3]
 
     calls.clear()
@@ -848,12 +843,11 @@ def test_preflight_refuses_before_the_base_pass(tiny_sdxl, monkeypatch):
             live_preview = False,
             hires = hires.HiresParams(upscaler = "lanczos"),
         )
-    assert ran == []  # refused before the base pass denoised
+    assert ran == []
     assert (384, 384) in seen
 
 
 def test_run_hires_pass_kwargs_without_a_model(monkeypatch):
-    """Sequencing on a stand-in engine: per-image seeds, no variation seed, cancel re-armed, progress cleared."""
     import contextlib
     import threading
 
@@ -918,11 +912,11 @@ def test_run_hires_pass_kwargs_without_a_model(monkeypatch):
         },
     )
     assert [c[0] for c in calls] == [False, True, True]
-    assert calls[0][1] is True  # the base pass defers a pending background compile
-    # ...and so does every refine but the last, or image two waits on the compile image one kicked.
+    assert calls[0][1] is True
+    # Refines before the last defer too, or image two waits on the compile image one kicked.
     assert [c[1] for c in calls[1:]] == [True, False]
-    assert out["negative_prompt"] == "blurry"  # Hires CFG engaged it, so the recipe records it
-    assert calls[1][2] and calls[2][2]  # Stop is registered again for each refine pass
+    assert out["negative_prompt"] == "blurry"
+    assert calls[1][2] and calls[2][2]
     refine = [c[3] for c in calls[1:]]
     assert [k["prompt"] for k in refine] == ["a", "b"] and [k["seed"] for k in refine] == [5, 6]
     assert all(k["steps"] == 6 and k["strength"] == 0.4 and k["guidance"] == 2.5 for k in refine)
@@ -931,14 +925,14 @@ def test_run_hires_pass_kwargs_without_a_model(monkeypatch):
         k["sd_controls"].variation_strength is None and k["sd_controls"].clip_skip == 2
         for k in refine
     )
-    assert calls[0][3]["sd_controls"].variation_strength == 0.3  # the base pass keeps it
+    assert calls[0][3]["sd_controls"].variation_strength == 0.3
     assert out["hires"]["refine_steps"] == 6 and out["hires"]["upscaler"] == "lanczos"
     assert [im.size for im in out["images"]] == [(384, 384)] * 2
     assert b._gen is None
 
 
 def test_run_hires_plans_against_the_model_loaded_when_the_slot_is_held():
-    """A load that wins the slot first swaps the family; the plan must follow it (FLUX -> SDXL: latent default)."""
+    """A load that wins the slot first swaps the family; the plan must follow it."""
     import contextlib
     import threading
 
@@ -978,7 +972,6 @@ def test_run_hires_plans_against_the_model_loaded_when_the_slot_is_held():
         {"prompt": "p", "width": 256, "height": 256, "steps": 8, "seed": 1, "batch_size": 1},
     )
     assert out["hires"]["upscaler"] == "latent"
-    # The latent upscaler asks the base pass for latents; a refine never decodes for it.
     assert seen[0].latent_output is True and seen[1].latent_output is False
     assert seen[1].latent_from is not None
 
@@ -1064,11 +1057,8 @@ def test_native_cpu_restart_restages_the_model_upscaler(tmp_path, monkeypatch):
     assert len(images) == 1
     assert [d for d, _ in payloads] == [str(old_dir), str(new_dir)]
     assert all(h["upscaler"] == "hires_x" for _, h in payloads)
-    assert [p.parent for p in staged_paths] == [
-        old_dir,
-        new_dir,
-    ]  # staged again in the new server's dir
-    assert not any(p.exists() for p in staged_paths)  # both removed after
+    assert [p.parent for p in staged_paths] == [old_dir, new_dir]
+    assert not any(p.exists() for p in staged_paths)
     assert b._state.server is new_server
 
 
@@ -1083,7 +1073,7 @@ def test_diffusers_status_names_why_hires_is_hidden():
 def test_native_hires_progress_follows_each_sampling_pass():
     import core.inference.sd_cpp_backend as scb
 
-    # sd.cpp make_hires_sigma_schedule: int(14 / 0.5) = 28 -> 14; int(20 / 0.35) = 57 -> int(19.95) = 19.
+    # sd.cpp make_hires_sigma_schedule: int(14 / 0.5) = 28 -> 14; int(20 / 0.35) = 57 -> 19.
     assert hires.sd_cpp_hires_sampled_steps(14, 0.5) == 14
     assert hires.sd_cpp_hires_sampled_steps(20, 0.35) == 19
     assert hires.sd_cpp_hires_sampled_steps(5, 1.0) == 4
@@ -1106,7 +1096,7 @@ def test_native_hires_progress_follows_each_sampling_pass():
         assert b._gen.step == 1
     b._gen = scb._SdGen(total_steps = 8)
     b._on_log("|=| 3/8 - 1.0s/it")
-    assert b._gen.step == 3  # a plain render is unchanged
+    assert b._gen.step == 3
 
 
 def test_mlx_engine_takes_the_hires_keyword_and_refuses_it():
@@ -1116,8 +1106,7 @@ def test_mlx_engine_takes_the_hires_keyword_and_refuses_it():
 
 
 def test_native_hires_sends_the_steps_that_sample_the_requested_count(monkeypatch):
-    # sd.cpp samples int(int(n / s) * s) (capped at n / s - 1): 5 at 1.0 needs 6 sent; 20 at 0.35 has no exact
-    # count (20 -> 19, 21 -> 21), so the request is sent and the sampled 19 is what the plan reports.
+    # sd.cpp samples int(int(n / s) * s), capped at n / s - 1; 20 at 0.35 has no exact count.
     assert hires.sd_cpp_hires_request_steps(5, 1.0) == 6
     assert hires.sd_cpp_hires_request_steps(14, 0.5) == 14
     assert hires.sd_cpp_hires_request_steps(20, 0.35) == 20
@@ -1202,8 +1191,8 @@ def test_upscale_only_with_a_model_upscaler_defers_the_compile_until_it_ran(monk
         hires.HiresParams(denoise = 0.0, upscaler = "realesrgan_x4plus"),
         {"prompt": "p", "width": 256, "height": 256, "steps": 4, "seed": 1, "batch_size": 2},
     )
-    assert seen == [True]  # the base pass leaves the compile pending
-    assert order == ["upscale", "upscale", "kick"]  # started only once the GPU upscales finished
+    assert seen == [True]
+    assert order == ["upscale", "upscale", "kick"]
     order.clear()
     hires.run_hires(
         _Backend(),
@@ -1211,9 +1200,7 @@ def test_upscale_only_with_a_model_upscaler_defers_the_compile_until_it_ran(monk
         hires.HiresParams(denoise = 0.0, upscaler = "lanczos"),
         {"prompt": "p", "width": 256, "height": 256, "steps": 4, "seed": 1, "batch_size": 1},
     )
-    assert (
-        seen[-1] is False and order == []
-    )  # a CPU Lanczos upscale lets the base pass kick as before
+    assert seen[-1] is False and order == []
 
 
 def test_stop_during_an_upscale_only_resize_returns_no_image(monkeypatch):
@@ -1240,7 +1227,7 @@ def test_stop_during_an_upscale_only_resize_returns_no_image(monkeypatch):
             yield
 
     def stopped_upscale(image, upscaler_id, target, **kw):
-        kw["cancel"].set()  # Stop accepted while the model's output is resized
+        kw["cancel"].set()
         return ups.UpscaleOutcome(Image.new("RGB", target), 4, 1, "float32", 0.0, True)
 
     monkeypatch.setattr(ups, "spandrel_available", lambda: True)
@@ -1332,7 +1319,7 @@ def test_a_resident_drop_in_reloads_when_its_file_is_replaced(tmp_path, monkeypa
         )  # a distinct mtime on any fs
         replaced = run(True)
         assert not np.array_equal(first, replaced)
-        assert np.array_equal(replaced, run(False))  # the resident copy is the new file's weights
+        assert np.array_equal(replaced, run(False))
     finally:
         ups.release_models()
 
@@ -1349,7 +1336,7 @@ def _tiny_esrgan_state(seed = 0):
 def test_a_torchscript_drop_in_is_refused_before_its_code_runs(tmp_path, monkeypatch, suffix):
     torch = pytest.importorskip("torch")
     pytest.importorskip("spandrel")
-    if not hasattr(torch.jit, "script"):
+    if not hasattr(torch.jit, "save"):
         pytest.skip(reason = "torch 2.16 removed torch.jit.script and torch.jit.save")
     from typing import Tuple
 
@@ -1368,7 +1355,7 @@ def test_a_torchscript_drop_in_is_refused_before_its_code_runs(tmp_path, monkeyp
         def __getstate__(self) -> Tuple[str, bool]:
             return (self.target, self.training)
 
-        # torch.jit.load runs this; a shared mapping creates the file (and could write any bytes into it).
+        # torch.jit.load runs this; a shared mapping creates the file and could write bytes into it.
         @torch.jit.export
         def __setstate__(self, state: Tuple[str, bool]) -> None:
             self.target = state[0]
@@ -1434,7 +1421,6 @@ def test_a_pickle_drop_in_needs_a_torch_that_refuses_torchscript(tmp_path, monke
     monkeypatch.setattr(ups, "CATALOG", (entry,))
     monkeypatch.setattr(ups, "_CATALOG_BY_ID", {entry.id: entry})
     monkeypatch.setattr(ups, "models_dir", lambda: tmp_path)
-    # torch < 2.6: weights_only = True still runs a TorchScript archive (CVE-2025-32434).
     monkeypatch.setattr(ups, "_weights_only_refuses_torchscript", lambda: False)
     img = Image.new("RGB", (32, 32))
 
@@ -1443,7 +1429,7 @@ def test_a_pickle_drop_in_needs_a_torch_that_refuses_torchscript(tmp_path, monke
 
     with pytest.raises(ValueError, match = "torch 2.6"):
         run("local:dropped")
-    assert run("local:plain") == (128, 128)  # safetensors carries no code on any torch
+    assert run("local:plain") == (128, 128)
     assert run(entry.id) == (128, 128)  # the SHA-256 pin already says what the catalog file holds
     pinned.write_bytes(b"other bytes under the catalog name")
     assert not ups._pinned_catalog_file(pinned)
@@ -1506,7 +1492,7 @@ def test_model_upscaler_halves_the_tile_on_oom_like_comfyui(tmp_path, monkeypatc
     _fake_model_upscaler(tmp_path, monkeypatch, broken)
     with pytest.raises(ValueError):
         ups.upscale_with_model(img, "local:fake", (600, 600), device = "cpu")
-    assert calls == [1]  # only an OOM retries
+    assert calls == [1]
 
 
 def test_download_rechecks_stop_between_short_reads(tmp_path, monkeypatch):
@@ -1526,7 +1512,7 @@ def test_download_rechecks_stop_between_short_reads(tmp_path, monkeypatch):
 
         def read1(self, n):
             reads.append(n)
-            stop.set()  # Stop pressed while the server trickles
+            stop.set()
             return b"x"
 
         def __enter__(self):
@@ -1599,12 +1585,12 @@ def test_a_failed_pass_after_the_base_still_kicks_the_deferred_compile(monkeypat
 
     with pytest.raises(RuntimeError, match = "base failed"):
         hires.run_hires(_Backend(), base_fails, params, kw)
-    assert kicks == []  # nothing was recorded, as a failed plain render
+    assert kicks == []
 
 
 @pytest.fixture(scope = "module")
 def tiny_sdxl_path():
-    """Resolved at module scope, before the per-test empty hub cache and the outbound-network block apply."""
+    """Module scope resolves this before the per-test empty hub cache and outbound-network block apply."""
     pytest.importorskip("torch")
     pytest.importorskip("diffusers")
     pytest.importorskip("accelerate")
@@ -1632,7 +1618,7 @@ def _fresh_tiny_sdxl(path):
     import diffusers
     import torch
 
-    # A fresh copy: offload hooks stay on the pipe, so the shared module fixture must not see them.
+    # Fresh copy: offload hooks stay on the pipe, so the shared module fixture must not see them.
     return diffusers.StableDiffusionXLPipeline.from_pretrained(path, torch_dtype = torch.float32)
 
 
@@ -1674,8 +1660,7 @@ def _latent_hires_backend(path, device, offload):
 def test_latent_upscaler_refines_the_sampler_latents_like_comfyui(
     tiny_sdxl_path, monkeypatch, device, offload
 ):
-    """ComfyUI LatentUpscale: the refine pass gets exactly ``F.interpolate(base_latents, nearest-exact)``, with no base
-    decode and no re-encode (fail-before: the base pass decodes to 8-bit pixels and the refine VAE-encodes them)."""
+    """ComfyUI LatentUpscale: refine gets nearest-exact interpolated base latents, with no VAE round trip."""
     import functools
 
     import diffusers
@@ -1732,7 +1717,6 @@ def test_latent_upscaler_refines_the_sampler_latents_like_comfyui(
     )
     assert [im.size for im in out["images"]] == [(384, 384)] * 2
     assert out["seeds"] == plain["seeds"]
-    # One decode per refined image, none for the base pass, no encode at all.
     assert vae_calls == {"encode": 0, "decode": 2}
     ((output_type, latents),) = base_out
     f = pipe.vae_scale_factor
@@ -1741,7 +1725,6 @@ def test_latent_upscaler_refines_the_sampler_latents_like_comfyui(
     for i, got in enumerate(refine_in):
         want = F.interpolate(latents[i : i + 1], size = (384 // f, 384 // f), mode = "nearest-exact")
         assert got.device == want.device and torch.equal(got, want)
-    # The base pass is unchanged: its latents decode to the pixels a plain render returns.
     with torch.inference_mode():
         decoded = pipe.vae.decode(latents / pipe.vae.config.scaling_factor, return_dict = False)[0]
         pixels = pipe.image_processor.postprocess(decoded, output_type = "pil")
@@ -1766,7 +1749,7 @@ def test_latent_upscale_is_comfyui_nearest_exact_and_needs_latents():
 
 
 def test_generation_log_line_takes_a_latent_base_pass():
-    """The latent base pass returns tensors, whose ``size`` is a method, not a pixel size."""
+    """The latent base pass returns tensors, whose size is a method, not a pixel size."""
     torch = pytest.importorskip("torch")
     from core.inference.diffusion_auto_policy import format_generation_for_log
 
@@ -1799,7 +1782,7 @@ def test_img2img_inpaint_and_upscale_raise_steps_before_the_call():
 
 
 def test_upscale_default_strength_keeps_one_step_and_hires_refine_is_untouched():
-    # The standalone Upscale default strength is 0.35; the Hires refine already schedules >= 1 step.
+    # 0.35 is the standalone Upscale default strength.
     n = hires.min_inference_steps(1, 0.35, hires.RULE_FLOOR)
     assert n == 3 and hires.steps_run(n, 0.35, hires.RULE_FLOOR) == 1
     refine = hires.refine_inference_steps(1, 0.35, hires.RULE_FLOOR)
@@ -1810,7 +1793,7 @@ def test_upscale_default_strength_keeps_one_step_and_hires_refine_is_untouched()
     "base, refines, expected",
     [
         ("resident", ["resident", "resident"], "resident"),
-        # the larger refine streamed where the base stayed resident: no one placement describes the image
+        # No one placement describes a larger refine that streamed while the base stayed resident.
         ("resident", ["streamed", "streamed"], None),
         ("resident", ["resident", "streamed"], None),
         ("streamed", ["streamed", "streamed"], "streamed"),

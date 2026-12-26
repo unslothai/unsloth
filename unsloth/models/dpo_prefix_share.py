@@ -1,26 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Prefix-shared preference forward (DPO / ORPO / CPO / SimPO).
-
-The preference trainers score ``[chosen_0 .. chosen_{B-1}, rejected_0 .. rejected_{B-1}]`` rows, and
-row ``i`` and row ``i + B`` start with the same prompt. Inside those trainers' forward methods the
-decoder backbone is hooked: each pair's common prefix runs once, both completions attend to it via
-the PrefixGrouper FlexAttention mask, and hidden states are gathered back to ``[2B, L, H]``.
-Everything after the backbone is unchanged.
-
-Env ``UNSLOTH_DPO_PREFIX_SHARE``: ``auto`` (default: on for CUDA sm80+ when the forward applies
-``prefix_seg_info``), ``1`` (also below sm80), ``0`` (off). A batch is shared only when
-``unshared / shared`` tokens is at least ``_TOKR`` (default 1.3) and it saves at least ``_MIN_SAVED``
-prompt tokens: when unset, the larger of 2048 and the cost gate (the saved GEMM time per decoder layer
-reaches ``_LAYER_US``, default 500 us, on this model and GPU; 0 turns the cost gate off); when set, exactly
-that many. ``_VERIFY`` (default 1) compares the first shared forward of each backbone with the unshared
-one and turns the feature off for that backbone if they disagree. ``ENGAGED_COUNT`` counts shared
-forwards, ``COST_DECLINED_COUNT`` the ones the cost gate alone kept unshared.
-
-Active dropout (p > 0) or NEFTune keeps a training forward unshared: one shared prompt dropout mask
-for both rows changes the expected DPO gradient, and NEFTune noise scales with sequence length.
-"""
+"""DPO / ORPO / CPO / SimPO: run each pair's common prompt through the backbone once if it saves enough tokens."""
 
 from __future__ import annotations
 
@@ -34,6 +15,8 @@ from typing import List, Optional
 
 import torch
 
+from . import varlen_pack as _varlen_pack
+
 __all__ = [
     "PairLayout",
     "build_pair_layout",
@@ -41,6 +24,8 @@ __all__ = [
     "wrap_preference_trainer",
     "wrap_reward_trainer",
     "prefix_share_mode",
+    "varlen_scope",
+    "wrap_varlen_trainer",
 ]
 
 ENGAGED_COUNT = 0
@@ -89,17 +74,13 @@ def _min_saved() -> int:
     return _env_number("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "2048", int)
 
 
-# A shared forward pays a roughly fixed host cost per layer (flex attention, and the layer runs outside
-# the compiled block), so it wins only once the GEMM time it saves per layer is larger. Qwen3-0.6B LoRA
-# C = 256, 2160 tokens saved: A100 +21% step time (+18% with UNSLOTH_BLOCK_COMPILE=0), L4 -25%.
-# _LAYER_US is that break-even: saved tokens x 2 x layer params / measured matmul FLOP/s.
+# A shared forward pays a fixed host cost per layer; this is the GEMM time (us) it must save to win.
 def _layer_us_threshold() -> float:
     return _env_number("UNSLOTH_DPO_PREFIX_SHARE_LAYER_US", "500")
 
 
 _MATMUL_FLOPS = {}
-# One 4096 x 4096 operand squared into a preallocated product: 64 MiB live (the operand pair plus a
-# fresh product held 96 MiB). The size the cost gate was tuned at.
+# The cost gate's threshold was tuned at this size.
 _PROBE_N = 4096
 
 
@@ -109,8 +90,7 @@ def _is_oom(exc) -> bool:
 
 
 def _matmul_flops(device) -> Optional[float]:
-    """Dense 16-bit GEMM FLOP/s of ``device``, measured once per device; None when it cannot be read.
-    Out of memory is no answer: nothing is cached and the next call probes again."""
+    """Out of memory returns None uncached, so the next call probes again."""
     key = str(device)
     if key in _MATMUL_FLOPS:
         return _MATMUL_FLOPS[key]
@@ -161,8 +141,7 @@ def _layer_params(causal_lm) -> Optional[int]:
 
 
 def _cost_min_saved(causal_lm, device) -> int:
-    """Fewest saved prompt tokens that win on this model and GPU (``_LAYER_US`` of GEMM time per layer);
-    0 when the model or GPU cannot be sized, leaving only the token gates. Cached per model."""
+    """0 when the model or GPU cannot be sized, leaving only the token gates."""
     threshold_us = _layer_us_threshold()
     cache = getattr(causal_lm, "_unsloth_dpo_prefix_share_cost_min", None)
     if cache is not None and cache[:2] == (str(device), threshold_us):
@@ -182,8 +161,7 @@ def _cost_min_saved(causal_lm, device) -> int:
 
 
 def _effective_min_saved(causal_lm, device) -> int:
-    """UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED when set (0 shares every eligible batch), else the larger of
-    its default and the cost gate."""
+    """An explicit UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED turns the cost gate off."""
     if os.environ.get("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED") is not None:
         return _min_saved()
     return max(_min_saved(), _cost_min_saved(causal_lm, device))
@@ -227,9 +205,7 @@ def build_pair_layout(
     cost_min_saved = None,
     count_padding = False,
 ):
-    """PairLayout for input_ids [2B, L] (right padded, row i paired with row i + B), or None. Each
-    row keeps at least one own token; positions stay the column index. ``cost_min_saved`` (a callable
-    giving a further saved-token floor) runs last: it may probe the GPU."""
+    """Expects right-padded [2B, L], row i paired with row i + B; cost_min_saved runs last: it may probe the GPU."""
     from ..utils.prefix_grouper_kernel import build_seg_info_multigroup
 
     if not (isinstance(input_ids, torch.Tensor) and isinstance(attention_mask, torch.Tensor)):
@@ -372,12 +348,33 @@ def _backbone_of(causal_lm):
     return backbone
 
 
+def _rows_backbone_of(causal_lm):
+    backbone = _backbone_of(causal_lm)
+    if backbone is not None:
+        return backbone
+    prefix = getattr(causal_lm, "base_model_prefix", None)
+    backbone = getattr(causal_lm, prefix, None) if isinstance(prefix, str) and prefix else None
+    if backbone is causal_lm or not isinstance(backbone, torch.nn.Module):
+        return None
+    decoder = getattr(backbone, "language_model", None)
+    return backbone if isinstance(getattr(decoder, "layers", None), torch.nn.ModuleList) else None
+
+
+def _decoder_device(causal_lm):
+    """The card the decoder runs on, skipping cpu/meta parameters: the input embedding may sit in host RAM."""
+    first = None
+    for parameter in causal_lm.parameters():
+        if parameter.device.type not in ("cpu", "meta"):
+            return parameter.device
+        first = parameter.device if first is None else first
+    return first
+
+
 _LENGTH_DEPENDENT_ROPE = ("longrope", "su", "dynamic")
 
 
 def _length_dependent_rope(config):
-    """LongRoPE / dynamic NTK pick their frequencies from the sequence length, and the shared stream is
-    longer than either row, so the shared forward could cross the switch the unshared one does not."""
+    """LongRoPE / dynamic NTK pick frequencies from sequence length; the shared stream is longer than either row."""
     for name in ("rope_scaling", "rope_parameters"):
         params = getattr(config, name, None)
         if not isinstance(params, dict):
@@ -391,6 +388,8 @@ def _length_dependent_rope(config):
 
 
 def _model_eligible(causal_lm, device):
+    if causal_lm.__dict__.get("_unsloth_pp_stage") is not None:
+        return False  # the shared rows' attention mask is not handed to the other pipeline stages
     cached = getattr(causal_lm, "_unsloth_dpo_prefix_share_eligible", None)
     if cached is None:
         cached = False
@@ -455,9 +454,7 @@ def _distributed_world():
 
 
 def _forwards_are_collective(causal_lm):
-    """ZeRO-3 / FSDP2: every forward all-gathers. A rank whose flex compile check fails reruns its
-    forward unshared, so its collectives no longer line up with the other ranks' (hang or wrong
-    gathers). Read live: the DeepSpeed config can go live after the first call."""
+    """Under ZeRO-3 / FSDP2 a rank that reruns its forward unshared desyncs its all-gathers from other ranks."""
     if _distributed_world() <= 1:
         return False
     try:
@@ -504,6 +501,9 @@ _ALLOWED_KWARGS = frozenset(
 )
 
 
+_VARLEN_IGNORED_KWARGS = ("logits_to_keep", "num_logits_to_keep")
+
+
 def _unknown_kwarg_set(kwargs):
     for name, value in kwargs.items():
         if name in _ALLOWED_KWARGS or value is None or value is False:
@@ -519,10 +519,24 @@ class _HookState:
         self,
         causal_lm,
         count_padding = False,
+        pair_share = True,
+        varlen = False,
+        rows_alone = False,
+        trainer = None,
     ):
         self.causal_lm = causal_lm
+        self.rows_alone = rows_alone
+        self.trainer = trainer
         self.count_padding = count_padding
+        self.pair_share = pair_share
+        self.varlen = varlen
+        # Decided per loss: graphs may switch off between policy and reference; padded vs packed rounds differently.
+        self.bucket = _packed_bucket() if varlen else None
         self.pending = []
+        # By the ids of (input_ids, attention_mask); the tensors are kept, so no id is reused while this loss runs.
+        self.shared_layouts = {}
+        self.packed_layouts = {}
+        self.rows_layouts = {}
 
 
 def _neftune_active(causal_lm):
@@ -561,16 +575,21 @@ def _dropout_active(causal_lm):
 def _pre_hook(module, args, kwargs):
     global DECLINED_COUNT, COST_DECLINED_COUNT, _LAST_SIZED
     state = getattr(module, _STATE, None)
-    if state is None or getattr(module, _UNSAFE, False):
+    if state is None:
         return None
     if args:
         if len(args) != 1 or "input_ids" in kwargs or not isinstance(args[0], torch.Tensor):
             return None
         kwargs = dict(kwargs, input_ids = args[0])
-    if _neftune_active(state.causal_lm) or _dropout_active(state.causal_lm):
+    if _neftune_active(state.causal_lm):
         DECLINED_COUNT += 1
         return None
-    if _unknown_kwarg_set(kwargs):
+    # The fast decoder ignores logits_to_keep (Distillation passes it): pack, but never share.
+    head_slice = any(kwargs.get(name) for name in _VARLEN_IGNORED_KWARGS)
+    per_row = [name for name in _varlen_pack.PER_ROW_KWARGS if kwargs.get(name) is not None]
+    if _unknown_kwarg_set(
+        {k: v for k, v in kwargs.items() if k not in _VARLEN_IGNORED_KWARGS and k not in per_row}
+    ) or (per_row and not state.rows_alone):
         DECLINED_COUNT += 1
         return None
     if any(kwargs.get(name) is not None for name in _PASSTHROUGH_NONE if name != "causal_mask"):
@@ -584,6 +603,24 @@ def _pre_hook(module, args, kwargs):
     attention_mask = kwargs.get("attention_mask")
     if attention_mask is None or not isinstance(input_ids, torch.Tensor):
         return None
+    if per_row:
+        return _rows_alone_pre(module, state, kwargs)
+    if (
+        not state.pair_share
+        or head_slice
+        or getattr(module, _UNSAFE, False)
+        or _dropout_active(state.causal_lm)
+    ):
+        if state.pair_share:
+            DECLINED_COUNT += 1
+        return _varlen_pre(module, state, kwargs)
+    # TRL >= 1.0 gives the reference pass the policy's very tensors: reading lengths again waits for the policy pass.
+    key = (id(input_ids), id(attention_mask))
+    if key in state.shared_layouts:
+        return _shared_kwargs(state, state.shared_layouts[key][0], kwargs)
+    if key in state.packed_layouts:
+        DECLINED_COUNT += 1
+        return _varlen_pre(module, state, kwargs)
     _LAST_SIZED = None
     min_saved = None
     cost = []
@@ -621,7 +658,12 @@ def _pre_hook(module, args, kwargs):
             and _min_saved() <= sized[0] < min_saved
         ):
             COST_DECLINED_COUNT += 1
-        return None
+        return _varlen_pre(module, state, kwargs)
+    state.shared_layouts[key] = (layout, input_ids, attention_mask)
+    return _shared_kwargs(state, layout, kwargs)
+
+
+def _shared_kwargs(state, layout, kwargs):
     new_kwargs = dict(kwargs)
     new_kwargs["input_ids"] = layout.flat_ids
     new_kwargs["position_ids"] = layout.position_ids
@@ -629,8 +671,87 @@ def _pre_hook(module, args, kwargs):
     new_kwargs["prefix_seg_info"] = layout.prefix_seg_info
     if "causal_mask" in new_kwargs:
         new_kwargs["causal_mask"] = None
-    state.pending.append((layout, kwargs))
+    state.pending.append(("shared", layout, kwargs))
     return (), new_kwargs
+
+
+def _packed_bucket():
+    try:
+        from . import _block_compile
+        return (
+            None if _block_compile.packed_rows_lose_graphs() else _block_compile.packed_row_bucket()
+        )
+    except Exception as exc:
+        _log(f"varlen check failed ({exc!r}); padded forward")
+        return None
+
+
+def _rows_alone_pre(
+    module,
+    state,
+    kwargs,
+    packed = None,
+):
+    if kwargs.get("output_hidden_states"):
+        return None
+    input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
+    key = (id(input_ids), id(attention_mask))
+    tokens = input_ids.numel() if packed is None else packed.real
+    # One decision per loss: the policy and the reference pass take the same path.
+    if key not in state.rows_layouts:
+        layout = None
+        if _varlen_pack.rows_alone_wanted(tokens, state.trainer):
+            layout = _varlen_pack.build_rows_layout(input_ids, attention_mask)
+        state.rows_layouts[key] = (layout, input_ids, attention_mask)
+    layout = state.rows_layouts[key][0]
+    if layout is None:
+        lm = state.causal_lm
+        _varlen_pack.rows_run_together(
+            state.trainer,
+            tokens,
+            lambda n: _varlen_pack.together_fits(lm, n, _decoder_device(lm)),
+        )
+        return None
+    setattr(module, _STATE, None)
+    try:
+        hidden = [
+            _hidden_of(module(**_varlen_pack.row_kwargs(kwargs, layout, row)))
+            for row in range(len(layout.ids) - 1)
+        ]
+    finally:
+        setattr(module, _STATE, state)
+    state.pending.append(("alone", (layout, hidden), kwargs))
+    return (), _varlen_pack.row_kwargs(kwargs, layout, len(layout.ids) - 1)
+
+
+def _varlen_pre(module, state, kwargs):
+    input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
+    key = (id(input_ids), id(attention_mask))
+    layout = None
+    if key in state.packed_layouts:
+        layout = state.packed_layouts[key][0]
+    elif state.varlen and state.bucket is not None:
+        try:
+            layout = _varlen_pack.build_varlen_layout(
+                input_ids,
+                attention_mask,
+                max_row_length = _segment_cap(state.causal_lm),
+                bucket = state.bucket,
+            )
+        except Exception as exc:
+            _log(f"varlen layout failed ({exc!r}); padded forward")
+    if state.varlen:
+        state.packed_layouts[key] = (layout, input_ids, attention_mask)
+    if getattr(module, _varlen_pack._UNSAFE, False):
+        layout = None
+    if state.rows_alone:
+        alone = _rows_alone_pre(module, state, kwargs, layout)
+        if alone is not None:
+            return alone
+    if layout is None:
+        return None
+    state.pending.append(("varlen", layout, kwargs))
+    return (), _varlen_pack.packed_kwargs(kwargs, layout)
 
 
 def _hidden_of(output):
@@ -676,12 +797,75 @@ def _token_rel_err(shared, unshared, keep):
     return float(rel.mean()), float(rel.max())
 
 
+def _other_texts_move(
+    module,
+    state,
+    layout,
+    kwargs,
+    keep,
+    scope = contextlib.nullcontext,
+) -> bool:
+    """The flat row twice, the second time with other tokens in its first text. Shapes and kernels are the same, so a
+    text that does not see the first one keeps every bit: this tells a leak from rounding."""
+    at = layout.gather.view(layout.rows, layout.L)
+    keep = keep.to(at.device)
+    first = at[0][keep[0]]
+    first = first[
+        ~torch.isin(first, at[1:][keep[1:]])
+    ]  # a shared prompt belongs to the other texts too
+    ids = layout.flat_ids.clone()
+    old = ids[0, first]
+    ids[0, first] = torch.where(old > 0, old - 1, old + 1)
+    setattr(module, _STATE, None)
+    try:
+        with torch.no_grad(), scope(), _dropout_off(state.causal_lm):
+            before, after = (
+                _gather(_hidden_of(module(**{**kwargs, "input_ids": row})), layout)
+                for row in (layout.flat_ids, ids)
+            )
+    finally:
+        setattr(module, _STATE, state)
+    keep = keep.to(before.device)
+    same = [torch.equal(before[i][keep[i]], after[i][keep[i]]) for i in range(layout.rows)]
+    return same[0] or not all(same[1:])  # a first text that did not move either proves nothing
+
+
+def _rows_agree(
+    module,
+    state,
+    layout,
+    kwargs,
+    keep,
+    seen,
+    scope = contextlib.nullcontext,
+) -> bool:
+    """One token far off in a row that agrees on average is rounding of another row length (RTX 3060, RTX 3090), unless
+    the texts see each other."""
+    if not seen["mean_rel"] <= _VERIFY_MEAN_TOL:
+        return False
+    if seen["max_rel"] <= _VERIFY_MAX_TOL:
+        return True
+    seen["other_texts_move"] = _other_texts_move(module, state, layout, kwargs, keep, scope)
+    return not seen["other_texts_move"]
+
+
 def _post_hook(module, args, kwargs, output):
     global ENGAGED_COUNT, LAST_VERIFY
     state = getattr(module, _STATE, None)
-    if state is None or kwargs.get("prefix_seg_info") is None or not state.pending:
+    if state is None or not state.pending:
         return None
-    layout, original_kwargs = state.pending.pop()
+    if state.pending[-1][0] == "alone":
+        _, (layout, rows), _ = state.pending.pop()
+        _varlen_pack.ALONE_COUNT += 1
+        return _with_hidden(output, _varlen_pack.gather_rows([*rows, _hidden_of(output)], layout))
+    if kwargs.get("prefix_seg_info") is None:
+        if kwargs.get("packed_seq_lengths") is None or state.pending[-1][0] != "varlen":
+            return None
+        _, layout, original_kwargs = state.pending.pop()
+        return _varlen_post(module, state, output, layout, original_kwargs)
+    if state.pending[-1][0] != "shared":
+        return None
+    _, layout, original_kwargs = state.pending.pop()
     hidden = _hidden_of(output)  # [1, T, H]
     if not (isinstance(hidden, torch.Tensor) and hidden.dim() == 3 and hidden.shape[0] == 1):
         raise RuntimeError(
@@ -701,7 +885,7 @@ def _post_hook(module, args, kwargs, output):
         mean_err, max_err = _token_rel_err(full.detach(), reference, keep)
         LAST_VERIFY = {"mean_rel": mean_err, "max_rel": max_err, "tok_r": layout.tok_r}
         _log(f"verify mean_rel={mean_err:.3e} max_rel={max_err:.3e} tok_r={layout.tok_r:.3f}")
-        if not (mean_err <= _VERIFY_MEAN_TOL and max_err <= _VERIFY_MAX_TOL):
+        if not _rows_agree(module, state, layout, kwargs, keep, LAST_VERIFY):
             setattr(module, _UNSAFE, True)
             print(
                 "Unsloth: DPO prefix share is off for this model: the shared-prefix forward "
@@ -720,12 +904,90 @@ def _post_hook(module, args, kwargs, output):
 
 
 @contextlib.contextmanager
+def _uncompiled():
+    from . import _block_compile
+    with (
+        _block_compile.graphs_quiet(),
+        torch.compiler.set_stance("force_eager")
+        if hasattr(torch.compiler, "set_stance")
+        else contextlib.nullcontext(),
+    ):
+        yield
+
+
+@contextlib.contextmanager
+def _dropout_off(model):
+    dropout_type = torch.nn.modules.dropout._DropoutNd
+    active = [m for m in model.modules() if isinstance(m, dropout_type) and m.training and m.p > 0]
+    try:
+        for m in active:
+            m.training = False
+        yield bool(active)
+    finally:
+        for m in active:
+            m.training = True
+
+
+def _varlen_post(module, state, output, layout, original_kwargs):
+    hidden = _hidden_of(output)
+    if not (isinstance(hidden, torch.Tensor) and hidden.dim() == 3 and hidden.shape[0] == 1):
+        raise RuntimeError(
+            f"Unsloth: varlen packing expected [1, T, H] hidden states, got {type(hidden).__name__}."
+        )
+    full = _varlen_pack.gather_back(hidden, layout)
+    if _verify_on() and not getattr(module, _varlen_pack._VERIFIED, False):
+        setattr(module, _STATE, None)
+        try:
+            with torch.no_grad(), _uncompiled(), _dropout_off(state.causal_lm) as had_dropout:
+                reference = _hidden_of(module(**original_kwargs))
+                packed = full.detach()
+                if had_dropout:
+                    packed = _hidden_of(
+                        module(**_varlen_pack.packed_kwargs(original_kwargs, layout))
+                    )
+                    packed = _varlen_pack.gather_back(packed, layout)
+        finally:
+            setattr(module, _STATE, state)
+        keep = original_kwargs["attention_mask"].to(torch.bool)
+        mean_err, max_err = _token_rel_err(packed, reference, keep)
+        _varlen_pack.LAST_VERIFY = {
+            "mean_rel": mean_err,
+            "max_rel": max_err,
+            "pad_fraction": layout.pad_fraction,
+        }
+        _log(f"varlen verify mean_rel={mean_err:.3e} max_rel={max_err:.3e}")
+        packed_kwargs = _varlen_pack.packed_kwargs(original_kwargs, layout)
+        seen = _varlen_pack.LAST_VERIFY
+        if not _rows_agree(module, state, layout, packed_kwargs, keep, seen, _uncompiled):
+            setattr(module, _varlen_pack._UNSAFE, True)
+            print(
+                "Unsloth: padding-free packing is off for this model: the packed forward disagrees "
+                f"with the padded one (mean {mean_err:.3e}, max {max_err:.3e}).",
+                flush = True,
+            )
+            setattr(module, _STATE, None)
+            try:
+                return module(**original_kwargs)
+            finally:
+                setattr(module, _STATE, state)
+        setattr(module, _varlen_pack._VERIFIED, True)
+    _varlen_pack.ENGAGED_COUNT += 1
+    return _with_hidden(output, full, layout)
+
+
+@contextlib.contextmanager
 def preference_prefix_share(
     trainer,
     *models,
     count_padding = False,
+    pair_share = True,
 ):
-    if prefix_share_mode() == "off" or _cp_active():
+    pair_share = pair_share and prefix_share_mode() != "off"
+    if (
+        not pair_share
+        and not _varlen_pack.varlen_packing_on()
+        and _varlen_pack.rows_alone_mode() == "off"
+    ) or _cp_active():
         yield
         return
     if getattr(trainer, _ACTIVE, False):
@@ -746,6 +1008,8 @@ def preference_prefix_share(
         getattr(trainer, "model", None),
         getattr(trainer, "ref_model", None),
     ]
+    if not pair_share:
+        candidates.append(getattr(trainer, "teacher_model", None))
     try:
         for model in candidates:
             if not isinstance(model, torch.nn.Module):
@@ -754,20 +1018,36 @@ def preference_prefix_share(
             if not isinstance(causal_lm, torch.nn.Module) or id(causal_lm) in seen:
                 continue
             seen.add(id(causal_lm))
-            try:
-                device = next(causal_lm.parameters()).device
-            except StopIteration:
+            device = _decoder_device(causal_lm)
+            if device is None:
                 continue
-            if not _model_eligible(causal_lm, device):
+            backbone = _rows_backbone_of(causal_lm)
+            if backbone is None or getattr(backbone, _STATE, None) is not None:
                 continue
-            backbone = _backbone_of(causal_lm)
-            if getattr(backbone, _UNSAFE, False) or getattr(backbone, _STATE, None) is not None:
+            shared = (
+                pair_share
+                and not getattr(backbone, _UNSAFE, False)
+                and _model_eligible(causal_lm, device)
+            )
+            varlen = _varlen_pack.varlen_model_eligible(
+                causal_lm, backbone, device
+            ) and not _forwards_are_collective(causal_lm)
+            rows_alone = _varlen_pack.rows_alone_eligible(
+                causal_lm, device
+            ) and not _forwards_are_collective(causal_lm)
+            if not shared and not varlen and not rows_alone:
                 continue
-            if _distributed_world() > 1 and not getattr(backbone, _VERIFIED, False):
+            if _distributed_world() > 1 and _verify_on():
                 # A rank-local verify forward would desynchronise sharded collectives.
-                if _verify_on():
+                if shared:
                     setattr(backbone, _VERIFIED, True)
-            setattr(backbone, _STATE, _HookState(causal_lm, count_padding))
+                if varlen:
+                    setattr(backbone, _varlen_pack._VERIFIED, True)
+            setattr(
+                backbone,
+                _STATE,
+                _HookState(causal_lm, count_padding, shared, varlen, rows_alone, trainer),
+            )
             handles.append(
                 (
                     backbone,
@@ -800,18 +1080,24 @@ def _compile_error_type():
     return PrefixGrouperCompileError
 
 
-def _wrap_method(function, count_padding = False):
+def _wrap_method(
+    function,
+    count_padding = False,
+    pair_share = True,
+):
     if getattr(function, "_unsloth_dpo_prefix_share", False):
         return function
 
     @functools.wraps(function)
-    def wrapped(self, model, *args, **kwargs):
+    def wrapped(self, *args, **kwargs):
+        models = [a for a in args[:1] if isinstance(a, torch.nn.Module)]
+        extra = {} if pair_share else {"pair_share": False}
         try:
-            with preference_prefix_share(self, model, count_padding = count_padding):
-                return function(self, model, *args, **kwargs)
+            with preference_prefix_share(self, *models, count_padding = count_padding, **extra):
+                return function(self, *args, **kwargs)
         except _compile_error_type():
             # Flex failed its first-call check; compile_check_failed() makes this rerun unshared.
-            return function(self, model, *args, **kwargs)
+            return function(self, *args, **kwargs)
 
     wrapped._unsloth_dpo_prefix_share = True
     return wrapped
@@ -839,6 +1125,39 @@ def wrap_preference_trainer(trainer_cls):
         setattr(trainer_cls, name, _wrap_method(function))
         wrapped.append(name)
     return wrapped
+
+
+_KTO_METHODS = (
+    "compute_loss",
+    "prediction_step",
+    "compute_ref_log_probs",
+    "compute_reference_log_probs",
+)
+
+
+def wrap_varlen_trainer(trainer_cls, names = _KTO_METHODS):
+    wrapped = []
+    for name in names:
+        function = None
+        for klass in trainer_cls.__mro__:
+            if name in klass.__dict__:
+                function = klass.__dict__[name]
+                break
+        if (
+            function is None
+            or not callable(function)
+            or isinstance(function, (staticmethod, classmethod))
+        ):
+            continue
+        setattr(trainer_cls, name, _wrap_method(function, pair_share = False))
+        wrapped.append(name)
+    return wrapped
+
+
+@contextlib.contextmanager
+def varlen_scope(trainer, *models):
+    with preference_prefix_share(trainer, *models, pair_share = False):
+        yield
 
 
 # TRL >= 0.24: one [2B, L] forward, rows i and i + B pair. Gate on TRL version and owner, never source text.

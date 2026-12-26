@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""No lone frame metric may be a headline, and excluded_cells is always rendered, even when empty."""
-
 from __future__ import annotations
 
 from typing import Any, Iterable, Mapping, Sequence
@@ -22,7 +20,7 @@ class HeadlinePolicyError(AssertionError):
 
 
 def assert_headline_pair(keys: Iterable[str]) -> None:
-    """The frame metrics catch opposite failures, so a headline quoting only some of them is a selection."""
+    """The frame metrics catch opposite failures, so quoting only some of them is a selection."""
 
     chosen = {k for k in keys if k in HEADLINE_FRAME_METRICS}
     if chosen and chosen != set(HEADLINE_FRAME_METRICS):
@@ -35,8 +33,6 @@ def assert_headline_pair(keys: Iterable[str]) -> None:
 
 
 def render_frame_health(stats: FrameStats, *, indent: str = "") -> str:
-    """All three frame headlines plus the histogram pointer. Never one of them alone."""
-
     lines = [
         f"{indent}frames            {stats.frames_total} over {stats.window_ms:.0f} ms "
         f"(budget {stats.budget_ms:.2f} ms, {stats.refresh_source})",
@@ -58,8 +54,6 @@ def render_frame_health(stats: FrameStats, *, indent: str = "") -> str:
 
 
 def render_headline(ladder: LadderScore) -> str:
-    """The onset rung, in words, followed by the machine-local scalar."""
-
     lines: list[str] = []
     if ladder.onset_rung_tokens is None:
         lines.append("ONSET RUNG: none. This build is not usable at any measured thread size.")
@@ -153,7 +147,7 @@ def render_excluded(payload: Mapping[str, Any]) -> str:
 
 
 def render_harness_bias(bias: Mapping[str, Any] | None) -> str:
-    """The cost of the harness itself, printed at the top, never subtracted."""
+    """Printed at the top and never subtracted."""
 
     lines = ["HARNESS BIAS (dist-shipping vs dist-armed at control)"]
     if not bias:
@@ -173,7 +167,7 @@ def render_harness_bias(bias: Mapping[str, Any] | None) -> str:
 
 
 def render_ab_table(result: AbResult) -> str:
-    """A void result prints its reason and no numbers; warnings above a table do not survive screenshots."""
+    """A void result prints no numbers, because warnings above a table do not survive screenshots."""
 
     title = f"A/B: {result.label}"
     if result.is_null_control:
@@ -269,7 +263,7 @@ def render_ab_table(result: AbResult) -> str:
 
 
 def render_ceiling_shift(base: LadderScore, treatment: LadderScore) -> str:
-    """Ceiling shift, reported on its own and never folded into the scalar."""
+    """Reported on its own and never folded into the scalar."""
 
     lines = ["CEILING SHIFT (reported separately, never folded into the score)"]
     base_onset = base.onset_rung_tokens
@@ -302,8 +296,6 @@ def render_summary(
     frame_stats_by_rung: Mapping[int, FrameStats] | None = None,
     extra_sections: Sequence[str] = (),
 ) -> str:
-    """Assemble the human-facing summary in the order the policy above demands."""
-
     sections: list[str] = []
     sections.append("studiobench summary\n===================")
 

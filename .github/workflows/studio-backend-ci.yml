@@ -1,108 +1,150 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Runs studio/backend/tests/ except the live-model / live llama.cpp tests.
-
 name: Backend CI
 
 on:
   pull_request:
     paths:
-      - 'studio/**'
-      - 'unsloth/**'
-      - 'unsloth_cli/**'
-      - 'tests/**'
-      # validate_studio_features.py guards docker/jupyter and the docker notebook helpers.
-      - 'docker/**'
-      # tests/sh/*.sh and tests/studio/install/* assert against these two files.
-      - 'install.sh'
-      - 'install.ps1'
-      - 'scripts/**'
-      - 'pyproject.toml'
-      # tests/studio asserts properties of .github/actions/*/action.yml.
-      - '.github/actions/**'
-      # Test inputs: tests read docker-publish.yml and .pre-commit-config.yaml.
-      - '.github/workflows/docker-publish.yml'
-      - '.pre-commit-config.yaml'
-      - '.github/workflows/studio-backend-ci.yml'
-      # Its shard-layout guards (tests/test_ci_repo_cpu_shards.py) run here.
-      - '.github/workflows/distributed-cpu-ci.yml'
-      # Tests this workflow collects read these files directly.
-      - '.github/scripts/**'
-      - '.github/ci/**'
-      - '.github/ci-preempt.json'
+      - 'studio/backend/**'
+      - 'studio/*'
+      - 'studio/native_kernels/**'
+      - 'tests/_shared/**'
+      # Read by single tests outside studio/backend; ci_lock_untriggered_paths.py keeps this list complete.
       - '.github/workflows/consolidated-tests-ci.yml'
-      - '.github/workflows/cross-platform-parity-ci.yml'
-      - '.github/workflows/docker-credential-probe.yml'
-      - '.github/workflows/docker-publish-rocm.yml'
-      - '.github/workflows/kaggle-collect.yml'
-      - '.github/workflows/kaggle-t4-notebook-ci.yml'
-      - '.github/workflows/kaggle-t4-studio-gpu-ci.yml'
-      - '.github/workflows/notebooks-ci.yml'
-      - '.github/workflows/prebuilt-cuda-wheels.yml'
-      - '.github/workflows/release-desktop.yml'
-      - '.github/workflows/startup-profile-ci.yml'
-      - '.github/workflows/studiobench-ui-parity.yml'
-      - '.github/workflows/windows-arm64-ci.yml'
-      - '.github/workflows/windows-installer-differential-ci.yml'
-      - '.github/workflows/woa-wheelhouse.yml'
+      - '.github/workflows/studio-cross-tests-ci.yml'
+      - '.github/workflows/studio-mac-ui-smoke.yml'
+      - 'docker/Dockerfile.studio'
+      - 'docker/Dockerfile.studio-rocm'
+      - 'install.ps1'
+      - 'install.sh'
+      - 'pyproject.toml'
+      - 'scripts/build_*.py'
+      - 'scripts/build_whisper_cpp.sh'
+      - 'scripts/convert_prequant_to_safetensors.py'
+      - 'scripts/diffusion_bench.py'
+      - 'scripts/scan_packages.py'
+      - 'studio/frontend/public/crypto-boot.js'
+      - 'studio/frontend/scripts/check-library-picker.py'
+      - 'studio/frontend/src/app/routes/*.tsx'
+      - 'studio/frontend/src/features/audio/audio-cpp-catalog.ts'
+      - 'studio/frontend/src/features/audio/workflows.ts'
+      - 'studio/frontend/src/features/browser/prefs-store.ts'
+      - 'studio/frontend/src/features/chat/api/chat-api.ts'
+      - 'studio/frontend/src/features/chat/api/padded-response.ts'
+      - 'studio/frontend/src/features/chat/mcp-server-url.ts'
+      - 'studio/frontend/src/features/chat/model-catalog-snapshot.ts'
+      - 'studio/frontend/src/features/chat/presets/preset-load-config.ts'
+      - 'studio/frontend/src/features/chat/provider-capabilities.ts'
+      - 'studio/frontend/src/features/chat/stores/chat-preferences-store.ts'
+      - 'studio/frontend/src/features/chat/stores/plus-menu-prefs-store.ts'
+      - 'studio/frontend/src/features/chat/text-attachment-accept.ts'
+      - 'studio/frontend/src/features/chat/types/api.ts'
+      - 'studio/frontend/src/features/chat/types/runtime.ts'
+      - 'studio/frontend/src/features/chat/utils/studio-backup-import.ts'
+      - 'studio/frontend/src/features/export/constants.ts'
+      - 'studio/frontend/src/features/export/stores/export-runtime-store.ts'
+      - 'studio/frontend/src/features/hub/lib/dataset-size.ts'
+      - 'studio/frontend/src/features/images/image-generation-defaults.ts'
+      - 'studio/frontend/src/features/images/images-page.tsx'
+      - 'studio/frontend/src/features/images/lib/image-metadata.ts'
+      - 'studio/frontend/src/features/images/train/diffusion-train-panel.tsx'
+      - 'studio/frontend/src/features/model-picker/components/model-config-page.tsx'
+      - 'studio/frontend/src/features/model-picker/components/model-selector/family-override.ts'
+      - 'studio/frontend/src/features/model-picker/components/model-selector/model-catalog.ts'
+      - 'studio/frontend/src/features/model-picker/model-config/per-model-config.ts'
+      - 'studio/frontend/src/features/native-intents/types.ts'
+      - 'studio/frontend/src/features/rag/components/source-drop-policy.ts'
+      - 'studio/frontend/src/features/rag/types/rag.ts'
+      - 'studio/frontend/src/features/settings/components/desktop-repair-control.tsx'
+      - 'studio/frontend/src/features/settings/components/usage-examples.tsx'
+      - 'studio/frontend/src/features/settings/hooks/use-device-settings-sync.ts'
+      - 'studio/frontend/src/features/studio/historical-training-view.tsx'
+      - 'studio/frontend/src/features/studio/live-training-view.tsx'
+      - 'studio/frontend/src/features/studio/preparation-progress.ts'
+      - 'studio/frontend/src/features/studio/sections/progress-section.tsx'
+      - 'studio/frontend/src/features/studio/sections/run-config-override.ts'
+      - 'studio/frontend/src/features/training/api/mappers.ts'
+      - 'studio/frontend/src/features/training/lib/resume-training-run.ts'
+      - 'studio/frontend/src/features/training/types/runtime.ts'
+      - 'studio/frontend/src/features/video/video-page.tsx'
+      - 'studio/frontend/src/hooks/use-hardware-info.ts'
+      - 'studio/frontend/src/hooks/use-tauri-update.ts'
+      - 'studio/frontend/src/lib/translation-models.ts'
+      - 'studio/frontend/tests/fixtures/audio-edit-requests.json'
+      - 'studio/frontend/tests/fixtures/character-prompts.json'
+      - 'studio/scripts/unsloth_freeze_report.py'
+      - 'studio/src-tauri/src/commands.rs'
+      - 'studio/src-tauri/src/desktop_auth.rs'
+      - 'studio/src-tauri/src/preflight/backend.rs'
+      - 'studio/src-tauri/src/process.rs'
+      - 'tests/_zoo_aggressive_cuda_spoof.py'
+      - 'tests/studio/_en_catalog.py'
+      - 'tests/studio/multi_account/perf/*.py'
+      # `import unsloth` loads most of these, so a new one needs no edit.
+      - 'unsloth/_*.py'
+      - 'unsloth/_vendor/clef/joint_schema_model.py'
+      - 'unsloth/bnb_shim/__init__.py'
+      - 'unsloth/chat_templates.py'
+      - 'unsloth/context_parallel.py'
+      - 'unsloth/dataset_num_proc.py'
+      - 'unsloth/fsdp2_launch.py'
+      - 'unsloth/import_fixes.py'
+      - 'unsloth/model_capabilities.py'
+      - 'unsloth/models/_decode_graphs.py'
+      - 'unsloth/models/_fp8_experts_sm80.py'
+      - 'unsloth/models/decision_gguf.py'
+      - 'unsloth/models/fsdp2_row_embedding.py'
+      - 'unsloth/models/gguf_packed_archs.py'
+      - 'unsloth/models/loader_utils.py'
+      - 'unsloth/models/mapper.py'
+      - 'unsloth/models/reap.py'
+      - 'unsloth/models/sentence_transformer.py'
+      - 'unsloth/nccl_env.py'
+      - 'unsloth/ollama_template_mappers.py'
+      - 'unsloth/parallel_auto.py'
+      - 'unsloth/parallel_capabilities.py'
+      - 'unsloth/parallel_env.py'
+      - 'unsloth/torch_native_fallback.py'
+      - 'unsloth/utils/nvtx_ranges.py'
+      - 'unsloth_cli/**'
+      - '!unsloth_cli/tests/**'
+      - 'scripts/ci_lock_untriggered_paths.py'
+      - '.github/scripts/backend_ci_plan.py'
       - '.github/scripts/retry-with-apt-lock.sh'
-      # tests/python/test_amd_extras_contract.py asserts against this file.
-      - '.github/workflows/security-audit.yml'
+      - '.github/actions/**'
+      - '.github/workflows/studio-backend-ci.yml'
   push:
     branches: [main]
     paths:
+      # Main runs every backend workflow; test_push_filters_match_pull_request_filters.py checks the filters match.
       - 'studio/**'
       - 'unsloth/**'
       - 'unsloth_cli/**'
       - 'tests/**'
       - 'docker/**'
+      - 'scripts/**'
+      - '.github/**'
+      - '.github/scripts/retry-with-apt-lock.sh'
       - 'install.sh'
       - 'install.ps1'
-      - 'scripts/**'
+      - 'build.sh'
+      - 'cli.py'
+      - 'unsloth-cli.py'
       - 'pyproject.toml'
-      - '.github/actions/**'
-      - '.github/workflows/docker-publish.yml'
+      - 'README.md'
+      - 'LICENSE*'
+      - 'COPYING'
+      - 'MANIFEST.in'
+      - '.gitignore'
+      - '.gitattributes'
       - '.pre-commit-config.yaml'
-      - '.github/workflows/studio-backend-ci.yml'
-      # Its shard-layout guards (tests/test_ci_repo_cpu_shards.py) run here.
-      - '.github/workflows/distributed-cpu-ci.yml'
-      # Tests this workflow collects read these files directly.
-      - '.github/scripts/**'
-      - '.github/ci/**'
-      - '.github/ci-preempt.json'
-      - '.github/workflows/consolidated-tests-ci.yml'
-      - '.github/workflows/cross-platform-parity-ci.yml'
-      - '.github/workflows/docker-credential-probe.yml'
-      - '.github/workflows/docker-publish-rocm.yml'
-      - '.github/workflows/kaggle-collect.yml'
-      - '.github/workflows/kaggle-t4-notebook-ci.yml'
-      - '.github/workflows/kaggle-t4-studio-gpu-ci.yml'
-      - '.github/workflows/notebooks-ci.yml'
-      - '.github/workflows/prebuilt-cuda-wheels.yml'
-      - '.github/workflows/release-desktop.yml'
-      - '.github/workflows/startup-profile-ci.yml'
-      - '.github/workflows/studiobench-ui-parity.yml'
-      - '.github/workflows/windows-arm64-ci.yml'
-      - '.github/workflows/windows-installer-differential-ci.yml'
-      - '.github/workflows/woa-wheelhouse.yml'
-      - '.github/scripts/retry-with-apt-lock.sh'
-      - '.github/workflows/security-audit.yml'
-  # Staging repos dispatch this on `upstream-main` to seed their dependency caches
-  # (scripts/pr_review/staging_ci.py); see .github/actions/pip-cache-save.
+  schedule:
+    - cron: '17 3 * * *'
   workflow_dispatch:
 
 concurrency:
-  # One group per workflow, ref and event. On a PR branch a new push cancels the old run.
-  # On main cancel-in-progress is false, so a RUNNING run always finishes, and GitHub keeps
-  # one PENDING run per group, replaced by each newer push: a merge burst runs the commit
-  # already executing plus the tip, never a commit in between. That is the intended trade.
-  # A group per commit ran every workflow on every main commit (about 550 runner-minutes
-  # each at 100-160 commits a day), which is more than the org's runner pool supplies, so
-  # every queue grew for hours. Commits in the middle of a burst were tested as PRs, the
-  # tip's tree contains them, and a red tip is bisected with workflow_dispatch. The event
-  # keeps a nightly or a dispatch from being replaced by a push. The contract is enforced
-  # by tests/studio/test_main_runs_survive_merge_bursts.py.
+  # PRs cancel superseded runs; main keeps the newest pending run (test_main_runs_survive_merge_bursts.py).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -110,43 +152,37 @@ permissions:
   contents: read
 
 env:
-  # Oldest supported interpreter; checked by scripts/lint_backend_python_floor.py.
-  # 3.10 rather than pyproject's 3.9 because the code already needs 3.10.
+  # 3.10, not pyproject's 3.9, because the code needs it; scripts/lint_backend_python_floor.py checks it.
   PYTHON_FLOOR: '3.10'
-
 
 jobs:
   pytest:
     name: (Python ${{ matrix.python }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # Hang backstop, not a performance budget; the per-test --timeout names hangs.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch; shards
-        # differ only in ignores (--ignore=FILE does not filter explicit arguments); rest catches
-        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1500 s backstop;
-        # test_diffusion* split out.
+        # --ignore=FILE does not filter explicit arguments, so shards differ only in their ignores.
         include:
           - python: '3.13'
             scope: full
-            shard: a-f
+            shard: a-d
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!a-f]*.py
+              --ignore-glob=tests/test_[!a-d]*.py
               --ignore-glob=tests/test_diffusion*.py
           - python: '3.13'
             scope: full
-            shard: diffusion
-            # Everything but test_diffusion*: one letter at a time, so test_diffusers* stays in a-f.
+            shard: diffusion+e-g
+            # fnmatch cannot negate a word: one letter at a time, so test_diffusers* stays in a-d.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!d]*.py
+              --ignore-glob=tests/test_[!de-g]*.py
               --ignore-glob=tests/test_d[!i]*.py
               --ignore-glob=tests/test_di[!f]*.py
               --ignore-glob=tests/test_dif[!f]*.py
@@ -157,26 +193,34 @@ jobs:
               --ignore-glob=tests/test_diffusio[!n]*.py
           - python: '3.13'
             scope: full
-            shard: g-l
+            shard: h-k+r
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!g-l]*.py
+              --ignore-glob=tests/test_[!h-kr]*.py
           - python: '3.13'
             scope: full
-            shard: m-r
+            shard: l+n-q
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!m-r]*.py
+              --ignore-glob=tests/test_[!ln-q]*.py
+          - python: '3.13'
+            scope: full
+            shard: m+u-z
+            selection: >-
+              tests/
+              --ignore-glob=tests/*/*
+              --ignore-glob=tests/*_test.py
+              --ignore-glob=tests/test_[!mu-z]*.py
           - python: '3.13'
             scope: full
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-r]*.py
+              --ignore-glob=tests/test_[a-ru-z]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor
@@ -184,30 +228,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      - name: What this pull request can change
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          SHARD: ${{ matrix.shard }}
+        run: python3 .github/scripts/backend_ci_plan.py "$EVENT" "$SHARD" | tee -a "$GITHUB_OUTPUT"
+
+      - if: steps.plan.outputs.skip != 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '${{ matrix.python }}'
 
-      - name: Restore the pip cache
-        id: pip-cache
-        uses: ./.github/actions/pip-cache-restore
-        with:
-          name: studio-backend
-          key-files: |
-            pyproject.toml
-            studio/backend/requirements/*.txt
-
       - name: Install bubblewrap, so the sandbox tests run instead of skipping
-        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case; apt overlaps pip
-        # and is collected before the first bwrap-dependent pytest step.
+        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case.
         id: bubblewrap
         background: true
         timeout-minutes: 25
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '300'
+          SKIP: ${{ steps.plan.outputs.skip }}
         run: |
+          # No `if:`: the step that waits for this one cannot have one (GitHub rejects it).
+          if [ "$SKIP" = true ]; then exit 0; fi
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
             'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
           # Ubuntu 24.04 restricts user namespaces; load the bwrap AppArmor profile instead.
@@ -225,11 +271,9 @@ jobs:
           fi
 
       - name: Install backend test dependencies (CPU only)
+        if: steps.plan.outputs.skip != 'true'
         env:
-          # uv installs exactly what pip installed here (same packages and versions, checked by
-          # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
-          # --extra-index-url does, and bytecode is compiled like pip's. uv's cache stays in the
-          # runner's temp dir: it is never saved, so the pip cache family keeps what it held.
+          # unsafe-best-match picks across both indexes like pip's --extra-index-url (checked by comparing pip freeze).
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
@@ -247,14 +291,12 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without
-          # soundfile and librosa the no-torchcodec decode test silently skips.
+          # pytest 9.2.0 breaks torch config reads after monkeypatch undo; a decode test needs soundfile and librosa.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchaudio<2.11'
+            'torch>=2.4,<2.15' 'torchaudio<2.12'
           # Tracks pyproject.toml's cap.
-          "$UV" pip install --system 'transformers>=4.51,<=5.18.0'
-          # peft is needed or importorskips of core/inference silently skip (a stub breaks find_spec).
-          # Install after CPU torch; version from extras-no-deps.txt.
+          "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
+          # Without peft, importorskips of core/inference silently skip; install it after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
           # torchao: the pre-quant allowlist imports its tensor constructors; CPU-only is fine.
           "$UV" pip install --system torchao
@@ -264,15 +306,22 @@ jobs:
       - name: Collect the bubblewrap install
         wait: bubblewrap
 
+      - name: Take read permission from every file whose change does not start this workflow
+        if: github.event_name == 'pull_request' && steps.plan.outputs.skip != 'true'
+        # Permission denied in a test below: list the file above, or name the test in studio-cross-tests-ci.yml.
+        run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-backend-ci.yml
+
       - name: Backend tests
-        if: matrix.scope == 'full'
+        if: matrix.scope == 'full' && !steps.plan.outputs.skip && !steps.plan.outputs.narrow
+        env:
+          UNSLOTH_BACKEND_READS: ${{ github.event_name == 'schedule' && '1' || '' }}
         working-directory: studio/backend
         # The one deselection needs a live llama.cpp process. The GPU-selection, KV-cache and
         # CUDA-util tests mock torch.cuda and the device probe, so they run here on CPU torch.
         #
         # -n 4 verified order-independent (same failure set as serial).
         #
-        # test_streaming_stripper is ignored here and run serially below, for the reason
+        # test_streaming_stripper is ignored here and run serially below.
         # Wall-clock-bound files run isolated; the isolation guard catches new tight bounds.
         #
         # Outer `timeout` catches a wedged xdist controller that per-test --timeout cannot; SIGINT dumps the stuck frame.
@@ -282,9 +331,10 @@ jobs:
         # the log) dumps the stacks 30 s earlier. --max-worker-restart=0: a loadgroup/loadfile replacement worker is
         # handed one work unit and never runs it (xdist 3.8), so a crash wedged the shard; now it fails, naming the test.
         #
+        # The ignores from test_account_tool_confinement on read unsloth/ or unsloth_cli/; studio-cross-tests-ci.yml runs them.
         # Shared selection lives here so every shard inherits one list; shards differ only in matrix.selection.
         run: |
-          timeout --signal=INT --kill-after=60 1500 \
+          timeout --signal=INT --kill-after=60 1800 \
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             --ignore=tests/test_studio_api.py \
             --ignore=tests/test_streaming_stripper.py \
@@ -304,10 +354,59 @@ jobs:
             --ignore=tests/test_diffusion_int8_cutlass_quick_race.py \
             --ignore=tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
             --ignore=tests/test_diffusion_int8_cutlass_priced_race.py \
+            --ignore=tests/test_account_tool_confinement.py \
+            --ignore=tests/test_sandbox_approved_paths.py \
+            --ignore=tests/test_mapped_template_tokenizer_cache.py \
+            --ignore=tests/test_gguf_lora_training.py \
+            --ignore=tests/test_gpu_selection.py \
+            --ignore=tests/test_audio_type_inconclusive.py \
+            --ignore=tests/test_kernel_install.py \
+            --ignore=tests/multi_account/test_media_unload_handoff.py \
+            --ignore=tests/test_gguf_names_single_owner.py \
+            --ignore=tests/test_account_capability_probe_caller_token.py \
+            --ignore=tests/test_managed_tool_confinement_hardening.py \
+            --ignore=tests/test_alpaca_ai_assist_mapping.py \
+            --ignore=tests/multi_account/test_deactivation_cancels_loads.py \
+            --ignore=tests/test_diffusion_lm_studio.py \
+            --ignore=tests/test_safetensors_reasoning_stream.py \
+            --ignore=tests/test_generation_timing.py \
+            --ignore=tests/test_audio_chat_load.py \
+            --ignore=tests/test_llm_compressor_export_probe.py \
+            --ignore=tests/test_gguf_xet_fallback_integration.py \
+            --ignore=tests/test_diffusion_peft_torchao_guard.py \
+            --ignore=tests/test_log_bounds.py \
+            --ignore=tests/test_nudge_tool_calls_wiring.py \
+            --ignore=tests/test_rocm_flash_attn_install.py \
+            --ignore=tests/test_parallel_plan_fsdp2_cpu_offload.py \
+            --ignore=tests/test_studio_core_option_wiring.py \
+            --ignore=tests/test_training_qat_distill.py \
+            --ignore=tests/test_export_imatrix_compressed.py \
+            --ignore=tests/test_token_preview.py \
+            --ignore=tests/test_load_download_repos_mapper.py \
+            --ignore=tests/test_training_gated_upstream.py \
+            --ignore=tests/test_orphaned_children.py \
+            --ignore=tests/test_sandbox_files_and_storage_roots.py \
+            --ignore=tests/test_amd_device_node_permissions.py \
+            --ignore=tests/test_training_optimizer_options.py \
             -k 'not llama_cpp_load_progress_live'
 
+      - name: Backend tests that read what this pull request changes
+        # Mirrors "Backend tests"; tests/studio/test_backend_ci_plan.py checks they match.
+        if: matrix.scope == 'full' && steps.plan.outputs.narrow
+        working-directory: studio/backend
+        env:
+          TESTS: ${{ steps.plan.outputs.tests }}
+          SERIAL: ${{ steps.plan.outputs.serial }}
+        run: |
+          timeout --signal=INT --kill-after=60 1800 \
+          python -m pytest $TESTS -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            -k 'not llama_cpp_load_progress_live'
+          if [ -n "$SERIAL" ]; then
+            python -m pytest -q --tb=short --timeout=330 $SERIAL
+          fi
+
       - name: Backend tests that cannot share a worker
-        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+        if: matrix.scope == 'full' && matrix.shard == 'a-d' && !steps.plan.outputs.narrow
         working-directory: studio/backend
         # Relative timing tests run serially in one process.
         run: |
@@ -330,55 +429,15 @@ jobs:
             tests/test_diffusion_int8_cutlass_batch_huge_idle.py \
             tests/test_diffusion_int8_cutlass_priced_race.py
 
-      - name: Decision model training and unsloth-backed early stopping tests
-        # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran
-        # without it (it skipped these cases). trl stays at Studio's pin, which keeps datasets at the studio.txt version.
-        # The drafter and progress-callback tests need this step's unsloth_zoo and trl pin too.
-        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+      - name: Studio Hub tests
+        # Own process: the hub conftest may install stubs and must not share a session with tests/.
+        if: matrix.scope == 'full' && matrix.shard == 'rest' && !steps.plan.outputs.skip
         working-directory: studio/backend
         run: |
-          pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
-          python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py \
-            tests/test_drafter_effective_labels.py \
-            tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
-
-      - name: Backend tests that need unsloth_zoo
-        # The suite above runs before unsloth_zoo is installed, so their unsloth_zoo cases (completion
-        # masking, marker checks, token preview, training pricing) skipped there. The step above installed it.
-        if: matrix.scope == 'full' && matrix.shard == 'a-f'
-        working-directory: studio/backend
-        env:
-          # unsloth is not installed; the drafter capability probe imports it in a child process.
-          PYTHONPATH: ${{ github.workspace }}
-        run: |
-          python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
-            tests/test_completion_masking.py \
-            tests/test_audio_vlm_completion_masking.py \
-            tests/test_completion_marker_check.py \
-            tests/test_response_template_markers.py \
-            tests/test_chat_eos_template_refresh.py \
-            tests/test_dataset_preview_role_aliases.py \
-            tests/test_token_preview.py \
-            tests/test_token_preview_gguf.py \
-            tests/test_inkling2_studio_training.py \
-            tests/test_gguf_training_pricing.py \
-            tests/test_hf_xet_fallback.py \
-            tests/test_diffusion_lm_studio.py \
-            tests/test_drafter_training.py \
-            tests/test_training_fp8_lora_gemm_stats.py \
-            tests/test_load_download_repos_mapper.py
-
-      - name: Studio vs Core parity on tiny models
-        # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
-        if: matrix.scope == 'full' && matrix.shard == 'a-f'
-        working-directory: studio/backend
-        run: |
-          torchao_spec="$(python -c 'import sys, torch; sys.path.insert(0, ".."); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
-          pip install 'bitsandbytes>=0.45' "$torchao_spec"
-          python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
+          python -m pytest hub/tests -q -rs --tb=short --timeout=330
 
       - name: Pre-3.12 branches, on the newest interpreter that takes them
-        if: matrix.scope == 'floor-spot-check'
+        if: matrix.scope == 'floor-spot-check' && !steps.plan.outputs.skip
         working-directory: studio/backend
         run: |
           python -m pytest -q --tb=short --timeout=330 \
@@ -387,320 +446,5 @@ jobs:
             tests/test_hf_cache_settings.py
 
       - name: Why a failure here might already be fixed on the base branch
-        # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
-
-      - name: Save the pip cache
-        if: always()
-        uses: ./.github/actions/pip-cache-save
-        with:
-          dir: ${{ steps.pip-cache.outputs.dir }}
-          key: ${{ steps.pip-cache.outputs.key }}
-          cache-hit: ${{ steps.pip-cache.outputs.cache-hit }}
-
-  repo-cpu-tests:
-    # tests/conftest.py mocks torch.cuda.is_available for the import chain.
-    name: Repo tests (CPU, ${{ matrix.shard }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      # Shards balanced on measured runner time. `rest` is "tests/ minus the other roots"
-      # so new files land in exactly one shard (tests/test_ci_repo_cpu_shards.py). Shard 1's
-      # roots are under tests/studio, which shards 2 and 3 exclude. The multi-rank fsdp2 / gloo
-      # shards live in distributed-cpu-ci.yml, which runs only when what they import changes;
-      # the shard guard reads both matrices. Renaming a shard changes a check name: update
-      # required checks together. fail-fast off to show every red shard.
-      fail-fast: false
-      matrix:
-        include:
-          - shard: studio-install
-            selection: >-
-              tests/studio/install
-              tests/studio/studiobench
-          # Named `studio`: the spoof and load_freeze steps below select on it.
-          - shard: studio
-            selection: >-
-              tests/studio
-              tests/python
-              --ignore=tests/studio/install
-              --ignore=tests/studio/studiobench
-              --ignore=tests/studio/load_freeze
-              --ignore=tests/studio/test_hardware_dispatch_matrix.py
-              --ignore=tests/studio/test_is_mlx_dispatch_gate.py
-              --ignore=tests/studio/test_xpu_spoof_pipeline.py
-              --ignore=tests/studio/test_mlx_context_platform_matrix.py
-          - shard: rest
-            selection: >-
-              tests/
-              --ignore=tests/studio
-              --ignore=tests/python
-              --ignore=tests/qlora
-              --ignore=tests/saving
-              --ignore=tests/utils
-              --ignore=tests/sh
-              --ignore=tests/vllm_compat
-              --ignore=tests/version_compat
-              --ignore=tests/diffusion
-              --ignore=tests/kaggle
-              --ignore=tests/security
-              --ignore-glob=tests/test_[dimsu]*.py
-              --ignore-glob=tests/test_cpu*.py
-              --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
-              --ignore-glob=tests/test_ge*.py
-              --ignore-glob=tests/test_gra*.py
-              --ignore-glob=tests/test_to*.py
-              --ignore-glob=tests/test_w*.py
-              --ignore-glob=tests/test_y*.py
-              --ignore-glob=tests/test_layer_major_ga*.py
-              --ignore-glob=tests/test_bnb*.py
-              --ignore-glob=tests/test_qat*.py
-              --ignore-glob=tests/test_fle*.py
-              --ignore-glob=tests/test_off*.py
-              --ignore-glob=tests/test_pef*.py
-              --ignore-glob=tests/test_lor*.py
-              --ignore-glob=tests/test_pyt*.py
-              --ignore-glob=tests/test_fsdp2*.py
-              --ignore-glob=tests/test_[!f]*gloo*.py
-              --ignore-glob=tests/test_f[!s]*gloo*.py
-          # Split from rest at its 2100 s cap.
-          - shard: rest-3
-            selection: >-
-              tests/diffusion
-              tests/kaggle
-              tests/test_cpu*.py
-              tests/test_dp*.py
-              tests/test_gc_skip_auto_dist_c*.py
-              tests/test_ge*.py
-              tests/test_gra*.py
-              tests/test_m[!u]*.py
-              tests/test_sh*.py
-              tests/test_to*.py
-              tests/test_w*.py
-              tests/test_y*.py
-              --deselect tests/test_model_registry.py::test_model_registration
-              --deselect tests/test_model_registry.py::test_all_model_registration
-          # Gloo files starting with d, i, m, s or u run here, in rest-3 or (test_mu*) rest-4, not in distributed-cpu-ci.yml;
-          # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
-          # Collection order is the order xdist hands tests out. The multi-process gloo files (Muon
-          # DDP / FSDP2, Ulysses, DDP) go first, so the light files fill the other workers while they
-          # run; listed last they ran nearly alone for 7-11 minutes and pushed the shard past 2100 s.
-          - shard: rest-2
-            selection: >-
-              tests/test_[iu]*.py
-              tests/test_d[!p]*.py
-              tests/security
-              tests/test_s[!h]*.py
-          # Split from rest and rest-2 (2026-12-10): rest reached 1941 s and rest-2 1810 s of the 2100 s
-          # cap, and a slower runner timed rest-2 out at 94%. Measured on 4 workers, test_mu* was 1095
-          # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
-          # pytest merges a file root into an overlapping directory root, where --ignore-glob drops it.
-          # So each glob here is free of *gloo* files (those are distributed-cpu-ci.yml's), and the
-          # Muon DDP / FSDP2 gloo files go first, as in rest-2 before.
-          - shard: rest-4
-            selection: >-
-              tests/test_mu*.py
-              tests/test_layer_major_ga*.py
-              tests/test_bnb*.py
-              tests/test_qat*.py
-              tests/test_fle*.py
-              tests/test_off*.py
-              tests/test_pef*.py
-              tests/test_lor*.py
-              tests/test_pyt*.py
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Restore the pip cache
-        id: pip-cache
-        uses: ./.github/actions/pip-cache-restore
-        with:
-          name: repo-cpu-tests
-          key-files: |
-            pyproject.toml
-            studio/backend/requirements/*.txt
-
-      # node and uv are optional; dependent suites self-skip without them.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: '22'
-
-      - name: Install uv (for tests/python/* sandboxed venvs)
-        run: pip install uv
-
-      - name: Install deps (shared shape with backend pytest job)
-        env:
-          # uv installs exactly what pip installed here (same packages and versions, checked by
-          # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
-          # --extra-index-url does, and bytecode is compiled like pip's. uv's cache stays in the
-          # runner's temp dir: it is never saved, so the pip cache family keeps what it held.
-          UV_INDEX_STRATEGY: unsafe-best-match
-          UV_COMPILE_BYTECODE: '1'
-          UV_LINK_MODE: copy
-          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-          # No uv.toml or user config may add an index or change how it resolves.
-          UV_NO_CONFIG: '1'
-        run: |
-          python -m pip install --upgrade pip
-          uv pip install --system -r studio/backend/requirements/studio.txt
-          uv pip install --system \
-            python-multipart aiofiles sqlalchemy cryptography psutil \
-            pyyaml jinja2 mammoth unpdf requests typer \
-            'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx
-          # pytest<9.2: see the first install step. pytest-timeout names a hung test instead of a `cancelled` job.
-          # torchvision: unsloth_zoo.vision_utils imports it at module scope.
-          uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
-            'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
-          # sentence-transformers rides the transformers pin so it cannot raise the ceiling, and
-          # makes tests/test_st_modules_json_trust_gate.py run instead of skip.
-          uv pip install --system 'transformers>=4.51,<=5.18.0' sentence-transformers
-          # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
-          uv pip install --system 'bitsandbytes>=0.45'
-          # zoo from git main (needed by the conftest preload), with deps so triton is installed.
-          for attempt in 1 2 3; do
-            if uv pip install --system "unsloth_zoo @ git+https://github.com/unslothai/unsloth-zoo"; then
-              break
-            fi
-            [ "$attempt" -eq 3 ] && { echo "::error::unsloth_zoo install failed after 3 attempts"; exit 1; }
-            sleep $((5 * attempt))
-          done
-          uv pip install --system -e . --no-deps
-
-      # ruff-unsloth wheels read from .pre-commit-config.yaml so test_formatter_fixed_point.py
-      # does not skip. pip keeps the one whose marker matches this runner and checks its sha256.
-      - name: Install the pinned ruff-unsloth (formatter fixed-point guard)
-        run: |
-          python -c 'import sys; sys.path.insert(0, "scripts"); import run_ruff_format as r; print("\n".join(r.pinned_requirements(r.CONFIG.read_text(encoding = "utf-8"))))' > "$RUNNER_TEMP/ruff-unsloth.txt"
-          if [ ! -s "$RUNNER_TEMP/ruff-unsloth.txt" ]; then
-            echo "::error::.pre-commit-config.yaml no longer pins ruff-unsloth for ruff-format-with-kwargs"
-            exit 1
-          fi
-          # The wheel is a GitHub release asset; a 504 there is not retried by pip, so retry here.
-          # Those 504s come in bursts lasting minutes, so back off for about five minutes in total.
-          for attempt in 1 2 3 4 5 6; do
-            if pip install -r "$RUNNER_TEMP/ruff-unsloth.txt"; then
-              break
-            fi
-            [ "$attempt" -eq 6 ] && { echo "::error::ruff-unsloth install failed after 6 attempts"; exit 1; }
-            sleep $((10 << (attempt - 1)))
-          done
-
-      - name: Repo tests (CPU, auto-discovered)
-        env:
-          # tests/python/* import install_python_stack from studio/.
-          PYTHONPATH: ${{ github.workspace }}/studio
-          UNSLOTH_COMPILE_DISABLE: '1'
-        # Spoofing and load_freeze files run isolated below: hardware-spoof files mutate module
-        # globals. The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
-        run: |
-          timeout --signal=INT --kill-after=60 2100 \
-          python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
-            -m 'not server and not e2e'
-
-      - name: Hardware-spoof tests (state-sensitive, run in isolation)
-        if: matrix.shard == 'studio'
-        env:
-          PYTHONPATH: ${{ github.workspace }}/studio
-          UNSLOTH_COMPILE_DISABLE: '1'
-        run: |
-          python -m pytest -q --tb=short \
-            tests/studio/test_hardware_dispatch_matrix.py \
-            tests/studio/test_is_mlx_dispatch_gate.py \
-            tests/studio/test_xpu_spoof_pipeline.py \
-            tests/studio/test_mlx_context_platform_matrix.py
-
-      - name: Event-loop latency tests (wall clock, run without CPU contention)
-        if: matrix.shard == 'studio'
-        env:
-          PYTHONPATH: ${{ github.workspace }}/studio
-          UNSLOTH_COMPILE_DISABLE: '1'
-        # Live uvicorn server with wall-clock bounds, so run alone.
-        run: python -m pytest tests/studio/load_freeze -q --tb=short
-
-      - name: CLI tests (unsloth_cli)
-        # Not under tests/, so no shard discovers it; it rides `rest`.
-        if: matrix.shard == 'rest'
-        # Own step: pyproject's testpaths is tests/, and this suite self-bootstraps sys.path.
-        run: python -m pytest unsloth_cli/tests -q --tb=short
-
-      - name: Docker JupyterLab/notebook feature validation
-        # Not test_*.py so pytest skips it; run explicitly.
-        if: matrix.shard == 'rest'
-        run: python tests/validate_studio_features.py
-
-      - name: Why a failure here might already be fixed on the base branch
-        # Only on failure; the action reports when the base branch moved since the merge ref.
-        if: failure() && github.event_name == 'pull_request'
-        uses: ./.github/actions/merge-ref-age
-
-      - name: Save the pip cache
-        if: always()
-        uses: ./.github/actions/pip-cache-save
-        with:
-          dir: ${{ steps.pip-cache.outputs.dir }}
-          key: ${{ steps.pip-cache.outputs.key }}
-          cache-hit: ${{ steps.pip-cache.outputs.cache-hit }}
-
-  shell-installer-tests:
-    name: Shell installer tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - run: pip install uv
-
-      - name: Shell installer tests
-        # Auto-discovered; tests/studio/test_ci_shell_suite_coverage.py guards discovery and skips.
-        # Skipped: test_install_rollback_lifecycle.sh (covered by cross-platform-parity-ci.yml).
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          skip="test_install_rollback_lifecycle.sh"
-          suites=()
-          for s in tests/sh/test_*.sh; do
-              case " $skip " in
-                  *" $(basename "$s") "*) echo "skipping $s (see workflow comment)"; continue ;;
-              esac
-              suites+=("$s")
-          done
-          found=${#suites[@]}
-          [ "$found" -gt 0 ] || { echo "::error::no shell tests discovered under tests/sh"; exit 1; }
-          export suite_logs
-          suite_logs=$(mktemp -d "$RUNNER_TEMP/shell-suites.XXXXXX")
-          # Suites own fixtures; keep output and status apart; collect all even on failure.
-          failed=0
-          printf '%s\0' "${suites[@]}" | xargs -0 -P 4 -n 1 bash -c '
-              s=$1
-              name=${s##*/}
-              echo "Starting $s"
-              rc=0
-              timeout --signal=TERM --kill-after=10s 480s bash "$s" > "$suite_logs/$name.log" 2>&1 || rc=$?
-              printf "%s\n" "$rc" > "$suite_logs/$name.status"
-              echo "Finished $s (exit $rc)"
-          ' _ || failed=1
-          for s in "${suites[@]}"; do
-              name=${s##*/}
-              echo "::group::$s"
-              cat "$suite_logs/$name.log" || failed=1
-              rc=$(cat "$suite_logs/$name.status" 2>/dev/null) || rc=1
-              if [ "$rc" != 0 ]; then
-                  echo "::error::$s exited $rc (124 means the suite timed out)"
-                  failed=1
-              fi
-              echo "::endgroup::"
-          done
-          echo "ran $found shell installer test files"
-          exit "$failed"

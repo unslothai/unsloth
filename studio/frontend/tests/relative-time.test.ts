@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { formatRelativeTime } from "../src/i18n/relative-time.ts";
 
-// Hand-listed like check-parity.ts: messages.ts has extensionless imports node cannot resolve.
+// messages.ts has extensionless imports node cannot resolve.
 const LOCALE_LIST = [
   "en",
   "zh-CN",
@@ -48,7 +48,7 @@ test("a past time never reads as a future time", () => {
 });
 
 test("Arabic past months keep the past marker", () => {
-  // CLDR ar month-short past for "few" uses "in", so formatRelativeTime falls back to long style.
+  // CLDR ar short past can use "in".
   for (const value of [1, 2, 3, 5, 10, 11, 12]) {
     assert.match(
       formatRelativeTime("ar", -value, "month"),
@@ -59,7 +59,6 @@ test("Arabic past months keep the past marker", () => {
 });
 
 test("non-finite values return empty text instead of throwing", () => {
-  // format() throws RangeError on NaN, which would unmount the tree.
   for (const value of [
     Number.NaN,
     Number.POSITIVE_INFINITY,

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Invariant: isCandidate() is never false when stripTrailingTemplatePlaceholder would cut.
-// The reseed looks back a bounded window, so these cases cross that window repeatedly.
+// isCandidate() must never be false when stripTrailingTemplatePlaceholder would cut.
 
 import assert from "node:assert/strict";
 import test from "node:test";

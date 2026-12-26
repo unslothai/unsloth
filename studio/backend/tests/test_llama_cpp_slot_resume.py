@@ -223,15 +223,19 @@ def test_sidecar_files_parse_csv_and_colon_scale(tmp_path):
 
     backend._extra_args = ["--lora-scaled", "C:\\adapters\\a.gguf:0.75"]
     assert "C:\\adapters\\a.gguf" in backend._sidecar_weight_files()
+    # std::stof ignores what follows the number, so llama.cpp loads this one too.
+    backend._extra_args = ["--lora-scaled", "C:\\adapters\\a.gguf:0.5f"]
+    assert "C:\\adapters\\a.gguf" in backend._sidecar_weight_files()
     backend._extra_args = ["--lora", "C:\\adapters\\a.gguf"]
     assert backend._sidecar_weight_files() == ["C:\\adapters\\a.gguf"]
 
 
-def test_fingerprint_tracks_colon_scaled_adapter_rewrite(tmp_path):
+@pytest.mark.parametrize("scale", ["0.5", "0.5f"])
+def test_fingerprint_tracks_colon_scaled_adapter_rewrite(tmp_path, scale):
     backend = _resume_backend(tmp_path)
     adapter = tmp_path / "adapter.gguf"
     adapter.write_bytes(b"v1")
-    backend._extra_args = ["--lora-scaled", f"{adapter}:0.5"]
+    backend._extra_args = ["--lora-scaled", f"{adapter}:{scale}"]
 
     before = backend._slot_launch_fingerprint()
     adapter.write_bytes(b"v2-different")
@@ -814,8 +818,7 @@ def test_keep_warm_still_refuses_a_stash_whose_tokens_no_longer_fit(monkeypatch,
 
 
 def test_every_slot_save_test_fakes_the_disk():
-    # save_slots_for_resume skips on low free disk, so a test that leaves it to the host passes or fails
-    # with the runner's disk: a save test goes red there, and a skip test can pass for the wrong reason.
+    # Fake the disk, since saving skips when free disk is low.
     import ast
     import inspect
     import sys

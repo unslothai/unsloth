@@ -67,21 +67,6 @@ def build_unstructured_preview_rows(
     ]
 
 
-def build_multi_file_preview_rows(
-    *,
-    file_entries: list[tuple[Path, str]],
-    preview_size: int,
-    chunk_size: int | None,
-    chunk_overlap: int | None,
-) -> list[dict[str, str]]:
-    return build_multi_file_preview(
-        file_entries = file_entries,
-        preview_size = preview_size,
-        chunk_size = chunk_size,
-        chunk_overlap = chunk_overlap,
-    )[0]
-
-
 def build_multi_file_preview(
     *,
     file_entries: list[tuple[Path, str]],

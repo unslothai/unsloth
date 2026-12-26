@@ -29,7 +29,6 @@ type EngineRow = {
 export function EngineVersionsSection({
   onStatusChange,
 }: {
-  // Lets About's Copy diagnostics read the status this section shows, refreshes included.
   onStatusChange?: (status: LlamaUpdateStatus | null) => void;
 } = {}) {
   const t = useT();
@@ -95,7 +94,7 @@ export function EngineVersionsSection({
     },
     ...npuRows,
   ];
-  // whisper.cpp only reports once the backend knows it, MLX only where installed; an empty row reads as missing.
+  // whisper.cpp and MLX rows stay hidden until known, since an empty row reads as missing.
   const visibleRows = rows.filter(
     (row) =>
       (row.key !== "whisper" || row.offer != null) &&
@@ -103,7 +102,7 @@ export function EngineVersionsSection({
   );
   const job = status?.job;
   const offered = status != null && llamaUpdateOffered(status);
-  // `supported` is llama.cpp's alone: an audio.cpp update still installs beside a self-managed llama.cpp.
+  // `supported` is llama.cpp's alone: audio.cpp can still update beside a self-managed llama.cpp.
   const unmanaged = status?.supported === false && !offered;
 
   async function handleCheck() {
@@ -189,7 +188,7 @@ export function EngineVersionsSection({
           >
             {t("settings.about.engines.checkForUpdates")}
           </Button>
-          {/* POST /api/llama/update is owner-only; a managed account can read versions, not install. */}
+          {/* POST /api/llama/update is owner-only. */}
           {isOwner ? (
             <Button
               size="sm"

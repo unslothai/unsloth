@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm gfx11 float32 gated delta under torch.compile, on CPU.
-
-fla's float32 kernels fault on gfx11, so the block adapter sends float32 to zoo's pure-torch path.
-That path sits behind torch.compiler.disable, logs once and loops over packed documents in Python:
-called inline it breaks the graph (fullgraph=True raises). It must run as one opaque op instead,
-with the same numbers as calling zoo's path eagerly. The device decision is stubbed (float32 only).
-"""
+"""fla's float32 kernels fault on gfx11, so zoo's torch path must run as one opaque op."""
 
 import os
 
@@ -50,7 +44,6 @@ def _fla_kernel(
 
 @pytest.fixture
 def scan(monkeypatch):
-    # The faulting-device decision, stubbed: every float32 tensor sits on a "gfx11" GPU.
     monkeypatch.setattr(
         fla_vendor,
         "_rocm_fp32_on_faulting_gpu",
@@ -61,7 +54,7 @@ def scan(monkeypatch):
     monkeypatch.setattr(B, "_gdn_fp32_faults", lambda q: q.dtype == torch.float32)
     monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset({0})])
     monkeypatch.setattr(B, "_GDN_STATS", dict.fromkeys(B._GDN_STATS, 0))
-    # As zoo installs it: behind torch.compiler.disable.
+    # zoo installs it behind torch.compiler.disable.
     public = torch.compiler.disable(fla_vendor._make_rocm_fp32_chunk_gated_delta_rule(_fla_kernel))
     torch._dynamo.reset()
     yield B._gdn_chunk_adapter(public)
@@ -129,9 +122,7 @@ def test_fp32_dense_compiles_fullgraph_as_one_frame(scan, backend):
         torch.testing.assert_close(y, ref, rtol = 1e-5, atol = 1e-5)
         for a, b in zip(args, ref_args):
             torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-5)
-    # One graph, no recompile across lengths, and the log + counter ran eagerly inside the op.
     assert counter.frame_count == 1, counter.frame_count
-    # The backward reused the forward's autograd graph: no second forward.
     assert G._FP32_RECOMPUTES[0] == recomputes
     assert B._GDN_STATS["fp32_torch"] >= 1 and B._GDN_STATS["fallback"] == 0
     assert fla_vendor._rocm_fp32_state["logged"]
@@ -174,7 +165,6 @@ def test_fp32_no_grad_keeps_no_graph(scan):
 
 
 def test_fp32_training_output_is_the_scan_buffer(scan):
-    # The op returns the torch path's own output, with no copy alive beside it.
     assert G._edge_outputs()
     fn_id = G.fp32_fn_id(scan.__wrapped__)
     args = _inputs(2, 8, 0)
@@ -203,7 +193,7 @@ def _grads_match(compiled, scan, run):
 
 @pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
 def test_fp32_copying_saved_tensor_hooks(scan, backend):
-    # Activation offloading copies the saved output to new storage: the backward runs the torch path again.
+    # Copying hooks give the saved output new storage, so backward reruns the torch path.
     compiled = torch.compile(_block(scan), backend = backend, fullgraph = True, dynamic = True)
 
     def run(fn, args):

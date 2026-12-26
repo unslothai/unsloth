@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toastError } from "@/shared/toast";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
@@ -606,7 +607,7 @@ export function ToolProfileDialog({
 
     setLoadingTools(true);
     try {
-      const timeoutRaw = config.timeout_sec?.trim();
+      const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "");
       const timeoutSec =
         timeoutRaw && Number.isFinite(Number(timeoutRaw))
           ? Number(timeoutRaw)

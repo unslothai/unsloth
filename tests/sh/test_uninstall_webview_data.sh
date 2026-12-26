@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# WebView data is created at first launch, keyed by bundle id; uninstall must remove it.
-# Runs the full script against a fixture HOME with OS tools stubbed via PATH.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -14,7 +12,7 @@ FAIL=0
 _TMP_ROOT=$(mktemp -d)
 trap 'rm -rf "$_TMP_ROOT"' EXIT
 
-# The script sweeps $XDG_RUNTIME_DIR launcher locks, so sandbox it or the real launcher loses its own.
+# The script sweeps $XDG_RUNTIME_DIR launcher locks, so sandbox it to spare the real launcher's.
 XDG_RUNTIME_DIR="$_TMP_ROOT/run"
 export XDG_RUNTIME_DIR
 mkdir -p "$XDG_RUNTIME_DIR"
@@ -28,7 +26,7 @@ STUB_BIN="$_TMP_ROOT/stubbin"
 mkdir -p "$STUB_BIN"
 printf '#!/bin/sh\nexit 0\n' > "$STUB_BIN/defaults"
 chmod +x "$STUB_BIN/defaults"
-# Exits 1 like real pkill on no match: a blanket 0 would hide a missing `|| true`.
+# pkill exits 1 like a real no-match, so a missing `|| true` shows.
 PKILL_LOG="$_TMP_ROOT/pkill.args"
 cat > "$STUB_BIN/pkill" <<EOF
 #!/bin/sh
@@ -36,7 +34,7 @@ printf '%s\n' "\$*" >> "$PKILL_LOG"
 exit 1
 EOF
 chmod +x "$STUB_BIN/pkill"
-# On WSL hosts the /proc/version probe still fires; fail it. REAL_GREP must be absolute.
+# REAL_GREP must be absolute, since this stub shadows grep on PATH.
 REAL_GREP=$(command -v grep)
 case "$REAL_GREP" in /*) ;; *) REAL_GREP=/usr/bin/grep ;; esac
 cat > "$STUB_BIN/grep" <<EOF
@@ -52,7 +50,7 @@ for _tool in powershell.exe sudo; do
     chmod +x "$STUB_BIN/$_tool"
 done
 
-# Empty apps dir so a real /Applications/Unsloth.app does not change the result.
+# An empty apps dir keeps a real /Applications/Unsloth.app out of the result.
 APPS_DIR="$_TMP_ROOT/Applications"
 mkdir -p "$APPS_DIR"
 
@@ -116,7 +114,6 @@ assert_gone "macOS: Saved Application State removed"         "$H/Library/Saved A
 assert_gone "macOS: Preferences/$BID.plist removed"          "$H/Library/Preferences/$BID.plist"
 assert_present "macOS: unrelated app cache kept"             "$H/Library/Caches/com.other.app/keepme"
 
-# ── 1b. macOS: the packaged desktop app owns this bundle id, so its data survives ──
 OWNED_APPS="$_TMP_ROOT/Applications-owned"
 make_app "$OWNED_APPS/Unsloth.app" unsloth-studio
 H=$(new_home)
@@ -140,7 +137,6 @@ assert_present "macOS: Preferences/$BID.plist kept when the app owns it"   "$H/L
 assert_present "macOS: Cookies kept when the app owns it"                  "$H/Library/Cookies/$BID.binarycookies"
 assert_gone    "macOS: shell launcher bundle still removed"                "$H/Applications/Unsloth Studio.app"
 
-# ── 1c. macOS: the app is found by bundle id at any depth, not by path ──
 for _case in "Unsloth Studio Beta.app" "AI & ML/Unsloth.app" "Development/AI/Local/Unsloth.app"; do
     MOVED_APPS="$_TMP_ROOT/Applications-moved"
     rm -rf "$MOVED_APPS"
@@ -152,7 +148,7 @@ for _case in "Unsloth Studio Beta.app" "AI & ML/Unsloth.app" "Development/AI/Loc
     assert_present "macOS: prefs kept for $_case"            "$H/Library/Preferences/$BID.plist"
 done
 
-# ── 1d. macOS: legacy install.sh launcher bundles share the id but are not owners ──
+# Legacy launcher bundles share the bundle id but do not own the data.
 LAUNCHER_APPS="$_TMP_ROOT/Applications-launcher"
 make_app "$LAUNCHER_APPS/Unsloth Studio.app" launch-studio
 H=$(new_home)
@@ -164,7 +160,9 @@ assert_gone "macOS: prefs removed when only a launcher is present"       "$H/Lib
 H=$(new_home)
 mkdir -p "$H/.cache/$BID" "$H/.local/share/$BID" "$H/.config/$BID" \
          "$H/.local/state/$BID" "$H/.cache/other.app" \
-         "$H/.local/share/applications"
+         "$H/.local/share/applications" "$H/.nv/nvidia-application-profiles-rc.d"
+: > "$H/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
+: > "$H/.nv/nvidia-application-profiles-rc.d/mine"
 : > "$H/.local/share/applications/unsloth-studio-handler.desktop"
 : > "$H/.local/share/applications/other-app.desktop"
 : > "$XDG_RUNTIME_DIR/unsloth-studio-launcher-$(id -u).lock"
@@ -178,6 +176,8 @@ assert_gone "linux: ~/.local/share/$BID removed" "$H/.local/share/$BID"
 assert_gone "linux: ~/.config/$BID removed"      "$H/.config/$BID"
 assert_gone "linux: ~/.local/state/$BID removed" "$H/.local/state/$BID"
 assert_present "linux: unrelated app cache kept" "$H/.cache/other.app"
+assert_gone "linux: the app's NVIDIA rule removed" "$H/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
+assert_present "linux: the user's NVIDIA rules kept" "$H/.nv/nvidia-application-profiles-rc.d/mine"
 # tauri-plugin-deep-link rewrites <exe>-handler.desktop on every launch.
 assert_gone "linux: deep-link handler .desktop removed" \
     "$H/.local/share/applications/unsloth-studio-handler.desktop"
@@ -205,7 +205,7 @@ assert_gone "linux: XDG_DATA_HOME override honored"   "$XDG/data/$BID"
 assert_gone "linux: XDG_CONFIG_HOME override honored" "$XDG/config/$BID"
 assert_gone "linux: XDG_STATE_HOME override honored"  "$XDG/state/$BID"
 
-# ── 3b. Relative XDG overrides are invalid per spec and ignored by Tauri ──
+# Relative XDG overrides are invalid per spec and ignored by Tauri.
 H=$(new_home)
 CWD=$(mktemp -d "$_TMP_ROOT/cwd.XXXXXX")
 mkdir -p "$H/.local/share/$BID" "$H/.cache/$BID" "$H/.config/$BID" "$H/.local/state/$BID" \
@@ -221,7 +221,7 @@ assert_gone    "linux: relative XDG_STATE_HOME falls back to HOME"  "$H/.local/s
 assert_present "linux: relative XDG left cwd/reldata alone"         "$CWD/reldata/$BID"
 assert_present "linux: relative XDG left cwd/relcache alone"        "$CWD/relcache/$BID"
 
-# ── 3d. Symlinked $HOME: stat needs -L or a root-owned link resolves to uid 0 ──
+# stat needs -L, or a root-owned $HOME symlink resolves to uid 0.
 H=$(new_home)
 _HL="$_TMP_ROOT/homelink.$$"
 ln -s "$H" "$_HL"
@@ -237,7 +237,6 @@ fi
 assert_gone "linux: symlinked HOME cleared through the link" "$H/.cache/$BID"
 rm -f "$_HL"
 
-# ── 3c. A path that cannot be removed must not be reported as gone ──
 H=$(new_home)
 mkdir -p "$H/.cache/$BID"
 # An rm stub, not chmod: root ignores mode bits.
@@ -263,7 +262,6 @@ case "$_out" in
     *) echo "  PASS: linux: summary drops the 'are gone' claim"; PASS=$((PASS+1)) ;;
 esac
 
-# ── 3e. Same for a custom root, whose removal runs in a pipeline subshell ──
 H=$(new_home)
 CUSTOM="$_TMP_ROOT/customroot.$$"
 mkdir -p "$CUSTOM/share"
@@ -287,7 +285,6 @@ case "$_out" in
     *) echo "  PASS: linux: custom-root failure reaches the summary"; PASS=$((PASS+1)) ;;
 esac
 
-# ── 3g. Env-mode install, bare uninstall: studio.db is not found, so do not claim it gone ──
 H=$(new_home)
 CUSTOM2="$_TMP_ROOT/envroot.$$"
 mkdir -p "$CUSTOM2/share"
@@ -306,7 +303,6 @@ case "$_out" in
         PASS=$((PASS+1)) ;;
 esac
 
-# ── 3h. When studio.db IS removed the full claim must return ──
 H=$(new_home)
 mkdir -p "$H/.unsloth/studio/unsloth_studio"
 : > "$H/.unsloth/studio/unsloth_studio/.unsloth-studio-owned"
@@ -321,7 +317,6 @@ case "$_out" in
         FAIL=$((FAIL+1)) ;;
 esac
 
-# ── 3f. A deny-listed custom root is incomplete removal too ──
 H=$(new_home)
 mkdir -p "$H/share"
 : > "$H/share/studio.conf"
@@ -334,7 +329,7 @@ case "$_out" in
     *) echo "  PASS: linux: deny-listed root counts as incomplete removal"; PASS=$((PASS+1)) ;;
 esac
 
-# ── 3i. An unusable TMPDIR must not abort: `:` is a special builtin, so `: >` errors kill sh ──
+# `: >` errors kill sh, since `:` is a special builtin.
 H=$(new_home)
 mkdir -p "$H/.cache/$BID" "$H/.unsloth/studio/unsloth_studio"
 : > "$H/.unsloth/studio/unsloth_studio/.unsloth-studio-owned"
@@ -346,7 +341,7 @@ for _sh in sh dash busybox; do
     mkdir -p "$_H2/.cache/$BID" "$_H2/.unsloth/studio/unsloth_studio"
     : > "$_H2/.unsloth/studio/unsloth_studio/.unsloth-studio-owned"
     _rc=0
-    # busybox needs its applet name as a separate argument, so spell out both branches.
+    # busybox needs its applet name as a separate argument.
     if [ "$_sh" = busybox ]; then
         env -u UNSLOTH_STUDIO_HOME -u STUDIO_HOME \
             -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
@@ -366,7 +361,6 @@ for _sh in sh dash busybox; do
     assert_gone "$_sh: cleanup still completed with an unusable TMPDIR" "$_H2/.cache/$BID"
 done
 
-# ── 3j. The marker directory is removed on exit (fixture TMPDIR) ──
 H=$(new_home)
 _MK_TMP=$(mktemp -d "$_TMP_ROOT/markertmp.XXXXXX")
 printf '#!/bin/sh\necho Linux\n' > "$STUB_BIN/uname"; chmod +x "$STUB_BIN/uname"
@@ -381,7 +375,6 @@ else
     find "$_MK_TMP" -mindepth 1 | sed 's/^/         /'
 fi
 
-# ── 3j2. No marker storage: the summary must take the cautious branch ──
 H=$(new_home)
 mkdir -p "$H/.unsloth/studio/unsloth_studio"
 : > "$H/.unsloth/studio/unsloth_studio/.unsloth-studio-owned"
@@ -397,7 +390,6 @@ case "$_out" in
         FAIL=$((FAIL+1)) ;;
 esac
 
-# ── 3j3. ~/.unsloth/studio symlinked elsewhere: rm unlinks only the link ──
 H=$(new_home)
 _ELSEWHERE=$(mktemp -d "$_TMP_ROOT/otherdisk.XXXXXX")
 mkdir -p "$_ELSEWHERE/unsloth_studio" "$H/.unsloth"
@@ -421,7 +413,6 @@ case "$_out" in
         echo "  FAIL: linux: relocated install not reported as incomplete"; FAIL=$((FAIL+1)) ;;
 esac
 
-# ── 3j4. Marker storage vanishing mid-run must not read as success ──
 H=$(new_home)
 mkdir -p "$H/.local/share/$BID"
 _VAN=$(mktemp -d "$_TMP_ROOT/vanish.XXXXXX")
@@ -440,7 +431,6 @@ case "$_out" in
         echo "  FAIL: linux: vanished marker dir still reported success"; FAIL=$((FAIL+1)) ;;
 esac
 
-# ── 3j5. studio.db symlinked out of the tree: rm unlinks only the link ──
 H=$(new_home)
 _DBTARGET=$(mktemp -d "$_TMP_ROOT/dbtarget.XXXXXX")
 mkdir -p "$H/.unsloth/studio/unsloth_studio"
@@ -457,7 +447,7 @@ case "$_out" in
         PASS=$((PASS+1)) ;;
 esac
 
-# ── 3j5b. Same without `readlink -f` (BSD before macOS 12.3) and a relative target ──
+# BSD before macOS 12.3 has no `readlink -f`.
 H=$(new_home)
 mkdir -p "$H/.unsloth/studio/unsloth_studio" "$H/dbdir"
 : > "$H/.unsloth/studio/unsloth_studio/.unsloth-studio-owned"
@@ -484,7 +474,7 @@ case "$_out" in
         PASS=$((PASS+1)) ;;
 esac
 
-# ── 3j6. Provider API keys live in browser localStorage, never removed here ──
+# Provider API keys live in browser localStorage, which is never removed here.
 for _case in dbremoved nodb; do
     H=$(new_home)
     mkdir -p "$H/.unsloth/studio/unsloth_studio"
@@ -502,7 +492,7 @@ for _case in dbremoved nodb; do
             echo "  PASS: $_case: says where the keys actually are"; PASS=$((PASS+1)) ;;
         *)  echo "  FAIL: $_case: never says where the keys actually are"; FAIL=$((FAIL+1)) ;;
     esac
-    # Browser sessions keep tokens in localStorage, so the claim must be qualified.
+    # Browser sessions keep tokens in localStorage.
     case "$_out" in
         *"the signed-in session is gone"*)
             echo "  FAIL: $_case: unqualified signed-out claim"; FAIL=$((FAIL+1)) ;;
@@ -511,7 +501,6 @@ for _case in dbremoved nodb; do
     esac
 done
 
-# ── 3j7. A refused default root still holds studio.db; the summary must not deny it ──
 H=$(new_home)
 mkdir -p "$H/.unsloth/studio"
 : > "$H/.unsloth/studio/studio.db"
@@ -539,7 +528,7 @@ case "$_out" in
         echo "  PASS: refused default root: names the kept directory"; PASS=$((PASS+1)) ;;
     *)  echo "  FAIL: refused default root: never names the kept directory"; FAIL=$((FAIL+1)) ;;
 esac
-# Refused because it is not ours, so "remove by hand" advice would defeat the gate.
+# The directory is not ours, so advising removal by hand would defeat the gate.
 case "$_out" in
     *"those paths by hand"*)
         echo "  FAIL: refused default root: told the reader to delete a foreign directory"
@@ -547,7 +536,6 @@ case "$_out" in
     *)  echo "  PASS: refused default root: no advice to delete it"; PASS=$((PASS+1)) ;;
 esac
 
-# ── 3j8. A dangling symlink at ~/.unsloth/studio still counts as present ──
 H=$(new_home)
 mkdir -p "$H/.unsloth"
 ln -s "$H/.unsloth/nowhere" "$H/.unsloth/studio"
@@ -558,7 +546,6 @@ else
     echo "  FAIL: a dangling symlink at the default root was removed"; FAIL=$((FAIL+1))
 fi
 
-# ── 3k. _set_marker must survive a write to a marker dir removed mid-run ──
 _SM_FILE=$(mktemp "$_TMP_ROOT/setmarker.XXXXXX")
 sed -n '/^_set_marker() {/,/^}/p' "$UNINSTALL_SH" > "$_SM_FILE"
 if [ ! -s "$_SM_FILE" ]; then
@@ -586,7 +573,7 @@ else
     done
 fi
 
-# ── 3m. uninstall.ps1 must also stop the legacy Unsloth.exe, or it recreates the profile ──
+# The legacy Unsloth.exe must be stopped too, or it recreates the profile.
 UNINSTALL_PS1="$SCRIPT_DIR/../../scripts/uninstall.ps1"
 if [ ! -f "$UNINSTALL_PS1" ]; then
     echo "  FAIL: uninstall.ps1 not found"; FAIL=$((FAIL+1))
@@ -600,7 +587,6 @@ else
     esac
 fi
 
-# ── 4. Nothing to remove is a clean no-op (fresh HOME, exit 0) ──
 H=$(new_home)
 if run_uninstall "$H" Darwin; then
     echo "  PASS: empty HOME -> no-op exit 0"; PASS=$((PASS+1))

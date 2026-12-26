@@ -252,6 +252,12 @@ test("a catalog ASR pick carries the speech-recognition tag so it loads on Trans
     "automatic-speech-recognition",
   );
   assert.equal(withCatalogPipelineTag(byId, tts.id, meta), meta);
+  const chat = { ...meta, pipelineTag: "text-generation" };
+  assert.equal(
+    withCatalogPipelineTag(byId, asr.id, chat).pipelineTag,
+    "automatic-speech-recognition",
+  );
+  assert.equal(withCatalogPipelineTag(byId, tts.id, chat), chat);
   const tagged = { ...meta, pipelineTag: "text-to-speech" };
   assert.equal(withCatalogPipelineTag(byId, asr.id, tagged), tagged);
   assert.match(

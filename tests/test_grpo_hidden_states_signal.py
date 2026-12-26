@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Width comparison fails when vocab_size == hidden_size, so the explicit signal is checked first."""
-
 from __future__ import annotations
 
 import contextlib
@@ -32,7 +30,7 @@ DEGRADED = "_unsloth_grpo_hidden_states_warning_issued"
 
 
 class _Plain:
-    """Untouched model. It defines forward because the signal only descends into children that have one."""
+    """forward is defined because the signal only descends into children that have one."""
 
     def forward(self, *args, **kwargs):
         raise NotImplementedError
@@ -46,7 +44,6 @@ setattr(_Compiled, MARKER, True)
 
 
 def _wrapped(degraded = False):
-    """What _install_grpo_hidden_states_forward_wrapper leaves on the model."""
     model = _Plain()
     setattr(model, WRAPPED, True)
     if degraded:
@@ -63,7 +60,6 @@ def test_the_compiler_marker_is_a_positive_signal():
 
 
 def test_the_marker_is_found_through_the_peft_base_model():
-    """PEFT: the marker sits on the class the compiler rewrote, not the wrapper."""
     peft = SimpleNamespace(get_base_model = lambda: _Compiled())
     assert hidden_states_signal(peft) is True
 
@@ -77,7 +73,6 @@ def test_the_trainer_wrapper_is_a_positive_signal():
 
 
 def test_a_degraded_trainer_wrapper_is_a_negative_signal():
-    """A degraded wrapper is a negative signal, the case the width comparison silently gets wrong."""
     assert hidden_states_signal(_wrapped(degraded = True)) is False
 
 
@@ -114,8 +109,6 @@ def _tensor(width):
 
 
 class _Poison:
-    """Any attribute read raises, so a test can prove the signal was not consulted."""
-
     def __getattr__(self, name):
         raise RuntimeError(f"the signal should not have been consulted ({name})")
 
@@ -132,13 +125,12 @@ def test_a_hidden_wide_tensor_is_hidden_states_when_the_width_decides():
 
 @pytest.mark.parametrize("width", [8, 17])
 def test_the_signal_is_not_consulted_when_the_width_decides(width):
-    """vocab_size != hidden_size: the shape is exact, so nothing may override it."""
     head = _lm_head(17, 8)
     assert returns_hidden_states(_Poison(), _tensor(width), head) == (width == 8)
 
 
 def test_a_square_lm_head_without_a_signal_keeps_todays_behaviour():
-    """The documented fallback: an unsloth_zoo too old to write the marker."""
+    """Fallback for an unsloth_zoo too old to write the marker."""
     head = _lm_head(12, 12)
     assert returns_hidden_states(_Plain(), _tensor(12), head) is True
 
@@ -149,14 +141,11 @@ def test_a_square_lm_head_with_a_positive_signal_stays_on_the_hidden_path():
 
 
 def test_a_square_lm_head_with_a_negative_signal_takes_the_raw_logits_path():
-    """The bug: real logits that are hidden-width because vocab_size == hidden_size."""
     head = _lm_head(12, 12)
     assert returns_hidden_states(_wrapped(degraded = True), _tensor(12), head) is False
 
 
 def test_a_negative_signal_cannot_overrule_a_decisive_width_test():
-    """A decisive width test must overrule a negative signal, or hidden states hit the log-softmax
-    gather."""
     head = _lm_head(17, 8)
     assert returns_hidden_states(_wrapped(degraded = True), _tensor(8), head) is True
 
@@ -203,7 +192,6 @@ def _eager_log_softmax(
 
 
 def _load_zoo_helpers():
-    """Prefer the shipped helpers; the eager mirrors above keep this CPU-portable."""
     try:
         from unsloth_zoo.rl_replacements import (
             chunked_hidden_states_selective_log_softmax as zoo_hidden,
@@ -229,14 +217,12 @@ _ZOO_HIDDEN, _ZOO_RAW = _load_zoo_helpers()
 
 
 class _SquareModel:
-    """vocab_size == hidden_size, so both outputs have the same shape."""
-
     def __init__(self, embedding, lm_head, returns_hidden_states, signal):
         self.embedding = embedding
         self.lm_head = lm_head
         self.returns_hidden_states = returns_hidden_states
         if signal == "compiled":
-            # The compiler marks the class it generated, so give this instance its own class.
+            # The compiler marks its generated class, so this instance needs its own class.
             self.__class__ = type("_CompiledSquareModel", (_SquareModel,), {MARKER: True})
         elif signal in ("wrapped", "degraded"):
             setattr(self, WRAPPED, True)
@@ -269,7 +255,7 @@ def _run_padded_loop(*, returns_hidden_states, signal):
         "chunked_hidden_states_selective_log_softmax": _ZOO_HIDDEN,
         "chunked_selective_log_softmax": _ZOO_RAW,
         "device_synchronize": lambda *a, **k: None,
-        # The generated trainer gets this from rl.py's preamble, so the block resolves it here too.
+        # rl.py's preamble defines this for the generated trainer.
         "DEVICE_TYPE_TORCH": "cuda",
         "_get_inference_mode_context_manager": lambda _model: contextlib.nullcontext(),
         "model": model,
@@ -282,6 +268,7 @@ def _run_padded_loop(*, returns_hidden_states, signal):
         ],
         "logits_to_keep": KEEP,
         "max_left_pad": MAX_LEFT_PAD,
+        "_sampling_support": None,
         "multiplier": MULTIPLIER,
         "logit_scale_multiply": 0,
         "logit_scale_divide": 0,
@@ -295,7 +282,6 @@ def _run_padded_loop(*, returns_hidden_states, signal):
 
 
 def _reference(embedding, lm_head, input_ids):
-    """The only correct answer: one lm_head application, then log-softmax."""
     logits = (embedding[input_ids] @ lm_head.t()).to(torch.float32)
     width = KEEP + MAX_LEFT_PAD
     predictions = torch.log_softmax(logits, dim = -1)[:, -(width + 1) : -1, :]
@@ -304,7 +290,6 @@ def _reference(embedding, lm_head, input_ids):
 
 
 def test_square_lm_head_raw_logits_are_not_run_through_the_lm_head_twice():
-    """Square lm_head: raw logits must not be projected again, which silently gives wrong logprobs."""
     logprobs, embedding, lm_head, input_ids = _run_padded_loop(
         returns_hidden_states = False, signal = "degraded"
     )
@@ -314,7 +299,6 @@ def test_square_lm_head_raw_logits_are_not_run_through_the_lm_head_twice():
 
 
 def test_square_lm_head_double_application_is_actually_detectable():
-    """Guard against a vacuous assertion above: the wrong answer must differ."""
     generator = torch.Generator().manual_seed(20260803)
     embedding = torch.randn(SQUARE, SQUARE, generator = generator)
     lm_head = torch.randn(SQUARE, SQUARE, generator = generator)
@@ -334,7 +318,6 @@ def test_square_lm_head_hidden_states_still_take_the_fused_path(signal):
 
 
 def test_square_lm_head_without_a_signal_falls_back_to_the_width_test():
-    """No marker and no wrapper: unchanged from before, hidden states still work."""
     logprobs, embedding, lm_head, input_ids = _run_padded_loop(
         returns_hidden_states = True, signal = "none"
     )

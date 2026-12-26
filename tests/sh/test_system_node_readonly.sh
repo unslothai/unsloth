@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# setup.sh's system-Node reuse path is read-only: no global npm install, no NPM_CONFIG_PREFIX.
-# Extraction is anchored on content and self-validates.
+# SPDX-License-Identifier: AGPL-3.0-only
+# setup.sh's system-Node reuse path is read-only: no global npm install or NPM_CONFIG_PREFIX.
 set -u
 HERE="$(CDPATH= cd -P -- "$(dirname "$0")" && pwd -P)"
 SETUP="$HERE/../../studio/setup.sh"
@@ -31,7 +31,6 @@ case "$bun_block"   in *'npm install -g bun'*)            : ;; *) echo "FAIL: bu
 case "$system_arm" in *"npm install -g"*) fail "system arm runs no 'npm install -g'" ;; *) pass "system arm runs no 'npm install -g'" ;; esac
 case "$system_arm" in *NPM_CONFIG_PREFIX*|*npm_config_prefix*) fail "system arm sets no NPM_CONFIG_PREFIX" ;; *) pass "system arm sets no NPM_CONFIG_PREFIX" ;; esac
 case "$system_arm" in *"export PATH="*) fail "system arm does not rewrite PATH" ;; *) pass "system arm does not rewrite PATH" ;; esac
-# Positive control so the negative checks above are not vacuous.
 case "$bundled_arm" in *'NPM_CONFIG_PREFIX="$NODE_DIR"'*) pass "bundled arm pins NPM_CONFIG_PREFIX to the isolated dir" ;; *) fail "bundled arm pins NPM_CONFIG_PREFIX to the isolated dir" ;; esac
 guard_at=$(printf '%s\n' "$bun_block" | grep -n 'elif \[ "\$NODE_SOURCE" = bundled \]; then' | head -1 | cut -d: -f1)
 bun_at=$(printf '%s\n' "$bun_block" | grep -n 'npm install -g bun' | head -1 | cut -d: -f1)

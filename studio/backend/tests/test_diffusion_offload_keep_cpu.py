@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU tests onload to ``meta``: a kept weight returns to its host storage, a stock copy raises (no data)."""
-
 from __future__ import annotations
 
 import types
@@ -16,13 +14,13 @@ from core.inference import diffusion_memory as dm  # noqa: E402
 
 
 def _pipe(device, *names):
-    """Diffusers-shaped pipe whose enable_model_cpu_offload rebuilds chained CpuOffload hooks each call."""
     torch.manual_seed(0)
     comps = {name: torch.nn.Linear(8, 8) for name in names}
     pipe = types.SimpleNamespace(components = comps, enabled = 0)
 
     def enable_model_cpu_offload(device = device):
         pipe.enabled += 1
+        pipe._all_hooks = []
         prev = None
         for module in comps.values():
             hooks.remove_hook_from_module(module)
@@ -30,6 +28,7 @@ def _pipe(device, *names):
             hook = hooks.CpuOffload(execution_device = device, prev_module_hook = prev)
             hooks.add_hook_to_module(module, hook)
             prev = hooks.UserCpuOffloadHook(module, hook)
+            pipe._all_hooks.append(prev)
 
     pipe.enable_model_cpu_offload = enable_model_cpu_offload
     for name, module in comps.items():
@@ -60,6 +59,28 @@ def test_hooks_rebuilt_by_a_later_enable_are_wrapped_too():
     for _ in range(3):
         pipe.enable_model_cpu_offload()
         assert _wrapped(pipe.transformer)
+
+
+def test_the_text_encoder_leaves_before_an_input_picture_is_encoded(monkeypatch):
+    pipe = _pipe("cpu", "text_encoder", "transformer", "vae")
+    pipe.enable_model_cpu_offload()
+    dm.keep_cpu_weights_on_offload(pipe)
+    on_card, left = {id(pipe.text_encoder)}, []
+    monkeypatch.setattr(dm, "_on_device", lambda module: id(module) in on_card)
+    monkeypatch.setattr(hooks.UserCpuOffloadHook, "offload", lambda hook: left.append(hook.model))
+    for _ in range(2):  # the hooks are rebuilt after every call
+        left.clear()
+        pipe.vae(torch.ones(1, 8))
+        assert left == [pipe.text_encoder]
+        pipe.enable_model_cpu_offload()
+    left.clear()
+    on_card.clear()
+    pipe.vae(torch.ones(1, 8))
+    pipe.text_encoder(torch.ones(1, 8))
+    assert left == []
+    # In a decode, only the stock hook evicts the denoiser, keeping its freed memory for the VAE.
+    evicted = getattr(pipe.vae._hf_hook, dm._EVICTS_ATTR)
+    assert [h.model for h in evicted] == [pipe.text_encoder]
 
 
 def test_a_device_that_hands_back_new_parameters_takes_the_stock_path():
@@ -102,7 +123,7 @@ def _gguf_linear(
     out_features = 8,
     in_features = 64,
 ):
-    """A diffusers GGUFLinear holding a real Q8_0 weight: per 32-value block, an fp16 scale then 32 int8 codes."""
+    """A Q8_0 block holds 32 values: an fp16 scale, then 32 int8 codes."""
     import numpy as np
 
     rng = np.random.default_rng(0)
@@ -332,10 +353,9 @@ def _host_of(module):
 
 @cuda
 def test_the_ram_gate_counts_the_chunks_really_allocated(monkeypatch):
-    # Weight 256 B and bias 32 B (256 aligned) do not share a 384 B chunk: 384 + 256 B are allocated for 512.
+    # The 256 B weight and 256 B aligned bias need two 384 B chunks: 640 B allocated.
     monkeypatch.setattr(dm, "_PIN_CHUNK_BYTES", 384)
-    # The gate reads MiB (system available capped by the cgroup headroom), so pin the readings and move the
-    # reserve by bytes instead: 600 B of room is short of the 640 B allocated, 640 B is enough.
+    # The gate reads MiB, so pin the readings and move the reserve by bytes instead.
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 5 << 10)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 16 << 10)
     lin = torch.nn.Linear(8, 8)
@@ -435,13 +455,13 @@ def _fake_cgroup(
 @pytest.mark.parametrize(
     "version, limit, current, host_available, pinned",
     [
-        # 64 GiB container on a 512 GiB host, 10 GiB left: the host reading would pin 16 GiB.
+        # 64 GiB container on a 512 GiB host with 10 GiB left.
         (2, 64 << 30, 54 << 30, 400 << 30, False),
         (1, 64 << 30, 54 << 30, 400 << 30, False),
-        # 40 GiB left: fits the container's 15% reserve; 15% of the host would refuse it.
+        # 40 GiB left fits the container's 15% reserve, not a 15% reserve of the host.
         (2, 64 << 30, 24 << 30, 400 << 30, True),
         (1, 64 << 30, 24 << 30, 400 << 30, True),
-        # 24 GiB left: 8 GiB would remain, under the container's 9.6 GiB reserve.
+        # 24 GiB left would leave 8 GiB, under the container's 9.6 GiB reserve.
         (2, 64 << 30, 40 << 30, 400 << 30, False),
         (2, 1 << 50, 0, 400 << 30, True),
         (2, 1 << 50, 0, 90 << 30, False),
@@ -489,7 +509,7 @@ def _gguf_pipe(device):
 
 
 def _run(pipe, x):
-    """One call the way a diffusers pipeline makes it: the last module stays onloaded until the re-enable."""
+    """As in diffusers, the last module stays onloaded until the re-enable."""
     out = x
     for module in pipe.components.values():
         out = module(out)
@@ -499,8 +519,6 @@ def _run(pipe, x):
 
 
 class _BufferLinear(torch.nn.Module):
-    """A weight held as plain buffers, as the torchao-free int8 linear stores it."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -596,7 +614,7 @@ def test_a_buffer_written_on_the_device_is_copied_back():
 
 @cuda
 def test_buffers_onloaded_under_inference_mode_do_not_break_the_hook():
-    """A buffer moved under inference_mode is an inference tensor with no version counter; it takes the stock copy."""
+    """An inference_mode-moved buffer has no version counter, so it takes the stock copy."""
     x = torch.randn(4, 8)
     stock = _buffer_pipe("cuda")
     stock.enable_model_cpu_offload()
@@ -611,7 +629,6 @@ def test_buffers_onloaded_under_inference_mode_do_not_break_the_hook():
 
 
 def _int8_pipe(device):
-    """The _pipe layout with torchao Int8Tensor weights (Studio's int8 denoisers under low_vram)."""
     quant = pytest.importorskip("torchao.quantization")
     pipe = _pipe(device, "text_encoder", "transformer")
     lin = torch.nn.Linear(64, 64, dtype = torch.bfloat16)
@@ -635,7 +652,6 @@ def _inner_ptrs(module):
 
 
 def _inner_of(t):
-    """A torchao wrapper weight's inner tensors, read without the module under test."""
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
     if not is_traceable_wrapper_subclass(t):
@@ -648,8 +664,6 @@ def _inner_of(t):
 @cuda
 @pytest.mark.parametrize("pin", ["0", "1"])
 def test_torchao_int8_weights_keep_their_host_storage_and_are_pinned(monkeypatch, pin):
-    """Each offload re-points the int8 weight at its kept host tensors (no device-to-host copy, no new host
-    allocation), the inner tensors are pinned once, and every render matches the stock offload bit for bit."""
     monkeypatch.setenv(dm.OFFLOAD_PIN_ENV, pin)
     x = torch.randn(4, 8, dtype = torch.bfloat16)
     stock = _int8_pipe("cuda")
@@ -664,7 +678,7 @@ def test_torchao_int8_weights_keep_their_host_storage_and_are_pinned(monkeypatch
         outs.append(_render(pipe, x))
         assert pipe.transformer.weight.device.type == "cpu"
         now = _inner_ptrs(pipe.transformer)
-        assert host is None or now == host  # the same host tensors every render
+        assert host is None or now == host
         host = now
     for out in outs:
         assert torch.equal(out, ref)

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""MXFP4 `mse` shared-exponent search and the magnitude-domain NVFP4 4over6 pick in unsloth.kernels.fp4_quantize
-(CPU)."""
 
 import importlib.util
 import os
@@ -53,7 +51,7 @@ def _bytes(t):
 
 
 def _legacy_4over6(w):
-    """4over6 as written before the magnitude-domain pick (signed codes, both candidates rounded)."""
+    """4over6 reference with signed codes and both candidates rounded."""
     x = w.float()
     N, K = x.shape
     amax = x.abs().amax()
@@ -76,7 +74,7 @@ def _legacy_4over6(w):
 
 
 def _mx_full_search(w):
-    """Reference MXFP4 `mse` without the clipping shortcut: every block tries e and e + 1 (ties keep e)."""
+    """Reference MXFP4 `mse` without the clipping shortcut; ties keep e."""
     x = w.float()
     N, K = x.shape
     b = x.view(N, K // 32, 32)
@@ -103,11 +101,11 @@ def test_method_resolution(monkeypatch):
         assert fq.mxfp4_weight_quant_method(value) == want
     monkeypatch.setenv(fq.MXFP4_WEIGHT_QUANT_ENV, "rtn")
     assert fq.mxfp4_weight_quant_method() == "rtn"
-    assert fq.mxfp4_weight_quant_method("mse") == "mse"  # the argument wins
+    assert fq.mxfp4_weight_quant_method("mse") == "mse"
     with pytest.raises(ValueError, match = "rtn, mse"):
         fq.mxfp4_weight_quant_method("4over6")
     with pytest.raises(ValueError):
-        fq.nvfp4_weight_quant_method("mse")  # NVFP4 keeps max6 / 4over6 only
+        fq.nvfp4_weight_quant_method("mse")
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
@@ -142,17 +140,15 @@ def test_mxfp4_mse_matches_the_full_search_and_never_loses(spread):
     assert (e_mse <= e_rtn).all()
     assert e_mse.sum() < 0.97 * e_rtn.sum()
     ratio = got / (rtn[1].float() / rtn[2])[:, ::2]
-    assert set(ratio[live].unique().tolist()) == {
-        1.0,
-        2.0,
-    }  # only ever the next exponent up, and it occurs
+    assert set(ratio[live].unique().tolist()) == {1.0, 2.0}
 
 
-def test_mxfp4_row_chunks_match_one_pass(monkeypatch):
+@pytest.mark.parametrize("fmt, method", [("nvfp4", "max6"), ("nvfp4", "4over6"), ("mxfp4", None)])
+def test_row_chunks_match_one_pass(monkeypatch, fmt, method):
     w = _weight(N = 40, K = 256)
-    whole = fq.mxfp4_quantize_weight(w, "mse")
-    monkeypatch.setattr(fq, "_ROW_CHUNK", 7)
-    chunked = fq.mxfp4_quantize_weight(w, "mse")
+    whole = fq.fp4_quantize_weight(w, fmt, method)
+    monkeypatch.setattr(fq, "_CHUNK_ELEMENTS", 7 * 256)
+    chunked = fq.fp4_quantize_weight(w, fmt, method)
     assert all(torch.equal(_bytes(a), _bytes(b)) for a, b in zip(whole, chunked))
 
 
@@ -214,7 +210,6 @@ def test_e2m1_signed_ties_neighbours_and_saturation():
 
 
 def test_e2m1_magnitude_equals_the_code_round_trip():
-    # Every midpoint (the ties), its fp32 neighbours, the grid, saturation and random values.
     mids = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
     pts = torch.cat([
         mids, _E2M1, torch.nextafter(mids, torch.tensor(9.0)), torch.nextafter(mids, torch.tensor(-9.0)),
@@ -225,13 +220,11 @@ def test_e2m1_magnitude_equals_the_code_round_trip():
 
 
 def test_default_mxfp4_never_leaves_a_clipped_block_worse_than_one_exponent_up(monkeypatch):
-    """Behaviour, through the pre-existing `fp4_quantize_weight` entry point only: every 32-value block of the
-    default MXFP4 quantization has an error no larger than the same block one shared exponent higher."""
     monkeypatch.delenv("UNSLOTH_MXFP4_WEIGHT_QUANT", raising = False)
     w = _weight(N = 64, K = 256, dtype = torch.float32)
     packed, scale, g = fq.fp4_quantize_weight(w, "mxfp4")
     got = _block_err(w, packed, scale, g, 32)
-    s = (scale.float() / g)[:, ::2]  # the block's power-of-two scale
+    s = (scale.float() / g)[:, ::2]
     b = w.float().view(64, -1, 32)
     up = (2 * s)[..., None]
     alt = ((_values(fq._round_e2m1(b / up)) * up - b) ** 2).sum(-1)

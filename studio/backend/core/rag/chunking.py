@@ -42,8 +42,7 @@ def _split(
     count: TokenCounter,
     token_count: int | None = None,
 ) -> list[_Piece]:
-    """Recursively split into pieces each <= max_tokens (best effort). Pieces
-    rejoin to ``text`` exactly, so offsets are a running length."""
+    """Pieces rejoin to ``text`` exactly, so offsets are a running length."""
     if token_count is None:
         token_count = count(text)
     if token_count <= max_tokens:
@@ -86,7 +85,6 @@ def _split_all(
     max_tokens: int,
     count: TokenCounter,
 ) -> list[list[_Piece]]:
-    """``_split`` per text, with every part cut at the same depth counted in one batch."""
     out: list[list[_Piece] | None] = [None] * len(texts)
     levels: dict[int, list[tuple[int, list[str]]]] = {}
     sliced: list[tuple[int, list[str]]] = []
@@ -129,9 +127,7 @@ def _split_all(
 def _merge(
     pieces: list[_Piece], starts: list[int], max_tokens: int, overlap: int
 ) -> list[tuple[str, int, int]]:
-    """Greedy-merge pieces into <= max_tokens chunks with token overlap.
-    ``starts[i]`` is ``pieces[i]``'s page char offset; returns
-    ``(chunk_text, char_start, char_end)`` spans."""
+    """Returns (chunk_text, char_start, char_end); starts[i] is pieces[i]'s page offset."""
     chunks: list[tuple[str, int, int]] = []
     buf: list[_Piece] = []
     buf_starts: list[int] = []
@@ -174,7 +170,6 @@ def _merge(
 def chunk_pages(
     pages: list[Page], *, max_tokens: int, overlap: int, count: TokenCounter
 ) -> list[Chunk]:
-    """Split each page into overlapping chunks, tracking per-page char offsets."""
     page_counts = _count_all(count, [page.text for page in pages])
     batched = page_counts is not None
     split = (
@@ -186,7 +181,6 @@ def chunk_pages(
     owed: list[tuple[int, str]] = []
     for page_index, page in enumerate(pages):
         pieces = split[page_index] if batched else _split(page.text, SEPARATORS, max_tokens, count)
-        # _split preserves offsets, so a running cursor gives exact ones.
         starts: list[int] = []
         cursor = 0
         for piece in pieces:

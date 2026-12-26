@@ -12,6 +12,7 @@ import time
 from typing import Any, Optional
 
 from utils.account_context import OWNER, run_as
+from utils.bool_settings import coerce_bool as _coerce_bool
 
 KEEP_RESIDENT_SETTING_KEY = "model_memory_keep_resident"
 NO_RAM_RESERVE_SETTING_KEY = "model_memory_no_ram_reserve"
@@ -19,27 +20,13 @@ NO_RAM_RESERVE_SETTING_KEY = "model_memory_no_ram_reserve"
 DEFAULT_KEEP_RESIDENT = False
 DEFAULT_NO_RAM_RESERVE = False
 
-# Read on hot paths, so memo briefly to spare SQLite.
 _CACHE_TTL_S = 2.0
 _cache_lock = threading.Lock()
 _cache: dict[tuple[str, str], tuple[float, Any]] = {}
-# Bumped on every write so an earlier read cannot cache the old value; else a load could launch contradicting the new setting for the rest of the TTL.
+# Bumped on write so an earlier read cannot cache the old value.
 _generation: dict[tuple[str, str], int] = {}
 
 
-def _coerce_bool(value: Any) -> Optional[bool]:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"1", "true", "yes", "on"}:
-            return True
-        if normalized in {"0", "false", "no", "off", ""}:
-            return False
-    return None
-
-
-# Bound only guards against a pathological write storm.
 _MAX_REREADS = 3
 
 
@@ -55,19 +42,17 @@ def _cached_setting(key: str) -> Any:
             from storage.studio_db import get_app_setting
             stored = run_as(OWNER, get_app_setting, key, None)
         except Exception:
-            # An unreadable DB must not fail a load; fall back to the default.
             return None
         with _cache_lock:
             if _generation.get(cache_key, 0) == generation:
                 _cache[cache_key] = (time.monotonic(), stored)
                 return stored
-        # A write landed mid-read, so stored predates it; returning it would let a load launch with flags contradicting the setting just saved. Read again.
+        # A write landed mid-read, so read again.
     return stored
 
 
 def _invalidate(*keys: str) -> None:
-    """Drop all keys in one acquisition so a load cannot pair new keep_resident with stale
-    no_ram_reserve."""
+    """One lock acquisition, so a load cannot pair new keep_resident with stale no_ram_reserve."""
     account_id = OWNER.account_id
     with _cache_lock:
         for key in keys:
@@ -82,13 +67,11 @@ def get_keep_resident() -> bool:
 
 
 def get_no_ram_reserve() -> bool:
-    """True when no full host-RAM copy of the weights may be held."""
     parsed = _coerce_bool(_cached_setting(NO_RAM_RESERVE_SETTING_KEY))
     return parsed if parsed is not None else DEFAULT_NO_RAM_RESERVE
 
 
 def should_mlock() -> bool:
-    """Needs keep_resident on and no_ram_reserve off, since mlock pins the whole model in host RAM."""
     keep_resident, no_ram_reserve = get_model_memory_settings()
     return keep_resident and not no_ram_reserve
 
@@ -102,7 +85,7 @@ def _pair_generations() -> tuple[int, int]:
 
 
 def capture_model_memory_settings(publish) -> tuple[bool, bool]:
-    """Publishes the pair, rereading if a save bumped the generation mid-read; else reload_required=false for a child on pre-save flags. No lock across DB I/O."""
+    """No lock is held across DB I/O; rereads if a save lands mid-publish."""
     for _attempt in range(_MAX_REREADS):
         before = _pair_generations()
         pair = get_model_memory_settings()
@@ -113,7 +96,6 @@ def capture_model_memory_settings(publish) -> tuple[bool, bool]:
 
 
 def get_model_memory_settings() -> tuple[bool, bool]:
-    """One coherent snapshot of both flags: a save between separate reads could give a never-stored pair."""
     pair = (get_keep_resident(), get_no_ram_reserve())
     for _attempt in range(_MAX_REREADS):
         before = _pair_generations()
@@ -126,7 +108,6 @@ def get_model_memory_settings() -> tuple[bool, bool]:
 def set_model_memory_settings(
     keep_resident: Any = None, no_ram_reserve: Any = None
 ) -> tuple[bool, bool]:
-    """One-transaction write; ``None`` leaves a stored value untouched."""
     updates: dict[str, bool] = {}
 
     if keep_resident is not None:
@@ -150,7 +131,7 @@ def set_model_memory_settings(
 
 
 def memlock_limit_bytes() -> Optional[int]:
-    """Soft RLIMIT_MEMLOCK in bytes, None when unlimited or unavailable; the Linux 8 MB default makes llama.cpp mlock fail silently, disabling residency."""
+    """The Linux 8 MB default makes llama.cpp mlock fail silently."""
     try:
         import resource
     except ImportError:

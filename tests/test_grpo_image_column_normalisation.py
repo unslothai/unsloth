@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A singular `image` column holding a list takes the plural path: TRL wraps the cell
-again, so two images reach the processor as [[[img, img]]]. unslothai/unsloth#3605."""
+"""TRL wraps a list in a singular `image` cell again (unslothai/unsloth#3605)."""
 
 import ast
 import textwrap
@@ -49,7 +48,7 @@ def test_single_image_cells_are_unchanged():
 
 
 def test_patcher_rewrites_the_installed_trl_extraction():
-    """Read TRL's file, not the class: importing unsloth already replaced the method."""
+    """Read TRL's file: importing unsloth already replaced the method."""
     trl_grpo = pytest.importorskip("trl.trainer.grpo_trainer")
     with open(trl_grpo.__file__, "r", encoding = "utf-8") as fh:
         module_source = fh.read()
@@ -113,7 +112,6 @@ def test_guard_names_the_column_and_the_issue():
 
 
 def test_the_guard_reads_every_row_not_only_the_first():
-    """A list cell in any row desyncs images from placeholders, so every row must be checked."""
     a, b = _Img("a"), _Img("b")
     for rows in (
         [{"image": [a, b]}, {"image": a}],
@@ -137,11 +135,7 @@ def test_the_guard_reads_every_row_not_only_the_first():
 
 
 def _assert_guard_runs_before_inputs_is_read(patched):
-    """The guard must be the first statement of the rewritten body that reads ``inputs``.
-
-    Other rewrites may put their own preamble ahead of it (the untruncated vLLM logprob
-    setter does), so the guard's line number is not the contract. What matters is that no
-    statement reads the rows before the guard has refused a multi image list."""
+    """Other rewrites may add a preamble, so check the guard precedes any read of `inputs`."""
     tree = ast.parse(textwrap.dedent(patched))
     func = next(
         node
@@ -166,8 +160,6 @@ def test_guard_is_injected_when_no_anchor_matches():
 
 
 def test_guard_is_injected_when_the_legacy_reference_calls_drift():
-    """A legacy TRL must also pass image counts into the reference logprob calls, or images are
-    sliced by sample index and dropped, showing as a token/feature mismatch."""
     source = (
         "    def _generate_and_score_completions(self, inputs):\n"
         '        has_images = "image" in inputs[0]\n'
@@ -189,7 +181,6 @@ def test_guard_is_injected_when_the_legacy_reference_calls_drift():
 
 
 def test_guard_stays_off_a_trl_whose_reference_calls_do_take_the_counts():
-    """The installed TRL is fully plumbed, so a multi image row works and must not be refused."""
     trl_grpo = pytest.importorskip("trl.trainer.grpo_trainer")
     with open(trl_grpo.__file__, "r", encoding = "utf-8") as fh:
         module_source = fh.read()
@@ -206,9 +197,7 @@ def test_guard_stays_off_a_trl_whose_reference_calls_do_take_the_counts():
 
 
 def _legacy_source(*, with_placeholder_helper):
-    """TRL 0.20.0/0.21.0 against TRL 0.22.x. Both take the legacy `[[img] for img in images]`
-    cell spelling; only 0.22.x factored the placeholders out into a helper that takes a count.
-    0.20.0 and 0.21.0 inline one {"type": "image"} per user message, with no count at all."""
+    """TRL 0.20/0.21 inline placeholders with no count; 0.22.x uses a helper taking a count."""
     head = (
         "    def _generate_and_score_completions(self, inputs):\n"
         "        prompts = [x['prompt'] for x in inputs]\n"
@@ -246,8 +235,6 @@ def _legacy_source(*, with_placeholder_helper):
 
 
 def test_a_trl_that_cannot_size_its_placeholders_refuses_the_multi_image_row():
-    """Without the guard, a TRL that cannot size its placeholders gets two images for one
-    placeholder and fails inside the processor, naming neither the column nor the fix."""
     patched = grpo_trainer__generate_and_score_completions(
         "_generate_and_score_completions", _legacy_source(with_placeholder_helper = False)
     )
@@ -257,8 +244,7 @@ def test_a_trl_that_cannot_size_its_placeholders_refuses_the_multi_image_row():
 
 
 def test_a_trl_that_can_size_its_placeholders_is_not_refused():
-    """The control, and the reason the guard cannot simply key on the legacy cell spelling:
-    0.22.x takes the same spelling and does size its placeholders, so it must keep working."""
+    """0.22.x uses the legacy cell spelling but sizes placeholders, so it must not be refused."""
     patched = grpo_trainer__generate_and_score_completions(
         "_generate_and_score_completions", _legacy_source(with_placeholder_helper = True)
     )
@@ -268,7 +254,6 @@ def test_a_trl_that_can_size_its_placeholders_is_not_refused():
 
 
 def _run_legacy_placeholders(cells):
-    """Execute the rewritten TRL 0.22.x block and report what the processor would be handed."""
     source = (
         '        has_images = "image" in inputs[0]\n'
         "        if has_images:\n"
@@ -293,8 +278,7 @@ def _run_legacy_placeholders(cells):
 
 
 def test_an_empty_cell_takes_no_placeholder_so_a_mixed_batch_stays_in_step():
-    """An image-less row must take no placeholder: one placeholder leaves the prompt a token ahead
-    of the pixels, which a real Gemma 3 processor rejects."""
+    """An image-less row must take no placeholder, or a real Gemma 3 processor rejects the batch."""
     a, b = _Img("a"), _Img("b")
     assert _run_legacy_placeholders([a, []]) == ([[a], []], [1, 0])
     assert _run_legacy_placeholders([[a, b], []]) == ([[a, b], []], [2, 0])
@@ -302,19 +286,16 @@ def test_an_empty_cell_takes_no_placeholder_so_a_mixed_batch_stays_in_step():
 
 
 def test_an_all_empty_image_column_is_demoted_to_a_text_batch():
-    """TRL does this itself from 0.24.0. Without it the processor is handed [[], []] against
-    zero placeholders, which is an IndexError inside the processor rather than a text run."""
+    """TRL does this from 0.24.0; without it the processor raises IndexError."""
     images, calls = _run_legacy_placeholders([[], []])
     assert images is None, images
     assert calls == []
 
 
-def test_a_none_cell_is_left_to_fail_exactly_as_it_does_on_main():
-    """The guard mirrors TRL's own `all(img_list == [])`, which never fires for a None entry.
-    Diverging from TRL's extraction here is a bigger change than the bug is worth."""
-    images, calls = _run_legacy_placeholders([None, None])
-    assert images == [None, None], images
-    assert calls == [0, 0]
+def test_a_none_cell_is_a_row_without_images():
+    a = _Img("a")
+    assert _run_legacy_placeholders([None, a]) == ([[], [a]], [0, 1])
+    assert _run_legacy_placeholders([None, None]) == (None, [])
 
 
 class _VllmTrainer:
@@ -324,7 +305,6 @@ class _VllmTrainer:
 
 
 def test_the_guard_refuses_a_multi_image_row_only_in_legacy_vllm_server_mode():
-    """Legacy vLLM server mode passes raw cells to VLLMClient.generate, so list cells reach list.save()."""
     a, b = _Img("a"), _Img("b")
     rows = [{"image": [a, b]}, {"image": a}]
 
@@ -339,7 +319,7 @@ def test_the_guard_refuses_a_multi_image_row_only_in_legacy_vllm_server_mode():
 
     _unsloth_reject_grpo_image_list([{"image": a}], _VllmTrainer(True, "server"))
 
-    # No trainer means the anchors did not land at all, so nothing is known to carry it.
+    # No trainer means the anchors did not land, so nothing is known to carry it.
     with pytest.raises(ValueError):
         _unsloth_reject_grpo_image_list(rows)
 
@@ -360,9 +340,7 @@ def test_the_legacy_guard_is_installed_with_the_trainer_and_the_modern_one_is_no
 
 
 def test_demoting_an_all_empty_column_also_clears_the_image_flag():
-    """Emptying `kwargs` is not enough: `has_images` gates the legacy vLLM paths, which read
-    the raw cells rather than `kwargs`, so a still-true flag submits `[[], ...]` as an image
-    payload and server mode calls `.save()` on an empty list."""
+    """has_images gates legacy vLLM paths that read raw cells, so it must be cleared too."""
     source = (
         '        has_images = "image" in inputs[0]\n'
         "        if has_images:\n"

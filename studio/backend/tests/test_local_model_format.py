@@ -838,8 +838,7 @@ def test_local_task_probes_the_hf_cache_pipeline_snapshot(tmp_path):
 
 
 def test_an_unhydrated_denoiser_keeps_the_picker_that_would_hydrate_it(tmp_path, monkeypatch):
-    """Images and Video filter On Device rows by exact task, so an unclassified denoiser is not
-    reachable from the one page whose pick would pull it down; it lists in Chat instead."""
+    """Images and Video filter by exact task, so an unclassified denoiser must list in Chat."""
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("placeholder contents were read to classify it")
@@ -1111,8 +1110,6 @@ def _flux_checkpoint(path: Path) -> Path:
 
 
 def test_a_copied_single_file_hf_checkpoint_is_whole_and_media_resolvable(monkeypatch, tmp_path):
-    """Windows without symlinks copies files into snapshots/; a lone flux1-dev.safetensors loads as single_file,
-    though the Model Hub lists the unrecognized layout as partial."""
     from core.inference import media_model_index
 
     checkpoint = _flux_checkpoint(

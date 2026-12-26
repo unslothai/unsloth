@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 export const MEDIA_HEADER_TIGHT_ATTR = "data-media-header-tight";
-// Set one step later than the tight one: the link labels go only once compact tabs are not enough.
+// Link labels go one step after compact tabs.
 export const MEDIA_HEADER_ICONS_ATTR = "data-media-header-icons";
 
 type HeaderStep = 0 | 1 | 2 | 3;
@@ -20,8 +20,7 @@ function pickStep(need: (number | undefined)[], room: number): HeaderStep {
   return 3;
 }
 
-// Steps down as space runs short: pill off centre, then compact tabs, then link labels dropped, then
-// the links hidden.
+// Steps: pill off centre, compact tabs, link labels dropped, links hidden.
 export function MediaHeaderActions({
   className,
   groupClassName,
@@ -88,7 +87,7 @@ export function MediaHeaderActions({
     <div
       ref={slotRef}
       className={cn(
-        "pointer-events-none col-start-3 row-start-1 flex min-w-0 items-start justify-end overflow-hidden pl-3 pt-[var(--studio-chat-header-padding-top,11px)] @max-[40rem]:hidden",
+        "pointer-events-none col-start-3 row-start-1 flex min-w-0 items-center justify-end overflow-hidden pl-3 @max-[40rem]:hidden",
         className,
       )}
     >

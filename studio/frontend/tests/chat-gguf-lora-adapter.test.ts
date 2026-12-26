@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   attachedLoraAdapters,
+  downloadedLoraRows,
   loraAdapterChoices,
   loraAdapterLabel,
   withLoraAdapter,
@@ -92,6 +93,29 @@ test("labels and picker choices come from the scan rows that hold an adapter GGU
   ]);
 });
 
+test("Hub downloads join the choices, told apart by repo and folder", () => {
+  const downloaded = downloadedLoraRows([
+    { repo_id: "org/one", filename: "one-f16.gguf", path: "/hf/one-f16.gguf" },
+    { repo_id: "org/styles", filename: "a/lora.gguf", path: "/hf/a/lora.gguf" },
+    { repo_id: "org/styles", filename: "b/lora.gguf", path: "/hf/b/lora.gguf" },
+  ]);
+  assert.deepEqual(
+    loraAdapterChoices([{ name: "run", ggufAdapter: A }, ...downloaded]).map(
+      (c) => [c.path, c.label],
+    ),
+    [
+      [A, "run (Qwen3-0.6B-lora-q8_0)"],
+      ["/hf/one-f16.gguf", "org/one (one-f16)"],
+      ["/hf/a/lora.gguf", "org/styles/a (lora)"],
+      ["/hf/b/lora.gguf", "org/styles/b (lora)"],
+    ],
+  );
+  const page = readSrc(
+    "features/model-picker/components/model-config-page.tsx",
+  );
+  assert.match(page, /\.\.\.loras, \.\.\.downloadedLoraRows\(downloaded\)/);
+});
+
 test("the scan's gguf_adapter reaches the chat store", () => {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   assert.match(runtime, /ggufAdapter: lora\.gguf_adapter \?\? null/);
@@ -101,20 +125,20 @@ test("the scan's gguf_adapter reaches the chat store", () => {
   );
 });
 
-test("GGUF run settings offer a LoRA Adapter row outside Advanced", () => {
+test("GGUF run settings offer a LoRA Adapter row inside Advanced", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );
   assert.match(page, /function LoraAdapterRow\(/);
   const row = page.indexOf("<LoraAdapterRow");
-  const toggle = page.indexOf("<AdvancedSettingsToggle", row);
+  const toggle = page.lastIndexOf("<AdvancedSettingsToggle", row);
   assert.ok(
-    row > 0 && toggle > row,
-    "the row renders before the Advanced toggle",
+    toggle > 0 && row > toggle,
+    "the row renders after the Advanced toggle",
   );
   assert.match(
     page,
-    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    /\{showAdvanced && isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
   assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);

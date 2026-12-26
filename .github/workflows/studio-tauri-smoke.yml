@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# PR-time Tauri build (Linux debug, unsigned): frontend bundle, Rust unit tests, debug build and
-# repeated launches. The Windows and macOS Rust jobs live in studio-tauri-native-ci.yml, which runs
-# only when something they compile or read changes.
+# The Windows and macOS Rust jobs live in studio-tauri-native-ci.yml.
 
 name: Unsloth Tauri CI
 
 on:
   pull_request:
-    # ready_for_review: every job below skips draft pull requests, so marking
-    # one ready has to start the run that tests it.
+    # Every job skips draft pull requests, so marking one ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'studio/frontend/**'
@@ -28,7 +25,7 @@ on:
       - 'studio/backend/tests/fixtures/access_log_records.json'
   push:
     branches: [main]
-    # Same list as the PR filter, to spare the account-wide macOS slots.
+    # Same list as the PR filter.
     paths:
       - 'studio/frontend/**'
       - 'studio/src-tauri/**'
@@ -36,17 +33,14 @@ on:
       - 'unsloth_cli/**'
       - '.github/workflows/studio-tauri-smoke.yml'
       - '.github/scripts/retry-with-apt-lock.sh'
-      # The Tauri CLI is installed from the studio/ package root.
       - 'studio/package.json'
       - 'studio/package-lock.json'
       - 'studio/.npmrc'
       - 'scripts/lockfile_supply_chain_audit.py'
-      # Read by the Rust test every_shared_case_agrees_with_the_desktop_filter.
       - 'studio/backend/tests/fixtures/access_log_records.json'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on PR branches; on main nothing running is killed, pending runs are replaced.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -64,7 +58,7 @@ jobs:
           persist-credentials: false
 
       - name: Linux native deps for Tauri / WebKit2GTK
-        # Hangs show as cancelled; retry update+install jointly, 2 long tries for slow mirrors.
+        # Retry update and install together; two long attempts suit slow mirrors.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -101,7 +95,6 @@ jobs:
 
       - name: Frontend build (npm ci, vite)
         working-directory: studio/frontend
-        # Lifecycle scripts are required for `vite build`; the lockfile audit runs first.
         run: |
           npm ci --no-fund --no-audit
           npm run build
@@ -132,7 +125,7 @@ jobs:
           file "$BIN"
           du -h "$BIN"
 
-      # Only startup gate pre-release; issue 8062 X11 race killed about one in three launches.
+      # Repeated launches guard against the intermittent X11 startup race of issue 8062.
       - name: Launch repeatedly under Xvfb
         run: |
           set -u
@@ -215,8 +208,7 @@ jobs:
           fi
           echo "10 of 10 launches reached the backend spawn and stayed up"
 
-      # Rendering Off: X11 transport must work; GPU launch dying with Wayland Error 71 before window
-      # ready relaunches on CPU; UNSLOTH_TEST_GPU_ERROR71 (debug only) sends the GTK message.
+      # UNSLOTH_TEST_GPU_ERROR71 (debug builds only) sends the GTK Error 71 message.
       - name: GPU rendering Off and the Error 71 fallback under Xvfb
         run: |
           set -u
@@ -272,8 +264,6 @@ jobs:
           grep -q "reason=error71" "$FLAG" || { echo "::error::fallback flag not written"; exit 1; }
           echo "Error 71: fell back to the CPU path, flag written, stayed up"
 
-      # A dead web process must not leave a blank window: reload, stop after repeated crashes, and
-      # keep Ctrl+Shift+R working with no web process at all.
       - name: Renderer crash reloads the window under Xvfb
         run: |
           set -u
@@ -336,10 +326,8 @@ jobs:
           kill -0 "$APP" 2>/dev/null || fail "the app exited at the reload limit"
           echo "crash 4: refused, app still running"
 
-          # The window handles Ctrl+Shift+R itself, so it works with no web process.
           boots="$(count 'desktop_preflight completed')"
-          # --onlyvisible skips the 10x10 client leader window, which has the same name. The key
-          # goes through XTEST to the focused window, the path a real keyboard takes.
+          # --onlyvisible skips the 10x10 client leader window, which has the same name.
           wid="$(DISPLAY=":$D" xdotool search --onlyvisible --name 'Unsloth' 2>/dev/null | head -n 1)"
           [ -n "$wid" ] || fail "could not find the app window for the key press"
           DISPLAY=":$D" xdotool windowfocus "$wid" || fail "could not focus the app window"

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""save.py's repeated gc.collect() passes stop once a pass that really ran finds nothing."""
-
 from __future__ import annotations
 
 import ast
@@ -94,7 +92,6 @@ def test_keeps_every_pass_with_gc_callbacks():
 
 
 def test_a_pass_skipped_for_another_threads_collection_does_not_end_it():
-    # Thread A is mid-collection, so our first pass returns 0 without collecting.
     collect_garbage = _helper(real_gc)
     started, release = threading.Event(), threading.Event()
 

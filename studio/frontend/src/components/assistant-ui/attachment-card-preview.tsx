@@ -11,7 +11,7 @@ import { type FC, type ReactNode, useEffect, useLayoutEffect, useState } from "r
 // Larger files keep the icon: a visible card parses its whole file.
 const MAX_PREVIEW_BYTES = 10 * 1024 * 1024;
 const TEXT_PREVIEW_CHARS = 8 * 1024;
-const PAGE_WIDTH: Record<DocumentKind, number> = { pdf: 400, docx: 816, sheet: 640, slides: 640 };
+const PAGE_WIDTH: Record<DocumentKind, number> = { pdf: 400, docx: 816, sheet: 640, slides: 640, notebook: 640 };
 const TEXT_WIDTH = 480;
 
 export type AttachmentPreview =
@@ -39,6 +39,7 @@ const DOCUMENT_KINDS: Record<DocumentKind, AttachmentFileKind> = {
   docx: "word",
   sheet: "spreadsheet",
   slides: "presentation",
+  notebook: "code",
 };
 
 function useVisible(element: HTMLElement | null): boolean {
@@ -87,7 +88,7 @@ function useLeadingText(file: File, enabled: boolean): { text: string } | "faile
   return state.text === null ? "failed" : { text: state.text };
 }
 
-/** First page of the file, scaled to fill the card. Display only: never focused or clicked. */
+/** Display only: never focused or clicked. */
 export const AttachmentCardPreview: FC<{
   file: File;
   preview: AttachmentPreview;
@@ -99,7 +100,7 @@ export const AttachmentCardPreview: FC<{
   const text = useLeadingText(file, visible && preview.kind !== "document");
   const pageWidth = preview.kind === "document" ? PAGE_WIDTH[preview.document] : TEXT_WIDTH;
   const scale = size.width / pageWidth;
-  const paper = preview.kind === "document" && preview.document !== "sheet";
+  const paper = preview.kind === "document" && preview.document !== "sheet" && preview.document !== "notebook";
 
   if (text === "failed") return fallback;
 

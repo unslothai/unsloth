@@ -1,0 +1,560 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import "@/i18n/en/surfaces";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  ParamSlider,
+  SystemPromptEditorDialog,
+  type SystemPromptEditorValue,
+  useChatRuntimeStore,
+} from "@/features/chat";
+import { Edit03Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import {
+  readSavedSampling,
+  writeSavedSampling,
+} from "@/features/chat/api/model-sampling-defaults-api";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import {
+  readRecommendedSampling,
+  readUnloadedRecommendedSampling,
+  statusServesModel,
+} from "@/features/chat/api/recommended-sampling";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { REMEMBERED_MAX_TOKENS_MAX } from "@/features/chat/lib/per-model-params";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { noteSavedSampling } from "@/features/chat/lib/saved-sampling-models";
+import { resolveQwenThinkingParams } from "@/features/chat/utils/qwen-sampling-table";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import type { SavedSampling } from "@/features/chat/lib/sampling-memory";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { MAX_TOKENS_MIN } from "@/features/chat/presets/preset-policy";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import {
+  DEFAULT_INFERENCE_PARAMS,
+  MAX_SAMPLING_SEED,
+  type PersistedInferenceParams,
+} from "@/features/chat/types/runtime";
+import { useT } from "@/i18n";
+import { fetchTemplateReasoningSupport } from "../api/templates";
+import { toast } from "@/lib/toast";
+import { dropFromWindowDraft, setWindowDraft, useWindowDraft } from "@/stores/window-drafts";
+import { useEffect, useId, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+
+const SLIDER_LABEL = "w-[calc(132px*var(--ui-space-scale,1))]";
+const SLIDER_TRACK = "mr-[calc(16px*var(--ui-space-scale,1))]";
+
+/** Read as "Max": the loaded window. */
+const MAX_TOKENS_SLIDER_MAX = 131_072;
+
+type Sampling = Required<SavedSampling>;
+
+const RECOMMENDED: Sampling = {
+  temperature: DEFAULT_INFERENCE_PARAMS.temperature,
+  topP: DEFAULT_INFERENCE_PARAMS.topP,
+  topK: DEFAULT_INFERENCE_PARAMS.topK,
+  minP: DEFAULT_INFERENCE_PARAMS.minP,
+  repetitionPenalty: DEFAULT_INFERENCE_PARAMS.repetitionPenalty,
+  presencePenalty: DEFAULT_INFERENCE_PARAMS.presencePenalty,
+};
+
+export function ModelGenerationDefaults({
+  modelId,
+  checkpointIds,
+  variant = null,
+}: {
+  variant?: string | null;
+  modelId: string;
+  /** Chat's memory is keyed by the exact checkpoint: repo id or loaded snapshot path. */
+  checkpointIds: readonly string[];
+}) {
+  const t = useT();
+  const promptId = useId();
+  const seedId = useId();
+  const rememberedEntries = useChatRuntimeStore(
+    useShallow((state) => checkpointIds.map((id) => state.paramsByModel[id])),
+  );
+  // Merged per field, first id winning, so a partial entry cannot hide an alias's fields.
+  const remembered = useMemo(() => {
+    const present = rememberedEntries.filter((entry) => entry !== undefined);
+    return present.length > 0
+      ? (Object.assign({}, ...[...present].reverse()) as PersistedInferenceParams)
+      : undefined;
+  }, [rememberedEntries]);
+  const rememberParamsPerModel = useChatRuntimeStore(
+    (state) => state.rememberParamsPerModel,
+  );
+  const setRememberedParamsForModel = useChatRuntimeStore(
+    (state) => state.setRememberedParamsForModel,
+  );
+
+  // undefined until read: a save before then would null unseen fields.
+  const [saved, setSaved] = useState<SavedSampling | null | undefined>();
+  const [recommended, setRecommended] = useState<Sampling>(RECOMMENDED);
+  const [busy, setBusy] = useState(false);
+  const [sampling, setSampling] = useState<SavedSampling>({});
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const [variables, setVariables] = useState<string | null>(null);
+  const [promptEditorOpen, setPromptEditorOpen] = useState(false);
+  const promptDraftKey = `model-prompt:${modelId}`;
+  const promptEditorDraft =
+    useWindowDraft<Partial<SystemPromptEditorValue>>(promptDraftKey);
+  const [maxTokens, setMaxTokens] = useState<number | null>(null);
+  const [seed, setSeed] = useState<string | null>(null);
+  const [minPMode, setMinPMode] = useState<"custom" | "server-default" | null>(
+    null,
+  );
+  // The PUT replaces the whole entry, so a failed read is not "none saved".
+  const [readFailed, setReadFailed] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setSaved(undefined);
+    setSampling({});
+    setPrompt(null);
+    setVariables(null);
+    setMaxTokens(null);
+    setSeed(null);
+    setMinPMode(null);
+    setReadFailed(false);
+    setRecommended(RECOMMENDED);
+    const reasoningEnabled = useChatRuntimeStore.getState().reasoningEnabled;
+    readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
+      .then((read) =>
+        checkpointIds.some((id) => statusServesModel(read.status, id)) &&
+        (!variant ||
+          (read.status.gguf_variant ?? "").toLowerCase() === variant.toLowerCase())
+          ? read.recommendFor(reasoningEnabled)
+          : fetchTemplateReasoningSupport(modelId, null, controller.signal)
+              .catch(() => null)
+              .then((supportsReasoning) =>
+                readUnloadedRecommendedSampling(
+                  modelId,
+                  DEFAULT_INFERENCE_PARAMS,
+                  resolveQwenThinkingParams,
+                  { reasoningEnabled, supportsReasoning, variant },
+                  controller.signal,
+                ),
+              ),
+      )
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setRecommended((current) => {
+          const merged = { ...current };
+          for (const key of Object.keys(RECOMMENDED) as (keyof Sampling)[]) {
+            const v = next[key];
+            if (typeof v === "number") merged[key] = v;
+          }
+          return merged;
+        });
+      })
+      .catch(() => undefined);
+    readSavedSampling(modelId, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setSaved(value);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setReadFailed(true);
+      });
+    return () => controller.abort();
+  }, [modelId, checkpointIds, variant, readAttempt]);
+
+  const loaded = saved !== undefined;
+  const value = (key: keyof Sampling): number =>
+    sampling[key] ?? saved?.[key] ?? recommended[key];
+  const touch = (key: keyof Sampling) => (next: number) =>
+    setSampling((current) => ({ ...current, [key]: next }));
+  const customMinP = minPMode
+    ? minPMode === "custom"
+    : sampling.minP !== undefined || saved?.minP !== undefined;
+
+  const shownPrompt = prompt ?? remembered?.systemPrompt ?? "";
+  const shownVariables = variables ?? remembered?.systemVariables ?? "";
+  const rememberedCap =
+    remembered?.maxTokens ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
+  const shownCap = Math.min(maxTokens ?? rememberedCap, MAX_TOKENS_SLIDER_MAX);
+  const rememberedSeed = remembered?.seed ?? null;
+  const shownSeed =
+    seed ?? (rememberedSeed === null ? "" : String(rememberedSeed));
+  const typedSeed = parseSeed(shownSeed);
+
+  const [editing, setEditing] = useState(false);
+  const dirty =
+    Object.keys(sampling).length > 0 ||
+    prompt !== null ||
+    variables !== null ||
+    maxTokens !== null ||
+    seed !== null ||
+    minPMode !== null;
+  const hasSaved = Boolean(saved) || remembered !== undefined;
+
+  const save = async () => {
+    if (!loaded || typedSeed === "invalid" || !dirty) return;
+    setBusy(true);
+    try {
+      const nextSampling: SavedSampling = { ...saved, ...sampling };
+      if (minPMode === "server-default") nextSampling.minP = undefined;
+      if (Object.keys(sampling).length > 0 || minPMode !== null) {
+        await writeSavedSampling(modelId, nextSampling);
+        for (const id of checkpointIds) noteSavedSampling(id, nextSampling);
+        setSaved(nextSampling);
+      }
+      const patch: PersistedInferenceParams = { ...sampling };
+      if (minPMode === "server-default") {
+        delete patch.minP;
+        patch.minPMode = "server-default";
+      } else if (sampling.minP !== undefined) {
+        patch.minPMode = "custom";
+      }
+      if (prompt !== null) patch.systemPrompt = prompt;
+      if (variables !== null) patch.systemVariables = variables;
+      if (maxTokens !== null) {
+        patch.maxTokens =
+          maxTokens >= MAX_TOKENS_SLIDER_MAX
+            ? REMEMBERED_MAX_TOKENS_MAX
+            : maxTokens;
+      }
+      if (seed !== null) {
+        patch.seed = typedSeed;
+      }
+      for (const id of checkpointIds) {
+        setRememberedParamsForModel(id, patch);
+      }
+      setSampling({});
+      setPrompt(null);
+      setVariables(null);
+      setMaxTokens(null);
+      setSeed(null);
+      setMinPMode(null);
+      toast.success("Saved generation defaults for this model");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetSampling = async () => {
+    setBusy(true);
+    try {
+      const forgotten = saved ?? null;
+      const store = useChatRuntimeStore.getState();
+      for (const id of checkpointIds) {
+        store.beginForgetRememberedSampling(id);
+      }
+      await writeSavedSampling(modelId, null);
+      for (const id of checkpointIds) noteSavedSampling(id, null);
+      await store.hydratePersistedSettings().catch(() => undefined);
+      for (const id of checkpointIds) {
+        useChatRuntimeStore
+          .getState()
+          .forgetRememberedSamplingForModel(id, forgotten);
+      }
+      if (forgotten) {
+        const read = await readRecommendedSampling(
+          modelId,
+          DEFAULT_INFERENCE_PARAMS,
+          resolveQwenThinkingParams,
+        ).catch(() => null);
+        const live = read
+          ? checkpointIds.find((id) => statusServesModel(read.status, id))
+          : undefined;
+        if (read && live) {
+          await useChatRuntimeStore
+            .getState()
+            .returnForgottenSamplingToModel(live, forgotten, read.recommendFor);
+        }
+      }
+      setSaved(null);
+      setSampling({});
+      setMinPMode(null);
+      toast.success("Sampling follows the model's recommendation again");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      data-model-generation-defaults=""
+      aria-label="Prompt and generation"
+      onFocus={(event) => {
+        if (event.target instanceof HTMLInputElement) setEditing(true);
+      }}
+      onBlur={() => setEditing(false)}
+      className="flex flex-col gap-5"
+    >
+      <div>
+        <h3 className="text-ui-20 font-semibold leading-tight tracking-tight text-foreground">
+          Prompt and generation
+        </h3>
+        <p className="mt-1.5 text-ui-13 leading-snug text-muted-foreground">
+          Applies to every quantization of this model. A chat with its own
+          system prompt keeps it.
+        </p>
+      </div>
+
+      {readFailed ? (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted px-3 py-2 text-ui-12 text-muted-foreground">
+          <span>Couldn't read this model's saved settings.</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setReadAttempt((attempt) => attempt + 1)}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
+      {rememberParamsPerModel ? null : (
+        <p className="rounded-md border border-border bg-muted px-3 py-2 text-ui-12 leading-relaxed text-muted-foreground">
+          "Remember settings per model" is off in Settings, so Chat does not
+          restore these when the model loads. Saved sampling still applies to API
+          requests that leave it out.
+        </p>
+      )}
+
+      <div className="flex items-start gap-3">
+        <label
+          htmlFor={promptId}
+          className={`${SLIDER_LABEL} shrink-0 pt-3 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg`}
+        >
+          System prompt
+        </label>
+        <Textarea
+          id={promptId}
+          rows={2}
+          value={shownPrompt}
+          disabled={!loaded || busy}
+          placeholder="Example: You are a concise, friendly assistant. Answer in plain language and say when you are unsure."
+          className="max-h-48 min-h-[calc(3em+1.25rem)] flex-1 overflow-y-auto rounded-lg px-3 py-2.5"
+          onChange={(event) => {
+            setPrompt(event.target.value);
+            dropFromWindowDraft(promptDraftKey, "systemPrompt");
+          }}
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          disabled={!loaded || busy}
+          aria-label="Edit system prompt"
+          title="Edit system prompt"
+          className="mt-0.5 size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+          onClick={() => setPromptEditorOpen(true)}
+        >
+          <HugeiconsIcon
+            icon={Edit03Icon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+        </Button>
+      </div>
+
+      <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
+        label={t("runSettings.sampling.temperature")}
+        value={value("temperature")}
+        min={0}
+        max={2}
+        step={0.01}
+        disabled={!loaded || busy}
+        onChange={touch("temperature")}
+        info={t("runSettings.sampling.temperatureInfo")}
+      />
+      <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
+        label={t("runSettings.sampling.topP")}
+        value={value("topP")}
+        min={0}
+        max={1}
+        step={0.01}
+        disabled={!loaded || busy}
+        onChange={touch("topP")}
+        info={t("runSettings.sampling.topPInfo")}
+      />
+      <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
+        label={t("runSettings.sampling.topK")}
+        value={value("topK")}
+        min={0}
+        max={100}
+        step={1}
+        disabled={!loaded || busy}
+        onChange={touch("topK")}
+        format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
+        info={t("runSettings.sampling.topKInfo")}
+      />
+      <div className="relative">
+        <ParamSlider
+          inline={true}
+          labelClassName={SLIDER_LABEL}
+          sliderClassName={SLIDER_TRACK}
+          label={t("runSettings.sampling.minP")}
+          value={value("minP")}
+          min={0}
+          max={1}
+          step={0.01}
+          disabled={!loaded || busy}
+          format={customMinP ? undefined : () => "Auto"}
+          onChange={(next) => {
+            setMinPMode("custom");
+            touch("minP")(next);
+          }}
+          info={t("runSettings.sampling.minPInfo")}
+        />
+        {customMinP ? (
+          <button
+            type="button"
+            disabled={!loaded || busy}
+            className="absolute top-full right-0 mt-0.5 text-ui-11 leading-none text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+            onClick={() => {
+              setMinPMode("server-default");
+              setSampling(({ minP: _drop, ...rest }) => rest);
+            }}
+          >
+            Back to Auto
+          </button>
+        ) : null}
+      </div>
+      <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
+        label={t("runSettings.sampling.repetitionPenalty")}
+        value={value("repetitionPenalty")}
+        min={1}
+        max={2}
+        step={0.01}
+        disabled={!loaded || busy}
+        onChange={touch("repetitionPenalty")}
+        format={(v) => (v === 1 ? t("runSettings.off") : undefined)}
+        info={t("runSettings.sampling.repetitionPenaltyInfo")}
+      />
+      <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
+        label={t("runSettings.sampling.presencePenalty")}
+        value={value("presencePenalty")}
+        min={0}
+        max={2}
+        step={0.01}
+        disabled={!loaded || busy}
+        onChange={touch("presencePenalty")}
+        format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
+        info={t("runSettings.sampling.presencePenaltyInfo")}
+      />
+      <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
+        label={t("runSettings.sampling.maxTokens")}
+        value={shownCap}
+        min={MAX_TOKENS_MIN}
+        max={MAX_TOKENS_SLIDER_MAX}
+        step={64}
+        disabled={!loaded || busy}
+        onChange={setMaxTokens}
+        format={(v) =>
+          v >= MAX_TOKENS_SLIDER_MAX ? t("runSettings.max") : undefined
+        }
+        info={t("runSettings.sampling.maxTokensInfo")}
+      />
+      <div className="flex min-h-8 items-center justify-between gap-3">
+        <label
+          htmlFor={seedId}
+          className="text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg"
+        >
+          {t("runSettings.sampling.seed")}
+        </label>
+        <Input
+          id={seedId}
+          inputMode="numeric"
+          value={shownSeed}
+          placeholder="Random"
+          disabled={!loaded || busy}
+          aria-invalid={typedSeed === "invalid" || undefined}
+          className="h-8 w-32 text-right tabular-nums"
+          onChange={(event) => setSeed(event.target.value.trim())}
+        />
+      </div>
+
+      <SystemPromptEditorDialog
+        open={promptEditorOpen}
+        onOpenChange={setPromptEditorOpen}
+        systemPrompt={shownPrompt}
+        systemVariables={shownVariables}
+        draft={promptEditorDraft}
+        onDraftChange={(draft) => setWindowDraft(promptDraftKey, draft)}
+        onSave={(value) => {
+          setPrompt(value.systemPrompt);
+          setVariables(value.systemVariables);
+        }}
+        title="Edit System Prompt"
+        description="This model's default prompt. Press Save in the panel to keep it."
+        helperText="Insert variables with {{ env }}."
+      />
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+        <Button
+          type="button"
+          size="sm"
+          variant="dark"
+          className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+          disabled={
+            !(loaded && (dirty || editing)) || busy || typedSeed === "invalid"
+          }
+          onClick={() => void save()}
+        >
+          {t("common.save")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={
+            !(loaded && (saved || Object.keys(sampling).length > 0)) || busy
+          }
+          onClick={() => void resetSampling()}
+        >
+          Reset sampling
+        </Button>
+        <p
+          aria-live="polite"
+          className="ml-auto text-ui-11 text-muted-foreground data-[state=dirty]:text-amber-600 dark:data-[state=dirty]:text-amber-400"
+          data-state={dirty ? "dirty" : undefined}
+        >
+          {dirty
+            ? "Unsaved changes"
+            : hasSaved
+              ? "Saved for this model"
+              : "Using the model's recommended settings"}
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function parseSeed(text: string): number | null | "invalid" {
+  if (text === "") return null;
+  if (!/^\d+$/.test(text)) return "invalid";
+  const seed = Number(text);
+  return seed <= MAX_SAMPLING_SEED ? seed : "invalid";
+}

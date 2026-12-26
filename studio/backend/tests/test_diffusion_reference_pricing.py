@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A denoise-phase placement prices a reference image from its token count, not the flat 8192 MiB/MP allowance; CPU only.
-
-Numbers from Qwen-Image-2.1 int8 edits on an A100 under an 8 GiB budget: 768 MiB denoise reserve, 2304 MiB whole-render
-reserve, one 1024 reference (4096 tokens), condition K/V cache 2061 MiB, learned edit peak 3271-3447 MiB."""
-
 from __future__ import annotations
 
 import types
@@ -18,7 +13,7 @@ import core.inference.diffusion_memory as dm
 QUANT = "torchao:Int8Tensor"
 PHASE = 768
 REF = 1024 * 1024
-# condition_pixels the guard passes for that reference (Qwen-Image-2.1's condition_pixel_weight)
+# 0.32 is Qwen-Image-2.1's condition_pixel_weight.
 COND = int(REF * 0.32)
 
 
@@ -114,7 +109,7 @@ def _flat_extra(phase = PHASE) -> int:
 
 
 def test_kv_cache_size_matches_the_logged_release():
-    """32 blocks x K and V x 4096 dims x bf16 per token; 4096 reference tokens = 2048 MiB (logged: 2061 with the prompt)."""
+    """32 blocks x K and V x 4096 dims x bf16: 4096 reference tokens = 2048 MiB."""
     per_token = dm._prefix_kv_bytes_per_token(_pipe(), 2)
     assert per_token == 32 * 2 * 32 * 128 * 2
     assert dm._reference_pixels_per_token(_pipe()) == 256
@@ -122,7 +117,7 @@ def test_kv_cache_size_matches_the_logged_release():
 
 
 def test_one_1024_reference_is_priced_from_its_tokens(store):
-    # (768 x 2 joint sequence + 2048 MiB cache x 1.15), rounded up to 256: 4096, against the 768 denoise reserve
+    # 768 x 2 joint sequence + 2048 MiB cache x 1.15, rounded up to 256 = 4096.
     assert _edit(_pipe()) == 4096 - PHASE
     assert _flat_extra() == 4550
     assert _edit(_pipe()) < _flat_extra()
@@ -138,7 +133,6 @@ def test_the_derived_need_covers_the_measured_edit_peak():
         reference_pixels = REF,
         cfg = False,
     )
-    # learned edit peak (window included) and the condition cache with the margin
     assert need >= 3447 and need >= int(2061 * dm._MEASURED_PEAK_MARGIN)
 
 

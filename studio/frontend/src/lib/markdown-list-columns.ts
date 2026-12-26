@@ -1,27 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * CommonMark measures indentation from the container, not the margin. Ported from `_open_lists`
- * in studio/backend/utils/release_notes.py so all three scanners classify lines alike.
- */
+/** Ported from `_open_lists` in backend/utils/release_notes.py. */
 
 export interface ListState {
-  // Content columns of the open items, innermost last.
   columns: number[];
   emptyItem: boolean;
 }
 
 export const EMPTY_LIST_STATE: ListState = { columns: [], emptyItem: false };
 
-// The marker needs whitespace after it, so `2.0` is a version, not an item.
 const LIST_ITEM = /^[ \t]*([-*+]|\d{1,9}[.)])([ \t]+|$)/;
 const THEMATIC_BREAK =
   /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const BLOCK_QUOTE = /^ {0,3}>/;
 const QUOTE_MARKER = /^ {0,3}>[ \t]?/;
 const PARAGRAPH_TEXT = /^ {0,3}(?![-*+>]([ \t]|$)|\d{1,9}[.)]([ \t]|$))\S/;
-// A link reference definition does not interrupt a paragraph.
 const INTERRUPTS =
   /^ {0,3}(?:#{1,6}([ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
 const FENCE = /^ {0,3}(?:`{3,}|~{3,})/;
@@ -33,14 +27,14 @@ const HTML_BLOCK_TAGS = new Set(
    menuitem nav noframes ol optgroup option p param search section summary table
    tbody td tfoot th thead title tr track ul`.split(/\s+/),
 );
-// Content padded past this after a marker is indented code, so content starts one column in.
+// Padding past this is indented code, so content starts one column in.
 const MAX_ITEM_PADDING = 4;
 const INDENTED_CODE = 4;
-// Stands in for a hidden line: `#` is never a marker nor a lazy continuation.
+// `#` is never a marker nor a lazy continuation.
 const HIDDEN_BLOCK = "#";
 const LEADING_SPACE = /^[ \t]*/;
 
-/** A hidden comment or HTML block keeps only its indent and item marker. Ports `_hidden_structure`. */
+/** Ports `_hidden_structure`. */
 export function hiddenStructure(line: string, marker = ""): string {
   if (marker) {
     return `${marker}${HIDDEN_BLOCK}`;
@@ -63,7 +57,6 @@ export function indentWidth(line: string): number {
   return width;
 }
 
-/** A quote marker always interrupts; a list item only with content, an ordered one only at 1. */
 export function interruptsParagraph(line: string): boolean {
   if (BLOCK_QUOTE.test(line)) {
     return true;
@@ -80,7 +73,6 @@ export function interruptsParagraph(line: string): boolean {
   return !ordered || marker.slice(0, -1) === "1";
 }
 
-/** Only a marker inside the paragraph's own item is lazy text; one to the left opens a sibling. */
 export function lazyMarker(
   line: string,
   state: ListState,
@@ -122,10 +114,9 @@ function stripIndent(line: string, columns: number): string {
   return line.slice(index);
 }
 
-/** Only plain text can be lazy. `===` stays item text; three or more dashes close the item. */
+/** `===` stays item text; three or more dashes close the item. */
 function mayBeLazy(line: string): boolean {
   const named = HTML_BLOCK_OPEN.exec(line);
-  // HTML block type 7 cannot interrupt a paragraph, so it is deliberately excluded.
   const htmlBlock =
     named !== null && HTML_BLOCK_TAGS.has((named[1] ?? "").toLowerCase());
   return (
@@ -136,7 +127,6 @@ function mayBeLazy(line: string): boolean {
   );
 }
 
-/** Indented code may not interrupt a paragraph, so indentation alone never closes one. */
 export function continuesParagraph(line: string, column: number): boolean {
   const inner = stripIndent(line, column);
   return indentWidth(inner) >= INDENTED_CODE || mayBeLazy(inner);
@@ -162,7 +152,6 @@ export function quoteDepth(line: string): number {
   return stripQuotes(line, Number.POSITIVE_INFINITY)[1];
 }
 
-/** Measured from the container (spec 0.31.2 5.1, 5.2), so `> ~~~` still opens a fence. */
 export function containerContent(
   line: string,
   state: ListState,
@@ -170,14 +159,13 @@ export function containerContent(
 ): string {
   const [inner] = stripQuotes(line, quotes);
   if (quotes > 0) {
-    // This tracker follows document level only, so its columns do not apply inside a quote.
+    // Tracked columns are document-level, so none apply in quotes.
     return inner;
   }
   const columns = dropDeeper(state.columns, indentWidth(inner));
   return stripIndent(inner, columns.at(-1) ?? 0);
 }
 
-/** Padding is capped like `openLists`, so ``-     ``` `` stays indented code, not a fence. */
 export function itemContent(line: string, afterParagraph: boolean): string {
   if (
     indentWidth(line) >= INDENTED_CODE ||
@@ -196,13 +184,11 @@ export function itemContent(line: string, afterParagraph: boolean): string {
 
 export interface QuoteState {
   inQuote: boolean;
-  // True when the open paragraph is the quote's rather than the document's.
   quoted: boolean;
 }
 
 export const NO_QUOTE: QuoteState = { inQuote: false, quoted: false };
 
-/** A quote owns its paragraph, so a marker outside the quote opens a new list. */
 export function quoteState(
   line: string,
   inQuote: boolean,
@@ -277,7 +263,7 @@ export function openLists(
 ): ListState {
   let columns = state.columns;
   if (!line.trim()) {
-    // An item may begin with one blank line; content after that is outside it.
+    // An empty item ends at a blank line.
     return {
       columns: state.emptyItem ? columns.slice(0, -1) : columns,
       emptyItem: false,

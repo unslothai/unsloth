@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Waits for the Windows Docker daemon, starting the service if installed but not running.
-
 [CmdletBinding()]
 param([int] $TimeoutMinutes = 5)
 

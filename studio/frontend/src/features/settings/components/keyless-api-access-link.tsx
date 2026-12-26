@@ -6,7 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 
-// The switches live on Remote & LAN, beside the exposure they depend on. English like that section.
+// Hardcoded English, like the Remote & LAN page.
 export function KeylessApiAccessLink() {
   return (
     <SettingsRow

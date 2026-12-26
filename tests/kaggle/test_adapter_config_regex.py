@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Vision models save target_modules as a regex, so each requested module name must appear in it."""
+"""Vision models save target_modules as a regex."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ WANTED = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_
 
 
 def _differences(saved_target_modules, wanted = None):
-    """Drive the real comparison with a stub config object."""
     import run_t4_smoke
 
     config = types.SimpleNamespace(
@@ -31,7 +30,6 @@ def _differences(saved_target_modules, wanted = None):
         r = 16,
     )
     expected = {"target_modules": wanted if wanted is not None else WANTED}
-    # Drive the real comparison loop by monkeypatching the load, not a restated copy.
     differences = []
     for key, want in sorted(expected.items()):
         got = getattr(config, key)
@@ -51,7 +49,6 @@ def test_a_vision_regex_that_covers_every_requested_module_passes():
 
 
 def test_a_regex_missing_a_projection_still_fails():
-    """The regression this check exists for survives the relaxation."""
     dropped = VISION_REGEX.replace("|down_proj", "")
     broken = _differences(dropped)
     assert broken and "down_proj" in broken[0]
@@ -63,7 +60,7 @@ def test_a_plain_list_is_still_compared_as_a_list():
 
 
 def test_the_payload_carries_the_regex_branch():
-    """Asserted from the source, since the loop above is a re-expression."""
+    """The loop re-implements the check, so assert on source."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert 'if key == "target_modules" and isinstance(got, str):' in src
     assert "missing = [name for name in (wanted or []) if name not in got]" in src

@@ -1,4 +1,4 @@
-"""Cross-platform parity tests between install.sh and install.ps1."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ STACK_PY = REPO_ROOT / "studio" / "install_python_stack.py"
 
 
 def _fallback_range(lines):
-    """Half-open range of the fallback branch, found by counting nested if/fi and case/esac pairs."""
     start = next(i for i, line in enumerate(lines) if "GPU detection failed" in line)
     depth = 0
     for i in range(start, len(lines)):
@@ -30,7 +29,6 @@ def _fallback_range(lines):
 
 
 def _all_indexes(haystack, needle):
-    """Every occurrence, so an assertion about "each write" cannot pass on the first one."""
     found, at = [], haystack.find(needle)
     while at != -1:
         found.append(at)
@@ -40,8 +38,6 @@ def _all_indexes(haystack, needle):
 
 
 class TestNoTorchBackendAutoInInstallSh:
-    """install.sh primary paths must not use --torch-backend=auto (only the fallback else-branch may)."""
-
     def test_no_torch_backend_auto_outside_fallback(self):
         lines = INSTALL_SH.read_text(encoding = "utf-8").splitlines()
         fallback_range = _fallback_range(lines)
@@ -59,7 +55,7 @@ class TestNoTorchBackendAutoInInstallSh:
         )
 
     def test_the_fallback_range_reaches_the_end_of_the_branch(self):
-        """The fallback range must reach its real end, not stop at the first fi inside a case arm."""
+        """The fallback range must not stop at the first fi inside a case arm."""
         lines = INSTALL_SH.read_text(encoding = "utf-8").splitlines()
         block = _fallback_range(lines)
         body = "\n".join(lines[block.start : block.stop])
@@ -71,7 +67,6 @@ class TestNoTorchBackendAutoInInstallSh:
         assert "_installed_package_version" not in body, "the fallback block ran past its `fi`"
 
     def test_fallback_uses_torch_backend_auto(self):
-        """The fallback branch should use --torch-backend=auto as recovery."""
         text = INSTALL_SH.read_text(encoding = "utf-8")
         assert (
             "GPU detection failed" in text
@@ -79,8 +74,6 @@ class TestNoTorchBackendAutoInInstallSh:
 
 
 class TestInstallShHasGpuDetection:
-    """install.sh must contain the get_torch_index_url function."""
-
     def test_function_exists(self):
         text = INSTALL_SH.read_text(encoding = "utf-8")
         assert (
@@ -95,9 +88,7 @@ class TestInstallShHasGpuDetection:
 
 
 class TestPreTuringCapParity:
-    """Each of the four scripts caps cu128/cu130 to cu126 on pre-Turing GPUs, below sm_75."""
-
-    # Spelling includes the first argument so a prose mention cannot satisfy the check.
+    # The first argument is included so a prose mention cannot satisfy the check.
     _SITES = (
         (INSTALL_SH, '_cap_cuda_family_for_pre_turing "', "get_torch_index_url() {", "\n}"),
         (
@@ -134,11 +125,8 @@ _CUDA_LEAF_RE = r"""[/=]\s*["']?(cu\d+|cpu)"""
 
 
 class TestCudaMappingParity:
-    """CUDA version thresholds must match between install.sh and install.ps1."""
-
     @staticmethod
     def _extract_cuda_thresholds_sh(text: str) -> list[str]:
-        """Extract cu* suffixes from the major/minor comparison chain in install.sh."""
         in_func = False
         results = []
         for line in text.splitlines():
@@ -155,7 +143,6 @@ class TestCudaMappingParity:
 
     @staticmethod
     def _extract_cuda_thresholds_ps1(text: str) -> list[str]:
-        """Extract cu* suffixes from the major/minor comparison chain in install.ps1."""
         in_func = False
         depth = 0
         results = []
@@ -175,7 +162,6 @@ class TestCudaMappingParity:
         return results
 
     def test_same_cuda_suffixes(self):
-        """Both scripts should produce the same ordered list of CUDA index suffixes."""
         sh_text = INSTALL_SH.read_text(encoding = "utf-8")
         ps1_text = INSTALL_PS1.read_text(encoding = "utf-8")
 
@@ -192,8 +178,6 @@ class TestCudaMappingParity:
 
 
 class TestPyTorchMirrorEnvVar:
-    """Both install scripts must support the UNSLOTH_PYTORCH_MIRROR env var."""
-
     def test_install_sh_has_mirror_var(self):
         text = INSTALL_SH.read_text(encoding = "utf-8")
         assert (
@@ -208,8 +192,6 @@ class TestPyTorchMirrorEnvVar:
 
 
 class TestUvBytecodeCompileTimeout:
-    """Installers should relax uv bytecode compilation timeout by default."""
-
     @staticmethod
     def _version_tuple(version: str) -> tuple[int, ...]:
         return tuple(int(part) for part in version.split("."))
@@ -248,9 +230,6 @@ class TestUvBytecodeCompileTimeout:
 
 
 class TestTorchIndexOverrideParity:
-    """Every installer must honor UNSLOTH_TORCH_INDEX_URL / _FAMILY so a pinned wheel
-    index wins over GPU probing on all platforms (no asymmetric, per-OS coverage)."""
-
     @pytest.mark.parametrize(
         "path",
         [INSTALL_SH, INSTALL_PS1, SETUP_PS1, STACK_PY],
@@ -267,7 +246,6 @@ class TestTorchIndexOverrideParity:
         ids = ["install.ps1", "setup.ps1"],
     )
     def test_amd_reroute_guarded_when_pinned(self, path):
-        # An explicit cpu/cu*/rocm pin on an AMD host must skip the ROCm reroute.
         text = path.read_text(encoding = "utf-8")
         assert (
             "TorchIndexPinned" in text
@@ -308,13 +286,10 @@ class TestTorchIndexOverrideParity:
 
 
 class TestGfx211AllowlistParity:
-    """Every installer's gfx 2.11-floor leaf set must equal EXPECTED; order and spacing do not matter."""
-
     EXPECTED = {"gfx120x-all", "gfx1151", "gfx1150", "gfx1152", "gfx103x-all", "gfx110x-all"}
 
     @staticmethod
     def _leaves(blob: str) -> set[str]:
-        """The gfx leaves named in an allowlist literal, quoting-agnostic."""
         return set(re.findall(r"gfx[0-9a-z-]+", blob.lower()))
 
     def test_install_sh_allowlist(self):
@@ -336,7 +311,6 @@ class TestGfx211AllowlistParity:
         )
 
     def test_setup_ps1_defines_single_allowlist_helper(self):
-        # One shared allowlist so the stale check and install spec cannot disagree.
         text = SETUP_PS1.read_text(encoding = "utf-8")
         assert (
             "function Test-RocmGfx211Leaf" in text
@@ -363,18 +337,16 @@ class TestGfx211AllowlistParity:
 
 
 class TestCudaLeafDigitParity:
-    """A leaf is CUDA only when it is cu+digits; a bare cu* glob wrongly catches /custom and /current."""
+    """A bare cu* glob wrongly catches /custom and /current."""
 
     def test_stack_py_requires_cu_digit(self):
         text = STACK_PY.read_text(encoding = "utf-8")
-        # Exact cu+digits: a custom leaf like cu128-private takes the verbatim path.
         assert re.search(
             r'r"cu\[0-9\]\+"', text
         ), "install_python_stack.py _is_cuda_family_leaf must fullmatch cu[0-9]+"
 
     def test_setup_ps1_requires_cu_digit(self):
         text = SETUP_PS1.read_text(encoding = "utf-8")
-        # cu128-private must not classify as CUDA or the venv rebuilds on every update.
         assert re.search(
             r"'\^cu\[0-9\]\+\$'", text
         ), "setup.ps1 Test-CudaFamilyLeaf must match ^cu[0-9]+$, not a cu* prefix"
@@ -396,7 +368,6 @@ class TestCudaLeafDigitParity:
 
     def test_install_sh_backend_export_requires_cu_digit(self):
         text = INSTALL_SH.read_text(encoding = "utf-8")
-        # A bare *) -> cuda would mis-brand /current, /custom pins and skip ROCm repair.
         assert re.search(
             r'cu\[0-9\]\*\)\s*export UNSLOTH_TORCH_BACKEND="cuda"', text
         ), "install.sh backend export must brand cuda only on cu[0-9]*"
@@ -414,13 +385,10 @@ class TestCudaLeafDigitParity:
 
 
 class TestKnown211SetParity:
-    """The KNOWN-2.11 rocm/gfx set must be identical across all four installers:
-    exactly {rocm7.2} plus TestGfx211AllowlistParity.EXPECTED.
-    rocm7.3 / torch 2.12 do not exist, so no side may floor them speculatively."""
+    """rocm7.3 and torch 2.12 do not exist, so no installer may floor them speculatively."""
 
     def test_install_sh_known_211_leaf_is_rocm72_and_gfx_allowlist(self):
         text = INSTALL_SH.read_text(encoding = "utf-8")
-        # Same set as TestGfx211AllowlistParity.EXPECTED, so the rocm half cannot drift.
         m = re.search(r"^\s*(rocm7\.2\|[a-zA-Z0-9|.\-]*)\)", text, re.MULTILINE)
         assert m, "install.sh 2.11 floor case (rocm7.2|gfx...) not found / changed"
         alternatives = set(m.group(1).lower().split("|"))
@@ -447,14 +415,13 @@ class TestKnown211SetParity:
 
     def test_install_ps1_pin_floor_is_only_rocm72(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
-        # The pinned ROCm floor must be Major -eq 7 -and Minor -eq 2, not the speculative >= 2.
         assert re.search(
             r"\$_pinRocm211 = \(\[int\]\$Matches\[1\] -eq 7 -and \[int\]\$Matches\[2\] -eq 2\)",
             text,
         ), "install.ps1 pinned-ROCm floor must be rocm7.2 only (no speculative >= 2)"
 
     def test_ps1_pin_floor_gate_is_anchored(self):
-        """The PS1 floor gate must anchor its rocm match, or rocm7.2-private takes the 2.11-floor branch."""
+        """An unanchored rocm match would send rocm7.2-private to the 2.11-floor branch."""
         for path, label in ((INSTALL_PS1, "install.ps1"), (SETUP_PS1, "setup.ps1")):
             text = path.read_text(encoding = "utf-8")
             assert "-match '^rocm(\\d+)\\.(\\d+)$'" in text, (
@@ -466,7 +433,7 @@ class TestKnown211SetParity:
             ), f"{label} floor gate must not use the unanchored ^rocm(\\d+)\\.(\\d+) prefix"
 
     def test_install_ps1_bounds_unknown_leaf_pinned_torch(self):
-        """Bound the torch trio below 2.12 on every index: torchaudio 2.11 dropped its exact torch pin."""
+        """torch stays below 2.12 on every index: torchaudio 2.11 dropped its exact torch pin."""
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         assert (
             '$_pinTorchSpec = "torch>=2.4,<2.12.0"' in text
@@ -511,11 +478,8 @@ class TestKnown211SetParity:
 
 
 class TestPinnedRocmLeafDigitParity:
-    """A pinned index is a ROCm family only on an exact rocm+digits or gfx* leaf, not a prefix match."""
-
     def test_install_ps1_pinned_reroute_requires_rocm_digit(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
-        # Anchored so rocm7.2-private / rocm-current fall through to --default-index.
         assert "-match '^rocm[0-9]+(\\.[0-9]+)?$'" in text, (
             "install.ps1 pinned-index reroute must anchor the rocm match "
             "(^rocm[0-9]+(\\.[0-9]+)?$), not a bare -like 'rocm*' or an unanchored ^rocm\\d"
@@ -529,7 +493,6 @@ class TestPinnedRocmLeafDigitParity:
 
     def test_setup_ps1_pinned_reroute_requires_rocm_digit(self):
         text = SETUP_PS1.read_text(encoding = "utf-8")
-        # Test-PipRocmFamilyLeaf anchors the rocm match for every family decision.
         assert (
             "function Test-PipRocmFamilyLeaf" in text
         ), "setup.ps1 must define Test-PipRocmFamilyLeaf (the exact rocm/gfx family gate)"
@@ -565,7 +528,6 @@ class TestPinnedRocmLeafDigitParity:
         ), "install_python_stack.py must not gate a family on an unanchored re.match(^rocm\\d)"
 
     def test_install_sh_rocm_side_effects_digit_gated(self):
-        """ROCm side effects must fire only on an exact ROCm family leaf, not a rocm prefix or glob."""
         text = INSTALL_SH.read_text(encoding = "utf-8")
         assert (
             'if _is_pip_rocm_family_leaf "$_torch_index_leaf"; then\n    _torch_index_is_rocm_family=true'
@@ -580,8 +542,6 @@ class TestPinnedRocmLeafDigitParity:
 
 
 class TestPinnedIndexClearsUvEnvParity:
-    """Pinned installs must clear the UV_INDEX env vars, or an inherited uv mirror wins over the pin."""
-
     UV_VARS = ("UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX", "UV_EXTRA_INDEX_URL")
 
     def test_install_sh_clears_uv_index_vars(self):
@@ -610,8 +570,7 @@ class TestPinnedIndexClearsUvEnvParity:
             assert var in text, f"install_python_stack.py must clear {var} for pinned installs"
 
     def test_all_installers_clear_uv_torch_backend(self):
-        """uv's torch backend redirects torch to its own per-backend index even against an explicit
-        pin, so every pinned-install scrub must clear UV_TORCH_BACKEND."""
+        """uv's torch backend redirects torch to its own index even against an explicit pin."""
         sh = INSTALL_SH.read_text(encoding = "utf-8")
         assert "-u UV_TORCH_BACKEND" in sh, "install.sh pinned scrub must clear UV_TORCH_BACKEND"
         for path in (INSTALL_PS1, SETUP_PS1):
@@ -625,16 +584,13 @@ class TestPinnedIndexClearsUvEnvParity:
         ), "install_python_stack.py strip tuple must include UV_TORCH_BACKEND"
 
     def test_stack_py_strips_pip_extra_index_for_pip_fallback(self):
-        """The pip fallback honours PIP_EXTRA_INDEX_URL (pip adds it IN ADDITION
-        to --index-url), so the pinned-command scrub must strip it."""
+        """pip adds PIP_EXTRA_INDEX_URL on top of --index-url, so the pinned scrub must strip it."""
         stack = STACK_PY.read_text(encoding = "utf-8")
         assert (
             '"PIP_EXTRA_INDEX_URL",' in stack
         ), "install_python_stack.py strip tuple must include PIP_EXTRA_INDEX_URL"
 
     def test_all_installers_scrub_find_links(self):
-        """uv's --find-links (env UV_FIND_LINKS) adds candidate locations that can
-        satisfy torch off a pinned index; every pinned-install scrub must clear it."""
         sh = INSTALL_SH.read_text(encoding = "utf-8")
         assert "-u UV_FIND_LINKS" in sh
         for path in (INSTALL_PS1, SETUP_PS1):
@@ -643,9 +599,7 @@ class TestPinnedIndexClearsUvEnvParity:
         assert '"UV_FIND_LINKS",' in stack and '"PIP_FIND_LINKS",' in stack
 
     def test_setup_ps1_scrub_covers_pip_fallback(self):
-        """setup.ps1's Fast-Install must keep the scrub active through the pip
-        fallback (pip honours PIP_EXTRA_INDEX_URL / PIP_FIND_LINKS in addition to
-        --index-url); restoring the vars before the fallback reopens the hole."""
+        """Restoring the vars before the pip fallback would let extra indexes override the pin."""
         text = SETUP_PS1.read_text(encoding = "utf-8")
         fi = text[text.find("function Fast-Install") :][:2500]
         assert "'PIP_EXTRA_INDEX_URL'" in fi and "'PIP_FIND_LINKS'" in fi
@@ -654,8 +608,6 @@ class TestPinnedIndexClearsUvEnvParity:
         ), "pip fallback must run before the scrub is restored"
 
     def test_windows_installers_probe_uv_before_replacing_an_incumbent(self):
-        """Probe the new uv.exe before touching the destination; restore the incumbent if it will
-        not run."""
         for path, probe in (
             (INSTALL_PS1, "Get-UvExecutableVerdict"),
             (SETUP_PS1, "Get-SetupUvExecutableVerdict"),
@@ -665,8 +617,7 @@ class TestPinnedIndexClearsUvEnvParity:
             # An unbounded wait on a freshly downloaded binary hangs unattended installs.
             assert "WaitForExit(20000)" in text, f"{path.name}'s uv probe must bound its wait"
             probe_at = text.index(f"({probe} -Path $stagedUv)")
-            # Tri-state: a launch error or timeout is no verdict (breaks in containers/arm64);
-            # only a non-zero exit from the binary may block the install.
+            # A uv probe launch error or timeout is no verdict (breaks in containers/arm64).
             body = text.split(f"function {probe}", 1)[1].split("\n    }\n", 1)[0]
             # WaitForExit(ms) can return before the exit code is cached; empty is no verdict.
             assert (
@@ -695,7 +646,6 @@ class TestPinnedIndexClearsUvEnvParity:
             ), f"{path.name} must copy each executable under -ErrorAction Stop"
 
     def test_all_installers_disable_uv_config_for_pinned_installs(self):
-        """Pinned installs must set UV_NO_CONFIG=1 and drop UV_CONFIG_FILE, or discovered uv config wins."""
         sh = INSTALL_SH.read_text(encoding = "utf-8")
         assert "-u UV_CONFIG_FILE UV_NO_CONFIG=1" in sh, (
             "install.sh run_install_cmd must set UV_NO_CONFIG=1 and drop "
@@ -716,7 +666,6 @@ class TestPinnedIndexClearsUvEnvParity:
         ), "_install_env_for_cmd must set UV_NO_CONFIG=1 for pinned installs"
 
     def test_pip_fallbacks_disable_pip_config_files(self):
-        """Pinned pip fallbacks must set PIP_CONFIG_FILE to os.devnull, or pip config still adds indexes."""
         stack = STACK_PY.read_text(encoding = "utf-8")
         assert 'env["PIP_CONFIG_FILE"] = os.devnull' in stack, (
             "_install_env_for_cmd must point PIP_CONFIG_FILE at os.devnull for "
@@ -737,10 +686,7 @@ class TestPinnedIndexClearsUvEnvParity:
         ), "setup.ps1 must save/restore PIP_CONFIG_FILE around the pinned scrub"
 
     def test_setup_ps1_bounds_unknown_leaf_pinned_torch(self):
-        """setup.ps1's custom-leaf branch must bound all three torch packages, or a mirror can lift
-        the venv."""
         text = SETUP_PS1.read_text(encoding = "utf-8")
-        # Custom-leaf branch bounds torch and both companions, like the other installers.
         for spec in (
             '$cudaTorchSpec = "torch>=2.4,<2.12.0"',
             '$cudaVisionSpec = "torchvision>=0.19,<0.27.0"',
@@ -758,7 +704,6 @@ class TestPinnedIndexClearsUvEnvParity:
         ), "setup.ps1's CUDA branch must install the trio it built"
 
     def test_setup_ps1_bounds_pinned_cpu_torch(self):
-        """Pinned CPU installs in setup.ps1 must bound the trio, since the /cpu index serves newer torch."""
         text = SETUP_PS1.read_text(encoding = "utf-8")
         for spec in (
             '$cpuTorchSpec  = "torch>=2.4,<2.12.0"',
@@ -783,9 +728,6 @@ class TestPinnedIndexClearsUvEnvParity:
         )
 
     def test_setup_ps1_stale_check_requires_rocm_digit(self):
-        """The stale-venv check must use the same EXACT rocm/gfx gate as the install
-        selection (Test-PipRocmFamilyLeaf), or a custom rocm-* / suffixed rocm7.2-private
-        leaf is stale-compared as a family and force-reinstalls on every studio update."""
         text = SETUP_PS1.read_text(encoding = "utf-8")
         anchor = text.find("$_pinLeaf = Get-TorchIndexLeaf $_pinnedIdx")
         assert anchor >= 0, "setup.ps1 stale check must classify the pinned leaf"
@@ -802,7 +744,7 @@ class TestPinnedIndexClearsUvEnvParity:
 
 
 class TestIndexPathSlashTrimParity:
-    """Trim trailing slashes from the path only, so a query token ending in / is not corrupted."""
+    """Trim slashes from the path only, so a query token ending in / is not corrupted."""
 
     def test_helper_defined_in_all_installers(self):
         assert "def _trim_index_path_slashes(" in STACK_PY.read_text(encoding = "utf-8")
@@ -822,10 +764,6 @@ class TestIndexPathSlashTrimParity:
 
 
 class TestInstallOutputRedactionParity:
-    """uv/pip failure text embeds the failing --index-url verbatim, so a captured install
-    log dumped on error can leak a user:token@ or ?token= secret. Every installer must
-    DEFINE a redaction helper and WIRE it into the captured-output print path."""
-
     def test_helper_defined_in_all_installers(self):
         assert "def _redact_install_output(" in STACK_PY.read_text(encoding = "utf-8")
         assert "_redact_install_output()" in INSTALL_SH.read_text(encoding = "utf-8")
@@ -846,8 +784,6 @@ class TestInstallOutputRedactionParity:
 
 
 class TestPipNoIndexScrubParity:
-    """Pinned pip fallbacks must scrub PIP_NO_INDEX and PIP_INDEX_URL, which defeat the pinned index."""
-
     def test_python_scrubs_pip_no_index_and_pip_index_url(self):
         text = STACK_PY.read_text(encoding = "utf-8")
         assert '"PIP_NO_INDEX"' in text
@@ -860,13 +796,12 @@ class TestPipNoIndexScrubParity:
 
 
 class TestNoTorchPersistenceParity:
-    """UNSLOTH_NO_TORCH is not exported on update, so the install manifest must record no-torch mode."""
+    """UNSLOTH_NO_TORCH is not exported on update, so the manifest must record no-torch mode."""
 
     def test_the_stack_records_the_mode_it_installed(self):
         text = STACK_PY.read_text(encoding = "utf-8")
         assert "no_torch = NO_TORCH" in text
         assert "install_manifest.recorded_no_torch()" in text
-        # Marker written before the dependency pass so a killed pass still records the mode.
         assert text.index("install_manifest.set_no_torch_marker(NO_TORCH)") > text.index(
             "if install_manifest.remove_manifest():"
         )
@@ -889,7 +824,6 @@ class TestNoTorchPersistenceParity:
         )
 
     def test_both_sides_accept_the_same_spellings(self):
-        # Consumers must accept the same 1|true|yes|on set as the installers.
         assert "'^\\s*(?i:true|1|yes|on)\\s*$'" in SETUP_PS1.read_text(encoding = "utf-8")
         manifest = (REPO_ROOT / "studio" / "install_manifest.py").read_text(encoding = "utf-8")
         assert 'NO_TORCH_TRUTHY: Tuple[str, ...] = ("1", "true", "yes", "on")' in manifest
@@ -897,9 +831,9 @@ class TestNoTorchPersistenceParity:
 
 
 class TestAmdBnbFloorParity:
-    """bitsandbytes must be at least 0.50.0 on AMD GPUs, since 0.49.2 and older NaN at 4-bit decode."""
+    """bitsandbytes 0.49.2 and older NaN at 4-bit decode on AMD GPUs."""
 
-    FLOOR = "0.50.0"
+    FLOOR = "0.50.2"
     PYPROJECT = REPO_ROOT / "pyproject.toml"
 
     def test_amd_extra_floor(self):
@@ -935,8 +869,6 @@ class TestAmdBnbFloorParity:
                     )
 
     def test_fallback_is_not_reported_as_broken(self):
-        """The fallback now installs the first fixed release, so neither installer
-        may still call 4-bit decode broken on ROCm."""
         for path in (INSTALL_SH, STACK_PY):
             text = path.read_text(encoding = "utf-8")
             assert (
@@ -947,15 +879,13 @@ class TestAmdBnbFloorParity:
             ), f"{path.name} still reports the repaired PyPI fallback as broken"
 
     def test_aarch64_is_not_told_it_has_a_rocm_backend(self):
-        """bitsandbytes ships no ROCm kernels in its aarch64 wheel at any version, so
-        neither installer may hand aarch64 the x86_64 "carries the ROCm 4-bit fix"
-        message, and both must warn that 4-bit needs a source build there."""
+        """bitsandbytes ships no ROCm kernels in its aarch64 wheel."""
         sh = INSTALL_SH.read_text(encoding = "utf-8")
         assert "_bnb_rocm_arch_has_binary()" in sh
         assert "_warn_bnb_no_rocm_binary()" in sh
         assert (
-            sh.count("_warn_bnb_no_rocm_binary\n") >= 2
-        ), "install.sh must warn on aarch64 after both the pre-release and the fallback install"
+            sh.count("_warn_bnb_no_rocm_binary\n") >= 1
+        ), "install.sh must warn on aarch64 after the bitsandbytes install"
         py = STACK_PY.read_text(encoding = "utf-8")
         assert "def _bnb_rocm_arch_has_binary(" in py
         assert "_bnb_rocm_arch_has_binary()" in py
@@ -966,8 +896,6 @@ class TestAmdBnbFloorParity:
 
 
 class TestInstallUvCacheRootParity:
-    """Both top-level installers must expose the same automatic cache policy."""
-
     def test_option_and_environment_names_match(self):
         sh = INSTALL_SH.read_text(encoding = "utf-8")
         ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
@@ -1006,9 +934,7 @@ class TestInstallUvCacheRootParity:
                 assert metadata_suffix in source, metadata_suffix
 
     def test_both_installers_record_the_cache_they_chose(self):
-        """`unsloth studio update` reads this to reuse the install's cache. Content
-        cannot decide it: install.sh:705 points the backend at the Studio cache even in
-        shared mode, so a runtime install leaves bytes in the losing one."""
+        """Cache content cannot decide: install.sh uses the Studio cache at runtime even in shared mode."""
         sh = INSTALL_SH.read_text(encoding = "utf-8")
         ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
         cli = (REPO_ROOT / "unsloth_cli" / "commands" / "studio.py").read_text(encoding = "utf-8")
@@ -1017,7 +943,6 @@ class TestInstallUvCacheRootParity:
             assert "uv-cache-dir" in source
 
         assert "_record_uv_cache_choice() {" in sh
-        # Every mode must record, or a previous install's marker survives.
         call_sites = [
             match.start()
             for match in re.finditer(
@@ -1032,11 +957,11 @@ class TestInstallUvCacheRootParity:
             < min(call_sites)
             < sh.index("_UV_CACHE_MODE=isolated")
         ), "the custom branch records before it returns"
-        # Custom, isolated and selection record; UV_NO_CACHE deliberately records nothing.
+        # UV_NO_CACHE deliberately records nothing.
         assert ps1.count("Write-StudioUvCacheMarker -StudioRoot") == 3, ps1.count(
             "Write-StudioUvCacheMarker -StudioRoot"
         )
-        # A marker is a preference, so writes must not fail; helpers after it use Stop on purpose.
+        # Marker writes must not fail; later helpers use Stop on purpose.
         marker_write = ps1[
             ps1.index("function Write-StudioUvCacheMarker") : ps1.index(
                 "function Test-StudioUvNoCache"
@@ -1052,8 +977,6 @@ class TestInstallUvCacheRootParity:
         assert "UV_CACHE_DIR=$(_absolutize_uv_cache_dir)" in sh
         assert "IsPathRooted" in ps1
 
-        # Asserts both installers carry the same selection rules, even where no shell can run.
-        # The marker outranks uv's default while it is still warm.
         assert "cache/uv-cache-dir" in sh
         assert "function Read-StudioUvCacheMarker" in ps1
         for source in (sh, ps1):
@@ -1062,7 +985,6 @@ class TestInstallUvCacheRootParity:
         assert "1|y|yes|t|true|on)" in sh
         assert '@("1", "y", "yes", "t", "true", "on")' in ps1
         assert '_UV_TRUE = ("1", "y", "yes", "t", "true", "on")' in cli
-        # uv leaves UV_CACHE_DIR empty under --no-cache, so check it before recording a cache.
         assert "_uv_no_cache_requested() {" in sh
         assert "function Test-StudioUvNoCache" in ps1
         sh_custom = sh[sh.index("_UV_CACHE_MODE=custom") :].split("return 0", 1)[0]
@@ -1082,12 +1004,11 @@ class TestInstallUvCacheRootParity:
         # `##*-v` on archive-v1-v leaves an empty version, which must also be rejected.
         bucket_sh = sh.split("_uv_is_bucket_name() {", 1)[1].split("\n}", 1)[0]
         assert "''|*[!0-9]*) return 1 ;;" in bucket_sh, bucket_sh
-        # Split at the next function: bodies are indented, so "\n}" overshoots.
+        # Split at the next function: bodies are indented, so " }" overshoots.
         bucket_ps1 = ps1.split("function Test-StudioUvBucketName", 1)[1].split(
             "function Test-StudioUvCacheWritable", 1
         )[0]
         assert "IsNullOrEmpty($suffix)" in bucket_ps1, bucket_ps1
-        # Case folding is measured, not assumed: APFS/NTFS fold, ext4 does not.
         assert "ToLowerInvariant()" in bucket_ps1, bucket_ps1
         assert "-cin" not in bucket_ps1, bucket_ps1
         assert "[switch]$Fold" in bucket_ps1, bucket_ps1
@@ -1128,7 +1049,6 @@ class TestInstallUvCacheRootParity:
             re.findall(r'"([a-z\-]+)"', bucket_ps1.split("-in @(", 1)[1].split("))", 1)[0])
         )
         assert kinds_ps1 == probe_kinds, sorted(kinds_ps1 ^ probe_kinds)
-        # The CLI must apply the same suffix rule or update prefers a rejected cache.
         assert "def _uv_is_bucket_name(name: str) -> bool:" in cli
         assert (
             '_UV_CACHE_BUCKETS = ("archive", "builds", "built-wheels", "wheels", "sdists")' in cli
@@ -1138,7 +1058,6 @@ class TestInstallUvCacheRootParity:
         assert "function Test-StudioUvCacheWritable" in ps1
         assert "_uv_cache_root_is_writable() {" in sh
         assert "function Test-StudioUvCacheRootWritable" in ps1
-        # Root writable does not imply buckets are; both sites must check both.
         assert "_uv_cache_is_writable() {" in sh
         assert "function Test-StudioUvCacheUsable" in ps1
         sh_launch = sh.split("_prepare_studio_uv_cache_for_launch() {", 1)[1].split("\n}", 1)[0]
@@ -1147,7 +1066,6 @@ class TestInstallUvCacheRootParity:
         assert "Test-StudioUvCacheUsable" in ps1_launch, ps1_launch
         # uv renames into these dirs, and create can be granted while unlink is denied.
         root_sh = sh.split("_uv_cache_root_is_writable() {", 1)[1].split("\n}", 1)[0]
-        # Judge by the probe being gone, with retries: scanners hold handles transiently.
         assert '[ -e "$_uv_root_probe" ] || break' in root_sh, root_sh
         assert "_uv_root_tries" in root_sh, root_sh
         root_ps1 = ps1.split("function Test-StudioUvCacheRootWritable", 1)[1].split("\n    }", 1)[0]
@@ -1179,7 +1097,6 @@ class TestInstallUvCacheRootParity:
         )
         commit_start = sh.index("_commit_studio_venv_replacement() {")
         commit_body = sh[commit_start : sh.index("\n}", commit_start)]
-        # Before the venv flag, so a signal between them reverts the marker.
         assert commit_body.index("_UV_MARKER_SAVED=false") < commit_body.index(
             "_VENV_ROLLBACK_ACTIVE=false"
         )
@@ -1194,7 +1111,6 @@ class TestInstallUvCacheRootParity:
             "if (-not $script:StudioVenvRollbackActive) { return }"
         )
 
-        # The unlink keeps a symlinked marker from truncating its target and can fail silently.
         for body in (
             sh[sh.index("_record_uv_cache_choice() {") : sh.index("_restore_uv_cache_marker() {")],
             sh[sh.index("_restore_uv_cache_marker() {") :][:600],
@@ -1207,7 +1123,6 @@ class TestInstallUvCacheRootParity:
                 "function Test-StudioUvNoCache"
             )
         ]
-        # One resolver for all four paths, or they disagree once UV_WORKING_DIR is set.
         assert ps1.count("Resolve-StudioUvCachePath -Cache") == 4, ps1.count(
             "Resolve-StudioUvCachePath -Cache"
         )
@@ -1220,11 +1135,10 @@ class TestInstallUvCacheRootParity:
             ]
             assert "Get-Item -LiteralPath $markerFile -Force" in window, window
 
-        # 5.1 reads the BOM-less UTF-8 marker as ANSI; source check since pwsh 7 passes either way.
+        # 5.1 reads BOM-less UTF-8 as ANSI; source check since pwsh 7 passes either way.
         read_back = ps1_marker.index("Get-Content -LiteralPath $markerFile")
         assert "-Encoding UTF8" in ps1_marker[read_back : read_back + 220], ps1_marker[read_back:]
 
-        # One flag decides both rollbacks, so a signal cannot restore half a committed install.
         assert commit_body.index("_STUDIO_INSTALL_COMMITTED=true") < commit_body.index(
             "_UV_MARKER_SAVED=false"
         )
@@ -1251,15 +1165,13 @@ class TestInstallUvCacheRootParity:
         assert "${XDG_CACHE_HOME}/uv" in sh
         assert "${HOME}/.cache/uv" in sh
         assert 'Join-Path (Join-Path $env:LOCALAPPDATA "uv") "cache"' in ps1
-        # The warmth scan lives in Test-StudioUvCachePopulated, so slice from there.
         selector = ps1.split("function Test-StudioUvBucketName", 1)[1].split(
             "function Set-StudioUvCacheForLaunch", 1
         )[0]
         assert "Get-ChildItem -LiteralPath $Cache -Directory -Force" in selector
         assert "Get-ChildItem -LiteralPath $bucket.FullName -File -Recurse -Force" in selector
-        # Must not fail closed: one denied subdirectory would read as an empty cache.
         assert "-ErrorAction SilentlyContinue -ErrorVariable scanErrors" in selector
-        # The scan only; later helpers use Stop on purpose, so the slice ends at the next function.
+        # Later helpers use Stop on purpose, so the slice ends at the next function.
         bucket_loop = selector.split("foreach ($bucket in $buckets)", 1)[1].split(
             "function Test-StudioUvCacheRootWritable", 1
         )[0]
@@ -1321,8 +1233,6 @@ class TestInstallUvCacheRootParity:
 
 
 class TestWindowsMountPointVolumes:
-    """Volumes can mount at a directory, so free space must come from Win32_Volume, not the drive root."""
-
     def test_free_space_asks_the_mounted_volume_first(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         assert "Win32_Volume" in text, "install.ps1 does not consult the mount-point view"
@@ -1344,8 +1254,6 @@ class TestWindowsMountPointVolumes:
 
 
 class TestDiskFullDiagnosisReachesTauri:
-    """The diagnosis must be folded into the ERROR_DEFAULT marker, the only text --tauri users see."""
-
     def test_shell_folds_the_diagnosis_into_the_marker(self):
         text = INSTALL_SH.read_text(encoding = "utf-8")
         assert (
@@ -1354,8 +1262,6 @@ class TestDiskFullDiagnosisReachesTauri:
         ), "install.sh keeps the disk-full diagnosis out of the Tauri message"
 
     def test_windows_folds_the_diagnosis_into_the_failure_message(self):
-        """Appended inside Exit-InstallFailure, so every caller carries it rather than the one
-        site that remembered to build a suffix."""
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         body = text.split("function Exit-InstallFailure", 1)[1].split("\n    }", 1)[0]
         append = body.index('$Message = "$Message$_diskSuffix"')
@@ -1363,7 +1269,6 @@ class TestDiskFullDiagnosisReachesTauri:
         assert append < marker, "the diagnosis is appended after the Tauri marker is written"
 
     def test_windows_measures_in_both_modes(self):
-        # Outside the non-Tauri console branch, or --tauri never measures.
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         body = text.split("function Exit-InstallFailure", 1)[1].split("\n    }", 1)[0]
         probe = body.index("Get-StudioFreeSpaceBytes")
@@ -1374,8 +1279,6 @@ class TestDiskFullDiagnosisReachesTauri:
 
 
 class TestDiskFullDiagnosisCoversTheBiggestWrites:
-    """Diagnosis goes on the shared exit funnel, as venv and torch writes fail long before studio setup."""
-
     def test_windows_attaches_it_to_the_shared_exit(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         body = text.split("function Exit-InstallFailure", 1)[1].split("\n    }", 1)[0]
@@ -1393,18 +1296,14 @@ class TestDiskFullDiagnosisCoversTheBiggestWrites:
         ), "argument parsing exits before the helper exists"
 
     def test_the_shell_does_not_report_it_twice(self):
-        """The studio-setup branch reports with its own wording, and the trap runs afterwards."""
         text = INSTALL_SH.read_text(encoding = "utf-8")
         assert "_DISK_FULL_REPORTED=true" in text
         assert '"${_DISK_FULL_REPORTED:-false}" != true' in text
 
 
 class TestDiagnosticsNeverCostTheRollback:
-    """Measure, then restore, then report; a failed report write under set -e would abort the exit trap."""
-
     def test_the_shell_restores_before_it_reports(self):
-        """Measure first, restore, then report. Reporting before the restore lets a failed write
-        abort the trap; measuring after it reads a disk the restore has just emptied."""
+        """Measuring after the restore reads a disk the restore has just emptied."""
         text = INSTALL_SH.read_text(encoding = "utf-8")
         body = text.split("_on_install_exit() {", 1)[1].split("\n}", 1)[0]
         measure = body.index("_set_disk_full_suffix || true")
@@ -1433,8 +1332,6 @@ class TestDiagnosticsNeverCostTheRollback:
             assert line.endswith("|| true"), f"under set -e this write can abort the trap: {line}"
 
     def test_the_windows_diagnosis_cannot_escape(self):
-        """PowerShell has no `set -e`, but the installer body runs under $ErrorActionPreference
-        Stop, so a write to a closed handle throws. Containing it is the same requirement."""
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         body = text.split("function Exit-InstallFailure", 1)[1].split("\n    }", 1)[0]
         probe = body.index("Get-StudioFreeSpaceBytes")
@@ -1444,8 +1341,6 @@ class TestDiagnosticsNeverCostTheRollback:
 
 
 class TestDiskFullRemedyDescribesWhatHappened:
-    """The out-of-space remedy must depend on what happened to the old environment, not on the flag used."""
-
     @pytest.mark.parametrize(
         "path, leftover",
         [
@@ -1471,7 +1366,6 @@ class TestDiskFullRemedyDescribesWhatHappened:
         ids = ["install.sh", "install.ps1"],
     )
     def test_the_already_discarded_case_reads_the_outcome_not_the_flag(self, path, succeeded):
-        """Inferring it from the flag also claims a fresh install discarded something."""
         text = path.read_text(encoding = "utf-8")
         block = text.split("is very likely the cause", 1)[0][-2200:]
         assert succeeded in block, f"{path.name} infers the discard from the request"
@@ -1483,8 +1377,6 @@ class TestDiskFullRemedyDescribesWhatHappened:
         ids = ["install.sh", "install.ps1"],
     )
     def test_the_flag_is_not_advised_to_a_run_that_used_it(self, path):
-        """The remedy's payload is the opt-out's name, so offering it to someone who already
-        passed it describes a re-run that fails the same way."""
         text = path.read_text(encoding = "utf-8")
         block = text.split("is very likely the cause", 1)[0][-2200:]
         assert (
@@ -1495,8 +1387,6 @@ class TestDiskFullRemedyDescribesWhatHappened:
 
 
 class TestVolumeLookupsResolveLinks:
-    """Volume lookups must resolve junctions and symlinks, which misreport the volume a path is on."""
-
     def test_both_volume_lookups_go_through_the_resolver(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         assert "function Resolve-StudioVolumeQueryPath" in text
@@ -1520,8 +1410,6 @@ class TestVolumeLookupsResolveLinks:
 
 
 class TestNoRollbackDoesNotNarrowDeviceDetection:
-    """Take the XPU verdict before discarding the old tree, or Intel Arc gets CPU wheels."""
-
     def test_the_verdict_is_taken_before_the_tree_is_deleted(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         discard = text.split("if ($script:StudioNoRollback) {", 1)[1].split(
@@ -1548,8 +1436,6 @@ class TestNoRollbackDoesNotNarrowDeviceDetection:
 
 
 class TestTheVolumeQueryIsBounded:
-    """Win32_Volume query must run out of process with a deadline, as WMI can block forever."""
-
     def test_it_runs_out_of_process_with_a_deadline(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         helper = text.split("function Get-StudioVolumeList", 1)[1].split(
@@ -1577,8 +1463,6 @@ class TestTheVolumeQueryIsBounded:
 
 
 class TestFreeSpaceIsNeverServedFromTheCache:
-    """Cached volume rows are stale for FreeSpace, so the disk-full check must ask for a fresh figure."""
-
     def test_the_free_space_caller_asks_for_a_fresh_answer(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         helper = text.split("function Get-StudioFreeSpaceBytes", 1)[1].split(
@@ -1588,8 +1472,6 @@ class TestFreeSpaceIsNeverServedFromTheCache:
 
 
 class TestVolumeLookupRefusesToGuess:
-    """Unrooted Volume{GUID} paths are rejected, since GetFullPath would anchor them to the cwd."""
-
     def test_the_matcher_rejects_an_unrooted_path(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         helper = text.split("function Select-StudioVolumeForPath", 1)[1].split(
@@ -1606,7 +1488,7 @@ class TestVolumeLookupRefusesToGuess:
 
 
 class TestRemovalIsConfirmedWithLinkAwareSemantics:
-    """Removal is confirmed link-aware: Test-Path follows a dangling reparse point and reports it absent."""
+    """Test-Path follows a dangling reparse point and reports it absent."""
 
     def test_the_retry_helper_uses_the_link_aware_check(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
@@ -1620,8 +1502,6 @@ class TestRemovalIsConfirmedWithLinkAwareSemantics:
 
 
 class TestArm64MigrationDoesNotPromiseWhatTheFlagDeletes:
-    """Only promise the kept unsloth_studio.arm64.* environment when --no-rollback did not discard it."""
-
     def test_the_promise_is_gated_on_the_flag_too(self):
         text = INSTALL_PS1.read_text(encoding = "utf-8")
         gate = text.split("the ARM64 environment is kept under", 1)[0][-400:]
@@ -1637,10 +1517,6 @@ class TestArm64MigrationDoesNotPromiseWhatTheFlagDeletes:
 
 
 class TestNoRollbackNeverPromisesAKeptCopy:
-    """Every message printed before a call that may discard has to vary on the flag. Three sites
-    promised a recoverable copy and then deleted it: the ordinary reinstall, the ARM64 mismatch
-    rebuild, and the Windows-on-ARM native-CUDA migration rebuild (#11313)."""
-
     @pytest.mark.parametrize(
         "path, flag",
         [

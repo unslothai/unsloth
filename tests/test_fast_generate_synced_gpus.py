@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastModel generate() with synced_gpus = True (expert parallel sets it) decodes over a growing cache: a rank that
-finishes first keeps stepping until every rank is done, past a static cache sized for its own max length (Kaggle
-2x T4, OLMoE ep=2: 'expanded size of the tensor (25) must match the existing size (24)' on the shorter rank)."""
-
 import types
 
 import pytest
@@ -38,9 +34,7 @@ def test_synced_gpus_decodes_over_a_growing_cache(synced):
 
     def spy(*args, **kw):
         seen.update(kw)
-        return kw[
-            "input_ids"
-        ]  # synced_gpus needs a process group: only the cache decision is checked here
+        return kw["input_ids"]  # synced_gpus needs a process group; check only the cache choice.
 
     model._old_generate = spy
     ids = torch.randint(3, 64, (1, 8), generator = torch.Generator().manual_seed(0))

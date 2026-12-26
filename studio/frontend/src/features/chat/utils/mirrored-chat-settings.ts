@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Re-validate before sending: the backend rejects the whole patch on one bad field.
+// The backend rejects the whole patch on one bad field.
 
 import type { PersistedChatSettings } from "../api/chat-settings-api";
 import type { ResearchMcpSource } from "../types/research";
@@ -38,7 +38,6 @@ const MIRRORED_BOOLEAN_KEYS = [
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "searchImages",
@@ -52,7 +51,7 @@ const MIRRORED_BOOLEAN_KEYS = [
 ] as const satisfies readonly (keyof PersistedChatSettings)[];
 
 const MIRRORED_ENUM_VALUES = {
-  // "full" (Full access) is session-only and never persisted.
+  // "full" (Full access) is session-only, never persisted.
   permissionMode: ["ask", "auto", "off"],
   sandboxLevel: ["high", "low"],
   ragMode: ["hybrid", "lexical", "dense"],
@@ -63,12 +62,11 @@ const MIRRORED_ENUM_VALUES = {
   Record<keyof PersistedChatSettings, readonly string[]>
 >;
 
-// One year, the ceiling the backend payload and run route enforce.
 export const MAX_RESEARCH_MODEL_TIMEOUT_SECONDS = 365 * 24 * 3600;
-// 0 is the unlimited sentinel; a stored 1..9 would 400 every run.
+// 0 means unlimited; a stored 1..9 would 400 every run.
 export const MIN_FINITE_RESEARCH_MODEL_TIMEOUT_SECONDS = 10;
 
-// Must match the backend payload's ge/le bounds.
+// Must match backend ge/le bounds.
 const MIRRORED_NUMBER_BOUNDS = {
   ragTopK: { min: 1, max: 50, integer: true },
   ragAutoInjectMinScore: { min: 0, max: 1, integer: false },
@@ -95,6 +93,7 @@ export const MIRRORED_SETTING_KEYS = [
   ) as (keyof typeof MIRRORED_NUMBER_BOUNDS)[]),
   "researchWebsitePolicy",
   "researchMcpSources",
+  "mcpChatServerIds",
   "ragSource",
 ] as const satisfies readonly (keyof PersistedChatSettings)[];
 
@@ -195,7 +194,7 @@ export function assignSanitizedMirroredSettings(
   if (ragSource) settings.ragSource = ragSource;
 }
 
-/** Legacy "true"/"false" values are rejected by the backend, so migrate before backfill. */
+/** Backend rejects legacy "true"/"false"; migrate before backfill. */
 export function normalizeStoredRagAutoInject(
   raw: string,
 ): "auto" | "on" | "off" {
@@ -203,7 +202,7 @@ export function normalizeStoredRagAutoInject(
   return raw === "false" ? "off" : "auto";
 }
 
-/** speculativeType and gpuMemoryMode pair with loaded* shadows; never move just one half. */
+/** speculativeType and gpuMemoryMode have loaded* shadows; move both or neither. */
 export function loadShadowOwnsMirroredSetting(
   key: string,
   shadows: {
@@ -216,7 +215,6 @@ export function loadShadowOwnsMirroredSetting(
   return false;
 }
 
-// storage predating the level control holds only the confirm toggle: on -> ask, off -> off.
 export function normalizeStoredPermissionMode(
   rawMode: string | null,
   legacyConfirm: boolean | null,

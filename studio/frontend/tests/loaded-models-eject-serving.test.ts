@@ -47,6 +47,22 @@ test("a kept model unloads by its checkpoint and leaves the active one", async (
   );
 });
 
+test("ejecting New chat's model from another chat leaves New chat without it", async () => {
+  for (const [newChatModel, after] of [
+    [KEPT, ""],
+    [ACTIVE, ACTIVE],
+  ]) {
+    stub.resetStub({
+      active: ACTIVE,
+      loaded: [ACTIVE, "kept-b"],
+      servingCheckpoints: [ACTIVE, KEPT],
+    });
+    stub.state.newChatModel = newChatModel;
+    assert.deepEqual(await ejectLoadedModel(servingRow()), { status: "ejected" });
+    assert.equal(stub.state.newChatModel, after);
+  }
+});
+
 test("a kept model already gone unloads nothing", async () => {
   stub.resetStub({
     active: ACTIVE,

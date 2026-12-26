@@ -154,11 +154,86 @@ def _reshard_case(rank, world, tmp):
     }
 
 
+def _block_case(world, tmp):
+    from torch.distributed.checkpoint import FileSystemReader
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import Replicate, Shard, distribute_tensor
+
+    native, A = _load_native(), _load_adamw_4bit()
+    mesh = init_device_mesh("cpu", (world,))
+    shapes = {"lora_B": (256, 16), "experts": (5, 32, 128)}
+
+    def model(placement):
+        net = torch.nn.Module()
+        for name, shape in shapes.items():
+            val = torch.ones(shape)
+            if placement is not None:
+                val = distribute_tensor(val, mesh, [placement])
+            net.register_parameter(name, torch.nn.Parameter(val))
+        return net
+
+    torch.manual_seed(1234)
+    net = model(Shard(0))
+    opt = _opt(A, net)
+    for _ in range(3):
+        for p in net.parameters():
+            p.grad = torch.randn_like(p)
+        opt.step()
+    saved = _local_state(opt)
+    # Full file keeps dense Adam entries and scales.
+    full = os.path.join(tmp, "optimizer.pt")
+    native.native_save_optimizer(net, opt, full)
+    loaded = torch.load(full, map_location = "cpu", weights_only = True)
+    entries = loaded["state"]
+    assert all(set(st) == {"step", "exp_avg", "exp_avg_sq"} for st in entries.values())
+    scales = {k: tuple(v.shape) for k, v in loaded["_unsloth_m_scale"].items()}
+    assert scales == {"lora_B": (world, 16), "experts": (world, 96)}, scales
+    fresh = model(Shard(0))
+    restored = _opt(A, fresh)
+    native.native_load_optimizer(fresh, restored, full)
+    diff = _state_diff(saved, _local_state(restored))
+    assert not diff, diff
+    dense = model(Shard(0))
+    adamw = torch.optim.AdamW(dense.parameters())
+    native.native_load_optimizer(dense, adamw, full)
+    assert all(set(adamw.state[p]) == {"step", "exp_avg", "exp_avg_sq"} for p in dense.parameters())
+
+    path = os.path.join(tmp, "blocks")
+    native.native_save_optimizer_sharded(net, opt, path)
+    md = FileSystemReader(path).read_metadata().state_dict_metadata
+    assert md["state.lora_B.m_scale"].size == (32, 1)
+    assert "state.lora_B.v_col" not in md
+    assert md["state.experts.m_codes"].size == (5, 2048)
+    assert md["state.experts.v_col"].size == (world, 128)
+    resumed = _opt(A, net)
+    native.native_load_optimizer_sharded(net, resumed, path)
+    assert not _state_diff(saved, _local_state(resumed))
+
+    plain = model(None)
+    unsharded = _opt(A, plain)
+    native.native_load_optimizer_sharded(plain, unsharded, path)
+    assert unsharded.state[plain.lora_B]["m_codes"].numel() == plain.lora_B.numel() // 2
+    assert unsharded.state[plain.experts]["v_col"].shape == (128,)
+
+    ref = opt.state_dict()["state"]
+    for placement in (Shard(1), Replicate()):
+        target = model(placement)
+        other = torch.optim.AdamW(target.parameters())
+        native.native_load_optimizer_sharded(target, other, path)
+        for i, p in enumerate(target.parameters()):
+            for key in ("exp_avg", "exp_avg_sq"):
+                assert torch.equal(other.state[p][key].full_tensor(), ref[i][key].full_tensor())
+    return {"exact": True}
+
+
 def _worker(rank, world, port, out, tmp, mode, env):
     os.environ.update(env)
     dist = _init(rank, world, port, timeout = 120)
     try:
-        r = _save_case(rank, world, tmp) if mode == "save" else _reshard_case(rank, world, tmp)
+        if mode == "blocks":
+            r = _block_case(world, tmp)
+        else:
+            r = _save_case(rank, world, tmp) if mode == "save" else _reshard_case(rank, world, tmp)
         out.put((rank, r))
     except BaseException as exc:
         import traceback
@@ -212,6 +287,12 @@ _CPU_FSDP2 = pytest.mark.skipif(
     tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (2, 7),
     reason = "torch < 2.7: CPU FSDP2 all-gather fails",
 )
+
+
+@_CPU_FSDP2
+def test_adamw_4bit_dcp_packs_lora_and_experts(tmp_path):
+    env = {"UNSLOTH_ADAMW_4BIT_DCP_PACKED": "1", "UNSLOTH_ADAMW_4BIT_COLUMNS": "1"}
+    assert all(r["exact"] for r in _run(str(tmp_path), 2, "blocks", env).values())
 
 
 @_CPU_FSDP2

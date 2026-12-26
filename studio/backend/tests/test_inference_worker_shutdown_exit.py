@@ -74,7 +74,7 @@ worker._exit_after_shutdown(Q())
 
 
 def test_shutdown_exit_still_relays_the_mirrored_stderr_tail(tmp_path):
-    # os._exit skips the atexit drain, which dropped every line the mirror pump had not relayed yet.
+    # os._exit skips the atexit drain, losing lines the mirror pump had not relayed.
     capture = WorkerStderrCapture(directory = str(tmp_path), prefix = "unsloth-test-")
     script = _MIRRORED_CHILD % {"backend": str(_BACKEND_ROOT), "path": capture.path}
     result = subprocess.run(
@@ -88,8 +88,7 @@ def test_shutdown_exit_still_relays_the_mirrored_stderr_tail(tmp_path):
 
 
 class _ReaderThatMissesTheLastWrites:
-    """The pump's first read returns empty; before the pump looks at stop, the worker writes its
-    last lines and stops the mirror, as when the pump thread is descheduled between the two."""
+    """Simulates a pump paused between an empty read and its stop check."""
 
     def __init__(self, stop, data: bytes):
         self.stop = stop

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video clips in dataset routes; the clip and image sets stay disjoint and share caption rules."""
-
 from __future__ import annotations
 
 import io
@@ -62,7 +60,6 @@ def ds_root(monkeypatch, tmp_path):
 
 
 def test_image_and_clip_extension_sets_are_disjoint():
-    """An extension in both sets would count as an image, so the kind counts would stop summing."""
     assert _DIFFUSION_DATASET_IMAGE_EXTS & _DIFFUSION_DATASET_CLIP_EXTS == set()
     assert _DIFFUSION_DATASET_MEDIA_EXTS == (
         _DIFFUSION_DATASET_IMAGE_EXTS | _DIFFUSION_DATASET_CLIP_EXTS
@@ -70,26 +67,22 @@ def test_image_and_clip_extension_sets_are_disjoint():
     assert len(_DIFFUSION_DATASET_MEDIA_EXTS) == len(_DIFFUSION_DATASET_IMAGE_EXTS) + len(
         _DIFFUSION_DATASET_CLIP_EXTS
     )
-    # Every extension is lowercase and dotted, since every test site compares Path.suffix.lower().
+    # Extensions must be lowercase and dotted: call sites compare Path.suffix.lower().
     for ext in _DIFFUSION_DATASET_MEDIA_EXTS:
         assert ext == ext.lower() and ext.startswith(".") and len(ext) > 1
 
 
 def test_routes_read_the_shared_clip_definition():
-    """The routes must not carry their own copy: a container the upload accepts but the
-    trainer's discovery does not read is a dataset that uploads fine and trains on nothing."""
+    """Routes must use the trainer's clip list, or uploads accept clips training never reads."""
     assert _DIFFUSION_DATASET_CLIP_EXTS == set(CLIP_EXTS)
 
 
 def test_trainer_clip_discovery_uses_the_same_set_when_it_is_present():
-    """Trainer clip discovery must use the shared extension set, or a clip is counted but never trained."""
     clips = pytest.importorskip("core.training.diffusion_h3_clips")
     assert set(clips._VIDEO_EXTS) == set(CLIP_EXTS)
 
 
 def test_clip_captions_resolve_through_the_same_rules_as_images(tmp_path):
-    """Identical caption rules, asserted by running BOTH kinds through the one resolver over the
-    same four cases. If any row ever differs, clip support has stopped being additive."""
     folder = tmp_path / "mixed"
     folder.mkdir()
     meta = {
@@ -121,7 +114,6 @@ def test_clip_captions_resolve_through_the_same_rules_as_images(tmp_path):
 
 
 def test_an_image_only_dataset_summarises_exactly_as_before(tmp_path):
-    """The regression guard on the additive claim: nothing about an image dataset moves."""
     folder = tmp_path / "styleset"
     folder.mkdir()
     _write_png(folder / "a.png")
@@ -166,7 +158,6 @@ def test_summary_counts_a_mixed_folder_by_kind(tmp_path):
 
 
 def test_info_lists_a_clip_only_dataset(client, ds_root):
-    """Clip-only folders were missing from the picker, so video training had no dataset."""
     folder = ds_root / "clipset"
     folder.mkdir()
     (folder / "one.mp4").write_bytes(_MP4_BYTES)
@@ -182,7 +173,6 @@ def test_info_lists_a_clip_only_dataset(client, ds_root):
 
 
 def test_info_still_skips_a_folder_holding_neither(client, ds_root):
-    """admission requires an image or a clip, not merely a folder"""
     folder = ds_root / "captions-only"
     folder.mkdir()
     (folder / "metadata.jsonl").write_text(
@@ -224,7 +214,6 @@ def test_info_never_offers_internal_dataset_folders_as_continuations(client, ds_
 
 
 def test_list_images_marks_clips_and_leaves_images_unchanged(client, ds_root):
-    """clips expose stem-keyed sidecars but have zero dimensions and are filtered by ``kind``"""
     folder = ds_root / "both"
     folder.mkdir()
     _write_png(folder / "still.png", size = (12, 9))
@@ -274,7 +263,6 @@ def test_upload_still_refuses_an_extension_of_neither_kind(client, ds_root):
 
 
 def test_upload_refuses_an_image_and_a_clip_sharing_a_stem(client, ds_root):
-    """cat.png and cat.mp4 share cat.txt, as two images do, so the refusal must cover both."""
     r = client.post(
         "/api/train/diffusion/dataset",
         data = {"name": "mixed"},
@@ -315,8 +303,7 @@ def test_upload_does_not_decode_a_clip_as_an_image(client, ds_root):
 
 
 def test_deleting_an_image_keeps_a_clip_of_the_same_stem_captioned(client, ds_root):
-    """Legacy folders can hold cat.png beside cat.mp4 (the upload refuses new ones). Deleting
-    the image must not strip the sidecar the surviving clip still reads."""
+    """Deleting the image must keep cat.txt, which the surviving clip of that stem reads."""
     folder = ds_root / "legacy"
     folder.mkdir()
     _write_png(folder / "cat.png")
@@ -331,9 +318,7 @@ def test_deleting_an_image_keeps_a_clip_of_the_same_stem_captioned(client, ds_ro
 
 
 def test_start_refuses_a_clip_only_folder_by_naming_the_clips(tmp_path):
-    """A clip folder is listed now, so a user can pick it and press Start. Discovery reads
-    stills, so the raw refusal is "No captioned images found ... provide per-image .txt
-    captions" -- wrong twice over on a folder where every clip has one."""
+    """Discovery reads stills only, so its no-captioned-images refusal is wrong for clips."""
     from core.training.diffusion_train_common import discover_image_caption_pairs
     from routes.training import _clip_dataset_refusal
 
@@ -355,8 +340,6 @@ def test_start_refuses_a_clip_only_folder_by_naming_the_clips(tmp_path):
 
 
 def test_start_refuses_a_mixed_folder_rather_than_training_the_images_alone(tmp_path):
-    """The sharper case: discovery SUCCEEDS on the images, so nothing raises and the run
-    trains on the still subset while the picker counted the clips as trainable items."""
     from core.training.diffusion_train_common import discover_image_caption_pairs
     from routes.training import _clip_dataset_refusal
 
@@ -376,7 +359,6 @@ def test_start_refuses_a_mixed_folder_rather_than_training_the_images_alone(tmp_
 
 
 def test_the_summary_reads_a_video_keyed_metadata_caption(tmp_path):
-    """The summary must read video-keyed metadata captions, or clip datasets report zero captions."""
     import json
 
     folder = tmp_path / "video-keyed"
@@ -445,7 +427,6 @@ def test_a_caption_holding_a_unicode_line_separator_is_not_dropped(tmp_path, sep
 
 
 def test_start_leaves_an_image_only_folder_alone(tmp_path):
-    """No clips, no refusal: the ordinary uncaptioned-folder error still speaks for itself."""
     from routes.training import _clip_dataset_refusal
 
     folder = tmp_path / "photo-style"
@@ -457,8 +438,7 @@ def test_start_leaves_an_image_only_folder_alone(tmp_path):
 
 
 def test_deleting_an_image_keeps_a_case_folded_clips_caption(client, ds_root, monkeypatch):
-    """Case-folding filesystems: CAT.mp4's sidecar is cat.txt, so an exact stem compare would delete
-    the caption the clip reads; uploads refuse such pairs, but folders can hold one."""
+    """On case-folding filesystems CAT.mp4 reads cat.txt, so an exact stem compare is wrong."""
     import routes.training as tr
 
     monkeypatch.setattr(tr, "_dataset_folder_is_case_insensitive", lambda folder: True)
@@ -475,14 +455,11 @@ def test_deleting_an_image_keeps_a_case_folded_clips_caption(client, ds_root, mo
 
 
 def test_deleting_an_image_still_drops_its_sidecar_where_case_is_kept(client, ds_root, monkeypatch):
-    """Here CAT.mp4 reads CAT.txt, so cat.txt belongs to the image alone and goes with it, or the
-    next cat.png inherits a caption written for something else."""
+    """Where case is kept, CAT.mp4 reads CAT.txt, so cat.txt belongs to the image alone."""
     import routes.training as tr
 
     folder = ds_root / "sensitive-case"
     folder.mkdir()
-    # cat.txt and CAT.txt must be two files; on a case-insensitive filesystem (the macOS and
-    # Windows defaults) they are one, so the case-kept layout cannot be built there.
     (folder / "probe.txt").write_text("", encoding = "utf-8")
     if (folder / "PROBE.txt").exists():
         pytest.skip("needs a case-sensitive filesystem to hold cat.txt and CAT.txt apart")

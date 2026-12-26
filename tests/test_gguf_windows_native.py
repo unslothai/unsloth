@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Checks the GGUF path rules on real Windows NTFS, so the ntpath simulation cannot drift."""
-
 from __future__ import annotations
 
 import ast
@@ -31,14 +29,12 @@ def _load_helper():
 
 
 def test_join_really_discards_the_prefix_for_a_drive_bearing_component():
-    """The mechanism behind #7897, on the real platform."""
     assert os.path.join(r"C:\exp\_gguf", r"D:\M\X.Q5_K_M.gguf") == r"D:\M\X.Q5_K_M.gguf"
     assert os.path.join(r"C:\exp", r"\\server\share\X.gguf") == r"\\server\share\X.gguf"
     assert os.path.join(r"C:\exp", r"\Models\X.gguf") == r"C:\Models\X.gguf"
 
 
 def test_glob_really_hides_dot_leading_gguf():
-    """Why the final listing moved off glob.glob."""
     with tempfile.TemporaryDirectory() as d:
         Path(d, ".BF16.gguf").write_bytes(b"GGUF")
         Path(d, "ok.gguf").write_bytes(b"GGUF")
@@ -47,7 +43,7 @@ def test_glob_really_hides_dot_leading_gguf():
 
 
 def test_posix_basename_would_not_have_fixed_it():
-    """os.path.basename is correct here but wrong on the Linux CI that tests it."""
+    """os.path.basename is right on Windows but wrong on the Linux CI."""
     import posixpath
 
     assert os.path.basename(r"D:\M\MyModel") == "MyModel"
@@ -72,7 +68,6 @@ def test_basename_on_native_windows(base, expected):
 
 
 def test_output_stays_on_the_export_drive(tmp_path):
-    """Cross-drive: base model on D:, export on the runner's temp drive."""
     helper = _load_helper()
     gguf_dir = str(tmp_path / "run_gguf")
     os.makedirs(gguf_dir, exist_ok = True)
@@ -89,7 +84,6 @@ def test_output_stays_on_the_export_drive(tmp_path):
 
 @pytest.mark.skipif(not os.path.isdir("D:\\"), reason = "runner has no D: drive")
 def test_real_second_drive_end_to_end():
-    """A real base-model directory on D:, a real export dir on C:."""
     helper = _load_helper()
     base_dir = r"D:\Models\Merged Models\MyModel"
     os.makedirs(base_dir, exist_ok = True)

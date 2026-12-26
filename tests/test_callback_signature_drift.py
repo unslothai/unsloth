@@ -1,4 +1,5 @@
-"""Catches callback arity drift: a producer's try/except swallows the TypeError and nothing fires."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""A producer's try/except swallows callback arity TypeErrors, so nothing fires."""
 
 from __future__ import annotations
 
@@ -51,7 +52,7 @@ def _safe_parse(path: pathlib.Path):
     except (OSError, UnicodeDecodeError):
         _PARSE_CACHE[key] = None
         return None
-    # Fast prefilter: producers and consumers both spell `_callback`, so other files cannot matter.
+    # Prefilter: producers and consumers both spell `_callback`.
     if "_callback" not in text:
         _PARSE_CACHE[key] = None
         return None
@@ -67,7 +68,6 @@ def _safe_parse(path: pathlib.Path):
 
 
 def _callback_list_attrs_in_nodes(nodes) -> set[str]:
-    """Finds self._<name>_callbacks attributes assigned or appended in the given nodes, sharing one walk"""
     found = set()
     for node in nodes:
         if isinstance(node, ast.Assign):
@@ -95,7 +95,6 @@ def _callback_list_attrs_in_nodes(nodes) -> set[str]:
 
 
 def _producer_arities(tree: ast.AST) -> dict[str, int]:
-    """Return {cb_list_attr: max_arity} over all ``for cb in self._x_callbacks: cb(...)`` sites."""
     out: dict[str, int] = {}
     for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
         # One walk per class shared by both questions, or this goes quadratic.
@@ -129,7 +128,6 @@ def _producer_arities(tree: ast.AST) -> dict[str, int]:
 
 
 def _registration_attr_to_list(attr: str) -> str | None:
-    """add_step_callback -> _step_callbacks. Returns None if pattern doesn't match."""
     if attr.startswith("add_") and attr.endswith("_callback"):
         middle = attr[len("add_") : -len("_callback")]
         if middle:
@@ -142,18 +140,16 @@ def _registration_attr_to_list(attr: str) -> str | None:
 
 
 def _func_arity(node: ast.AST) -> tuple[int, bool] | None:
-    """Return (positional_arity, accepts_var_positional). None if not a function def."""
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
         return None
     args = node.args
     arity = len(args.posonlyargs) + len(args.args)
     accepts_var = args.vararg is not None
-    # Don't subtract self: we can't tell statically if this is a method.
+    # Keep self: we can't tell statically if this is a method.
     return arity, accepts_var
 
 
 def discover_producers(roots: list[pathlib.Path]) -> dict[str, list[tuple[pathlib.Path, int]]]:
-    """Walk every .py under each root and return {cb_list_attr: [(file, arity), ...]}."""
     producers: dict[str, list[tuple[pathlib.Path, int]]] = {}
     for root in roots:
         if not root or not root.exists():
@@ -170,7 +166,6 @@ def discover_producers(roots: list[pathlib.Path]) -> dict[str, list[tuple[pathli
 def check_registrations(
     roots: list[pathlib.Path], producers: dict[str, list[tuple[pathlib.Path, int]]]
 ):
-    """Checks in-file add_*_callback arity against canonical arity; returns (issues, skipped, ok_count)."""
     issues: list[str] = []
     skipped: list[str] = []
     ok_count = 0
@@ -241,7 +236,7 @@ def check_registrations(
 
 
 def _zoo_roots() -> list[pathlib.Path]:
-    """Roots in order: UNSLOTH_ZOO_SRC, the ../unsloth-zoo sibling, the pip package, which may lack mlx/."""
+    """The pip package may lack mlx/."""
     roots: list[pathlib.Path] = []
     env_src = os.environ.get("UNSLOTH_ZOO_SRC")
     if env_src:

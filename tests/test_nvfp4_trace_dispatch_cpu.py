@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-# CPU only: fake CUDA tensors stand in for the GPU; launcher stand-ins read each pointer, which fake tensors refuse.
+# Launcher stand-ins read each pointer, which fake tensors refuse.
 import contextlib
 import os
 import time
@@ -280,7 +280,7 @@ def test_declined_only_for_calls_without_a_real_pointer(N):
 
 
 def test_eager_guard_cost_is_small(N):
-    # Generous: the plain path measures well under 1 us; this catches only gross regressions.
+    # A generous bound that catches only gross regressions.
     packed, scale, global_scale = (torch.nn.Parameter(t, requires_grad = False) for t in _weights())
     X = torch.randn(1, 512)
     check = N._raw_launch_declined
@@ -295,8 +295,7 @@ def test_eager_guard_cost_is_small(N):
 
 
 def test_dequant_never_names_the_fake_device_to_the_driver(N, monkeypatch):
-    # torch.tensor(..., device = "cuda:7") and Python indexing (t[...]) set a device guard on the real driver: a
-    # 1 to 7 GPU host fails a fake cuda:7 trace there. The torch route uses neither on device tensors.
+    # torch.tensor(device="cuda:7") and t[...] set a real-driver device guard that fails on smaller hosts.
     real_tensor, real_getitem = torch.tensor, torch.Tensor.__getitem__
 
     def tensor(
@@ -340,8 +339,7 @@ def test_functorch_over_bias_alone_takes_torch_ops(N, transform):
 
 
 def test_backward_under_a_mode_after_an_eager_forward_takes_torch_ops(N, monkeypatch):
-    # The forward ran eagerly; its backward then runs under make_fx(real) or a TorchDispatchMode: no raw dX launch,
-    # whose uninitialized output a tracer would record in place of the matmul.
+    # A backward under a tracer must not launch raw dX: it would record uninitialized output.
     from torch.utils._python_dispatch import TorchDispatchMode
 
     launched = []
@@ -380,7 +378,7 @@ def test_backward_under_a_mode_after_an_eager_forward_takes_torch_ops(N, monkeyp
 
 @pytest.mark.parametrize("capability", CAPABILITIES)
 def test_direct_autograd_function_under_fake_mode_never_launches(N, monkeypatch, capability):
-    # A fake tensor's data_ptr() is 0 under a bare FakeTensorMode: a launch would read address 0, not raise.
+    # Under a bare FakeTensorMode data_ptr() is 0: a launch would read address 0, not raise.
     _gpu(N, monkeypatch, capability)
     mode = _fake_mode()
     X, packed, scale, global_scale = _fake_cuda(

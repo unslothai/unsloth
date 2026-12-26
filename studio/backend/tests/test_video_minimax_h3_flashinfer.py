@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 FlashInfer SM120 block levers (CPU): off by default, refused off sm_120 / without flashinfer >= 0.7.3 /
-for streamed or non-fp8/nvfp4 denoisers, exact weight repacks (row orders, NVFP4 scales, shared storage), the stock
-forward on calls the operators cannot take, and the release of the replaced stock weights."""
-
 import types
 
 import pytest
@@ -127,7 +123,7 @@ def test_install_packs_and_releases_one_block_at_a_time(monkeypatch):
     t = _stub_install(monkeypatch, events)
     out = fi.install_h3_flashinfer(t)
     assert out["blocks"] == 3 and out["reason"] is None
-    # the load-time peak holds one block's copies: each block's stock weights go before the next block is packed
+    # Each block's stock weights are released before the next is packed, to bound load-time peak.
     assert events == [
         ("pack", 0),
         ("check", 0),
@@ -269,7 +265,7 @@ def test_nvfp4_parts_dequantize_exactly_and_reswizzle_to_the_stored_scales():
 
 
 class _Small:
-    """H3-shaped block at small sizes (module constants patched): real torchao NVFP4 weights on CPU."""
+    """H3-shaped block with module constants patched small."""
 
     def __init__(self, monkeypatch, shared_qkv):
         pytest.importorskip("torchao.prototype.mx_formats.nvfp4_tensor")
@@ -327,7 +323,7 @@ def test_nvfp4_pack_is_exact_and_pre_needs_one_qkv_scale(monkeypatch, shared_qkv
     eps, took = fi._pack(blk, "nvfp4", ("pre", "out", "mlp"))
     assert eps == 1e-5
     assert took == (("pre", "out", "mlp") if shared_qkv else ("out", "mlp"))
-    # out-projection / FC2: the very same storage as the stock weight, scales in FlashInfer's 128x4 layout
+    # Out-projection and FC2 share the stock storage, with scales in FlashInfer's 128x4 layout.
     assert fi._buf(blk, "o_q").data_ptr() == o_codes.data_ptr()
     assert fi._buf(blk, "fc2_q").data_ptr() == fc2_codes.data_ptr()
     for name, lin in (("o", blk.attn.to_out[0]), ("fc2", blk.ff.net[2])):
@@ -345,7 +341,7 @@ def test_nvfp4_pack_is_exact_and_pre_needs_one_qkv_scale(monkeypatch, shared_qkv
         assert torch.equal(fi._buf(blk, "qkv_q"), fi._qkv_rows(q))
     else:
         assert not hasattr(blk, "_h3fi_qkv_q")
-    # buffers are non-persistent: the checkpoint's state dict is unchanged
+    # Buffers are non-persistent, so the state dict is unchanged.
     assert not any(k.startswith("_h3fi_") for k in blk.state_dict())
     fi._unpack(blk)
     assert not any(n.startswith("_h3fi_") for n, _ in blk.named_buffers())
@@ -359,7 +355,7 @@ def test_release_drops_only_the_replaced_stock_weights(monkeypatch):
     assert blk.attn.to_q.weight.numel() > 0  # pre stayed stock (unshared QKV scales): kept
     for m in (blk.attn.to_out[0], blk.ff.net[0].proj, blk.ff.net[2]):
         assert m.weight.numel() == 0 and m._unsloth_h3fi_released
-    assert fi._buf(blk, "o_q").numel() > 0  # the shared storage lives on in the buffer
+    assert fi._buf(blk, "o_q").numel() > 0
 
 
 @pytest.mark.parametrize(

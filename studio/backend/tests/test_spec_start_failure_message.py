@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Only an unknown architecture or tokenizer blames the prebuilt; a drafter context that could not be created is memory."""
+"""Which spec start failures blame the prebuilt and which are memory."""
 
 import pytest
 
@@ -80,7 +80,7 @@ def test_a_failure_after_the_drafter_started_loading_still_drops_it():
         f"E cmn  common_init_: failed to create context with model '{_DRAFTER}'\n"
     )
     assert not _target_failed_before_drafter(out, _DRAFTER)
-    # The drafter's own context failing is the drafter's fault even if the load line scrolled out.
+    # The drafter context failure is the drafter's fault even if the load line scrolled out.
     assert not _target_failed_before_drafter(out.split("\n", 2)[2], _DRAFTER)
 
 

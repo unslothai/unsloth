@@ -2,9 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type OnceLoader<T> = {
-  /** The loaded value, or null until the first load resolves. */
   current: () => T | null;
-  /** Starts the load once; concurrent callers share it, and a failure lets the next call retry. */
+  /** Failures retry on the next call. */
   load: () => Promise<T>;
 };
 

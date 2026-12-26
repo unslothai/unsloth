@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persist STT placement for device-less API loads (#15280)."""
-
 from __future__ import annotations
 
 import threading
@@ -42,12 +40,11 @@ def _stored_stt_device() -> Optional[str]:
 
 
 def get_stored_stt_device() -> str:
-    """Voice Settings placement: ``auto`` when unset, unreadable or unrecognized."""
     return _stored_stt_device() or "auto"
 
 
 def stt_device_is_saved() -> bool:
-    """Whether a choice was ever saved, so a browser knows to adopt it rather than migrate its own."""
+    """False lets a browser migrate its own choice rather than adopt ours."""
     return _stored_stt_device() is not None
 
 
@@ -59,7 +56,6 @@ def forget_cached_stt_device() -> None:
 
 
 def set_stt_device(device: str, *, only_if_unset: bool = False) -> bool:
-    """Persist placement; returns whether it changed."""
     if device not in STT_DEVICE_CHOICES:
         raise ValueError("Device must be auto, cpu or gpu.")
     forget_cached_stt_device()

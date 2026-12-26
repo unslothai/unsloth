@@ -4,6 +4,16 @@
 import itertools
 import sys
 import types
+from pathlib import Path
+
+# Must run before import torch, which loads the driver.
+for _up in Path(__file__).resolve().parents:
+    if (_up / "tests" / "_shared" / "hidden_gpu_guard.py").is_file():
+        sys.path.insert(0, str(_up / "tests" / "_shared"))
+        import hidden_gpu_guard
+
+        hidden_gpu_guard.install()
+        break
 
 
 class _BaseModel:
@@ -75,7 +85,6 @@ class _DummyLogger:
 
 
 def _stub_unless_installed(name: str, stub) -> None:
-    """Stub only when truly not installed; stubs are never removed and would shadow later real imports."""
     if name in sys.modules:
         return
     try:
@@ -105,16 +114,17 @@ _stub_unless_installed(
         UploadFile = object,
     ),
 )
-sys.modules.setdefault(
-    "loggers",
-    types.SimpleNamespace(get_logger = lambda *args, **kwargs: _DummyLogger()),
-)
-sys.modules.setdefault(
+# Do not stub loggers flat: core.training imports loggers.job_errors from the real package.
+_stub_unless_installed(
     "structlog",
     types.SimpleNamespace(
         BoundLogger = _DummyLogger,
         get_logger = lambda *args, **kwargs: _DummyLogger(),
     ),
+)
+_stub_unless_installed(
+    "loggers",
+    types.SimpleNamespace(get_logger = lambda *args, **kwargs: _DummyLogger()),
 )
 
 
@@ -123,7 +133,6 @@ import pytest
 
 @pytest.fixture(scope = "session")
 def _hub_studio_home_root(tmp_path_factory):
-    """Create the parent once per session: mktemp rescans basetemp on each call, which is quadratic."""
     return tmp_path_factory.mktemp("hub_studio_homes")
 
 
@@ -146,7 +155,6 @@ def _isolate_studio_home(_hub_studio_home_root, monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _reset_optional_module_memo():
-    """Clear the optional-module memo between tests so one test's fake module cannot answer the next."""
     try:
         import utils.hf_xet_fallback as _shim
     except Exception:  # noqa: BLE001 - hub tests run against stubbed modules

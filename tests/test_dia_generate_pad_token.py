@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Dia generation keeps its own audio pad token instead of EOS (#2560)."""
 
 import ast
 import copy
@@ -38,7 +37,7 @@ class _FakeTensor:
 
 
 def _captured_generate_kwargs(config, **generate_kwargs):
-    # A FlashAttention text config takes the delegate branch, which hands kwargs straight to _old_generate.
+    # FlashAttention takes the delegate branch, which passes kwargs straight to _old_generate.
     config.architectures = ["DiaForConditionalGeneration"]
     config._attn_implementation = "flash_attention_2"
     namespace = {
@@ -64,6 +63,7 @@ def _captured_generate_kwargs(config, **generate_kwargs):
         "transformers_version": installed_version("transformers"),
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
+        "_prompt_compile": SimpleNamespace(PromptPass = lambda *args: nullcontext()),
         "_set_generate_param": _load_function(
             "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),
@@ -84,7 +84,7 @@ def _captured_generate_kwargs(config, **generate_kwargs):
     return captured
 
 
-# Not DiaConfig: Dia needs transformers >= 4.53, the floor is 4.52.4. Ids sit at the top level before 5, on decoder_config from 5.
+# Not DiaConfig, which needs transformers >= 4.53; ids moved to decoder_config in 5.
 def _legacy_dia_config():
     return SimpleNamespace(
         model_type = "dia", pad_token_id = 1025, eos_token_id = 1024, decoder_config = SimpleNamespace()

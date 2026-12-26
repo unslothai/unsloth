@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib.metadata
 import multiprocessing
 import os
 
@@ -11,6 +12,7 @@ if multiprocessing.parent_process() is not None or getattr(
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -99,7 +101,100 @@ def _case_refuse_schedule(rank, world, tmp, ckpt):
     return {"error": None}
 
 
-CASES = {"load": _case_load, "refuse_schedule": _case_refuse_schedule}
+def _case_load_nemochonk(
+    rank,
+    world,
+    tmp,
+    ckpt,
+    compiled = False,
+):
+    os.environ["UNSLOTH_FORCE_CPU"] = "1"
+    from peft import LoraConfig, get_peft_model
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth.models import pp_load, pp_native
+    from unsloth.models.nemochonk import register_nemochonk
+    from unsloth.models.pp_driver import PipelineDriver
+
+    register_nemochonk()
+    if compiled:
+        from unsloth_zoo.compiler import unsloth_compile_transformers
+
+        import unsloth.models.nemochonk.modeling  # noqa: F401
+
+        # Here `unsloth` is a stand-in package; the compiler finds the module through its attributes.
+        for name in (
+            "unsloth.models",
+            "unsloth.models.nemochonk",
+            "unsloth.models.nemochonk.modeling",
+        ):
+            parent, _, leaf = name.rpartition(".")
+            setattr(sys.modules[parent], leaf, sys.modules[name])
+        # Only the rewritten source is under test: Dynamo cannot trace the packed experts on a CPU.
+        torch._dynamo.config.disable = True
+        os.environ["UNSLOTH_COMPILE_LOCATION"] = os.path.join(tmp, f"compiled{rank}")
+        unsloth_compile_transformers("nemochonk")
+    from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM
+
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
+    ids = torch.randint(4, 128, (4, 24), generator = torch.Generator().manual_seed(1))
+    out, models, heads = {}, {}, {}
+    for name in ("full", "sharded"):
+        if name == "full":
+            model = NemoChonkForCausalLM.from_pretrained(ckpt, torch_dtype = torch.bfloat16)
+        else:
+            with pp_load.pipeline_sharded_loading(mesh, schedule = "1f1b"):
+                model = NemoChonkForCausalLM.from_pretrained(ckpt, torch_dtype = torch.bfloat16)
+        experts = {k: p for k, p in model.named_parameters() if ".experts." in k}
+        elsewhere = [k for k, p in experts.items() if pp_load.is_placeholder(p)]
+        torch.manual_seed(3)
+        model = get_peft_model(model, LoraConfig(r = 4, target_modules = ["q_proj", "o_proj"]))
+        with torch.no_grad():
+            for key, p in sorted(model.named_parameters()):
+                if "lora_B" in key:
+                    p.normal_(0, 0.02, generator = torch.Generator().manual_seed(len(key)))
+        before = dict(pp_native.PP_FUSED_CE_STATS)
+        pp = pp_native.apply_pipeline_parallel(model, mesh, n_microbatches = 2, schedule = "1f1b")
+        loss = float(pp.step(ids, ids.clone()))
+        grads = {k: p.grad.clone() for k, p in model.named_parameters() if p.grad is not None}
+        fused = {k: v - before[k] for k, v in pp_native.PP_FUSED_CE_STATS.items()}
+        out[name] = dict(
+            loss = loss, grads = grads, experts = list(experts), elsewhere = elsewhere, fused = fused
+        )
+        models[name], heads[name] = pp, model.get_base_model().lm_head
+    full = models["full"]
+    # Without the stage's own fused loss, the model's forward computes it.
+    os.environ["UNSLOTH_PP_FUSED_CE"] = "0"
+    head, before = [], dict(pp_native.PP_FUSED_CE_STATS)
+    if rank == world - 1:
+        heads["full"].register_forward_hook(lambda m, a, y: head.append(tuple(y.shape)))
+    out["own"] = dict(
+        loss = float(full.step(ids, ids.clone())),
+        head = head,
+        fused = {k: v - before[k] for k, v in pp_native.PP_FUSED_CE_STATS.items()},
+        code = NemoChonkForCausalLM.forward.__code__.co_filename,
+    )
+    del os.environ["UNSLOTH_PP_FUSED_CE"]
+    packed = torch.arange(12).repeat(4, 2)
+    out["packed"] = {}
+    driver = SimpleNamespace(stage = full, ctx = full.ctx)
+    for name, call in {
+        "step": lambda: full.step(ids, ids.clone(), position_ids = packed),
+        "eval_loss": lambda: full.eval_loss(ids, ids.clone(), position_ids = packed),
+        "driver": lambda: PipelineDriver.run_decoder(driver, ids, position_ids = packed),
+    }.items():
+        try:
+            call()
+            out["packed"][name] = ""
+        except Exception as exc:
+            out["packed"][name] = f"{exc} {exc.__cause__}"
+    return out
+
+
+CASES = {
+    "load": _case_load,
+    "load_nemochonk": _case_load_nemochonk,
+    "refuse_schedule": _case_refuse_schedule,
+}
 
 
 def _worker(rank, world, port, case, tmp, kwargs):
@@ -204,3 +299,43 @@ def test_sharded_moe_load_refuses_a_schedule_without_the_aux_carry_before_readin
         results = _spawn("refuse_schedule", 2, ckpt = ckpt)
     for res in results:
         assert "'gpipe' / '1f1b'" in (res["error"] or ""), res["error"]
+
+
+@pytest.mark.parametrize("compiled", (False, True))
+def test_nemochonk_stages_load_their_own_layers(tmp_path, compiled):
+    pytest.importorskip("transformers.models.nemotron_h")
+    if compiled:
+        try:
+            importlib.metadata.version(
+                "triton"
+            )  # conftest.py may have put a stand-in into sys.modules
+        except importlib.metadata.PackageNotFoundError:
+            pytest.skip("the compiler needs triton")
+    import _nemochonk_reference
+    from unsloth.models.nemochonk.convert import convert_checkpoint
+
+    params = _nemochonk_reference.params(idx_topk = 6)
+    params["vocab_size"] = 128
+    released, ckpt = str(tmp_path / "released"), str(tmp_path / "model")
+    _nemochonk_reference.make(released, params)
+    convert_checkpoint(released, ckpt)
+    first, last = _spawn("load_nemochonk", 2, ckpt = ckpt, compiled = compiled)
+    everything = set(first["full"]["experts"])
+    assert len(everything) == 6
+    assert set(first["sharded"]["elsewhere"]) | set(last["sharded"]["elsewhere"]) == everything
+    assert not set(first["sharded"]["elsewhere"]) & set(last["sharded"]["elsewhere"])
+    for res in (first, last):
+        assert not res["full"]["elsewhere"]
+        assert res["sharded"]["loss"] == res["full"]["loss"]
+        want, got = res["full"]["grads"], res["sharded"]["grads"]
+        assert set(got) == set(want) and want
+        assert all(torch.equal(got[k], want[k]) for k in want)
+        for call, error in res["packed"].items():
+            assert "one right-padded sequence per row" in error, (call, error)
+    assert last["full"]["fused"] == {"fused": 2, "logits": 0, "own": 0}, last["full"]["fused"]
+    own = last["own"]
+    assert ("unsloth_compiled_module_nemochonk" in own["code"]) is compiled, own["code"]
+    assert own["fused"] == {"fused": 0, "logits": 0, "own": 2}
+    assert own["loss"] == pytest.approx(last["full"]["loss"], rel = 1e-3)
+    # The compiled forward builds no logits of every token.
+    assert bool(own["head"]) is not compiled, own["head"]

@@ -4,6 +4,7 @@
 import { decideAutoRead, useChatActive } from "@/features/chat";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
+import { dictationRecording } from "@/features/chat/adapters/dictation-progress";
 import { speakAutomatically, threadAutoReads } from "@/features/chat/voice/speech-routing";
 import {
   type AssistantRuntime,
@@ -15,7 +16,6 @@ import { type FC, useCallback, useEffect, useRef } from "react";
 
 export const AutoReadAloud: FC = () => {
   const aui = useAui();
-  // False for the single chat kept mounted behind Compare or off-route.
   const active = useChatActive();
   const pendingRef = useRef(false);
   const lastSpokenRef = useRef<string | null>(null);
@@ -27,7 +27,6 @@ export const AutoReadAloud: FC = () => {
   const lastStatus = useAuiState(
     ({ thread }) => thread.messages.at(-1)?.status?.type,
   );
-  // A character chat can read its replies aloud with the global setting off.
   const autoReads = useCallback(
     () =>
       useVoiceSettingsStore.getState().autoReadAloud ||
@@ -35,7 +34,7 @@ export const AutoReadAloud: FC = () => {
     [aui],
   );
 
-  // runEnd can fire before the final status lands; the effect below retries then.
+  // runEnd may precede the final status; an effect retries.
   const resolvePending = useCallback(() => {
     if (!pendingRef.current) return;
     const thread = aui.thread();
@@ -45,6 +44,7 @@ export const AutoReadAloud: FC = () => {
     if (decision.kind !== "speak" || !active) return;
     if (!autoReads()) return;
     if (lastSpokenRef.current === decision.messageId) return;
+    if (dictationRecording()) return;
     lastSpokenRef.current = decision.messageId;
     try {
       speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
@@ -78,7 +78,7 @@ export const AutoReadAloud: FC = () => {
     if (!active || loading || !remoteId || scheduledPending !== remoteId) return;
     const thread = aui.thread();
     const state = thread.getState();
-    // A new runtime starts empty before its history adapter enters the loading state.
+    // A new runtime is empty before its history starts loading.
     if (state.messages.length === 0) return;
     const decision = decideAutoRead(state.messages);
     if (decision.kind === "wait") return;
@@ -90,6 +90,7 @@ export const AutoReadAloud: FC = () => {
     if (
       !ttsEnabled ||
       !autoReadAloud ||
+      dictationRecording() ||
       state.speech ||
       decision.kind !== "speak" ||
       typeof source?.taskId !== "string" ||
@@ -102,7 +103,7 @@ export const AutoReadAloud: FC = () => {
     try {
       speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
     } catch {
-      // Keep the manual Read aloud action available when speech cannot start.
+      // Manual Read aloud stays available if speech cannot start.
     }
   }, [active, aui, lastId, lastStatus, loading, remoteId, scheduledPending]);
 

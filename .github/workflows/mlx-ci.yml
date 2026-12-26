@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# MLX dispatch gate on a free Apple Silicon runner. Proves what only real hardware can: _IS_MLX flips
-# with real mlx, MLX-only zoo modules import against real wheels, the /api/health capability verdict,
-# and an end-to-end MLX LoRA train + inference smoke. Fully spoofed dispatch tests run on Linux instead.
-# security-audit.yml covers these deps, except the git+ unsloth-zoo install pip-audit cannot resolve.
+# Covers what needs real Apple Silicon; spoofed dispatch tests run on Linux.
 
 name: MLX CI on Mac M1
 
 on:
   pull_request:
-    # ready_for_review: Windows/macOS jobs skip draft PRs, so marking ready must start the run.
+    # These jobs skip draft PRs, so marking ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'unsloth/__init__.py'
@@ -27,23 +24,24 @@ on:
       - 'unsloth_cli/_inference.py'
       - 'unsloth_cli/commands/train.py'
       - 'unsloth_cli/tests/test_train_mlx_ddp_launch.py'
-      # The capability verdict lives in hardware/**, mlx_repair.py and main.py, so all three trigger this.
       - 'studio/backend/main.py'
       - 'studio/backend/utils/mlx_repair.py'
-      # The spoofed dispatch tests are deliberately absent: studio-backend-ci.yml runs them on Linux.
+      # Spoofed dispatch tests are deliberately absent: studio-backend-ci.yml runs them on Linux.
       - 'studio/backend/tests/test_mlx_inference_backend.py'
       - 'studio/backend/tests/test_mlx_qwen4_moe.py'
       - 'studio/backend/tests/test_mlx_qwen4_fused.py'
       - 'studio/backend/tests/test_mlx_qwen4_mtp.py'
+      - 'studio/backend/tests/test_mlx_vlm_prompt_cache.py'
       - 'tests/studio/test_mlx_training_worker_behaviors.py'
       - 'tests/studio/run_real_mlx_smoke.py'
       - 'tests/studio/mac_capability_verdict_smoke.py'
       - 'tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/python/test_mlx_public_trainer_api.py'
       - '.github/scripts/boot-studio-api-only.sh'
       - '.github/scripts/wait-for-health.sh'
       - '.github/workflows/mlx-ci.yml'
-      # Files that decide which llama.cpp bundle the prebuilt step installs, plus what the pytest runs load.
+      # These files decide which llama.cpp bundle is installed and what pytest loads.
       - '.github/scripts/hf-download-with-retry.sh'
       - 'studio/install_llama_prebuilt.py'
       - 'studio/prebuilt_core.py'
@@ -58,7 +56,6 @@ on:
       - 'pyproject.toml'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
-      # Every job here uses the pip cache pair, so editing either action changes what it runs.
       - '.github/actions/pip-cache-restore/**'
       - '.github/actions/pip-cache-save/**'
   push:
@@ -84,15 +81,17 @@ on:
       - 'studio/backend/tests/test_mlx_qwen4_moe.py'
       - 'studio/backend/tests/test_mlx_qwen4_fused.py'
       - 'studio/backend/tests/test_mlx_qwen4_mtp.py'
+      - 'studio/backend/tests/test_mlx_vlm_prompt_cache.py'
       - 'tests/studio/test_mlx_training_worker_behaviors.py'
       - 'tests/studio/run_real_mlx_smoke.py'
       - 'tests/studio/mac_capability_verdict_smoke.py'
       - 'tests/conftest.py'
+      - 'unsloth/_onednn_amx_env.py'
       - 'tests/python/test_mlx_public_trainer_api.py'
       - '.github/scripts/boot-studio-api-only.sh'
       - '.github/scripts/wait-for-health.sh'
       - '.github/workflows/mlx-ci.yml'
-      # Files that decide which llama.cpp bundle the prebuilt step installs, plus what the pytest runs load.
+      # These files decide which llama.cpp bundle is installed and what pytest loads.
       - '.github/scripts/hf-download-with-retry.sh'
       - 'studio/install_llama_prebuilt.py'
       - 'studio/prebuilt_core.py'
@@ -107,15 +106,12 @@ on:
       - 'pyproject.toml'
       - 'tests/__init__.py'
       - 'tests/_shared/**'
-      # Every job here uses the pip cache pair, so editing either action changes what it runs.
       - '.github/actions/pip-cache-restore/**'
       - '.github/actions/pip-cache-save/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
+  # On main a running run is never cancelled; a newer push replaces only the pending one.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -125,12 +121,11 @@ jobs:
   dispatch:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: dispatch
-    # macos-26 (same class as macos-15, shorter queue today); re-measure if queues look wrong.
     runs-on: macos-26
-    # Budget covers the cmake llama.cpp build for GGUF export and the capability-verdict boots.
+    # Covers the cmake llama.cpp build for GGUF export.
     timeout-minutes: 40
     steps:
-      # Audit mode until egress destinations are observed, then move to a block-mode allowlist.
+      # Audit mode until egress destinations are observed.
       - name: Harden runner (audit)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
@@ -153,8 +148,7 @@ jobs:
             pyproject.toml
             studio/backend/requirements/*.txt
 
-      # torch comes from the CPU index (zoo excludes it on darwin-arm64; spoofed tests need it);
-      # unsloth-zoo from git main with deps (PyPI lacks MLX); unsloth --no-deps to avoid clashes.
+      # torch is installed explicitly, from the CPU index, because unsloth-zoo excludes it on darwin-arm64.
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -222,7 +216,7 @@ jobs:
           print('OK: FastMLXModel + MLXTrainer surface present')
           "
 
-      # Pure AST checks that could run anywhere, but no other workflow runs them yet.
+      # No other workflow runs these AST tests.
       - name: MLX worker AST contract tests
         env:
           PYTHONPATH: ${{ github.workspace }}/studio
@@ -239,14 +233,14 @@ jobs:
           python -m pytest -v --tb=short \
             unsloth_cli/tests/test_train_mlx_ddp_launch.py
 
-      # These importorskip mlx, so they only execute here. Run from studio/backend for its conftest.
+      # These importorskip mlx, so they only execute here; studio/backend supplies the conftest.
       - name: MLX inference backend tests
         working-directory: studio/backend
         env:
           UNSLOTH_COMPILE_DISABLE: '1'
         run: |
           python -m pytest -v --tb=short tests/test_mlx_inference_backend.py tests/test_mlx_qwen4_moe.py \
-            tests/test_mlx_qwen4_fused.py tests/test_mlx_qwen4_mtp.py
+            tests/test_mlx_qwen4_fused.py tests/test_mlx_qwen4_mtp.py tests/test_mlx_vlm_prompt_cache.py
 
       # Every case skips off the MLX backend, so a real Mac is the only place they execute.
       - name: MLX public trainer API tests
@@ -255,15 +249,14 @@ jobs:
         run: |
           python -m pytest -v --tb=short tests/python/test_mlx_public_trainer_api.py
 
-      # `train` writes per-phase timing and peak memory to train_metrics.json for regression tracking.
       - name: MLX export round-trip — TRAIN + SAVE 3 formats
         env:
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
+          # Withheld on PRs because this step runs PR code.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
           UNSLOTH_COMPILE_DISABLE: '1'
         run: |
           mkdir -p mlx_workdir
-          # Anonymous release-API lookups 403 on rate limit; read-only token, never given to binary-running steps.
+          # Anonymous release API lookups hit rate limits; never give this token to steps that run binaries.
           GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}" \
           python tests/studio/run_real_mlx_smoke.py train \
             --workdir "$PWD/mlx_workdir"
@@ -271,7 +264,6 @@ jobs:
       # Fresh process per reload, to cover the cold-start path users hit.
       - name: MLX export round-trip — RELOAD LoRA (fresh process)
         env:
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
           UNSLOTH_COMPILE_DISABLE: '1'
         run: |
@@ -281,7 +273,6 @@ jobs:
 
       - name: MLX export round-trip — RELOAD merged_16bit (fresh process)
         env:
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
           UNSLOTH_COMPILE_DISABLE: '1'
         run: |
@@ -289,10 +280,9 @@ jobs:
             --format merged \
             --dir "$PWD/mlx_workdir/merged_16bit"
 
-      # Train skipped GGUF export (converter limit): warn, exit 0; LoRA and merged_16bit gate.
+      # Train may skip GGUF export (converter limit); that only warns.
       - name: MLX export round-trip — RELOAD GGUF via llama-cli (fresh process)
         env:
-          # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
         run: |
           if python -c "import json,sys; m=json.load(open('mlx_workdir/train_metrics.json')); sys.exit(0 if m.get('gguf_supported') else 1)"; then
@@ -308,7 +298,6 @@ jobs:
             echo "reload assertions are still gating this PR."
           fi
 
-      # always() so metrics print even when a reload step failed.
       - name: MLX export round-trip — aggregate metrics
         if: always()
         run: |
@@ -321,14 +310,11 @@ jobs:
             echo
           done
 
-      # ---------------------------------------------------------------
-      # Real Apple Silicon verdict; one boot per step since self-heal runs once per process.
-      # ---------------------------------------------------------------
+      # One boot per step since self-heal runs once per process.
       - name: Provision an Unsloth venv for the capability-verdict boots
         run: |
           set -euo pipefail
-          # `unsloth studio` re-execs into this venv and refuses to start without it; building it over the job's
-          # site-packages gets the real launch path without install.sh's full reinstall.
+          # `unsloth studio` re-execs into this venv and refuses to start without it.
           STUDIO_VENV="$HOME/.unsloth/studio/unsloth_studio"
           rm -rf "$STUDIO_VENV"
           python -m venv --system-site-packages "$STUDIO_VENV"
@@ -379,7 +365,6 @@ jobs:
           done
 
       # Placed last so the untrusted prebuilt binary only runs after every HF_TOKEN step.
-      # GH_TOKEN: releases API; HF_TOKEN (withheld on PR): probe + GGUF fetch.
       - name: Unsloth prebuilt llama.cpp install + GGUF download (Mac M1)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -398,7 +383,7 @@ jobs:
             'gemma-3-270m-it-Q4_K_M.gguf' \
             /tmp/ggufs
 
-      # No secrets; Actions command files cleared, so a tampered prebuilt cannot touch the job.
+      # No secrets here, and Actions command files are unset, so a tampered prebuilt cannot touch the job.
       - name: Unsloth prebuilt llama.cpp GGUF inference smoke (Mac M1)
         run: |
           set -euo pipefail
@@ -426,8 +411,7 @@ jobs:
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
 
-          # 180s matches wait-for-health.sh; server startup was measured at up to ~31s, so 30 was too tight.
-          # Wall-clock deadline via $SECONDS, and curl timeouts so a wedged server cannot park a probe forever.
+          # Startup can take over 30s; curl timeouts stop a wedged server from parking a probe.
           HEALTH_TIMEOUT=180
           started=$SECONDS
           deadline=$(( started + HEALTH_TIMEOUT ))

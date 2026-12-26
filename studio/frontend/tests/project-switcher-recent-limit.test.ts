@@ -9,7 +9,6 @@ const SWITCHER = await readSrcAsync("features/chat/components/project-switcher.t
 
 test("the switcher lists the six most recent projects, not all of them", () => {
   assert.match(SWITCHER, /const RECENT_PROJECT_LIMIT = 6;/);
-  // By chat activity: the server's order is by edit time, which a chat never moves.
   assert.match(
     SWITCHER,
     /const recent = sortProjectsByActivity\(projects\)\.slice\(0, RECENT_PROJECT_LIMIT\);/,
@@ -23,7 +22,7 @@ test("the switcher lists the six most recent projects, not all of them", () => {
   assert.match(SWITCHER, /View all projects/);
 });
 
-// updatedAt moves only on edit, so the open project may not be among the newest six.
+// updatedAt moves only on edit, so the open project can miss the top six.
 test("the open project keeps its row, without pushing the count past six", () => {
   assert.match(
     SWITCHER,
@@ -36,7 +35,6 @@ test("the open project keeps its row, without pushing the count past six", () =>
   assert.match(SWITCHER, /\}, \[projects, currentProject\]\);/);
 });
 
-// A capped list is never empty while projects exist, so loading/empty read the full list.
 test("the loading and empty rows still read the full list", () => {
   assert.match(SWITCHER, /const showLoadingRow = isLoading && projects\.length === 0;/);
   assert.match(SWITCHER, /const showEmptyRow = !isLoading && projects\.length === 0;/);

@@ -671,8 +671,7 @@ fn repair_group_from_filename(name: &str) -> Option<String> {
     let rest = stem.strip_prefix("repair-")?;
     let (before_segment, _) = rest.rsplit_once("-s")?;
 
-    // Format: repair-<group>-<child_type>-<attempt_id>-sNN.log. Ids contain hyphens, so split on
-    // the child/attempt prefix pair emitted by SegmentOwner::Repair.
+    // Ids contain hyphens, so split on child/attempt pair.
     for child_type in [
         "update",
         "install",

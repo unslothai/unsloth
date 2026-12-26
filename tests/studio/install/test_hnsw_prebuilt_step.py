@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""install_python_stack step 11e: the optional HNSW pair never fails an install, and a later
-runtime install of it never voids the known-unmet evidence of the last dependency pass."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -137,7 +134,7 @@ def test_any_other_change_still_voids_it(monkeypatch):
     assert stack._installed_index_digest() != digest
 
 
-# setup.sh / setup.ps1 fast path: the Python stack is current and skipped, so only the HNSW check runs.
+# The setup.sh / setup.ps1 fast path skips the Python stack, so only the HNSW check runs.
 
 STUB = """import json, sys
 open(sys.argv[0] + ".calls", "a").write(" ".join(sys.argv[1:]) + "\\n")

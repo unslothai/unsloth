@@ -38,6 +38,8 @@ import { type ReactElement, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { DrafterSection } from "./drafter-section";
 import { FieldHint } from "./field-hint";
+import { GrpoSection } from "./grpo-section";
+import { PreferenceSection } from "./preference-section";
 import { LoraParamsSection } from "./lora-params-section";
 import { TrainingHyperparametersSection } from "./training-hyperparameters-section";
 import { useMlxTrainingConfigPolicy } from "./use-mlx-training-config-policy";
@@ -154,8 +156,7 @@ export function ParamsSection({
     setSaveSteps: store.setSaveSteps,
   });
 
-  // batchSize is per device: data-parallel replicas multiply the rows per step, and an unknown
-  // multi-GPU layout gives no hint rather than one that overestimates the steps.
+  // batchSize is per device; replicas multiply rows per step.
   const dataParallelSize = useTrainingParallelStore((s) =>
     runDataParallelSize({
       capabilitiesStatus: s.capabilitiesStatus,
@@ -593,6 +594,8 @@ export function ParamsSection({
           )}
         </div>
 
+        <GrpoSection />
+        <PreferenceSection />
         {showAdvanced && <LoraParamsSection />}
         {showAdvanced && (
           <TrainingHyperparametersSection

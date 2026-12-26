@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in via UNSLOTH_H3_FLASHINFER=1 for SM120 FP8/NVFP4 H3 blocks (flashinfer >= 0.7.3, CUDA
-sm_120, nvcc >= 12.8, ninja); probe-checked, any failure keeps stock; UNSLOTH_H3_FI_PRE,
-UNSLOTH_H3_FI_OUT, UNSLOTH_H3_FI_MLP kill switches; NVFP4 pre-attention needs one per-tensor QKV
-scale."""
+"""Opt-in (UNSLOTH_H3_FLASHINFER=1) FlashInfer FP8/NVFP4 H3 blocks: sm_120, flashinfer>=0.7.3, nvcc>=12.8, ninja."""
 
 from __future__ import annotations
 
@@ -25,8 +22,7 @@ NV_Y_MARGIN_ENV = "UNSLOTH_H3_FI_NV_Y_MARGIN"
 MIN_FLASHINFER = (0, 7, 3)
 HIDDEN, HEADS, HEAD_DIM, FFN, ADALN_ROWS, ROPE_DIM = 5376, 56, 128, 14336, 9, 96
 E2M1_X_E4M3 = 448.0 * 6.0
-# Probe self-check bound on the relative L2 of the block's residual delta vs the stock block: a layout or scale bug
-# lands near 1; FlashInfer vs stock on the same quantized weights measured 0.01-0.11 on real H3 inputs.
+# Bound on the relative L2 of the block's residual delta vs stock: a layout or scale bug lands near 1.
 SELF_CHECK_TOL = {"fp8": 0.10, "nvfp4": 0.25}
 _BUF = "_h3fi_"
 _NS = "unsloth_h3fi"
@@ -34,7 +30,7 @@ _LOCK = threading.Lock()
 # Host-side NVFP4 scales keyed by buffer pointer; read in the opaque op so blocks share one graph.
 _HOST: dict = {}
 _CAL: dict = {}
-# The installed model's switches, the same for every block (read by the traced forward; constants for dynamo).
+# The installed model's switches, the same for every block: constants for dynamo.
 _CFG: dict = {
     "levers": (),
     "scheme": None,
@@ -43,12 +39,12 @@ _CFG: dict = {
     "eps": 1e-5,
     "y_margin": 4.0,
 }
-# torch / F / SDPA handles for the traced forward, filled by register_ops(): no import statements in the region.
+# Handles for the traced forward, filled by register_ops(): no import statements in the region.
 _T: dict = {}
 CALLS: dict = {"pre": 0, "out": 0, "mlp": 0, "stock": 0, "y_calibrations": 0}
 
 
-# Attention backends the fused block reproduces: unrestricted SDPA ("native" / unset) and cuDNN-pinned SDPA.
+# Backends the fused block reproduces: unrestricted SDPA and cuDNN-pinned SDPA.
 _SDPA_BACKENDS = ("", "native", "_native_cudnn")
 
 
@@ -65,7 +61,6 @@ def enabled() -> bool:
 
 
 def _version_tuple(text: str) -> tuple:
-    """Leading release numbers: "0.7.3" -> (0, 7, 3), "0.7.3rc1" -> (0, 7, 3), "0.7.3+cu130" -> (0, 7, 3)."""
     import re
 
     out = []
@@ -80,7 +75,6 @@ def _version_tuple(text: str) -> tuple:
 
 
 def flashinfer_unavailable(device: Any = None) -> Optional[str]:
-    """Why the FlashInfer H3 operators cannot run here, or None."""
     try:
         import torch
     except Exception as exc:  # noqa: BLE001
@@ -117,7 +111,6 @@ def flashinfer_unavailable(device: Any = None) -> Optional[str]:
     return f"flashinfer.diffusion_ops lacks {missing}" if missing else None
 
 
-# ---------------------------------------------------------------------------------------------------------------- ops
 def _host(t: Any) -> float:
     return _HOST[t.data_ptr()]
 
@@ -149,11 +142,10 @@ def register_ops() -> bool:
 
     import_flashinfer()
     from flashinfer import diffusion_ops as fd
-    from torch.nn.attention import SDPBackend, sdpa_kernel
 
-    _T.update(
-        {"torch": torch, "F": F, "cudnn": SDPBackend.CUDNN_ATTENTION, "sdpa_kernel": sdpa_kernel}
-    )
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
+
+    _T.update({"torch": torch, "F": F, "cudnn": CUDNN, "pinned_sdpa": pinned_sdpa})
 
     @torch.library.custom_op(
         f"{_NS}::pre",
@@ -229,7 +221,7 @@ def register_ops() -> bool:
         g1, g2 = _host(w1q), _host(w2q)
 
         def y_amax():
-            # y as the fused MLP forms it (FlashInfer's FC1 + SwiGLU on the same FC1 operands), once per length
+            # y as the fused MLP forms it: FlashInfer's FC1 + SwiGLU on the same FC1 operands.
             y = fd.minimax_h3_fc1_swiglu_nvfp4(
                 h,
                 n2,
@@ -273,9 +265,8 @@ def register_ops() -> bool:
     return True
 
 
-# ---------------------------------------------------------------------------------------------------------- weights
 def _nvfp4_parts(weight: Any) -> tuple:
-    """(codes uint8 [N, K / 2], row-major e4m3 block scales [N, K / 16], per-tensor scale float) of a torchao NVFP4Tensor."""
+    """(uint8 codes [N, K/2], row-major e4m3 block scales [N, K/16], per-tensor scale) of a torchao NVFP4Tensor."""
     import torch
     from torchao.prototype.mx_formats.utils import from_blocked
 
@@ -304,7 +295,7 @@ def _nvfp4_dequant(codes: Any, scale: Any, pts: float) -> Any:
 
 
 def _swizzle(scale: Any) -> Any:
-    """Row-major e4m3 [N, K / 16] -> FlashInfer's 128x4 swizzled flat uint8 (the cuBLAS block-scale layout)."""
+    """Row-major e4m3 [N, K / 16] -> FlashInfer's 128x4 swizzled flat uint8 (cuBLAS block-scale layout)."""
     import torch
     from torchao.prototype.mx_formats.utils import to_blocked
 
@@ -329,8 +320,7 @@ def _qkv_rows(t: Any) -> Any:
 
 
 def _fc1_rows(t: Any) -> Any:
-    """diffusers ``ff.net.0.proj`` rows [value; gate] -> the SM120 FC1 order: per 8 output columns, their 8 gate rows
-    then their 8 value rows (FlashInfer's ``interleave_minimax_h3_fc1_rows_sm120`` of [gate; value])."""
+    """diffusers rows [value; gate] -> SM120 FC1 order: per 8 output columns, 8 gate rows then 8 value rows."""
     val, gate = t.chunk(2, 0)
     ffn = val.shape[0]
     tail = tuple(t.shape[1:])
@@ -365,7 +355,7 @@ def _linears(block: Any) -> dict:
 
 
 def _pack(block: Any, scheme: str, levers: tuple) -> tuple:
-    """Register FlashInfer's operands as non-persistent buffers on ``block``; returns (eps, levers it can take)."""
+    """Register FlashInfer's operands as non-persistent buffers; returns (eps, levers the block can take)."""
     import torch
 
     attn = block.attn
@@ -447,11 +437,11 @@ def _pack(block: Any, scheme: str, levers: tuple) -> tuple:
                     bufs["qkv_q"], bufs["qkv_s"] = _qkv_rows(codes), _swizzle(_qkv_rows(sc))
                     scales["qkv"] = 1.0 / pts[0]
                 else:
-                    # the fused QKV GEMM takes ONE global scale: re-scaling Studio's codes would requantize them
+                    # The fused QKV GEMM takes one global scale: re-scaling the codes would requantize them.
                     levers.remove("pre")
 
             def same_layout(name, sc):
-                # the stored 128x4 swizzled scales ARE FlashInfer's layout when no row permutation applies: share them
+                # Without a row permutation the stored 128x4 swizzled scales are FlashInfer's layout: share them.
                 w = lin[name].weight
                 if getattr(w, "is_swizzled_scales", False) and w.scale.is_contiguous():
                     return w.scale.view(torch.uint8).reshape(-1)
@@ -484,8 +474,7 @@ def _unpack(block: Any) -> None:
 
 
 def _release_stock(block: Any, levers: tuple) -> None:
-    """Drop the stock weights the FlashInfer levers replaced: the block's buffers hold the same codes (the
-    out-projection / FC2 buffers share the stock storage, QKV / FC1 are reordered copies)."""
+    """Drop the stock weights the levers replaced: the block's buffers hold the same codes."""
     import torch
 
     lin = _linears(block)
@@ -502,9 +491,8 @@ def _release_stock(block: Any, levers: tuple) -> None:
         m._unsloth_h3fi_released = True
 
 
-# ------------------------------------------------------------------------------------------------------ block forward
 def _pad_rows(t: Any) -> Any:
-    """[rows, C] -> the [9, C] table the fused kernels index (no branch on rows: it is unbacked under compile)."""
+    """[rows, C] -> the [9, C] table the kernels index; no branch on rows: it is unbacked under compile."""
     return _T["torch"].cat([t, t.new_zeros((ADALN_ROWS - t.shape[0], t.shape[1]))], 0)
 
 
@@ -513,7 +501,7 @@ def _ag(t: Any) -> Any:
 
 
 def _rope(x: Any, cos: Any, sin: Any) -> Any:
-    """diffusers' ``_apply_rotary_emb`` on [M, H, D] (rotate-half over the first ``cos.shape[-1]`` channels)."""
+    """diffusers' _apply_rotary_emb on [M, H, D]: rotate-half over the first cos.shape[-1] channels."""
     torch = _T["torch"]
     rd = cos.shape[-1]
     xr, xp = x[..., :rd], x[..., rd:]
@@ -523,8 +511,7 @@ def _rope(x: Any, cos: Any, sin: Any) -> Any:
 
 
 def _fi_one(self: Any, x: Any, mods: tuple, idx64: Any, cos: Any, sin: Any) -> Any:
-    """One packed sequence [M, C] through the block. Everything per block is a module tensor (a graph input), the
-    switches are _CFG's model-wide constants: one compiled graph serves all blocks."""
+    """One packed sequence [M, C]; per-block state is module tensors, so one compiled graph serves all blocks."""
     torch, F = _T["torch"], _T["F"]
     shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = mods
     levers, nv, eps = _CFG["levers"], int(_CFG["scheme"] == "nvfp4"), _CFG["eps"]
@@ -563,8 +550,7 @@ def _fi_one(self: Any, x: Any, mods: tuple, idx64: Any, cos: Any, sin: Any) -> A
         q, k = _rope(q, cos, sin), _rope(k, cos, sin)
     qp, kp, vp = (t[None].permute(0, 2, 1, 3) for t in (q, k, v))
     if _CFG["cudnn"]:
-        with _T["sdpa_kernel"](_T["cudnn"]):
-            o = F.scaled_dot_product_attention(qp, kp, vp, dropout_p = 0.0, is_causal = False)
+        o = _T["pinned_sdpa"](_T["cudnn"], qp, kp, vp)
     else:
         o = F.scaled_dot_product_attention(qp, kp, vp, dropout_p = 0.0, is_causal = False)
     o = o.permute(0, 2, 1, 3)[0].reshape(x.shape[0], -1).to(torch.bfloat16)
@@ -633,7 +619,7 @@ def _fi_block_forward(
         return self._unsloth_h3fi_stock(
             hidden_states, temb, adaln_indices, rotary_emb, attention_mask
         )
-    # the adaLN row count (3 x distinct timesteps) is data-dependent under compile: no guard on it there, only a check
+    # The adaLN row count is data-dependent under compile: use a check, not a guard.
     torch._check(
         mods[0].shape[0] <= ADALN_ROWS,
         lambda: "MiniMax-H3 FlashInfer blocks take at most 9 adaLN rows",
@@ -647,7 +633,6 @@ def _fi_block_forward(
     return outs[0][None] if len(outs) == 1 else torch.stack(outs, 0)
 
 
-# ------------------------------------------------------------------------------------------------------------ install
 def _probe(block: Any, m: int = 384) -> tuple:
     import torch
 
@@ -697,8 +682,7 @@ _TOOLCHAIN_HINT = (
 
 
 def _failure_reason(exc: BaseException, limit: int = 400) -> str:
-    """One log line for an install failure. A failed JIT build's message starts with ninja echoing whole nvcc command
-    lines; keep its diagnosis (e.g. "nvcc: not found", the compiler error) and name the toolchain it needs."""
+    """A failed JIT build's message starts with whole nvcc command lines: keep only the diagnosis."""
     text = str(exc)
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     toolchain = "Ninja build failed" in text or "nvcc" in text or "ninja" in text
@@ -723,7 +707,6 @@ def install_h3_flashinfer(
     resident: bool = True,
     logger: Any = None,
 ) -> dict:
-    """Swap the resident H3 blocks' forward for the FlashInfer SM120 operators; returns what engaged."""
     result: dict = {"blocks": 0, "scheme": None, "levers": (), "reason": None}
     if not enabled():
         return result
@@ -736,7 +719,7 @@ def install_h3_flashinfer(
         device = next(first.parameters()).device
     except Exception:  # noqa: BLE001
         device = None
-    # the pure-Python gates first: a streamed or int8 / bf16 denoiser never imports flashinfer
+    # Pure-Python gates first: a streamed or int8 / bf16 denoiser never imports flashinfer.
     reason = None
     if not resident:
         reason = "the denoiser is streamed / offloaded (the operators need it resident)"
@@ -774,13 +757,13 @@ def install_h3_flashinfer(
         getattr(getattr(getattr(b, "attn", None), "processor", None), "_unsloth_int8", False)
         for b in blocks
     ):
-        # the fused block calls SDPA itself: it would silently replace Studio's INT8 attention kernel the load engaged
+        # The fused block calls SDPA itself: it would silently replace Studio's INT8 attention kernel.
         result["reason"] = "Studio's INT8 attention kernel is engaged on these blocks"
         if logger is not None:
             logger.info("video.h3_flashinfer: off: %s", result["reason"])
         return result
     if backend not in _SDPA_BACKENDS:
-        # the fused block calls SDPA itself (cuDNN-pinned or unrestricted); any other selected backend would be overridden
+        # The fused block calls SDPA itself, so any other selected backend would be overridden.
         result["reason"] = f"attention backend {backend!r} is not reproduced by the fused block"
         if logger is not None:
             logger.info("video.h3_flashinfer: off: %s", result["reason"])
@@ -793,7 +776,7 @@ def install_h3_flashinfer(
     if not 0.0 < margin < float("inf"):
         margin = 4.0
     if scheme == "nvfp4" and "pre" in levers and not all(_qkv_shared(b) for b in blocks):
-        # the fused QKV GEMM takes ONE global scale: re-scaling Studio's per-projection codes would requantize them
+        # The fused QKV GEMM takes one global scale: re-scaling per-projection codes would requantize them.
         levers = tuple(n for n in levers if n != "pre")
         if logger is not None:
             logger.info(
@@ -842,7 +825,7 @@ def install_h3_flashinfer(
     on_cuda = device is not None and device.type == "cuda"
     freed = 0
     installed: list = []
-    # one block at a time: pack, switch, release, so the load-time peak holds one block's copies, not all of them
+    # One block at a time, so the load-time peak holds one block's copies, not all of them.
     for blk in blocks:
         try:
             if blk is not first and pack(blk) != _CFG["eps"]:
@@ -864,7 +847,7 @@ def install_h3_flashinfer(
             freed += before - (torch.cuda.memory_allocated(device) if on_cuda else 0)
         installed.append(blk)
     if on_cuda and not keep:
-        # hand the released weights' allocator segments back to the driver (-3.5 GiB render peak at 960x544x124)
+        # Hand the released weights' allocator segments back to the driver.
         torch.cuda.empty_cache()
     engaged = set(levers)
     result.update(

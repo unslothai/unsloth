@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only tests for diffusion training perf helpers, policies and events; no model is loaded."""
-
 from __future__ import annotations
 
 import itertools
@@ -48,7 +46,6 @@ def _cfg(**kw) -> DiffusionLoraConfig:
     return DiffusionLoraConfig(base_model = _SDXL, data_dir = "d", output_dir = "o", **kw)
 
 
-# ── _plan_cache_variants (pure, seed-deterministic) ───────────────────────────
 def test_random_flip_is_opt_in():
     assert DiffusionLoraConfig.random_flip is False
     req = DiffusionTrainingStartRequest(base_model = _SDXL, data_dir = "d", output_dir = "o")
@@ -112,7 +109,6 @@ def test_qwen_collate_pads_and_masks():
     assert pe1.shape == (1, 5, dim)
     assert mask1 is None
 
-    # A sample pinned to a compile pad bucket must pad AND expose a mask marking the padding invalid.
     pe2, mask2 = _qwen_collate([(torch.randn(1, 5, dim), None)], "cpu", torch.float32, pad_to = 16)
     assert pe2.shape == (1, 16, dim)
     assert mask2 is not None
@@ -134,15 +130,13 @@ def test_gather_sigmas_matches_search_based_gather():
     from diffusers import FlowMatchEulerDiscreteScheduler
 
     torch.manual_seed(0)
-    sched = FlowMatchEulerDiscreteScheduler()  # default init, no network
+    sched = FlowMatchEulerDiscreteScheduler()
     timesteps, indices = _sample_timesteps(sched, 16, "cpu")
 
-    # Must match the old per-item timestep-matching search exactly.
     schedule_timesteps = sched.timesteps.to("cpu")
     step_indices = [(schedule_timesteps == t).nonzero().item() for t in timesteps]
     assert step_indices == indices.tolist()
 
-    # _gather_sigmas takes the sigma TABLE (identity here: no flow shift), not the scheduler.
     sigma = _gather_sigmas(sched.sigmas, indices, "cpu", torch.float32, 4)
     assert sigma.ndim == 4
     expected = sched.sigmas[step_indices].flatten()
@@ -196,13 +190,11 @@ def test_config_validates_new_fields():
 def test_should_compile_policy():
     assert _should_compile(_cfg(compile_transformer = "off"), False, "cuda") is False
     assert _should_compile(_cfg(compile_transformer = "on"), False, "cuda") is True
-    # auto over an nf4 base follows the torch / bitsandbytes version gate.
     import core.training.diffusion_dit_trainer as dit
 
     for supported in (True, False):
         with patch.object(dit, "_nf4_compile_supported", lambda s = supported: s):
             assert _should_compile(_cfg(compile_transformer = "auto"), True, "cuda") is supported
-    # auto turns on for the dense bf16 base precision on cuda.
     assert (
         _should_compile(_cfg(compile_transformer = "auto"), False, "cuda", base_precision = "bf16")
         is True
@@ -212,8 +204,6 @@ def test_should_compile_policy():
 
 
 class _StopQueue:
-    """Records what stop() puts on the wire (put-only for these tests)."""
-
     def __init__(self) -> None:
         self.items: list = []
 
@@ -271,13 +261,17 @@ def test_apply_event_preparing_and_warning():
 
 
 class _FakeService:
-    """Records the save flag /diffusion/stop forwards; a local copy keeps suites decoupled."""
-
     def __init__(self) -> None:
         self._running = True
         self.stopped_with_save = None
 
-    def stop(self, save = True):
+    job_id = "job-123"
+
+    def stop(
+        self,
+        save = True,
+        job_id = None,
+    ):
         self.stopped_with_save = save
         was = self._running
         self._running = False
@@ -308,6 +302,40 @@ def test_route_stop_save_body(client):
     assert client._fake.stopped_with_save is True
 
 
+def test_a_stop_that_waits_for_the_child_does_not_hold_up_other_requests(monkeypatch):
+    import asyncio
+    import threading
+
+    import routes.training as tr
+
+    service = DiffusionTrainingService(ctx = object(), target = lambda **_: None)
+    service._state["job_id"] = "job-123"
+    stopping, child_ended = threading.Event(), threading.Event()
+
+    def stop(save = True, job_id = None):
+        with service._lock:
+            stopping.set()
+            return child_ended.wait(20)
+
+    monkeypatch.setattr(service, "stop", stop)
+    monkeypatch.setattr(
+        "core.training.diffusion_training_service.get_diffusion_training_service", lambda: service
+    )
+
+    async def run():
+        stopped = asyncio.create_task(tr.stop_diffusion_training(None, current_subject = "u"))
+        while not stopping.is_set():
+            await asyncio.sleep(0.01)
+        status = asyncio.create_task(tr.diffusion_training_status(current_subject = "u"))
+        await asyncio.sleep(0.05)
+        service.is_active()  # model loads ask this on the event loop
+        served_meanwhile = not child_ended.is_set() and not status.done() and not stopped.done()
+        child_ended.set()
+        return served_meanwhile, await stopped, (await status).status
+
+    assert asyncio.run(run()) == (True, {"status": "stopping"}, "idle")
+
+
 def test_request_models_new_fields():
     req = DiffusionTrainingStartRequest(base_model = "b", data_dir = "d", output_dir = "o")
     assert req.cache_latents is True
@@ -330,7 +358,7 @@ def test_perf_flags_cpu_roundtrip():
 
 
 def test_perf_flags_tf32_off_clears_flags():
-    # enable_tf32=False must actively clear TF32 flags (cudnn defaults ON); flags are plain Python state.
+    # enable_tf32=False must actively clear the TF32 flags, because cudnn's defaults to ON.
     import torch
 
     before = (
@@ -372,14 +400,23 @@ class _FakeVae:
         return _FakeEncoded(self._shape)
 
 
-def _fake_planned_loader(path, resolution, center_crop, u_left, u_top, flip):
+def _fake_planned_loader(
+    path,
+    resolution,
+    center_crop,
+    u_left,
+    u_top,
+    flip,
+    resized = None,
+):
     tensor = torch.zeros(3, resolution, resolution, dtype = torch.float32)
     return tensor, (resolution, resolution, 0, 0, resolution, resolution)
 
 
 def _build_fake_sdxl_cache(monkeypatch, num_images, latent_shape):
-    # center_crop + no flip gives one variant per image, so total_variants == num_images.
+    # center_crop with no flip gives one variant per image.
     monkeypatch.setattr(sdxl_trainer, "_load_image_tensor_planned", _fake_planned_loader)
+    monkeypatch.setattr(sdxl_trainer, "_open_resized", lambda *_a: None)
     cfg = _cfg(cache_variants = 1, center_crop = True, random_flip = False).normalized()
     return sdxl_trainer._build_sdxl_latent_cache(
         _FakeVae(latent_shape),
@@ -416,7 +453,7 @@ def test_sdxl_cache_built_under_budget(monkeypatch):
 
 
 def test_sdxl_cache_gated_over_budget(monkeypatch):
-    # Budget below one variant trips on first encode; the sentinel means keep the VAE resident.
+    # The over-budget sentinel means the VAE must stay resident.
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FORCE_LATENT_CACHE", raising = False)
     monkeypatch.setattr(train_common, "_LATENT_CACHE_BUDGET_BYTES", 8)
     cache = _build_fake_sdxl_cache(monkeypatch, num_images = 3, latent_shape = (1, 4, 8, 8))
@@ -432,8 +469,6 @@ def test_sdxl_cache_force_bypasses_gate(monkeypatch):
 
 
 def test_a_no_save_stop_survives_a_child_that_dies_before_reporting_it():
-    """A no-save stop is remembered in the parent, since a child that dies never reports the discard."""
-
     class _DeadProc:
         def is_alive(self) -> bool:
             return False
@@ -465,7 +500,6 @@ def test_a_no_save_stop_survives_a_child_that_dies_before_reporting_it():
 
 
 def test_a_fresh_job_forgets_the_previous_no_save_stop():
-    """The flag is per job; carrying it over would block a resume the next run offers."""
     import inspect
 
     svc = DiffusionTrainingService()
@@ -474,13 +508,10 @@ def test_a_fresh_job_forgets_the_previous_no_save_stop():
     svc._stop_queue = _StopQueue()
     assert svc.stop(save = False) is True
     assert svc._discard_requested is True
-    # start() clears it, so a discarded run cannot block the next one's resume.
     assert "_discard_requested = False" in inspect.getsource(DiffusionTrainingService.start)
 
 
 def test_a_discard_is_applied_to_a_terminal_error_too(tmp_path, monkeypatch):
-    """A discard must also apply on a terminal error, which exits the pump outside the dead-process
-    branch, or the checkpoint stays resumable."""
     import core.training.diffusion_checkpoint as dc
 
     bundle = tmp_path / "checkpoint-40"
@@ -513,15 +544,11 @@ def test_a_discard_is_applied_to_a_terminal_error_too(tmp_path, monkeypatch):
     state = svc.status()
     assert state["status"] == "error"
     assert "stopped without saving" in (state["resume_blocked_reason"] or "")
-    # Bundles hold optimizer state and the UI has no delete path once a run is discarded.
     assert not bundle.exists()
     assert dc is not None
 
 
 def test_a_killed_discard_removes_only_this_runs_bundles(tmp_path):
-    """The parent knows exactly which bundles it saw checkpoint_saved for, so an earlier run's
-    leftovers in the same directory are untouched."""
-
     class _Dead:
         def is_alive(self) -> bool:
             return False
@@ -552,8 +579,6 @@ def test_a_killed_discard_removes_only_this_runs_bundles(tmp_path):
 
 
 def test_an_epoch_mode_target_does_not_fall_back_to_the_unused_step_count():
-    """With num_epochs set, the unused train_steps default (500) must not become the target;
-    total_steps wins."""
     from core.training.diffusion_training_service import _resolved_total_steps
 
     assert (
@@ -564,7 +589,6 @@ def test_an_epoch_mode_target_does_not_fall_back_to_the_unused_step_count():
 
 
 def test_the_read_time_refresh_uses_the_same_epoch_rule():
-    """Read-time refresh must follow the epoch rule, not the unused train_steps, or Resume is disabled."""
     import inspect
 
     from core.training.diffusion_training_service import _refresh_resume_state
@@ -575,7 +599,6 @@ def test_the_read_time_refresh_uses_the_same_epoch_rule():
 
 
 def test_the_source_identity_is_seeded_before_the_child_starts():
-    """Seed the source identity before the child starts, so an early resume death is still checked."""
     import inspect
 
     from core.training.diffusion_training_service import DiffusionTrainingService
@@ -583,7 +606,7 @@ def test_the_source_identity_is_seeded_before_the_child_starts():
     start = inspect.getsource(DiffusionTrainingService.start)
     assert "_seed_source_identity(config)" in start
     seeded = start.index("_seed_source_identity(config)")
-    # AFTER the state reset, which replaces the whole dict and would drop the seed...
+    # After the state reset, which replaces the whole dict and would drop the seed.
     assert seeded > start.index("self._state = _idle_state()")
     # ...and before the pump thread starts, the only other writer of that state.
     assert seeded < start.index("self._pump.start()")
@@ -608,7 +631,7 @@ def test_seeding_reads_the_bundles_own_timestamp(tmp_path, monkeypatch):
 
 
 def test_a_child_that_cleaned_up_is_not_cleaned_up_again(tmp_path, monkeypatch):
-    """Do not clean up twice: a path the child already restored may hold another run's checkpoint."""
+    """A path the child already restored may hold another run's checkpoint."""
     from core.training.diffusion_training_service import DiffusionTrainingService
 
     class _Proc:
@@ -650,8 +673,6 @@ def test_a_child_that_cleaned_up_is_not_cleaned_up_again(tmp_path, monkeypatch):
 
 
 def test_a_checkpoint_makes_the_run_recoverable_before_it_ends(tmp_path, monkeypatch):
-    """A checkpoint must make the run recoverable before it ends: Previous runs reads only run
-    JSONs, which a periodic save must write."""
     import inspect
     import json as _json
 
@@ -688,7 +709,6 @@ def test_a_checkpoint_makes_the_run_recoverable_before_it_ends(tmp_path, monkeyp
 
 
 def test_a_failed_checkpoint_write_is_recorded_too(tmp_path, monkeypatch):
-    """A failed checkpoint write must persist too, or the stale older checkpoint stays resumable."""
     import json as _json
 
     from core.training import diffusion_training_service as svc_mod
@@ -714,8 +734,7 @@ def test_a_failed_checkpoint_write_is_recorded_too(tmp_path, monkeypatch):
 
 
 def test_the_live_job_is_not_offered_as_resumable(tmp_path, monkeypatch):
-    """The interim record gets an error status, so resume fields are derived as if the run ended; a
-    running job is refused because its output dir is being written."""
+    """A running job is refused because its output dir is being written."""
     from core.training import diffusion_training_service as svc_mod
 
     svc = svc_mod.DiffusionTrainingService()
@@ -739,8 +758,6 @@ def test_the_live_job_is_not_offered_as_resumable(tmp_path, monkeypatch):
 
 
 def test_one_bad_record_does_not_take_the_history_with_it(tmp_path, monkeypatch):
-    """A valid record with a nonnumeric counter raised out of the listing and blanked Previous runs;
-    corrupt records must be skipped per record."""
     import json as _json
 
     from core.training import diffusion_training_service as svc_mod
@@ -764,7 +781,6 @@ def test_one_bad_record_does_not_take_the_history_with_it(tmp_path, monkeypatch)
 
 
 def test_a_second_stop_does_not_change_what_the_child_was_told(tmp_path):
-    """Only the first stop signal counts: a later stop-without-saving cannot undo an exported adapter."""
     from core.training.diffusion_training_service import DiffusionTrainingService
 
     svc = DiffusionTrainingService()
@@ -799,7 +815,7 @@ def _sdp_state():
     reason = "needs the SDPA priority API (torch 2.10+)",
 )
 def test_masked_attention_goes_to_cudnn_on_measured_cards(monkeypatch):
-    # Flash takes no mask; on A100 / L4 / RTX PRO 6000 a masked call must reach cuDNN before mem-eff.
+    # Flash takes no mask, so a masked call must reach cuDNN before mem-eff.
     from torch.nn.attention import SDPBackend
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", raising = False)
@@ -824,7 +840,7 @@ def test_masked_attention_goes_to_cudnn_on_measured_cards(monkeypatch):
     assert _sdp_state() == before
 
 
-@pytest.mark.parametrize("cap", [(9, 0), (10, 0), (7, 5)])
+@pytest.mark.parametrize("cap", [(10, 0), (10, 3), (7, 5)])
 def test_unmeasured_cards_keep_cudnn_sdpa_off(monkeypatch, cap):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", raising = False)
     _fake_card(monkeypatch, cap)
@@ -850,15 +866,40 @@ def test_cudnn_sdpa_kill_switch(monkeypatch):
 
 
 def test_masked_cudnn_checks_the_training_card_not_the_current_one(monkeypatch):
-    # Training on cuda:1 (an unmeasured sm90) while cuda:0 (an A100) is current keeps cuDNN off.
+    # cuda:1 is an unmeasured sm100, while the current cuda:0 is an A100.
     if not hasattr(torch._C, "_get_sdp_priority_order"):
         pytest.skip("needs the SDPA priority API")
     from core.training import diffusion_train_common as T
 
     monkeypatch.setattr(torch, "__version__", "2.14.1+cu130")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    caps = {0: (8, 0), 1: (9, 0), None: (8, 0)}
+    caps = {0: (8, 0), 1: (10, 0), None: (8, 0)}
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: caps[index])
     assert T._masked_cudnn_priority(torch, "cuda:1") is None
     assert T._masked_cudnn_priority(torch, "cuda:0") is not None
     assert T._masked_cudnn_priority(torch, "cuda") is not None
+
+
+@pytest.mark.parametrize(
+    "cap, version, routed",
+    [
+        ((8, 6), "2.14.1+cu130", True),
+        ((9, 0), "2.15.0+cu132", True),
+        # RTX 3090 / H100 were measured on torch 2.14 and 2.15 only.
+        ((8, 6), "2.13.0+cu128", False),
+        ((9, 0), "2.12.1+cu128", False),
+        ((8, 0), "2.10.0+cu128", True),
+    ],
+)
+def test_masked_cudnn_per_card_torch_floor(monkeypatch, cap, version, routed):
+    if not hasattr(torch._C, "_get_sdp_priority_order"):
+        pytest.skip(
+            "installed torch lacks torch._C._get_sdp_priority_order, so no priority to route"
+        )
+    from core.training import diffusion_train_common as T
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", raising = False)
+    monkeypatch.setattr(torch, "__version__", version)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
+    assert (T._masked_cudnn_priority(torch, "cuda") is not None) is routed

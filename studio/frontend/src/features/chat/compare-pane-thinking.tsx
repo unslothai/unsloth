@@ -8,6 +8,8 @@ import {
   DropdownMenuRadioItem,
 } from "@/components/ui/dropdown-menu";
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
+import { useT } from "@/i18n";
+import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -27,6 +29,7 @@ export function ComparePaneThinking({
   align: "start" | "end";
   className?: string;
 }): ReactElement | null {
+  const t = useT();
   const reasoning = useComposerReasoning({ key: pane, id: modelId });
   if (!modelId || reasoning.disabled || !reasoning.supportsReasoning) {
     return null;
@@ -80,6 +83,11 @@ export function ComparePaneThinking({
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
+      {reasoning.thinksWithTools ? (
+        <p className="max-w-56 px-2 py-1 text-ui-12 text-muted-foreground">
+          {t("composerModelPicker.foot.inklingTools")}
+        </p>
+      ) : null}
     </NonModalDropdownMenu>
   );
 }

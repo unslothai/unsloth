@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// ISO codes, unlike the name-keyed TTS LanguageSelect; "" means the model detects it.
+// ISO codes; "" means auto-detect.
 
 const NAMES = new Intl.DisplayNames(["en"], { type: "language" });
 
@@ -15,7 +15,6 @@ export const TRANSCRIBE_LANGUAGES: readonly { code: string; name: string }[] = [
     .map((code) => ({ code, name: NAMES.of(code) ?? code })),
 ];
 
-/** The saved language if the model lists it, else "" (detect), never one hidden behind Auto. */
 export function transcribeLanguageFor(
   saved: string,
   languages: readonly { code: string }[],

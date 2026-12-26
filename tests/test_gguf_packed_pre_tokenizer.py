@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""DeepSeek V4 / V4.1 GGUFs say `tokenizer.ggml.pre = joyai-llm`, three split regexes transformers' one-regex table
-cannot hold; without Unsloth's hook the GGUF tokenizer falls back to GPT-2's byte-level split."""
+"""joyai-llm needs three split regexes; without our hook, GGUF falls back to GPT-2's byte-level split."""
 
 import struct
 
@@ -32,7 +21,13 @@ def _kv_bytes(value):
     return struct.pack("<I", 9), sub_type + struct.pack("<Q", len(value)) + body
 
 
-def _write_tokenizer_gguf(path, pre, tokens, merges):
+def _write_tokenizer_gguf(
+    path,
+    pre,
+    tokens,
+    merges,
+    kinds = None,
+):
     kv = {
         "general.architecture": "llama",
         "llama.context_length": 64,
@@ -45,6 +40,7 @@ def _write_tokenizer_gguf(path, pre, tokens, merges):
         "tokenizer.ggml.tokens": tokens,
         "tokenizer.ggml.merges": merges,
         "tokenizer.ggml.eos_token_id": 0,
+        **({"tokenizer.ggml.token_type": kinds} if kinds else {}),
     }
     blob = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv))
     for key, value in kv.items():
@@ -78,20 +74,16 @@ def test_joyai_llm_gguf_tokenizer_splits_like_its_tokenizer_json(tmp_path):
         pytest.skip("this transformers maps joyai-llm itself")
     pytest.importorskip("tokenizers")
 
-    # GPT-2's split: the digit run stays whole, ":" and "\n" and "(" and "x" are cut apart.
     assert _pieces(tmp_path) == ["(", "x", "1234", ":", "\n", "B"]
 
     saved = tokenizer_module.set_split_regex
     with gp._extra_gguf_config_archs():
-        # DeepSeek V4.1's tokenizer.json: digits in runs of up to 3, a punctuation mark keeps the letters after
-        # it, a newline run stays with the punctuation before it.
         assert _pieces(tmp_path) == ["(x", "123", "4", ":\n", "B"]
-    assert tokenizer_module.set_split_regex is saved  # the hook is scoped
+    assert tokenizer_module.set_split_regex is saved
     assert _pieces(tmp_path) == ["(", "x", "1234", ":", "\n", "B"]
 
 
 def test_a_dense_gguf_load_gets_the_same_splits(tmp_path):
-    """`gguf_packed = False` loads build the tokenizer from the same GGUF metadata, so they need the same splits."""
     if gp.gguf_packed_supported() is not None:
         pytest.skip("packed GGUF loading needs a newer transformers")
     tokenizer_module = pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
@@ -138,3 +130,20 @@ def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
     with gp._extra_gguf_config_archs():
         assert pieces() == ["x", "1", "2", "3", " ab"]
     assert pieces() == ["x", "123", " ab"]
+
+
+@pytest.mark.parametrize("pre", ["lfm2", "llama-bpe"])
+def test_gguf_tokenizer_keeps_vocabulary_words_whole(tmp_path, pre):
+    # LFM2 and Llama 3 set ignore_merges, so vocabulary words stay whole even when merges miss them.
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip("packed GGUF loading needs a newer transformers")
+    pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
+    from transformers import PreTrainedTokenizerFast
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    alphabet = list(bytes_to_unicode().values())
+    _write_tokenizer_gguf(tmp_path / "tok.gguf", pre, alphabet + ["ab", "xyz"], ["a b"])
+    with gp._extra_gguf_config_archs():
+        tokenizer = PreTrainedTokenizerFast.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
+    assert tokenizer.tokenize("xyz") == ["xyz"]
+    assert tokenizer.tokenize("abx") == ["ab", "x"]

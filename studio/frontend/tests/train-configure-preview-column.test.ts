@@ -11,7 +11,7 @@ import { SIDEBAR_WIDTH_DEFAULT } from "../src/hooks/use-sidebar-width.ts";
 // Widest window that must still show both columns with the sidebar expanded.
 const WINDOW_BUDGET_PX = 1280;
 
-// Container queries resolve rem against the root font size (browser default here).
+// Container queries resolve rem against the root font size.
 const ROOT_FONT_PX = 16;
 
 const STUDIO_PAGE = new URL(
@@ -114,7 +114,6 @@ test("the run preview column reaches a laptop window without dropping the wizard
   const page = await readFile(STUDIO_PAGE, "utf8");
   const wizard = await readFile(SECTION_BOX, "utf8");
 
-  // Every tier below is inert unless the named containers are still declared.
   classNameContaining(page, "@container/train-configure");
   classNameContaining(wizard, "@container/train-section");
 
@@ -163,7 +162,6 @@ test("the run preview column reaches a laptop window without dropping the wizard
     `@${tierName} (${thresholdPx}px) never matches inside a ${widestContainerPx}px container`,
   );
 
-  // The container is min(cap, window - sidebar) - padding, so the tier is a window-width requirement.
   const windowPx = thresholdPx + 2 * paddingPx + SIDEBAR_WIDTH_DEFAULT;
   assert.ok(
     windowPx <= WINDOW_BUDGET_PX,

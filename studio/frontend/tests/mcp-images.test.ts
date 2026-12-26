@@ -76,11 +76,14 @@ test("only an image tool call carries the privileged envelope", () => {
   assert.match(adapter, /^\s*isMcpImageToolResult\(result\) \|\|$/m);
 });
 
-test("an imported Claude Code Read image replays to the model, a live Read does not", () => {
+test("an imported Claude Code Read or Pi read image replays to the model, a live one does not", () => {
   assert.equal(isImageToolName("Read", "claude"), true);
   assert.equal(isImageToolName("Read"), false);
   assert.equal(isImageToolName("Read", "codex"), false);
   assert.equal(isImageToolName("read_file", "claude"), false);
+  assert.equal(isImageToolName("read", "pi"), true);
+  assert.equal(isImageToolName("read"), false);
+  assert.equal(isImageToolName("read", "claude"), false);
   assert.match(adapter, /serializeToolResultPart\(toolPart, messageImportedFrom\(message\)\)/);
   assert.match(
     adapter,
@@ -409,7 +412,7 @@ test("the send path bounds the run's own results before serializing them", () =>
   );
   assert.match(
     adapter,
-    /const messages = boundMcpImageResults\(rawMessages, \{\n\s*readsImages: targetReadsImages,\n\s*localMarkers: mcpImagesLocalMarkers,\n\s*uncapped: !isExternalRequest && compactingLlamaCppChat\(runtime\),\n\s*\}\);\n\s*const replayReasoning = [\s\S]*?;\n\s*const survivingMessages = pruneOutboundHistory\(messages, replayReasoning\);/,
+    /const messages = boundMcpImageResults\(historyMessages, \{\n\s*readsImages: targetReadsImages,\n\s*localMarkers: mcpImagesLocalMarkers,\n\s*uncapped: !isExternalRequest && compactingLlamaCppChat\(runtime\),\n\s*\}\);\n\s*const replayReasoning = [\s\S]*?;\n\s*const survivingMessages = pruneOutboundHistory\(messages, replayReasoning\);/,
   );
   assert.doesNotMatch(adapter, /boundMcpImageEnvelopes\(outboundMessages/);
   assert.doesNotMatch(adapter, /stripMcpImageEnvelopes\(outboundMessages/);
@@ -610,7 +613,7 @@ test("a browser screenshot replays to the model on a later turn, as on the backe
   ]);
   assert.equal(splitMcpImages(bounded[0].content).images.length, 1);
   assert.equal(splitMcpImages(bounded[1].content).images.length, 0);
-  // Every name the backend promotes, the frontend keeps ("Read" only for imported chats).
+  // Every name the backend promotes, the frontend keeps ("Read" and "read" only for imported chats).
   const backend = readFileSync(
     new URL("../../backend/core/inference/mcp_images.py", import.meta.url),
     "utf8",
@@ -619,7 +622,8 @@ test("a browser screenshot replays to the model on a later turn, as on the backe
   const listed = [...names.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
   assert.ok(listed.includes("browser_screenshot"), listed.join(","));
   for (const name of listed) {
-    assert.equal(isImageToolName(name, name === "Read" ? "claude" : undefined), true, name);
+    const importedFrom = name === "Read" ? "claude" : name === "read" ? "pi" : undefined;
+    assert.equal(isImageToolName(name, importedFrom), true, name);
   }
 });
 
