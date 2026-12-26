@@ -31,6 +31,7 @@ import {
   pinnedReasoningEffort,
   useModelReasoningEffortStore,
 } from "@/features/model-picker";
+import { runConfigInbox } from "@/features/model-picker/sharing/inbox";
 import {
   ProjectComposer,
   ReplyReloadUnavailableContext,
@@ -4036,15 +4037,17 @@ export function ChatPage({
   // Studio can open on a temporary chat, and only an address of its own leads back to it.
   const openedRef = useRef(false);
   const addressPendingRef = useRef(false);
+  // A shared link opens a chat with an address, and gives up when another one comes in between.
+  const linkOpening = useSyncExternalStore(runConfigInbox.subscribe, runConfigInbox.getSnapshot) !== null;
   useEffect(() => {
-    if (!active || openedRef.current) return;
+    if (!active || linkOpening || openedRef.current) return;
     openedRef.current = true;
     const { new: draft, thread, compare, project, live } = search;
     if (incognito && !draft && !thread && !compare && !project) {
       addressPendingRef.current = true;
       void navigate({ to: "/chat", search: { new: createThreadNonce(), live }, replace: true });
     }
-  }, [active, incognito, navigate, search]);
+  }, [active, incognito, linkOpening, navigate, search]);
 
   // A comparison first renders with the last chat's tabs, whose pages must not be drawn in both panels.
   const browserOpen = useBrowserStore(

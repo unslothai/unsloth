@@ -28,12 +28,13 @@ const leaveChat = `${stripTypeScriptTypes(
   `function leave() {${between("if (isChatRoute) return;\n    const chatRuntime", "}, [isChatRoute]);", root)}}`,
 )}\nleave();`;
 
-function openChat(first: Search, temporary: string[], startsTemporary = false, onScreen = true) {
+function openChat(first: Search, temporary: string[], startsTemporary = false, onScreen = true, link: object | null = null) {
   let active = onScreen;
   const state = { incognito: startsTemporary, activeThreadId: null as string | null, runningByThreadId: {} };
   let search = first;
   let view: { of: string; mode: string; threadId?: string; newThreadNonce?: string } | null = null;
   const previews: (string | undefined)[] = [];
+  let sharedLink = link;
   const slots: { current: unknown }[] = [];
   const deps: unknown[][] = [];
   const setIncognito = (on: boolean) => {
@@ -65,6 +66,8 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
         search,
         view,
         isMobile: false,
+        runConfigInbox: { getSnapshot: () => sharedLink },
+        useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
         createThreadNonce: () => "nonce",
         // Missing where Studio is opened over plain http.
         crypto: {},
@@ -130,6 +133,10 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
     read: () => state.incognito,
     address: () => search,
     previews,
+    shareLink(link: object | null) {
+      sharedLink = link;
+      render();
+    },
   };
 }
 
@@ -300,4 +307,15 @@ test("an address that opens the editor preview opens it once, in the chat that s
   temporary.show("saved", { thread: "saved", live: true });
   assert.equal(temporary.previews.length, 2, "a saved chat opens its preview too");
   assert.deepEqual(openChat({ live: true }, []).previews, [undefined]);
+});
+
+test("a shared link being opened keeps its address, and a dismissed one leaves the chat its own", () => {
+  const followed = openChat({}, [], true, true, { id: "shared" });
+  assert.deepEqual(followed.address(), {});
+  followed.show(null, { new: "shared" });
+  followed.shareLink(null);
+  assert.deepEqual(followed.address(), { new: "shared" });
+  const dismissed = openChat({}, [], true, true, { id: "shared" });
+  dismissed.shareLink(null);
+  assert.ok(dismissed.address().new);
 });
