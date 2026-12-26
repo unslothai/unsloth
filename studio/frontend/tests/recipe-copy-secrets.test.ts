@@ -172,6 +172,8 @@ test("addresses lose logins and key parameters", () => {
         web("search", "https://mcp.example/mcp/?searchApiKey=S3CRET&profile=a"),
         web("functions", "https://fn.example/mcp?code=S3CRET"),
         web("path", "https://mcp.example/fc-S3CRET0a1b2c3d4e5f6a7b8/v2/mcp"),
+        web("account", "https://a.example/accounts/0a1b2c3d4e5f6a7b8c9d0e1f/ai/v1"),
+        web("deployment", "https://a.example/openai/deployments/myproductiondeployment2026/v1"),
         web("plain", "https://mcp.example/llama-3-1-8b-instruct-awq-int4/mcp?profile=a"),
       ],
       source: {
@@ -192,6 +194,8 @@ test("addresses lose logins and key parameters", () => {
       "https://mcp.example/mcp/?searchApiKey=YOUR_VALUE&profile=a",
       "https://fn.example/mcp?code=YOUR_VALUE",
       "https://mcp.example/YOUR_VALUE/v2/mcp",
+      "https://a.example/accounts/0a1b2c3d4e5f6a7b8c9d0e1f/ai/v1",
+      "https://a.example/openai/deployments/myproductiondeployment2026/v1",
       "https://mcp.example/llama-3-1-8b-instruct-awq-int4/mcp?profile=a",
     ],
   );

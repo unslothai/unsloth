@@ -31,6 +31,10 @@ const KNOWN_TOKEN =
 // Only names a variable, so it holds no secret. `${NAME:-value}` could.
 const REFERENCE = /^["']?((Bearer|Basic|token)\s+)?(\$\{\w+\}:?)+["']?$/i;
 
+// `accounts/<id>` and the like say where a request goes, they are no credential.
+const RESOURCE_PATH =
+  /\/(accounts?|deployments?|endpoints?|models?|organizations?|orgs?|projects?|resourcegroups|subscriptions|workspaces?)$/i;
+
 type Json = Record<string, unknown>;
 
 function isObject(value: unknown): value is Json {
@@ -43,10 +47,13 @@ function isSecretName(name: string): boolean {
 }
 
 function redactPath(url: string): string {
-  return url.replace(/\/([\w~%=-]+)(?=[/?#]|$)/g, (match, segment: string) =>
-    /(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{20,}/i.test(segment)
-      ? `/${PLACEHOLDER}`
-      : match,
+  return url.replace(
+    /\/([\w~%=-]+)(?=[/?#]|$)/g,
+    (match, segment: string, offset: number) =>
+      /(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{20,}/i.test(segment) &&
+      !RESOURCE_PATH.test(url.slice(0, offset))
+        ? `/${PLACEHOLDER}`
+        : match,
   );
 }
 
