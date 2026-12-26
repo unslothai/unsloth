@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Integrated GPUs skip pinned host memory (VRAM is host RAM); unclassifiable devices count as discrete."""
+"""Integrated GPUs skip pinned memory (VRAM is host RAM); unknown devices count as discrete."""
 
 from __future__ import annotations
 
@@ -36,7 +36,6 @@ def _classify(torch: Any, index: int) -> Optional[bool]:
 
 
 def device_integrated_status(device: Any = None) -> Optional[bool]:
-    """None means unknown; never raises."""
     try:
         import torch
 

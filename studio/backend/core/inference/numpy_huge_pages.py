@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux: keeps numpy from requesting huge pages while GPU-locked weights fill RAM, as page faults then stall."""
+"""Linux: stops numpy requesting huge pages while GPU-locked weights fill RAM, as page faults then stall."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ _OFF_BELOW = 0.35
 _ON_ABOVE = 0.45
 
 _LOCK = threading.Lock()
-# None while numpy's own setting is in place.
 _previous: Optional[bool] = None
 
 

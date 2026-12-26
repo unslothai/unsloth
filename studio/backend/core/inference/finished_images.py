@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Saves a running batch's finished images early, except the last ones, which the request itself saves."""
+"""Saves a running batch's finished images early, except the last ones, which the request saves."""
 
 from __future__ import annotations
 

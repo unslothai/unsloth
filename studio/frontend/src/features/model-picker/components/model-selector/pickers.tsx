@@ -246,6 +246,8 @@ import {
   curatedSizeBytesFor,
   curatedTotalParamsFor,
   groupForRepoId,
+  ggufFirst,
+  isSmallSharedGpu,
   pinnedGroupsFor,
   videoRecommendedTierFor,
 } from "./model-catalog";
@@ -2973,6 +2975,9 @@ function GgufVariantExpander({
 
   const budgetFraction = useVramBudgetFraction() ?? undefined;
   const anyBudgetGb = (gpuGb ?? 0) > 0 || (systemRamGb ?? 0) > 0;
+  const mediaGgufMaxGb = useGpuInfo().mediaGgufMaxGb;
+  // The server sizes the shared GPU only, not a card picked beside it.
+  const largestMediaGb = hostPooledMemory ? mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined;
 
   const getGgufFit = useCallback(
     (sizeBytes: number): GgufFitClass => {
@@ -2983,6 +2988,7 @@ function GgufVariantExpander({
           sizeBytes,
           gpuGb ?? 0,
           mediaRamBudgetGb(systemRamGb ?? 0, hostPooledMemory),
+          largestMediaGb,
         );
       }
       return classifyGgufFit(sizeBytes, {
@@ -3002,6 +3008,7 @@ function GgufVariantExpander({
       unifiedLoadBudgetGb,
       diffusionLoad,
       hostPooledMemory,
+      largestMediaGb,
       gpuCount,
     ],
   );
@@ -4596,6 +4603,7 @@ export function HubModelPicker({
   const deviceType = usePlatformStore((s) => s.deviceType);
   const isMac = deviceType === "mac";
   const hostClass = useHostClass(mediaCard);
+  const smallSharedGpu = isSmallSharedGpu(gpu);
   const denseQuantSchemes = useDenseQuantSchemes(mediaCard);
   const slowRows = useSlowMediaRows(mediaCard);
 
@@ -4899,9 +4907,9 @@ export function HubModelPicker({
           }))
       );
     };
-    const pinned = catalog && pinnedGroupsFor(catalog, hostClass);
+    const pinned = catalog && pinnedGroupsFor(catalog, hostClass, smallSharedGpu);
     const unslothRows = orderRecommendedRows({
-      seeds: catalogSeedRows,
+      seeds: smallSharedGpu ? ggufFirst(catalogSeedRows, (r) => r.isGguf === true) : catalogSeedRows,
       results: recommendedSearch.results,
       keep,
       deviceFiltered,
@@ -4956,6 +4964,7 @@ export function HubModelPicker({
     runsCheckpointQuant,
     chatSupportedCheckpointQuant,
     hostClass,
+    smallSharedGpu,
     denseQuantSchemes,
   ]);
 
@@ -5043,6 +5052,7 @@ export function HubModelPicker({
               budget.systemRamAvailableGb,
               gpu.loadDeviceSharesHostMemory,
             ),
+            gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined,
           )
         : classifyGgufFit(sizeBytes, {
             gpuGb: budget.memoryTotalGb,

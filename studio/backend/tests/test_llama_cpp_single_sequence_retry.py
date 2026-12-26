@@ -162,7 +162,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             plan_reverts.append(node.lineno)
             continue
         if any("_FIT_REFUSED_LOAD_MARKER" in t for t in others):
-            # Runs only when llama.cpp said that it did not load the model for want of room (#26803).
+            # Only when llama.cpp refused to load for want of room (#26803).
             own_refusal.append(node.lineno)
         elif "not _capability_crash" in terms:
             full.append(node.lineno)

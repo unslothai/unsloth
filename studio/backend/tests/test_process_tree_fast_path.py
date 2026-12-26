@@ -31,7 +31,7 @@ def tree():
     me = psutil.Process()
     before = {child.pid for child in me.children(recursive = True)}
     procs = [_sleeper(), subprocess.Popen([sys.executable, "-c", nested])]
-    # A thread's children move to the main task when it exits, so keep it alive.
+    # A thread's children move to the main task when it exits; keep it alive.
     forked = threading.Event()
     release = threading.Event()
 

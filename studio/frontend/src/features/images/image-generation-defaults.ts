@@ -114,7 +114,6 @@ export function resolutionFor(
   if (familySize) {
     return familySize;
   }
-  // A GGUF resident has no family substring in repo_id.
   if ((build.modelKind ?? "").toLowerCase() === "gguf") {
     return DEFAULT_RESOLUTION;
   }

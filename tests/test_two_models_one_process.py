@@ -48,7 +48,7 @@ def _path_taken(monkeypatch, method, model, last_load):
 def test_the_model_decides_not_the_last_load(monkeypatch, method, last_load):
     from unsloth.models._utils import _mark_new_model_path
 
-    # 8-bit, full finetuning, QAT and unsupported models load through FastModel.
+    # 8-bit, full, QAT and unsupported models use FastModel.
     model = _mark_new_model_path(_tiny(), True)
     assert _path_taken(monkeypatch, method, model, last_load) == "FastModel"
     model = _mark_new_model_path(_tiny(), False)

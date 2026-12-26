@@ -20,11 +20,13 @@ import { useImageCatalog } from "@/features/media-catalog/use-media-catalog";
 import {
   catalogToModelOptions,
   curatedRowLabelFor,
+  isSmallSharedGpu,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { loadPickerGgufVariants } from "@/features/model-picker/components/model-selector/gguf-discovery";
+import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useDenseQuantSchemes, useHostClass, useSlowMediaRows } from "@/hooks/use-host-class";
 import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
-import { cardForRow } from "@/lib/media-load-cards";
+import { cardForRow, gpuOnCard } from "@/lib/media-load-cards";
 import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
@@ -326,6 +328,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   // Labels only, no sizes, so `open` stays false: it asks just where the cards run different formats.
   const card = cardForRow(useMediaLoadCards("image", { open: false, catalog: catalog }).answer);
   const host = useHostClass(card);
+  const smallSharedGpu = isSmallSharedGpu(gpuOnCard(useGpuInfo(), card));
   const denseQuantSchemes = useDenseQuantSchemes(card);
   const slowRows = useSlowMediaRows(card);
   const navigate = useNavigate();
@@ -359,9 +362,10 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
         offerable,
         (id) => curatedRowLabelFor(id, catalog, host, denseQuantSchemes, slowRows),
         host,
+        smallSharedGpu,
       ),
     ];
-  }, [catalog, host, denseQuantSchemes, slowRows, deviceModels]);
+  }, [catalog, host, smallSharedGpu, denseQuantSchemes, slowRows, deviceModels]);
   const isLoaded = (c: ImageModelChoice) =>
     loaded !== null &&
     (c.localLoaded ?? loaded.repoId.toLowerCase() === c.repoId.toLowerCase());

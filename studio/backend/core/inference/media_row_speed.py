@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which image/video GGUF and bnb rows are slow on this card; unnamed rows: only a GGUF beside 16-bit is slow."""
+"""Which image/video GGUF and bnb rows are slow here; unnamed rows: only a GGUF beside 16-bit is slow."""
 
 from __future__ import annotations
 
@@ -80,7 +80,6 @@ def _video_gguf_keeps_up(repo: str, target: Any) -> bool:
 def _kernels_off(target: Any) -> bool:
     from .diffusion_speed import torch_compile_runtime_available
 
-    # Without a compiler (Windows with no Visual Studio headers) the unpacking stays uncompiled.
     if not torch_compile_runtime_available():
         return True
     switches = SWITCHES.get(getattr(target, "backend", None), ())
@@ -91,7 +90,7 @@ def _kernels_off(target: Any) -> bool:
 
 
 def slow_media_rows(target: Any) -> dict[str, bool]:
-    """Lowercased repo id -> whether the row is slow, only where that differs from the list's own rule."""
+    """Lowercased repo id -> slow, only where that differs from the list's own rule."""
     if _kernels_off(target):
         return {}
     rows = {repo: False for repo in IMAGE_GGUF_ROWS if _image_gguf_keeps_up(repo, target)}

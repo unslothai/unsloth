@@ -43,7 +43,7 @@ export type LoadedModelEntry = {
   residentLoadId?: string;
   residentMib?: number;
   residentOnGpu?: boolean;
-  /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
+  /** llama.cpp Vulkan buffers, MiB by ordinal. */
   residentVulkanMib?: Readonly<Record<string, number>>;
   detail: string;
   workflows?: AudioWorkflowId[];
@@ -355,7 +355,7 @@ export function describeDiffusionStatus(
         status.family,
         // A dense fast path replaces the GGUF with a torchao build.
         isGguf && !status.transformer_quant ? "GGUF" : null,
-        // `dtype` is compute dtype, so prefer the actual quant.
+        // `dtype` is compute dtype; prefer the quant.
         precisionLabel(status.transformer_quant) ??
           precisionLabel(status.gguf_variant) ??
           precisionLabel(status.dtype),
@@ -431,7 +431,7 @@ export function describeSttStatus(
       kind: "stt",
       source: "stt",
       name: block.loaded_model,
-      // The audio.cpp runtime reports its own name as the device.
+      // audio.cpp reports its own name as device.
       detail: joinDetail(
         STT_ENGINE_LABELS[engine],
         engine === "audiocpp" && block.device?.startsWith("audio.cpp")
@@ -444,7 +444,7 @@ export function describeSttStatus(
   return entries;
 }
 
-/** "replaced" matters: image/video/STT unloads carry no model id and free whatever is held. */
+/** "replaced" matters: image/video/STT unloads free whatever is held. */
 export type ResidentVerdict = "match" | "gone" | "replaced";
 
 export function verifyResident(
@@ -478,7 +478,7 @@ export function withPendingLoads(
   if (pending.size === 0) return rows;
   const extra: LoadedModelEntry[] = [];
   for (const [source, model] of pending) {
-    // A status row wins only if loading or for the same load; images/video keep the old pipeline while downloading.
+    // Status rows win only if loading or same load; image/video keep the old pipeline while downloading.
     if (
       rows.some(
         (row) =>

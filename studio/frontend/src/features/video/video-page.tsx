@@ -930,7 +930,7 @@ function RecipePopover({
   onRestore: (video: GalleryVideo) => void;
   active: boolean;
 }) {
-  // PopoverContent portals to body, so the inert page wrapper cannot contain it.
+  // PopoverContent portals to body, escaping the inert page wrapper.
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!active) setOpen(false);
@@ -1249,7 +1249,7 @@ function VideoGenerator({
   const [guidance, setGuidance] = useState(VIDEO_DEFAULT_GEN.guidance);
   const modelSeeded = useRef(false);
   const familySeeded = useRef(false);
-  // A preset chosen during the download must not be overwritten by the pick's defaults or rollback.
+  // A preset chosen mid-download outlives the pick's defaults and rollback.
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   const restoredClip = useRef<RestoredRecipe<VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">> | null>(null);
   const revertPick = useCallback((r: PickRevert) => {
@@ -1314,7 +1314,7 @@ function VideoGenerator({
     FALLBACK_RESOLUTION_PRESETS[0]!,
   );
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
-  // A family's first-render size must never replace a user-chosen or restored size.
+  // A family's first-render size must not replace a chosen or restored one.
   const resolutionChosen = useRef(false);
   const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
@@ -1372,7 +1372,7 @@ function VideoGenerator({
   const [transformerQuant, setTransformerQuant] = useState<
     "auto" | "none" | "fp8" | "int8" | "nvfp4" | "mxfp8"
   >("auto");
-  // "auto" takes the family default encoder; "none" pins the dense bf16 one.
+  // "auto" is the family default encoder; "none" pins dense bf16.
   const [textEncoderQuant, setTextEncoderQuant] = useState<
     "auto" | NonNullable<VideoLoadAdvanced["text_encoder_quant"]>
   >("auto");
@@ -1462,7 +1462,6 @@ function VideoGenerator({
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   const retryLoadRef = useRef<((repoId: string, opts: VideoLoadOptions, pinned?: VideoLoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
-  // State, not a ref, because render can't write refs.
   const [pickGuard] = useState(createPickGuard);
 
   const [loadToast] = useState(() =>
@@ -1480,7 +1479,7 @@ function VideoGenerator({
   }, [active]);
 
   const cancelSeq = useRef(0);
-  // The compensating unload has no identity, so must not fire once a newer load owns the page.
+  // The compensating unload has no identity: never fire it once a newer load owns the page.
   const loadSeq = useRef(0);
   // begin_load refuses a second live load, so a new pick must wait for this.
   const pendingStart = useRef<Promise<unknown> | null>(null);
@@ -1998,7 +1997,7 @@ function VideoGenerator({
 
   // Keyed on load-time settings only: transformer_cache is rewritten at generation time.
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
-  // A failed load leaves the resident record unchanged, so this forces the selects to reseed.
+  // A failed load leaves the resident record unchanged, so this reseeds the selects.
   const [failedLoadReseed, setFailedLoadReseed] = useState(0);
   const handledFailedLoadReseed = useRef(0);
   const [plannedPrecisionOptions, setPlannedPrecisionOptions] = useState<PlannedPrecision>(null);
@@ -3276,7 +3275,7 @@ function VideoGenerator({
     videoPresets.hydrated,
   ]);
 
-  // A counter retires ?item= lookups, since a lookup clearing the query must not cancel itself.
+  // A counter retires ?item= lookups: clearing the query must not cancel one.
   const routedItem = active ? routeSearch?.item : undefined;
   useEffect(() => {
     if (!routedItem) return;
@@ -3672,7 +3671,7 @@ function VideoGenerator({
       });
       return;
     }
-    // Already restored in handleUnload; a second restore duplicates the toast and poll.
+    // handleUnload already restored; again would duplicate the toast and poll.
     if (!wasLoading || loadTrackingRestored.current) return;
     restoreLoadTracking();
   }, [busy, handleUnload, restoreLoadTracking]);

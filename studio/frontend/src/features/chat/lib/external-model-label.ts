@@ -16,7 +16,7 @@ export function externalModelLabel(
   return connectionModelLabel(provider?.providerType, parsed.modelId);
 }
 
-/** Parses external ids so they don't show whole. */
+/** Avoids showing external ids whole. */
 export function compareModelDisplayName(id: string): string {
   const selection = parseExternalModelId(id);
   if (selection) {

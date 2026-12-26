@@ -35,7 +35,7 @@ export type BrowserRequest = {
   body?: string;
   maxBytes?: number;
   errorPage?: boolean;
-  /** Navigation's source page, for SameSite; none when typed. */
+  /** Source page for SameSite; none when typed. */
   initiator?: string;
   credentials?: "include" | "omit";
 };

@@ -75,7 +75,6 @@ _CUMULATIVE_RULE = re.compile(
     r"(?:exclud|omit|skip|avoid|includ|requir|keep|retain|redact|allow|den[iy]|forb[ai]d|ignor|"
     r"prohibit|restrict|limit|block|remov|delet|drop|hide|mask)\w*)\b"
     r"|n['’]t\b"
-    # CJK has no word boundaries.
     r"|\b(?:ne|pas|jamais|sans|aucun\w*|nicht|kein\w*|nie|ohne|nunca|sin|ningun\w*|non|mai|senza|"
     r"não|nao|nem|sem|niet|geen|nooit|не|нет|без|никогда|ни)\b"
     r"|[不别別勿禁没沒无無只仅僅않없말금]|ない|なし",
@@ -839,9 +838,7 @@ def fit_old_thoughts_first(
     sticky_thoughts: int = 0,
     **kwargs,
 ):
-    """Thoughts never decide which messages leave: ``fit`` counts as if the template dropped those of earlier
-    turns, and estimates as if they stood there. Then they come back as far as they fit, the newest first.
-    ``thoughts_off`` in the truncation: the prompt fits only when it is sent without the switch."""
+    """Thoughts never decide what leaves; they return newest first as they fit. thoughts_off: fits only without switch."""
     count_tokens = kwargs["count_tokens"]
     window = kwargs["context_length"]
     target = prompt_budget(window, kwargs.get("max_tokens"))
@@ -871,7 +868,7 @@ def fit_old_thoughts_first(
         elif (
             row.get("role") == "assistant"
             and row.get("reasoning_content")
-            # An answer cut in its thought is nothing without it: some templates refuse the empty one.
+            # Some templates refuse an answer left empty without its thought.
             and (row.get("tool_calls") or _text_of(row).strip())
             and id(row) not in stays
         ):
@@ -976,7 +973,6 @@ def fit_checkpoint_context(
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
     recalled_message_ids: Optional[set[int]] = None,
-    # Unused: the rolling fit's recall reserve.
     reserve_tokens: int = 0,
     sticky_dropped: int = 0,
     keeps_boundary: bool = False,
@@ -1100,7 +1096,7 @@ def fit_checkpoint_context(
                         for m in candidate[:-3]
                     )
                 ):
-                    # Leave the real request last. Only the server notice belongs in system.
+                    # Leave the real request last; only the notice belongs in system.
                     candidate = candidate[:-2]
                     if len(candidate) == 1:
                         candidate.insert(0, {"role": "system", "content": recovering_thought})
@@ -1264,7 +1260,7 @@ def fit_checkpoint_context(
         if first < len(live) and not (recovering_thought and force_reset):
             opening, slack = _release(first)[0], 0
             if restate:
-                # A recap turn can take its own quoted words and a filler back out of the prompt; bytes bound their tokens.
+                # A recap turn can take its own quoted words and a filler out of the prompt; bytes bound their tokens.
                 quoted = _project(opening)[1] + _OMITTED_TOOL_EXCHANGE
                 slack = len(quoted.encode("utf-8", "surrogatepass"))
             tokens = _count_release(first)
@@ -1303,7 +1299,7 @@ def fit_checkpoint_context(
         initial_tokens = current_tokens = count_tokens(list(messages))
         measured = list(messages)
 
-    # An earlier fit's block, made for a larger window, can be all that is over the line: then its shorter form goes out.
+    # A block made for a larger window can be all that is over the line: then its shorter form goes out.
     block_shrank = dropped == 0 and current_tokens <= prompt_target < initial_tokens
     if dropped == 0 and current_tokens <= prompt_target and not block_shrank:
         return messages, None
@@ -1313,7 +1309,7 @@ def fit_checkpoint_context(
         projected = list(messages)
 
     if current_tokens > prompt_target and block:
-        # One turn plus the block still does not fit: drop the block and re-measure; the user's message matters more.
+        # One turn plus the block still does not fit: drop the block, since the user's message matters more.
         projected, block, current_tokens, turns, retained = _settle(
             fitted,
             hold_target if is_new_epoch else prompt_target,
