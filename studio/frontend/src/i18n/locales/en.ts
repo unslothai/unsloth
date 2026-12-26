@@ -3880,6 +3880,7 @@ export const en = {
             vllm: "vLLM cache",
             unslothCompiled: "Unsloth compiled modules",
             mlxDiffusion: "Image models converted for Mac",
+            unslothFp8: "Models converted to FP8",
             hfXet: "Hugging Face transfer cache",
             hfAssets: "Hugging Face asset cache",
             hfDatasets: "Hugging Face dataset cache",

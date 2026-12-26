@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
+from .. import _fp8_copies
 from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
@@ -3162,14 +3163,7 @@ def _refuse_unless_private(path, what):
 
 def _private_fp8_cache_dir():
     """Per-user 0700 root: in a shared /tmp another account could pre-create an artifact that we would load."""
-    if hasattr(os, "getuid"):
-        directory = os.path.join(tempfile.gettempdir(), "unsloth-fp8-%d" % os.getuid())
-    else:
-        # No owner check on Windows and TEMP can be shared; LocalAppData is ACL'd to this account.
-        base = os.environ.get("LOCALAPPDATA") or os.path.join(
-            os.path.expanduser("~"), "AppData", "Local"
-        )
-        directory = os.path.join(base, "unsloth", "fp8-cache")
+    directory = _fp8_copies.cache_path()
     os.makedirs(directory, mode = 0o700, exist_ok = True)
     if hasattr(os, "getuid"):
         info = os.lstat(directory)
@@ -3333,7 +3327,8 @@ def _offline_quantize_to_fp8(
 
     if _fp8_copy_incomplete(new_model_name):
         shutil.rmtree(new_model_name, ignore_errors = True)
-    if not os.path.isdir(new_model_name):
+    converted = not (os.path.isdir(new_model_name) and _fp8_copies.hold(new_model_name))
+    if converted:
         from ._utils import _apply_text_only_key_mapping
 
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
@@ -3433,6 +3428,10 @@ def _offline_quantize_to_fp8(
         finally:
             shutil.rmtree(partial, ignore_errors = True)
     _record_fp8_source(new_model_name, source, revision)
+    if converted:
+        _fp8_copies.hold(new_model_name)
+        for old in _fp8_copies.remove_replaced(new_model_name, fp8_mode):
+            print(f"Unsloth: Removed {old}, an fp8 copy of older weights of this model")
     return new_model_name
 
 

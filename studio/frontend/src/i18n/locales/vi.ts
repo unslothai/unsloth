@@ -4086,6 +4086,7 @@ export const vi = {
             vllm: "Bộ nhớ đệm vLLM",
             unslothCompiled: "Mô-đun đã biên dịch của Unsloth",
             mlxDiffusion: "Mô hình hình ảnh đã chuyển đổi cho Mac",
+            unslothFp8: "Mô hình đã chuyển sang FP8",
             hfXet: "Bộ nhớ đệm truyền tải Hugging Face",
             hfAssets: "Bộ nhớ đệm tài nguyên Hugging Face",
             hfDatasets: "Bộ nhớ đệm tập dữ liệu Hugging Face",
