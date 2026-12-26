@@ -4,6 +4,7 @@
 import inspect
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 pytest.importorskip("trl")
@@ -92,7 +93,15 @@ def test_pictures_the_prompt_does_not_place_are_an_error():
     row = {"prompt": "what is this", "chosen": "a", "rejected": "b", "images": ["picture"]}
     with pytest.raises(ValueError, match = "does not say where they belong"):
         rl.dpo_trainer_vision_process_row(row, Processor())
-    for kept in ({"prompt": "<image> what is this"}, {"images": []}, {"images": None}):
+    with pytest.raises(ValueError, match = "does not say where they belong"):
+        rl.dpo_trainer_vision_process_row({**row, "images": np.zeros((1, 2, 2, 3))}, Processor())
+    for kept in (
+        {"prompt": "<image> what is this"},
+        {"prompt": "<image> what is this", "images": np.zeros((1, 2, 2, 3))},
+        {"images": np.zeros((0,))},
+        {"images": []},
+        {"images": None},
+    ):
         assert rl.dpo_trainer_vision_process_row({**row, **kept}, Processor())[
             "chosen_input_ids"
         ] == [1, 2]
@@ -113,7 +122,7 @@ def test_a_single_picture_column_reaches_the_processor():
 
     row = {"prompt": "x", "chosen": "a", "rejected": "b"}
     got = rl.dpo_trainer_vision_process_row({**row, "image": "picture"}, Processor())
-    assert got["pixel_values"] == "picture"
+    assert got["pixel_values"] == ["picture"]
     for empty in ({}, {"image": None}):
         got = rl.dpo_trainer_vision_process_row({**row, **empty}, Processor())
         assert "pixel_values" not in got

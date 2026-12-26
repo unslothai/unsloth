@@ -742,9 +742,12 @@ def dpo_trainer_vision_process_row(
         chosen_input_ids = chosen_input_ids + [tokenizer.eos_token_id]
         rejected_input_ids = rejected_input_ids + [tokenizer.eos_token_id]
 
-    picture = getattr(processor, "image_token_id", None) if images else None
-    if images and picture is None and getattr(processor, "image_token", None):
-        picture = tokenizer.convert_tokens_to_ids(processor.image_token)
+    # `images` can be an array, which has no truth value.
+    pictured = images is not None and (not hasattr(images, "__len__") or len(images) > 0)
+    picture = getattr(processor, "image_token_id", None) if pictured else None
+    if pictured and picture is None and getattr(processor, "image_token", None):
+        token_id = getattr(tokenizer, "convert_tokens_to_ids", None)
+        picture = token_id(processor.image_token) if token_id is not None else None
     if picture is not None and picture not in list(prompt_input_ids):
         if str(getattr(processor, "image_token", None)) not in str(text):
             raise ValueError(
