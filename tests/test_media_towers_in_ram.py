@@ -129,6 +129,34 @@ def test_an_image_brings_the_weights_back(towers, capsys):
     assert "An image or audio input arrived" in capsys.readouterr().out
 
 
+def test_a_picture_in_generate_leaves_weights_that_can_train(towers):
+    model = _model()
+    towers.keep_media_towers_in_ram(model)
+    model.__dict__[towers._ATTR].device = torch.float64
+    with torch.inference_mode():
+        model.model.visual(torch.zeros(1))
+    block = model.model.visual.block
+    assert not block.weight.is_inference()
+    block(torch.ones(1, 4, dtype = torch.float64, requires_grad = True)).sum().backward()
+
+
+def test_a_later_run_has_all_it_trains_on_the_gpu(towers):
+    """Pictures after text: the LoRA made in RAM moves before the optimizer and a resumed state are built."""
+    model = _model()
+    towers.keep_media_towers_in_ram(model)
+    model.requires_grad_(False)
+    block = model.model.visual.block
+    block.lora_A = nn.Linear(4, 4)
+    model.__dict__[towers._ATTR].device = torch.float64
+    trainer = types.SimpleNamespace(model = model, train_dataset = "images")
+    assert towers._base_model(model) is model and towers.towers_in_ram(model) == [
+        model.model.visual
+    ]
+    towers.keep_media_towers_in_ram_for_training(trainer)
+    assert block.lora_A.weight.dtype == torch.float64 and block.weight.dtype == torch.float32
+    assert towers.towers_in_ram(model) == [model.model.visual]
+
+
 def test_a_copy_of_the_model_moves_its_own_towers(towers):
     model = _model()
     towers.keep_media_towers_in_ram(model)
@@ -197,6 +225,12 @@ def test_training_asks_the_datasets(towers, monkeypatch):
     assert run(trainer(train_dataset = "images")) == 0
     assert run(trainer(train_dataset = "text", eval_dataset = "images")) == 0
     assert run(types.SimpleNamespace(model = "a/name", train_dataset = "text")) == 0
+    vllm = trainer(train_dataset = "text")
+    vllm.model.vllm_engine = object()
+    assert run(vllm) == 0 and seen == [False]
+    monkeypatch.setattr(towers, "_movable", lambda param: False)  # a CPU machine
+    monkeypatch.delitem(sys.modules, "mt_root.trainer")
+    assert run(trainer(train_dataset = "text")) == 0
 
 
 def test_the_device_is_found_without_a_walk_and_stays_live():

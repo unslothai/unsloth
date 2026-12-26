@@ -2035,6 +2035,11 @@ def _int8_host_masters(model):
     return out
 
 
+def _host_media_weights(model):
+    from .media_towers import towers_in_ram
+    return {id(p) for tower in towers_in_ram(model) for p in tower.parameters()}
+
+
 def _param_devices(model):
     # An input embedding offloaded to the host is looked up outside the graph: its device does not count.
     host = _offloaded_input_embedding(model)
@@ -2043,6 +2048,7 @@ def _param_devices(model):
     # Host n-gram (Qwen4 PLE) and per-layer (Gemma 3n / 4) table rows are looked up before the replay.
     exempt.update(_host_ngram_weights(model))
     exempt.update(id(p) for table in _host_tables(model) for p in table.parameters())
+    exempt.update(_host_media_weights(model))
     return {p.device for p in model.parameters() if id(p) not in exempt}
 
 
@@ -2086,6 +2092,7 @@ def _fingerprint(model, state = None):
     exempt = {id(p) for p in host.parameters()} if host is not None else set()
     exempt = exempt | _host_ngram_weights(model)
     exempt = exempt | {id(p) for table in _host_tables(model) for p in table.parameters()}
+    exempt = exempt | _host_media_weights(model)
     # A frozen table has no parameters, on the card too: a rebound one re-captures.
     for module in _ngram_modules(model):
         if _is_frozen_table(module.ngram_embedding):

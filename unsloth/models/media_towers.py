@@ -9,11 +9,16 @@ off."""
 
 from __future__ import annotations
 
+import functools
 import os
 
 import torch
 
-__all__ = ["keep_media_towers_in_ram", "keep_media_towers_in_ram_for_training"]
+__all__ = [
+    "keep_media_towers_in_ram",
+    "keep_media_towers_in_ram_for_training",
+    "towers_in_ram",
+]
 
 _ATTR = "_unsloth_media_towers"
 _NAMES = (
@@ -28,6 +33,16 @@ _NAMES = (
     "connector",
 )
 _MIN_BYTES = 64 << 20
+
+
+def _base_model(model):
+    return model.get_base_model() if hasattr(model, "get_base_model") else model
+
+
+def towers_in_ram(model):
+    """The towers whose weights wait in RAM. Text never reads them, so a check of the model's devices skips them."""
+    keeper = getattr(_base_model(model), "__dict__", {}).get(_ATTR)
+    return [] if keeper is None else keeper.towers
 
 
 def _towers(model):
@@ -90,25 +105,66 @@ class _MoveBack:
                 self.handles.append(module.register_forward_pre_hook(self, with_kwargs = True))
             tower._unsloth_media_tower_in_ram = True
 
-    def __call__(self, module, args, kwargs):
+    def move_back(self, why):
         for handle in self.handles:
             handle.remove()
         self.handles.clear()
         for tower in self.towers:
             tower._unsloth_media_tower_in_ram = False
-            for param in tower.parameters():
-                if param.device.type == "cpu":
-                    param.data = param.data.to(self.device)
+        self._to_gpu(lambda param: True)
         self.model.__dict__.pop(_ATTR, None)
         for host in self.hosts:
             host._unsloth_media_in_ram = False
         print(
-            f"Unsloth: An image or audio input arrived: moved the vision / audio weights ({self.size}) "
-            "from RAM back to the GPU."
+            f"Unsloth: {why}: moved the vision / audio weights ({self.size}) from RAM back to the GPU."
         )
+
+    def _to_gpu(self, wanted):
+        # generate() runs in inference mode, whose tensors a later training step could not use.
+        with torch.inference_mode(False), torch.no_grad():
+            for tower in self.towers:
+                for param in tower.parameters():
+                    if param.device.type == "cpu" and wanted(param):
+                        param.data = param.data.to(self.device)
+
+    def has_lora_on_gpu(self):
+        return any(
+            "lora_" in name and param.device.type != "cpu"
+            for tower in self.towers
+            for name, param in tower.named_parameters()
+        )
+
+    def trained_to_gpu(self):
+        """LoRA made while the tower was in RAM is there too: optimizers want one device, also for a resumed state."""
+        self._to_gpu(lambda param: param.requires_grad)
+
+    def __call__(self, module, args, kwargs):
+        self.move_back("An image or audio input arrived")
         # Inputs sent to `tower.device` are in RAM as well.
         move = lambda value: value.to(self.device) if isinstance(value, torch.Tensor) else value
         return tuple(map(move, args)), {name: move(value) for name, value in kwargs.items()}
+
+
+def _patch_peft_merges():
+    """PEFT adds the LoRA (GPU) to the weight in place, so a tower with LoRA moves back first."""
+    from peft.tuners.tuners_utils import BaseTuner
+
+    def make(original, name):
+        @functools.wraps(original)
+        def wrapped(self, *args, **kwargs):
+            keeper = getattr(self.model, "__dict__", {}).get(_ATTR)
+            merging = name == "merge_adapter" or kwargs.get("merge", args[0] if args else True)
+            if keeper is not None and merging and keeper.has_lora_on_gpu():
+                keeper.move_back("Merging the LoRA")
+            return original(self, *args, **kwargs)
+
+        wrapped._unsloth_media_towers = True
+        return wrapped
+
+    for name in ("_unload_and_optionally_merge", "merge_adapter"):
+        original = getattr(BaseTuner, name, None)
+        if original is not None and not getattr(original, "_unsloth_media_towers", False):
+            setattr(BaseTuner, name, make(original, name))
 
 
 def _enough_ram(size):
@@ -125,7 +181,7 @@ def keep_media_towers_in_ram(model, at_load = True):
         return 0
     from .loader_utils import is_distributed
 
-    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    base = _base_model(model)
     if is_distributed() or _ATTR in getattr(base, "__dict__", {}):
         return 0
     towers = _towers(base)
@@ -154,6 +210,10 @@ def keep_media_towers_in_ram(model, at_load = True):
     ):
         return 0
     _patch_trainer_move_keeps_host_embeddings()
+    try:
+        _patch_peft_merges()
+    except ImportError:
+        pass
     for param in weights:
         param.data = param.data.to("cpu")
     text = f"{size / 2**30:.2f} GB"
@@ -170,12 +230,21 @@ def keep_media_towers_in_ram(model, at_load = True):
 
 def keep_media_towers_in_ram_for_training(trainer):
     """At the start of `trainer.train()`: only when every dataset is known to hold no images or audio."""
+    model = getattr(trainer, "model", None)
+    if not isinstance(model, torch.nn.Module):
+        return 0
+    keeper = _base_model(model).__dict__.get(_ATTR)
+    if keeper is not None:
+        keeper.trained_to_gpu()
+        return 0
+    if not any(map(_movable, model.parameters())):
+        return 0  # all on the CPU, whose `unsloth.trainer` has none of the below
     from ..trainer import _is_text_only_dataset, _is_text_only_eval_dataset
 
-    model = getattr(trainer, "model", None)
     if (
-        not isinstance(model, torch.nn.Module)
-        or not hasattr(model, "get_input_embeddings")
+        not hasattr(model, "get_input_embeddings")
+        or getattr(model, "vllm_engine", None)
+        is not None  # shares the weights: RAM would only add a copy
         or not _is_text_only_dataset(getattr(trainer, "train_dataset", None))
         or not _is_text_only_eval_dataset(getattr(trainer, "eval_dataset", None))
     ):
