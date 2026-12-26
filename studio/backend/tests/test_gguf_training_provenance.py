@@ -155,3 +155,27 @@ def test_the_worker_cannot_name_another_snapshot_for_the_gguf(tmp_path):
 
     assert updates["model_snapshot_path"] is None
     assert "model_event_invalid" in updates[RESOURCE_PROVENANCE_KEY]["reasons"]
+
+
+def test_the_worker_config_keeps_the_gguf_snapshot_pin_on_resume(tmp_path):
+    from core.training.training import _apply_cache_pins
+
+    config, model = _gguf_run(tmp_path)
+    persisted = _attest(config)
+    resumed = {
+        **{key: persisted[key] for key in config},
+        "actual_model_repo_id": REPO,
+        "model_snapshot_path": persisted["model_snapshot_path"],
+        "resume_from_checkpoint": str(tmp_path / "outputs" / "checkpoint-4"),
+        "resume_model_load_mode": "gguf_packed",
+        "require_exact_model_resource": True,
+    }
+
+    _apply_cache_pins(resumed)
+
+    assert resumed["model_snapshot_path"] == str(model.resolve())
+    assert resumed["actual_model_repo_id"] == REPO
+
+    (model / "Qwen4-35B-A3B-Q4_K_M.gguf").unlink()
+    with pytest.raises(ExactResumeResourcesUnavailable):
+        _apply_cache_pins({**resumed, "model_snapshot_path": str(model)})
