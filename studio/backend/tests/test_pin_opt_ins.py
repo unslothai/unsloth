@@ -151,10 +151,6 @@ ALL = (
     "GGML_CUDA_Q8_1_ONCE",
     "LLAMA_RS_PENDING_FIRST",
     "GGML_CUDA_GET_ROWS_JOIN",
-    "GGML_CUDA_HC_STEP_FUSE",
-    "GGML_CUDA_Q8_1_ONCE",
-    "LLAMA_RS_PENDING_FIRST",
-    "GGML_CUDA_GET_ROWS_JOIN",
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
@@ -2707,10 +2703,10 @@ def _step_on(monkeypatch):
         monkeypatch.setenv(f"UNSLOTH_{name.split('_', 1)[1]}", "on")
 
 
-def test_qwen4_step_kernels_on_one_rtx30_or_rtx40_only(tmp_path, x86):
+def test_qwen4_step_kernels_on_one_rtx40_only(tmp_path, x86):
     binary = _build(tmp_path, STEP_LIBS)
     assert _step(binary) == _step(binary, [*CACHE, *DFLASH]) == _step(binary, MTP) == STEP
-    for sm, want in ((89, STEP), (86, STEP), (75, set()), (80, set()), (120, set()), (121, set())):
+    for sm, want in ((89, STEP), (86, set()), (75, set()), (80, set()), (120, set()), (121, set())):
         assert _step(binary, sm = sm) == _step(binary, sm = lambda sm = sm: sm) == want, sm
     assert _step(binary, sm = None) == set()
     for arch in ("inkling2", "gemma4", "qwen35", "qwen35moe", "nemochonk"):
@@ -2719,7 +2715,7 @@ def test_qwen4_step_kernels_on_one_rtx30_or_rtx40_only(tmp_path, x86):
         assert _step(binary, backend = backend) == set(), backend
     assert _step(binary, n_gpus = 2) == set()
     assert _step(binary, [*DFLASH, "-ngl", "0"]) == set()
-    assert _step(binary, MTP, sm = 86) == _step(binary, [*CACHE, *MTP], sm = 86) == set()
+    assert _step(binary, MTP, sm = 86) == _step(binary, [*CACHE, *DFLASH], sm = 86) == set()
     assert _step(binary, []) == _step(binary, ["--spec-type", "ngram-mod"]) == set()
 
 
@@ -2775,7 +2771,7 @@ def test_qwen4_step_kernels_need_the_installed_library(
         ((0,), {0: 120, 1: 89}, False),
         (None, {0: 89}, True),
         (None, {0: 89, 1: 86}, False),
-        ((0,), {0: 86}, True),
+        ((0,), {0: 86}, False),
         ((0,), {}, False),
     ],
 )
@@ -2813,7 +2809,8 @@ CACHED = [*CACHE, *DFLASH]
 def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, monkeypatch):
     binary = _build(tmp_path, EXPERT_LIBS)
     assert _step(binary, CACHED) == _step(binary, [*CACHE, *MTP]) == STEP | EXPERTS
-    assert _step(binary, CACHED, sm = 86) == _step(binary) == STEP
+    assert _step(binary) == STEP
+    assert _step(binary, CACHED, sm = 86) == set()
     assert _step(binary, ["--moe-cache-mib", "2048", *DFLASH]) == STEP
     assert _step(binary, CACHED, sm = 120) == _step(binary, CACHED, n_gpus = 2) == set()
     with monkeypatch.context() as m:

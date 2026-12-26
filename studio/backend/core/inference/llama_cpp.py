@@ -16828,7 +16828,8 @@ def _prompt_free_floor_argv(
     return None
 
 
-# Untimed on RTX 30 with MTP, and never on Windows. The switch below turns all of these off.
+# Untimed on Windows. On an RTX 3090 with DFlash, 32K prompts were 5% slower with these and LLAMA_DFLASH2_P_CUM.
+# The switch below turns all of these off.
 _QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
 _RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
 _CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
@@ -16843,15 +16844,9 @@ _MOE_CACHE_IDS_IN_PLACE_ENV = "LLAMA_MOE_CACHE_IDS_IN_PLACE"
 _CUDA_CACHE_ASSIGN_QUICK_ENV = "GGML_CUDA_CACHE_ASSIGN_QUICK"
 
 
-def _qwen4_step_kernels_dflash(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_dflash(
-        cmd, env
-    )
-
-
 def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _qwen4_step_kernels_dflash(cmd, env) or (
-        _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_mtp(cmd, env)
+    return _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and (
+        _extra_args_requests_dflash(cmd, env) or _extra_args_requests_mtp(cmd, env)
     )
 
 
@@ -16872,10 +16867,9 @@ def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-# Timed only on these cards (89 = RTX 40, 86 = RTX 30). Any quant: llama.cpp skips what it cannot join.
+# Faster only on these cards (89 = RTX 40). Any quant: llama.cpp skips what it cannot join.
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
-    (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_dflash),
     (
         frozenset({89}),
         (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
