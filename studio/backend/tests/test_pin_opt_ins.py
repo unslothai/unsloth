@@ -140,6 +140,24 @@ ALL = (
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
+    "GGML_CUDA_HC_STEP_FUSE",
+    "GGML_CUDA_Q8_1_ONCE",
+    "LLAMA_RS_PENDING_FIRST",
+    "GGML_CUDA_GET_ROWS_JOIN",
+    # RTX 30: only with the DFlash drafter
+    "GGML_CUDA_HC_STEP_FUSE",
+    "GGML_CUDA_Q8_1_ONCE",
+    "LLAMA_RS_PENDING_FIRST",
+    "GGML_CUDA_GET_ROWS_JOIN",
+    "GGML_CUDA_HC_STEP_FUSE",
+    "GGML_CUDA_Q8_1_ONCE",
+    "LLAMA_RS_PENDING_FIRST",
+    "GGML_CUDA_GET_ROWS_JOIN",
+    "GGML_CUDA_MOE_STEP_TAIL",
+    "GGML_CUDA_MOE_MISS_STREAM",
+    "GGML_CUDA_HC_PRE_FINE",
+    "LLAMA_MOE_CACHE_IDS_IN_PLACE",
+    "GGML_CUDA_CACHE_ASSIGN_QUICK",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -2609,3 +2627,222 @@ def test_prompt_switches_ask_for_the_card_last(tmp_path, linux):
         )
         assert not {CHAIN, EXPERTS_AT} & set(done)
     assert asked == []  # no nvidia-smi for a build without the switches or another launch
+
+
+STEP_CUDA = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE", "GGML_CUDA_GET_ROWS_JOIN")
+STEP_COPIES = {"LLAMA_RS_PENDING_FIRST", "GGML_CUDA_GET_ROWS_JOIN"}
+STEP = {*STEP_CUDA, *STEP_COPIES}
+STEP_LIBS = {"libllama.so.1.1.1": ("LLAMA_RS_PENDING_FIRST",), "libggml-cuda.so": STEP_CUDA}
+STEP_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
+
+
+def _step(
+    binary,
+    args = DFLASH,
+    env = None,
+    sm = 89,
+    arch = "qwen4exp",
+    free = (24100,),
+    **kw,
+):
+    kw["gpu_free_mib"] = free
+    done, env = _run(binary, args, env = env, arch = arch, cuda_sm = sm, **kw)
+    assert all(env[name] == "1" for name in done if name in {*STEP, *EXPERTS_CUDA, *LOOKUP})
+    return set(done)
+
+
+def _step_on(monkeypatch):
+    for name in STEP:
+        monkeypatch.setenv(f"UNSLOTH_{name.split('_', 1)[1]}", "on")
+
+
+def test_qwen4_step_kernels_on_one_rtx30_or_rtx40_only(tmp_path, x86):
+    binary = _build(tmp_path, STEP_LIBS)
+    assert _step(binary) == _step(binary, [*CACHE, *DFLASH]) == _step(binary, MTP) == STEP
+    # RTX 20, A100, RTX 50, DGX Spark and an unknown card keep llama.cpp's default.
+    for sm, want in ((89, STEP), (86, STEP), (75, set()), (80, set()), (120, set()), (121, set())):
+        assert _step(binary, sm = sm) == _step(binary, sm = lambda sm = sm: sm) == want, sm
+    assert _step(binary, sm = None) == set()
+    for arch in ("inkling2", "gemma4", "qwen35", "qwen35moe", "nemochonk"):
+        assert _step(binary, arch = arch) == set(), arch
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert _step(binary, backend = backend) == set(), backend
+    assert _step(binary, n_gpus = 2) == set()
+    assert _step(binary, [*DFLASH, "-ngl", "0"]) == set()
+    # MTP was timed on RTX 40 only.
+    assert _step(binary, MTP, sm = 86) == _step(binary, [*CACHE, *MTP], sm = 86) == set()
+    # Without a draft model a step has other sizes: not timed.
+    assert _step(binary, []) == _step(binary, ["--spec-type", "ngram-mod"]) == set()
+
+
+def test_qwen4_step_kernels_wait_for_a_run_on_windows(tmp_path, x86, monkeypatch):
+    libs = {"llama.dll": STEP_LIBS["libllama.so.1.1.1"], "ggml-cuda.dll": STEP_CUDA}
+    binary = _build(tmp_path, {**STEP_LIBS, **libs})
+    assert _step(binary) == STEP
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _step(binary) == set()
+
+
+def test_qwen4_step_kernels_switch_and_user_values(tmp_path, x86, monkeypatch):
+    binary = _build(tmp_path, STEP_LIBS)
+    for name in STEP:
+        env = {name: "0"}
+        assert _step(binary, env = env) == STEP - (STEP_COPIES if name in STEP_COPIES else {name})
+        assert env[name] == "0"
+        with monkeypatch.context() as m:
+            m.setenv(f"UNSLOTH_{name.split('_', 1)[1]}", "off")
+            assert _step(binary) == STEP - (STEP_COPIES if name in STEP_COPIES else {name})
+    with monkeypatch.context() as m:
+        m.setenv(STEP_SWITCH, "off")
+        assert _step(binary) == set()
+    _step_on(monkeypatch)
+    assert _step(binary, sm = 120) == STEP
+    assert _step(binary, sm = 120, arch = "gemma4") == set()
+
+
+@pytest.mark.parametrize(
+    "llama, cuda, want",
+    [
+        ((), (), set()),
+        ((), STEP_CUDA, STEP - STEP_COPIES),
+        (("LLAMA_RS_PENDING_FIRST",), STEP_CUDA[:2], STEP - STEP_COPIES),
+        (("LLAMA_RS_PENDING_FIRST",), (), set()),
+        # a longer name of a later build is not this switch
+        (("LLAMA_RS_PENDING_FIRST_MAX",), ("GGML_CUDA_HC_STEP_FUSE_LOG",), set()),
+    ],
+)
+def test_qwen4_step_kernels_need_the_installed_library(
+    tmp_path, x86, monkeypatch, llama, cuda, want
+):
+    binary = _build(tmp_path, {"libllama.so.1.1.1": llama, "libggml-cuda.so": cuda})
+    assert _step(binary) == want
+    _step_on(monkeypatch)
+    assert _step(binary) == want
+
+
+@pytest.mark.parametrize(
+    "ids, caps, want",
+    [
+        ((0,), {0: 89}, True),
+        ((1,), {0: 120, 1: 89}, True),
+        ((0,), {0: 120, 1: 89}, False),
+        (None, {0: 89}, True),
+        (None, {0: 89, 1: 86}, False),
+        ((0,), {0: 86}, True),
+        ((0,), {}, False),
+    ],
+)
+def test_qwen4_step_kernels_read_the_card_of_the_launch(
+    tmp_path, x86, monkeypatch, ids, caps, want
+):
+    binary = _build(tmp_path, STEP_LIBS)
+    backend = lc.LlamaCppBackend()
+    backend._architecture = "qwen4exp"
+    monkeypatch.setattr(lc.LlamaCppBackend, "_cuda_compute_caps", staticmethod(lambda: dict(caps)))
+    monkeypatch.setattr("utils.hardware.nvidia.get_compute_capabilities", lambda: {})
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda b: "cuda")
+    backend._detected_gpu_free_mib = (24100,)
+    got = backend._pin_opt_in_spawn_env(
+        [binary, "-m", "m.gguf", *DFLASH], {}, ids, cpu_only = False, no_gpu = False
+    )
+    assert STEP <= set(got or {}) if want else not STEP & set(got or {})
+
+
+LOOKUP = {"LLAMA_MOE_CACHE_IDS_IN_PLACE", "GGML_CUDA_CACHE_ASSIGN_QUICK"}
+EXPERTS_CUDA = (
+    "GGML_CUDA_MOE_STEP_TAIL",
+    "GGML_CUDA_MOE_MISS_STREAM",
+    "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_CACHE_ASSIGN_QUICK",
+)
+EXPERTS = {*EXPERTS_CUDA, *LOOKUP}
+EXPERT_LIBS = {
+    "libllama.so.1.1.1": ("LLAMA_RS_PENDING_FIRST", "LLAMA_MOE_CACHE_IDS_IN_PLACE"),
+    "libggml-cuda.so": (*STEP_CUDA, *EXPERTS_CUDA),
+}
+CACHED = [*CACHE, *DFLASH]
+
+
+def test_qwen4_step_experts_on_one_rtx40_with_the_expert_cache(tmp_path, x86, monkeypatch):
+    binary = _build(tmp_path, EXPERT_LIBS)
+    assert _step(binary, CACHED) == _step(binary, [*CACHE, *MTP]) == STEP | EXPERTS
+    # RTX 30 and a launch without the cache get the first four only: the others were not timed there.
+    assert _step(binary, CACHED, sm = 86) == _step(binary) == STEP
+    assert _step(binary, ["--moe-cache-mib", "2048", *DFLASH]) == STEP
+    assert _step(binary, CACHED, sm = 120) == _step(binary, CACHED, n_gpus = 2) == set()
+    with monkeypatch.context() as m:
+        m.setenv(STEP_SWITCH, "off")
+        assert _step(binary, CACHED) == set()
+
+
+def test_qwen4_step_experts_stand_on_the_first_four(tmp_path, x86, monkeypatch):
+    binary = _build(tmp_path, EXPERT_LIBS)
+    # Timed on top of all four: one of them off keeps the others off too.
+    for name in STEP:
+        left = STEP - (STEP_COPIES if name in STEP_COPIES else {name})
+        assert _step(binary, CACHED, env = {name: "0"}) == left
+        with monkeypatch.context() as m:
+            m.setenv(f"UNSLOTH_{name.split('_', 1)[1]}", "off")
+            assert _step(binary, CACHED) == left
+    for name in EXPERTS:
+        left = STEP | EXPERTS - (LOOKUP if name in LOOKUP else {name})
+        env = {name: "0"}
+        assert _step(binary, CACHED, env = env) == left
+        assert env[name] == "0"
+        with monkeypatch.context() as m:
+            m.setenv(f"UNSLOTH_{name.split('_', 1)[1]}", "off")
+            assert _step(binary, CACHED) == left
+
+
+@pytest.mark.parametrize(
+    "sms, on",
+    [
+        (["50", "52", "60", "61"], False),  # cuda12-legacy
+        (["70", "75", "80", "86", "89"], True),  # cuda12-older
+        (["86", "89", "90", "100", "103", "120"], True),  # cuda13-newer
+        (None, True),  # a build of the user's own
+    ],
+)
+def test_qwen4_expert_lookup_is_off_with_gpu_code_for_old_cards_only(
+    tmp_path, x86, monkeypatch, sms, on
+):
+    """There every missing expert counts as cached: an RTX 40 on the legacy bundle would answer wrong."""
+    monkeypatch.setattr(
+        "utils.llama_cpp_freshness.read_install_marker",
+        lambda b: None if sms is None else {"supported_sms": sms},
+    )
+    binary = _build(tmp_path, EXPERT_LIBS)
+    assert _step(binary, CACHED) == (STEP | EXPERTS if on else STEP | EXPERTS - LOOKUP)
+
+
+def test_qwen4_expert_lookup_needs_both_libraries(tmp_path, x86):
+    for i, lib in enumerate(EXPERT_LIBS):
+        names = tuple(n for n in EXPERT_LIBS[lib] if n not in LOOKUP)
+        (tmp_path / str(i)).mkdir()
+        binary = _build(tmp_path / str(i), {**EXPERT_LIBS, lib: names})
+        assert _step(binary, CACHED) == STEP | EXPERTS - LOOKUP
+
+
+@pytest.mark.parametrize(
+    "free, args, env, on",
+    [
+        (15750, _from_ram("1024"), ROOM_16, False),  # wrote no faster
+        (15750, _from_ram("1024", IQ3_GGUF), ROOM_16_IQ3, True),
+        (11700, _from_ram("1536"), ROOM, True),
+        (11700, _from_ram("1536", IQ3_GGUF), ROOM, True),
+        (15750, _from_ram("1024", IQ3_GGUF), {}, False),  # no room set aside
+        (12000, _from_ram("2048"), ROOM, False),
+        (10600, _from_ram("1536"), ROOM, False),
+        (9680, _from_ram("1536"), {POOL: "128", GRAPHS: "288"}, False),
+        (7650, _from_ram("1024"), ROOM, False),
+        (32100, _from_ram("2048"), {}, False),
+    ],
+)
+def test_qwen4_step_kernels_under_24_gb_need_room(tmp_path, linux, x86, free, args, env, on):
+    binary = _build(tmp_path, {**STEP_LIBS, "libggml-cuda.so": (*STEP_CUDA, *EXPERTS_CUDA)})
+    for drafter in (MTP, DFLASH):
+        got = _step(binary, [*args, *drafter], env = dict(env), free = (free,))
+        want = {*STEP, *EXPERTS_CUDA[:3]} if on else set()
+        assert got & {*STEP, *EXPERTS_CUDA} == want
+        # RTX 30 was timed with 24 GB only.
+        assert not _step(binary, [*args, *drafter], env = dict(env), free = (free,), sm = 86) & STEP

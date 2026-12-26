@@ -16797,6 +16797,109 @@ def _prompt_free_floor_argv(
     return None
 
 
+# Writing kernels of Qwen4 for the few tokens of a step with drafts: fewer kernels for the hyper-connections, the 8-bit
+# inputs and the state copies of the delta net layers. Same bits and replies. UD-Q4_K_XL, mean and lowest text: RTX 4090
+# 1.044x / 1.036x with the DFlash drafter, 1.047x / 1.037x with MTP; RTX 3090 1.046x / 1.029x with DFlash. At most 2 MiB
+# of VRAM. Not timed, so off: MTP on RTX 30, Windows. One switch turns all of them off, also the ones below.
+_QWEN4_STEP_KERNELS_SWITCH = "UNSLOTH_CUDA_QWEN4_STEP_KERNELS"
+_RS_PENDING_FIRST_ENV = "LLAMA_RS_PENDING_FIRST"
+_CUDA_GET_ROWS_JOIN_ENV = "GGML_CUDA_GET_ROWS_JOIN"
+_QWEN4_STEP_KERNELS = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE")
+# On top of all four, the experts of such a step with the expert cache: joined sums, the second pass beside the first, a
+# parallel cache lookup. RTX 4090, mean and lowest text: another 1.037x / 1.019x with DFlash, 1.017x / 1.011x with MTP, same
+# replies, at most 16 MiB of VRAM.
+_QWEN4_STEP_EXPERT_SMS = frozenset({89})
+_QWEN4_STEP_EXPERT_KERNELS = (
+    "GGML_CUDA_MOE_STEP_TAIL",
+    "GGML_CUDA_MOE_MISS_STREAM",
+    "GGML_CUDA_HC_PRE_FINE",
+)
+_MOE_CACHE_IDS_IN_PLACE_ENV = "LLAMA_MOE_CACHE_IDS_IN_PLACE"
+_CUDA_CACHE_ASSIGN_QUICK_ENV = "GGML_CUDA_CACHE_ASSIGN_QUICK"
+
+
+def _qwen4_step_kernels_dflash(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_dflash(
+        cmd, env
+    )
+
+
+def _qwen4_step_kernels(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """With DFlash or MTP drafts, where a step checks up to four tokens at once."""
+    return _qwen4_step_kernels_dflash(cmd, env) or (
+        _moe_switch(_QWEN4_STEP_KERNELS_SWITCH) != "off" and _extra_args_requests_mtp(cmd, env)
+    )
+
+
+# With 12 and 16 GB: UD-Q4_K_XL at a micro-batch of 1024 wrote no faster, 2048 was not timed.
+_QWEN4_STEP_SMALL_CARDS = {
+    "qwen4-35b-a3b-ud-q4_k_xl": ("1536",),
+    "qwen4-35b-a3b-ud-iq3_xxs": ("1024", "1536"),
+}
+
+
+def _qwen4_step_kernels_with_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    return (
+        any(model.startswith(m) and ubatch in u for m, u in _QWEN4_STEP_SMALL_CARDS.items())
+        and _prompts_from_ram_with_room(cmd, env)
+        and _qwen4_step_kernels(cmd, env)
+    )
+
+
+# (compute capability, free MiB of the card, launches timed there): RTX 40 and RTX 30 with 24 GB, and RTX 40 with 12 and 16 GB
+# together with the prompt switches (RTX 4060 Ti: 1.02x to 1.05x, 296 to 381 MiB stay free). Nothing else is measured.
+_QWEN4_STEP_CARDS = (
+    (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
+    (frozenset({86}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels_dflash),
+    (
+        frozenset({89}),
+        (11 * 1024, _KV_LEND_FREE_MIB_24[0]),
+        _qwen4_step_kernels_with_room,
+    ),
+)
+
+
+def _qwen4_step_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _qwen4_step_kernels(cmd, env) and _argv_moe_cache_auto(cmd)
+
+
+def _qwen4_step_pair(
+    when: Callable, llama_env: str, cuda_env: str, cmd: Sequence[str], env: Mapping[str, str]
+) -> bool:
+    """A switch of libllama and one of the CUDA library that were tested only together: both or neither."""
+    lib_dir = _llama_lib_dir(cmd[0])
+    return (
+        when(cmd, env)
+        and env.get(cuda_env, "1") == "1"
+        and _moe_switch(f"UNSLOTH_{cuda_env.split('_', 1)[1]}") != "off"
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, llama_env)
+        and _lib_reads_env(lib_dir, _GGML_CUDA_LIB_GLOBS, cuda_env)
+    )
+
+
+def _qwen4_state_copies_joined(when: Callable) -> Callable:
+    """libllama puts the state copies side by side and the CUDA library joins them."""
+    return functools.partial(_qwen4_step_pair, when, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV)
+
+
+def _qwen4_step_experts_new_gpu_code(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Not with the cuda12-legacy bundle, which also starts on an RTX 40: built for sm_61 at most, the parallel lookup leaves
+    out its scan and takes a missing expert for a cached one, so replies would be wrong."""
+    sms = LlamaCppBackend._installed_llama_cuda_sms(cmd[0])
+    return (sms is None or max(sms) >= 70) and _qwen4_step_experts(cmd, env)
+
+
+# libllama leaves the expert numbers where they are and the CUDA library looks them up there.
+_qwen4_expert_lookup = functools.partial(
+    _qwen4_step_pair,
+    _qwen4_step_experts_new_gpu_code,
+    _MOE_CACHE_IDS_IN_PLACE_ENV,
+    _CUDA_CACHE_ASSIGN_QUICK_ENV,
+)
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -17684,6 +17787,75 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         cpu_only = True,
         value = "25",
+    ),
+    *(
+        _PinOptIn(
+            name,
+            f"UNSLOTH_{name.split('_', 1)[1]}",
+            globs,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = when,
+            host = _x86_64_linux,
+            gpu_only = True,
+            free_mib = free,
+            cuda_sms = sms,
+        )
+        for name, globs, requires, when, sms, free in (
+            *(
+                row
+                for sms, free, drafts in _QWEN4_STEP_CARDS
+                for row in (
+                    *(
+                        (n, _GGML_CUDA_LIB_GLOBS, (), drafts, sms, free)
+                        for n in _QWEN4_STEP_KERNELS
+                    ),
+                    (
+                        _RS_PENDING_FIRST_ENV,
+                        _LLAMA_LIB_GLOBS,
+                        (),
+                        _qwen4_state_copies_joined(drafts),
+                        sms,
+                        free,
+                    ),
+                    (
+                        _CUDA_GET_ROWS_JOIN_ENV,
+                        _GGML_CUDA_LIB_GLOBS,
+                        (_RS_PENDING_FIRST_ENV,),
+                        _qwen4_state_copies_joined(drafts),
+                        sms,
+                        free,
+                    ),
+                )
+            ),
+            *(
+                (
+                    name,
+                    _GGML_CUDA_LIB_GLOBS,
+                    (*_QWEN4_STEP_KERNELS, _CUDA_GET_ROWS_JOIN_ENV),
+                    _qwen4_step_experts,
+                    _QWEN4_STEP_EXPERT_SMS,
+                    None,
+                )
+                for name in _QWEN4_STEP_EXPERT_KERNELS
+            ),
+            (
+                _MOE_CACHE_IDS_IN_PLACE_ENV,
+                _LLAMA_LIB_GLOBS,
+                (*_QWEN4_STEP_KERNELS, _CUDA_GET_ROWS_JOIN_ENV),
+                _qwen4_expert_lookup,
+                _QWEN4_STEP_EXPERT_SMS,
+                None,
+            ),
+            (
+                _CUDA_CACHE_ASSIGN_QUICK_ENV,
+                _GGML_CUDA_LIB_GLOBS,
+                (_MOE_CACHE_IDS_IN_PLACE_ENV,),
+                _qwen4_expert_lookup,
+                _QWEN4_STEP_EXPERT_SMS,
+                None,
+            ),
+        )
     ),
 )
 
