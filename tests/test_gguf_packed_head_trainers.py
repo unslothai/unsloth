@@ -132,7 +132,7 @@ def test_grpo_scores_the_packed_head_without_decoding_it(packed, kernels, monkey
         logps.square().sum().backward()
         got.append((logps.detach(), x.grad))
     torch.testing.assert_close(got[0][0], got[1][0], rtol = 1e-5, atol = 1e-5)
-    torch.testing.assert_close(got[0][1], got[1][1], rtol = 1e-4, atol = 1e-6)
+    assert (got[0][1] - got[1][1]).norm() < 1e-5 * got[1][1].norm()
     assert not decodes
     # Any other operator decodes it once for everyone who holds the weight.
     first, second = head.weight, head.weight
