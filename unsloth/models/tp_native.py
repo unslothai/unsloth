@@ -291,7 +291,7 @@ class _Region:
     )
     # (child module, parameter name, parts[, dim]) sharded on dim (default 0) outside projections.
     child_params: list = dataclasses.field(default_factory = list)
-    # (RMSNorm over every head, its feature count).
+    # (RMSNorm over every head, its feature count, whether it casts after the weight).
     wide_norms: list = dataclasses.field(default_factory = list)
     # Read whole per local head (Inkling 2 position bias): replicated, grads summed over tp.
     replicated_params: list = dataclasses.field(default_factory = list)
@@ -835,7 +835,7 @@ def _region(path, module, kind, compiled, text, tp):
                 # One norm over all heads: its weight shards with the heads, its mean square is summed over tp.
                 norms.remove((name, norm))
                 region.child_params.append((norm, "weight", (numel,)))
-                region.wide_norms.append((norm, numel))
+                region.wide_norms.append((norm, numel, _is_rms_norm(norm) == "weight first"))
                 continue
             if numel != head_dim:
                 raise ValueError(
@@ -882,7 +882,7 @@ def _region(path, module, kind, compiled, text, tp):
 
 
 def _is_rms_norm(norm):
-    """Whether the forward is x * rsqrt(mean(x^2) + eps) * weight in float32."""
+    """For x * rsqrt(mean(x^2) + eps) * weight: whether the weight or the cast to x's dtype comes first, else False."""
     if set(norm._parameters) != {"weight"} or norm._modules:
         return False
     if type(getattr(norm, "variance_epsilon", None)) is not float:
@@ -896,7 +896,7 @@ def _is_rms_norm(norm):
         except (OSError, TypeError):
             return False
         if "pow(2).mean(-1, keepdim=True)" in source and "rsqrt" in source:
-            return True
+            return "weight first" if "* hidden_states).to(" in source else "cast first"
         # A fused kernel over the model's forward (unsloth_zoo) keeps that forward as `original`.
         names = getattr(getattr(forward, "__code__", None), "co_freevars", ())
         if "original" not in names:
@@ -930,7 +930,9 @@ def _wide_rms_norm_forward(self, hidden_states):
     hidden_states = hidden_states.to(torch.float32)
     total = _SumOverTP.apply(hidden_states.pow(2).sum(-1, keepdim = True), wide["group"])
     hidden_states = hidden_states * torch.rsqrt(total / wide["features"] + self.variance_epsilon)
-    return (self.weight * hidden_states).to(dtype)
+    if wide["weight_first"]:
+        return (self.weight * hidden_states).to(dtype)
+    return self.weight * hidden_states.to(dtype)
 
 
 def _check_latent_mqa(region, path, tp):
@@ -6035,10 +6037,11 @@ def apply_tensor_parallel(
                 hooked_norms.add(id(p))
                 # Each rank normalizes its own heads with the shared weight: the grad is a partial sum.
                 p.register_hook(lambda g, group = group: _all_reduce(g, group))
-        for norm, features in region.wide_norms:
+        for norm, features, weight_first in region.wide_norms:
             norm.__dict__["_unsloth_tp_wide_norm"] = {
                 "group": group,
                 "features": features,
+                "weight_first": weight_first,
                 "region": weakref.ref(region.module),
             }
             norm.forward = types.MethodType(_wide_rms_norm_forward, norm)
@@ -6459,12 +6462,15 @@ def check_tp_dp_composition(model, dp_mesh):
         (m.__dict__["_unsloth_tp_plan"] for m in chain if "_unsloth_tp_plan" in m.__dict__), None
     )
     for region in plan.regions if plan is not None else ():
-        for name, norm in [*region.norms, *region.replicated]:
-            if any(p.requires_grad for p in norm.parameters()):
+        whole = [("per-head norms", *entry) for entry in region.norms]
+        whole += [("projections shared by all heads", *entry) for entry in region.replicated]
+        for what, name, module in whole:
+            if any(p.requires_grad for p in module.parameters()):
                 # Their tp sum is a hook on the Parameter, and FSDP2 replaces the Parameter objects.
                 raise ValueError(
-                    f"Unsloth: trainable per-head norms ({region.path}.{name}) are not supported with tensor "
-                    "parallel x FSDP2 data parallel; keep them frozen."
+                    f"Unsloth: trainable {what} ({region.path}.{name}) are not supported with tensor parallel x "
+                    "FSDP2 data parallel; keep them frozen (leave them out of target_modules), or use DDP "
+                    "replicas (UNSLOTH_FSDP2=0)."
                 )
         names = {id(p): n for n, p in region.module.named_parameters()}
         for owner, name in region.replicated_params:

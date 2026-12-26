@@ -210,6 +210,38 @@ def _run(families, mode):
         ]
 
 
+@pytest.mark.parametrize("family, order", [("olmo2", "weight first"), ("olmoe", "cast first")])
+@pytest.mark.parametrize("weight_dtype", [torch.bfloat16, torch.float32])
+def test_a_wide_norm_rounds_like_the_models_own_norm(monkeypatch, family, order, weight_dtype):
+    import types
+
+    from unsloth.models import tp_native as tpn
+
+    attention = _model(family).model.layers[0].self_attn
+    norm = attention.q_norm.to(weight_dtype)
+    features = norm.weight.numel()
+    assert tpn._is_rms_norm(norm) == order
+    x = torch.randn(2, 64, features, generator = torch.Generator().manual_seed(0)).bfloat16()
+    whole_x = x.clone().requires_grad_()
+    want = type(norm).forward(norm, whole_x)
+    want.float().square().sum().backward()
+    # One rank holding every head: the sum over tp is the identity.
+    monkeypatch.setattr(tpn, "_all_reduce", lambda t, group: t)
+    norm.__dict__["_unsloth_tp_wide_norm"] = dict(
+        group = None,
+        features = features,
+        weight_first = order == "weight first",
+        region = lambda: attention,
+    )
+    wide_x, want_weight_grad = x.clone().requires_grad_(), norm.weight.grad.clone()
+    norm.weight.grad = None
+    got = types.MethodType(tpn._wide_rms_norm_forward, norm)(wide_x)
+    got.float().square().sum().backward()
+    assert got.dtype == want.dtype and torch.equal(got, want)
+    assert torch.equal(norm.weight.grad, want_weight_grad)
+    torch.testing.assert_close(wide_x.grad, whole_x.grad, rtol = 2e-2, atol = 1e-3)
+
+
 @pytest.mark.parametrize("mode", ["lora", "full"])
 @pytest.mark.parametrize("group", ["sinks", "latent", "wide_norm"])
 def test_attention_layouts_under_tp2_match_one_process(group, mode):
