@@ -697,6 +697,7 @@ class ChatGenerationSupervisor:
         error: str | None = None
         # Sent on its own chunk, since the finish chunk still reads `stop`.
         quote_cut = False
+        repeating = False
         saw_done = False
         # Read as each chunk lands: the provider proxy sets the shared event in its own teardown.
         stopped = False
@@ -876,6 +877,7 @@ class ChatGenerationSupervisor:
                     finish_reason = _chunk_finish_reason(chunk) or finish_reason
                     error = _chunk_error(chunk) or error
                     quote_cut = quote_cut or chunk.get("quote_cut") is True
+                    repeating = repeating or chunk.get("repeating") is True
                 if saw_done or raw is None:
                     break
 
@@ -912,6 +914,7 @@ class ChatGenerationSupervisor:
                 error = error,
                 pending_events = pending,
                 quote_cut = quote_cut,
+                repeating = repeating,
             )
             pending = []
         except asyncio.CancelledError:

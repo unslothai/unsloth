@@ -419,11 +419,11 @@ test("the hub's pinned grid never makes a dataset row draggable", async () => {
   const lists = await readSrcAsync("features/hub/catalog/models-catalog-lists.tsx");
   assert.match(
     lists,
-    /const id = isDataset \? null : inventoryPinId\(item\.row\);\s*if \(id && pinnedSet\.has\(pinKey\(id\)\)\) \{\s*pinKeyByRow\.set\(/,
+    /const id = isDataset \? null : inventoryPinId\(item\.row\);\s*if \(id && pinCoversId\(pinnedIds, id\)\) \{\s*pinIdByRow\.set\(/,
   );
   assert.match(
     lists,
-    /\{\.\.\.\(pinKeyByRow\.has\(rowKey\) \? pinnedDrag\.rowProps\(rowKey\) : \{\}\)\}/,
+    /\{\.\.\.\(pinIdByRow\.has\(rowKey\) \? pinnedDrag\.rowProps\(rowKey\) : \{\}\)\}/,
   );
   assert.match(
     MODELS_CATALOG_ROWS,
@@ -437,6 +437,81 @@ test("favorites read the header picker's keys: a repo or any of its quants", () 
   assert.equal(pinCoversId(pinned, "unsloth/gemma-4-E2B-it-GGUF"), true);
   assert.equal(pinCoversId(pinned, "org/plain-model"), true);
   assert.equal(pinCoversId(pinned, "unsloth/gemma-4-E2B"), false);
+});
+
+test("the Hub can move the seventh favorite when saved as a quant pin", () => {
+  const keys = [
+    ...Array.from({ length: 6 }, (_, index) => `org/model-${index}`),
+    "org/model-6::Q4_K_M",
+    "org/model-7",
+    "org/model-6::Q8_0",
+    "org/model-8",
+  ];
+  setPinned(keys);
+  const store = usePinnedModelsStore.getState();
+  store.moveRepoPinned("org/model-6", "org/model-8", "bottom");
+  const updated = usePinnedModelsStore.getState().pinned;
+  const rank = makeRepoPinRank(updated);
+  assert.ok(rank("org/model-6") > rank("org/model-8"));
+  assert.deepEqual(updated, [
+    ...keys.slice(0, 6),
+    "org/model-7",
+    "org/model-8",
+    "org/model-6::Q4_K_M",
+    "org/model-6::Q8_0",
+  ]);
+  assert.deepEqual(storedPinned(), updated);
+});
+
+test("the Hub can move a case-aliased whole-repo favorite before a quant-only target", () => {
+  setPinned(["org/first", "org/Target::Q4_0", "org/hidden", "Org/Source"]);
+  const store = usePinnedModelsStore.getState();
+  store.moveRepoPinned("org/source", "org/target", "top");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, [
+    "org/first", "Org/Source", "org/Target::Q4_0", "org/hidden",
+  ]);
+});
+
+test("the Hub still moves a repo's exact pin without moving its separate quant pins", () => {
+  setPinned(["org/a::Q4_K_M", "org/a", "org/b", "org/a::Q8_0"]);
+  usePinnedModelsStore.getState().moveRepoPinned("org/a", "org/b", "bottom");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, [
+    "org/a::Q4_K_M", "org/b", "org/a", "org/a::Q8_0",
+  ]);
+});
+
+test("the Hub repo move preserves duplicate exact and quant-only pin keys", () => {
+  setPinned(["org/a", "org/b", "org/a"]);
+  usePinnedModelsStore.getState().moveRepoPinned("org/a", "org/b", "bottom");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, ["org/b", "org/a", "org/a"]);
+  assert.deepEqual(storedPinned(), ["org/b", "org/a", "org/a"]);
+
+  setPinned(["org/a::Q4", "org/b", "org/a::Q4", "org/a::Q8", "org/c"]);
+  usePinnedModelsStore.getState().moveRepoPinned("org/a", "org/c", "bottom");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, [
+    "org/b", "org/c", "org/a::Q4", "org/a::Q4", "org/a::Q8",
+  ]);
+});
+
+test("the Hub repo move lands beside the ranked occurrence of a duplicate target", () => {
+  setPinned(["org/a", "org/b", "org/c", "org/b", "org/d"]);
+  usePinnedModelsStore.getState().moveRepoPinned("org/d", "org/b", "top");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, [
+    "org/a", "org/b", "org/c", "org/d", "org/b",
+  ]);
+  const rank = makeRepoPinRank(usePinnedModelsStore.getState().pinned);
+  assert.ok(rank("org/d") < rank("org/b"));
+});
+
+test("the Hub repo move ignores missing targets, same repos, and distinct local path case", () => {
+  const keys = ["/models/Llama", "org/Target::Q4_0", "org/other"];
+  setPinned(keys);
+  const store = usePinnedModelsStore.getState();
+  store.moveRepoPinned("/models/llama", "org/other", "bottom");
+  store.moveRepoPinned("org/target", "missing", "bottom");
+  store.moveRepoPinned("org/target", "ORG/TARGET", "top");
+  assert.deepEqual(usePinnedModelsStore.getState().pinned, keys);
+  assert.equal(storedPinned(), null);
 });
 
 test("the hub's Pin menu reads and clears a repo pinned only per quant", () => {
@@ -626,7 +701,7 @@ test("the hub's favorites reorder with the model picker's pointer drag, not HTML
   assert.match(lists, /const pinnedDrag = usePinnedRowDrag\(\{/);
   assert.match(
     lists,
-    /const anchor = pinDropAnchor\(store\.pinned, from, target, drop\.edge\);/,
+    /moveRepoPinned\(from, target, drop\.edge\);/,
   );
   assert.match(lists, /<HugeiconsIcon icon=\{StarIcon\} className="size-3\.5" \/>\s*Favorites/);
   const rows = await readSrcAsync("features/hub/catalog/models-catalog-rows.tsx");

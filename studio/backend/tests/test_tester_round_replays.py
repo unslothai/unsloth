@@ -840,6 +840,10 @@ CAPABILITY_TABLES = {
         [(8, 9)],
         "correctness: torch < 2.12 sm89 row-wise fp8 stream-K memsets outside capture, replay hangs (pytorch/pytorch#177573)",
     ),
+    "diffusion_dense_short_sums.py:_CAPS": (
+        [(8, 9)],
+        "bf16 products with fp16 sums, RTX 4090 at 1024x1024, s per picture: FLUX.2 klein 4B 1.00 -> 0.81, FLUX.3 klein 4.17 -> 3.27; other cards not measured, so they keep cuBLAS (#26945)",
+    ),
     "diffusion_families.py:_REDUCTION_RACE_ARCHS": (
         [(8, 0), (8, 6), (8, 9), (12, 0)],
         "determinism: fresh processes rendered one seed into 2-4 variants (norm-reduction configs near-tied); RTX 3090 Z-Image INT8, 4 empty homes per side: 3-4 pictures per seed -> 1",

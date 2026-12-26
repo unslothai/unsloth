@@ -949,6 +949,27 @@ def test_managed_messages_get_no_unrequested_date(native, monkeypatch, tools):
     assert "2026-08-15" not in json.dumps(sent)
 
 
+def test_project_file_tip_avoids_package_installs(native, monkeypatch):
+    from core.inference import studio_tool_loop, tools
+
+    backend, requests = native
+    backend.active_model_name = "Qwen3.5-4B"
+    backend.models[backend.active_model_name] = backend.models["sf-model"]
+    monkeypatch.setattr(tools, "session_runs_in_user_folder", lambda sid: sid == "project-p1")
+    monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *a, **kw: "3973")
+    run(
+        route_test._request(
+            session_id = "project-p1",
+            enable_tools = True,
+            enabled_tools = ["python", "terminal"],
+            permission_mode = "off",
+            max_tool_calls_per_message = 1,
+        )
+    )
+    prompt = requests[0]["messages"][0]["content"]
+    assert "python-docx" in prompt and "pip install" not in prompt
+
+
 @pytest.mark.parametrize("vision", [False, True])
 def test_managed_engine_offers_image_viewer_to_vision_models_only(native, monkeypatch, vision):
     from core.inference import studio_tool_loop
