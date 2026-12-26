@@ -10,7 +10,7 @@ const NATIVE_DROP_GRACE_MS = 1000;
 let draggedSlotImage: string | null = null;
 let endedAt: number | null = null;
 
-// Capture phase: clears drag state before the slot's onDragStart sets it again.
+// Capture phase: clears drag state before slot onDragStart sets it.
 if (typeof document !== "undefined") {
   document.addEventListener(
     "dragstart",

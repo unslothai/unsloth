@@ -19,6 +19,7 @@ import type {
   RagDocument,
   ReembedJob,
   ReembedStatus,
+  TriedSearch,
   UploadedDocument,
 } from "../types/rag";
 import { noteRagAvailability, noteRagResponse } from "./rag-availability";
@@ -189,6 +190,39 @@ export async function listKnowledgeBaseDocuments(
   return data.documents ?? [];
 }
 
+export function trySearch(
+  scope: { kb_id: string } | { project_id: string },
+  query: string,
+  settings: { chat_top_k: number; min_score: number; mode: string },
+  signal?: AbortSignal,
+): Promise<TriedSearch> {
+  return ragRequest<TriedSearch>("/search/explain", {
+    method: "POST",
+    body: { ...scope, query, ...settings },
+    signal,
+  });
+}
+
+export function checkSearchLanguage(
+  scope: { kbId: string } | { projectId: string },
+): Promise<{ needsMultilingualModel: boolean; suggestedModel: string }> {
+  const query =
+    "kbId" in scope
+      ? `kb_id=${encodeURIComponent(scope.kbId)}`
+      : `project_id=${encodeURIComponent(scope.projectId)}`;
+  return ragRequest(`/language-check?${query}`);
+}
+
+export function retryDocument(
+  documentId: string,
+  vision: { ocr?: boolean; caption?: boolean },
+): Promise<DocumentUploadResult> {
+  return ragRequest<DocumentUploadResult>(
+    `/documents/${encodeURIComponent(documentId)}/retry`,
+    { method: "POST", body: vision },
+  );
+}
+
 const knowledgeBaseUploadsInFlight = new Map<string, number>();
 
 export const KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT =
@@ -292,7 +326,7 @@ export async function projectHasSources(projectId: string): Promise<boolean> {
 export const PROJECT_SOURCES_CHANGED_EVENT = "unsloth-project-sources-changed";
 export const PROJECT_SOURCES_UPDATED_EVENT = PROJECT_SOURCES_CHANGED_EVENT;
 
-/** Only drops the cache: a refetch before a mutation would resurrect a row. */
+/** Only drops the cache: refetching before a mutation would revive a row. */
 export function invalidateProjectSources(projectId: string): void {
   projectSourcesCache.delete(projectId);
 }
@@ -641,7 +675,7 @@ export function watchProjectFolderJob(
 
 const folderReconcileNotBefore = new Map<string, number>();
 
-/** Shorter than the backend scan interval, so periodic callers aren't skipped. */
+/** Below the backend scan interval, so periodic callers aren't skipped. */
 const FOLDER_RECONCILE_MIN_GAP_MS = 5000;
 
 interface FolderLookup {

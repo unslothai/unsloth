@@ -22,7 +22,7 @@ export function returnDraftMemoryOff(key: string): void {
   syncDraftMemoryOff(key, true);
 }
 
-/** The box keeps its files when its draft slot changes, so Memory off goes with them, unless opening another chat takes them out. */
+/** The box keeps files across draft slot changes, so Memory off follows, unless opening another chat removes them. */
 export function useFilesDraftMemoryOff(key: string | null, hasFiles: boolean): void {
   const slot = useRef(key);
   const cameOff = useRef(false);
@@ -33,10 +33,10 @@ export function useFilesDraftMemoryOff(key: string | null, hasFiles: boolean): v
   });
 }
 
-/** Memory turned off for an unsent chat comes back with the text, pastes or files that wait in it. */
+/** An unsent chat's Memory off returns with its waiting text, pastes or files. */
 export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, content: string): void {
   const choices = useChatRuntimeStore((s) => s.draftMemoryOff);
-  // Each opened chat ends the choice in the store.
+  // Opening a chat ends the store's choice.
   const opened = useChatRuntimeStore((s) => s.activeThreadEpoch);
   const shown = useRef<string | null>(null);
   const reading = useRef<Reading | null>(null);
@@ -69,11 +69,11 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     }
     reading.current = null;
     const restore = (off: boolean) => useChatRuntimeStore.getState().setDraftMemoryOff(off);
-    // Off that was only shown for a read does not go along to the next chat.
+    // Off shown only for a read doesn't carry to the next chat.
     const off = choices.includes("") && (!run || run.before);
     if (!off && choices.includes("")) restore(false);
     if (!draftId || !key) return;
-    // A link's text was not typed: when it opens, it takes the choice that was made.
+    // A link's text wasn't typed: on opening, it takes the choice made.
     if (isQueryDraftId(draftId) && !linksShown.has(key)) {
       linksShown.add(key);
       if (off && draftTextWaits(key)) keepDraftMemoryOff(key, true);
@@ -82,7 +82,7 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     const filesOff = draftMemoryIsOff(key);
     if (!filesOff && !off) return;
     const textWaits = draftTextWaits(key);
-    // Off until the files are read: they can be sent before this knows them.
+    // Off until files are read: they can be sent before this knows them.
     restore(!textWaits || filesOff);
     if (textWaits && !pending) return;
     const next = { before: !textWaits && off, choices: useChatRuntimeStore.getState().draftMemoryOff, initial: textWaits ? content : "", added: false };
@@ -98,13 +98,13 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
   }, [draftId, key, content, choices, opened]);
 }
 
-/** A saved chat or Compare can send a draft that keeps its choice for a new chat, which ends the choice. */
+/** A saved chat or Compare can send a draft that keeps its choice for a new chat, ending the choice. */
 export function useSentDraftMemoryOff(key: string | null, content: string): void {
   useEffect(() => {
-    // Read first: storage has to seed the choice together with the text.
+    // Read first: storage must seed choice and text together.
     if (!key || !draftMemoryIsOff(key) || content) return;
     let current = true;
-    // Later: an answer to a question empties the box just before the draft returns to it.
+    // Later: answering a question empties the box just before the draft returns to it.
     const timer = setTimeout(async () => {
       const files = await draftFiles(key);
       if (current && files.length === 0 && !draftTextWaits(key)) syncDraftMemoryOff(key, false);

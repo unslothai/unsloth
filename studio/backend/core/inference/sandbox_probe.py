@@ -442,7 +442,7 @@ def _run_probe(backend: Any, backend_name: str, plan_cls: Any) -> tuple[bool, st
         if blocked:
             return False, blocked
 
-        # A leg the host cannot fail either proves nothing, so it is dropped.
+        # A leg the host cannot fail either proves nothing, so is dropped.
         interpreter_writable = os.access(sys.executable, os.W_OK)
         # Proven reachable from the host, so a refusal inside is the scope.
         abstract, abstract_listener = _abstract_control()

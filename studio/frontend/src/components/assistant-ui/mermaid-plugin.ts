@@ -7,7 +7,7 @@ import type {
   MermaidInstance,
 } from "@streamdown/mermaid";
 
-// Mermaid's secure keys, plus CSS strings that directives or front matter could use to load a url().
+// Mermaid's secure keys, plus CSS strings letting directives or front matter load a url().
 const SECURE_KEYS = [
   "secure",
   "securityLevel",
@@ -58,7 +58,7 @@ const lazyInstance: MermaidInstance = {
   },
 };
 
-/** Package imports only: the chat barrel reaches this module while it loads. */
+/** Package imports only: the chat barrel reaches this while loading. */
 export const mermaid: DiagramPlugin = {
   name: "mermaid",
   type: "diagram",

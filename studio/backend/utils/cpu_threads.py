@@ -18,7 +18,7 @@ _THREAD_POOL_ENV_VARS = (
     "OPENBLAS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",
 )
-# Failed OpenBLAS buffer allocations kill the process (#12374), so threads are capped.
+# Failed OpenBLAS buffer allocations kill the process (#12374), so cap threads.
 _OPENBLAS_DEFAULT_MAX = 8
 _OPENBLAS_THREAD_COST = 32 << 20  # numpy's buffer
 _OPENBLAS_MEMORY_SHARE = 0.1
@@ -84,7 +84,7 @@ _CUDA_BUILD_THREADS_MAX = 8
 
 
 def seed_cuda_build_threads(environ: Optional[MutableMapping[str, str]] = None) -> Optional[int]:
-    """One-thread builds left RTX 50 (driver 620) a partial GPU-code cache, slowing early starts."""
+    """One-thread builds left RTX 50 (driver 620) a partial GPU-code cache: slow early starts."""
     environ = os.environ if environ is None else environ
     if sys.platform == "darwin" or environ.get(CUDA_BUILD_THREADS_ENV, "").strip():
         return None
@@ -192,7 +192,7 @@ def _windows_commit_headroom() -> Optional[int]:
         return None
     headroom = int(status.ullAvailPageFile)
     limits = ExtendedLimits()
-    # 9 = JobObjectExtendedLimitInformation; the query fails outside any job.
+    # 9 = JobObjectExtendedLimitInformation; the query fails outside a job.
     if kernel32.QueryInformationJobObject(
         None, 9, ctypes.byref(limits), ctypes.sizeof(limits), None
     ):
@@ -219,7 +219,7 @@ def _windows_commit_headroom() -> Optional[int]:
     return headroom
 
 
-# OpenMP ignores a container CPU quota and oversized pools spin, so pools default to the quota.
+# OpenMP ignores container CPU quotas and oversized pools spin: pools default to quota.
 _QUOTA_POOL_ENV_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS")
 _CGROUP_V2_ROOT = "/sys/fs/cgroup"
 _PROC_CGROUP = "/proc/self/cgroup"
@@ -327,7 +327,7 @@ def _cpu_quota_cpus() -> Optional[int]:
 
 
 def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> Optional[int]:
-    """A user's value for either pool keeps both untouched, as torch reads MKL's over OMP's."""
+    """A user's value for either pool keeps both as is: torch reads MKL's over OMP's."""
     try:
         quota = _cpu_quota_cpus()
         if quota is None or quota >= (_linux_physical_cores() or _usable_cpus()):
@@ -385,13 +385,13 @@ def configure_cpu_threads(env: Optional[MutableMapping[str, str]] = None) -> Non
     configured = environ.get("UNSLOTH_CPU_THREADS", "").strip()
     if not configured:
         quota = _fit_pools_to_cpu_quota(environ)
-        # OpenBLAS reads a blank value as 0 (one thread per core).
+        # OpenBLAS reads blank as 0 (one thread per core).
         if not environ.get("OPENBLAS_NUM_THREADS", "").strip():
             threads = default_openblas_threads()
             value = str(threads if quota is None else min(threads, quota))
             environ["OPENBLAS_NUM_THREADS"] = value
             if env is None:
-                # Lets spawned workers tell this default from a user's own value.
+                # Lets spawned workers tell this default from a user's value.
                 environ[_OPENBLAS_DEFAULT_MARKER] = value
         if env is None:
             install_openblas_runtime_cap()
@@ -430,7 +430,7 @@ def _openblas_thread_target(environ: Optional[MutableMapping[str, str]] = None) 
     raw = environ.get("OPENBLAS_NUM_THREADS", "").strip()
     target = None
     if raw and raw == environ.get(_OPENBLAS_DEFAULT_MARKER):
-        # This DLL is torch's CPU BLAS, so Studio's default becomes torch's thread count.
+        # This DLL is torch's CPU BLAS: Studio's default becomes torch's thread count.
         target = _torch_thread_count()
         if target is not None:
             target = _threads_that_fit(target, _ROCM_OPENBLAS_THREAD_COST)
@@ -527,7 +527,7 @@ def fit_torch_to_physical_cores() -> None:
     if torch is None or os.environ.get("OMP_NUM_THREADS", "").strip():
         return
     try:
-        # MKL picks its own count, or takes the user's MKL_NUM_THREADS.
+        # MKL picks its count or takes the user's MKL_NUM_THREADS.
         if not getattr(torch.version, "hip", None) or torch.backends.mkl.is_available():
             return
         cores = _linux_physical_cores()
@@ -559,7 +559,7 @@ def _amd_torch_openblas():
 
 @contextlib.contextmanager
 def one_blas_thread():
-    """The thread count is process-wide, so callers must not overlap."""
+    """Thread count is process-wide: callers must not overlap."""
     ours = os.environ.get("OPENBLAS_NUM_THREADS") == os.environ.get(_OPENBLAS_DEFAULT_MARKER, "")
     lib = _amd_torch_openblas() if ours else None
     before = lib.openblas_get_num_threads() if lib else 1
@@ -587,7 +587,7 @@ class _TorchLoader(importlib.abc.Loader):
         try:
             self._loader.exec_module(module)
         finally:
-            # Unwrap: pkg_resources checks the loader type, and a reload would wrap it again.
+            # Unwrap: pkg_resources checks loader type, and reload would re-wrap it.
             spec = getattr(module, "__spec__", None)
             if spec is not None and spec.loader is self:
                 spec.loader = self._loader
@@ -607,7 +607,7 @@ class _TorchImportFinder(importlib.abc.MetaPathFinder):
 
     def __init__(self):
         setattr(self, _OPENBLAS_CAP_SENTINEL, True)
-        # Per thread: another thread's find_spec("torch") must not hide the warm thread's import.
+        # Per thread: another's find_spec("torch") must not hide the warm thread's import.
         self._finding = threading.local()
 
     def find_spec(
@@ -620,7 +620,7 @@ class _TorchImportFinder(importlib.abc.MetaPathFinder):
             return None
         self._finding.active = True
         try:
-            # Not caught: a later finder's error must fail the import exactly as without this one.
+            # Uncaught: a later finder's error must fail the import as without this one.
             spec = importlib.util.find_spec(fullname)
         finally:
             self._finding.active = False

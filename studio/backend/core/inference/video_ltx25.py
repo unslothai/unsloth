@@ -73,7 +73,7 @@ TEXT_ENCODER_MIN_TRANSFORMERS = "5.10.1"
 LTX25_WORKER_RESIDENT_GB = 1.0
 # Unified memory, tight plan: a streamed encode holds two layers plus a 2 GiB margin.
 LTX25_STAGED_TE_GB = 3.0
-# Linux: spare room for the clip, as the encode ends before the clip takes its memory.
+# Linux: spare room for the clip, as the encode ends before the clip takes memory.
 LTX25_STAGED_TE_LINUX_GB = 1.9
 # Width, height, frames: on a 64 GB Ryzen AI Max a longer clip runs out of memory in the denoise.
 LTX25_STAGED_LINUX_LONGEST = (1280, 704, 361)
@@ -94,7 +94,7 @@ LTX25_TE_BF16_GB = 23.9
 LTX25_TE_HOSTED_REPO = "unsloth/LTX-2.5-FP8"
 LTX25_TE_HOSTED_FILE = "LTX-2.5-text_encoder-INT8-ConvRot.safetensors"
 LTX25_TE_HOSTED_FORMAT = "unsloth_ltx25_text_encoder_int8_convrot_v1"
-# The base the hosted encoder was cut from; a custom pack may carry other weights.
+# Base the hosted encoder was cut from; a custom pack may carry other weights.
 LTX25_TE_HOSTED_BASE = "Lightricks/LTX-2.5-Diffusers"
 # Part of the family table's companions; only two-stage loads hold it.
 LTX25_LATENT_UPSAMPLER_GB = 1.0
@@ -620,7 +620,7 @@ def ltx25_transformer_config_dir() -> str:
     )
     if not target.is_file() or target.read_text(encoding = "utf-8") != payload:
         target.parent.mkdir(parents = True, exist_ok = True)
-        # Per-call scratch name: two loads in one process may both get here.
+        # Per-call scratch name: two loads in a process may both get here.
         fd, scratch = tempfile.mkstemp(dir = target.parent, prefix = "config.", suffix = ".tmp")
         try:
             with os.fdopen(fd, "w", encoding = "utf-8") as fh:
@@ -744,7 +744,7 @@ def encoder_resident_for_plan(plan: Any) -> bool:
     return policy == OFFLOAD_GROUP and not bool(getattr(plan, "stream_text_encoders", False))
 
 
-# Free memory moves between loads: a staged plan stays staged until it has this much more room.
+# Free memory moves between loads: a staged plan stays so until it has this much more room.
 _APPLE_STAY_STAGED_SHARE = 0.75
 _APPLE_STAGED: dict = {"required_mib": None}
 
@@ -829,7 +829,7 @@ def connectors_off_the_card(pipe: Any, device: Any):
     from .rocm_shared_mapping import share_mapped_weights, shared_mapping_wanted
 
     if shared_mapping_wanted():
-        # The placement skips the connectors, so share their mapping here.
+        # Placement skips the connectors, so share their mapping here.
         share_mapped_weights([connectors], logger, "video.ltx25 connectors")
     # Not setattr: diffusers would record the missing part in the pipeline's config.
     vars(pipe)["connectors"] = None
@@ -1304,7 +1304,7 @@ def _streamed_host_bytes(pipe: Any) -> int:
 
 
 def _park_release_wanted(pipe: Any, device: Any, kept_bytes: int) -> bool:
-    """On ROCm, true when the host cannot hold the copy beside the streamed denoiser's host bytes."""
+    """On ROCm, true if the host cannot hold the copy beside the streamed denoiser's host bytes."""
     raw = (os.environ.get(PARK_RELEASE_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return False
@@ -1366,7 +1366,7 @@ def _park_for_encode(pipe: Any, device: Any, need_mib: int) -> Optional[Callable
         nbytes = sum(n for _name, _m, n in kept)
         if not nbytes or not _park_release_wanted(pipe, device, nbytes):
             return
-        # pinned restores are queued: they must land before their host pages are freed
+        # queued pinned restores must land before their host pages are freed
         if torch.device(str(device)).type == "cuda":
             torch.cuda.synchronize(torch.device(str(device)))
         for name, module, n in kept:
@@ -1866,7 +1866,7 @@ class Ltx25TextEncoderClient:
         return bool(there) and self.alive() and self.wanted_own_card() is not None
 
     def _ask(self, request: dict, cancel: Optional[threading.Event], what: str) -> dict:
-        """Runs under ``_lock``. Retries beside the denoiser when the second card is full, rather than on the CPU."""
+        """Runs under ``_lock``. When the second card is full, retries beside the denoiser, not on the CPU."""
         while True:
             self._seq += 1
             seq = self._seq
@@ -1880,7 +1880,7 @@ class Ltx25TextEncoderClient:
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
                     "server_anon_mib": _server_anon_mib(),
                     "own_card": self.wanted_own_card(),
-                    # The first render's prompts are encoded beside the denoiser; the encoder moves after them.
+                    # The first render's prompts are encoded beside the denoiser; then the encoder moves.
                     "own_card_now": self.renders > 1,
                     "own_card_only": self.make_room is not None,
                     # Encoder pin waits on server's first-render pins, so their RAM stays free.
@@ -2121,7 +2121,7 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
                     client.encode(t, max_sequence_length, copy = False, **transport) for t in texts
                 ]
             except BaseException:
-                # A cancelled encode may still use the lent memory: stop it before pinning back.
+                # A cancelled encode may still use the lent memory: stop it before re-pinning.
                 stop = getattr(client, "stop_if_busy", None)
                 if restore is not None and callable(stop):
                     stop()
@@ -2375,7 +2375,7 @@ def start_text_encoder(
         from huggingface_hub import constants
         from .diffusion_te_prequant import te_prequant_mirror_path
         te_prequant = {
-            # A spawned worker defaults to the current Settings folder, so pass the server's HF_HUB_CACHE too.
+            # A spawned worker defaults to the current Settings folder: pass the server's HF_HUB_CACHE too.
             "fallback_cache_dir": constants.HF_HUB_CACHE,
             "repo": source.location,
             "filename": source.filename,
@@ -2437,7 +2437,7 @@ def attach_to_pipeline(
     cache_dir: Optional[str],
     local_files_only: bool,
 ) -> None:
-    """The latent upsampler is held beside the pipe so the memory plan leaves it alone."""
+    """The latent upsampler is held beside the pipe so the memory plan skips it."""
     install_remote_encode_prompt(pipe, client)
     pipe._unsloth_ltx25_dev = bool(dev)
     pipe._unsloth_ltx25_sampler = prepare_scheduler(pipe, dev = dev)
@@ -3217,7 +3217,7 @@ def _render(
 
         with torch.inference_mode() if torch.is_inference_mode_enabled() else torch.no_grad():
             param = next(upsampler.parameters())
-            # Saved before the move: Module.to() swaps storage in place, so param.device follows it.
+            # Saved before the move: Module.to() swaps storage in place, so param.device follows.
             home = param.device
             moved = home != video_latents.device
             onload = (

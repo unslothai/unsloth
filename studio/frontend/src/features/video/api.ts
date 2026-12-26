@@ -32,7 +32,7 @@ export interface VideoGenerationDefaults {
   fps_choices?: number[];
   min_num_frames?: number | null;
   max_num_frames?: number | null;
-  // Frame counts are k*frame_step+frame_offset.
+  // Frame counts: k*frame_step+frame_offset.
   frame_step: number;
   frame_offset: number;
   duration_presets: number[];
@@ -90,7 +90,7 @@ export interface VideoStatus {
   has_audio: boolean;
   supports_cfg: boolean;
   supports_keyframes?: boolean;
-  // First frame: all i2v families; last: MiniMax-H3 only; older backends send supports_keyframes.
+  // First frame: all i2v families; last: MiniMax-H3 only; old backends send supports_keyframes.
   supports_first_frame?: boolean;
   supports_last_frame?: boolean;
   supports_references?: boolean;
@@ -163,7 +163,7 @@ export interface VideoLoadRequest {
   int8_attention?: "auto" | "on" | "off";
   transformer_cache?: "off" | "fbcache" | "static";
   transformer_cache_threshold?: number;
-  // Omit for the hardware ladder; "none" pins bf16. GGUF / single-file carry their own.
+  // Omit for hardware ladder; "none" pins bf16. GGUF / single-file have their own.
   transformer_quant?: "none" | "fp8" | "int8" | "nvfp4" | "mxfp8";
   h3_task?: "fl2va" | "ref2va";
   gpu_ids?: number[];
@@ -177,7 +177,7 @@ export interface VideoReferenceVideo {
   // Base64/data-URL video file, 2 to 15 seconds.
   video: string;
   audio?: string;
-  // Both endpoints are required together; duration must be 2 to 15s.
+  // Send both endpoints or neither; duration must be 2 to 15s.
   trim_start_seconds?: number;
   trim_end_seconds?: number;
 }
@@ -186,7 +186,7 @@ export interface VideoGenerateRequest {
   prompt: string;
   live_preview?: boolean;
   negative_prompt?: string;
-  // If sent, num_frames is k*frame_step+1; size is a preset or fits custom_size and resolution_multiple, else 422.
+  // If sent, num_frames is k*frame_step+1; size is preset or fits custom_size and resolution_multiple, else 422.
   width?: number;
   height?: number;
   num_frames?: number;
@@ -286,7 +286,7 @@ function withPreviewWatch(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-/** With videoId, an ended clip still reports its outcome after a successor starts. */
+/** With videoId, ended clips report outcomes even after a successor starts. */
 export async function getVideoGenerateProgress(
   videoId?: string,
   signal?: AbortSignal,
@@ -433,7 +433,7 @@ export async function fetchGalleryVideoSignedUrl(id: string): Promise<string> {
   if (!res.ok) throw new Error(await readFastApiError(res));
   const body = (await res.json()) as { url?: string };
   if (!body.url) throw new Error("The server returned no video link.");
-  // Absolute URL: Tauri resolves relative paths to the webview.
+  // Absolute: Tauri resolves relative URLs to the webview.
   return apiUrl(body.url);
 }
 
@@ -445,7 +445,7 @@ export async function fetchGalleryVideoThumbnail(
   );
   if (!res.ok) throw new Error(await readFastApiError(res));
   const blob = await res.blob();
-  // An empty 200 would be cached and never retried.
+  // An empty 200 would be cached, never retried.
   if (blob.size === 0) throw new Error("The thumbnail response was empty.");
   return { url: URL.createObjectURL(blob), bytes: blob.size };
 }
@@ -467,7 +467,7 @@ export interface VideoRestyleProgress {
   pending?: boolean;
   id?: string;
   phase: string | null;
-  // step and total count latent frames.
+  // step, total count latent frames.
   step?: number;
   total?: number;
   num_frames?: number;

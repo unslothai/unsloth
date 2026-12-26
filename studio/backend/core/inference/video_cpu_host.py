@@ -11,9 +11,9 @@ from typing import Any, Optional
 
 # Peak RSS of the LTX-2.5 encoder worker on the hosted int8 file.
 LTX25_CPU_TE_INT8_HOST_GB = 8.5
-# Peak anonymous memory of a MiniMax-H3 GGUF render on the native engine on CPU.
+# Peak anonymous memory of a native-engine MiniMax-H3 GGUF CPU render.
 H3_CPU_NATIVE_HOST_GB = 5.1
-# Activations, GGUF dequant scratch and tiled VAE decode, rounded down to stay under the peak.
+# Activations, GGUF dequant scratch and tiled VAE decode, rounded below the peak.
 CPU_VIDEO_WORKING_SET_GB = 1.5
 CPU_VIDEO_WORKING_SET_GB_BY_FAMILY = {"wan2.1-t2v-1.3b": 3.0}
 # Float32 umT5 text_encoder/ reads as file-mapped views on CPU: no anonymous memory.
@@ -26,7 +26,7 @@ def cpu_video_working_set_gb(fam: Any) -> float:
     )
 
 
-# For a copied GGUF whose size cannot be read: the smallest curated quant's share of bf16.
+# For a copied GGUF of unreadable size: the smallest curated quant's share of bf16.
 GGUF_MIN_BF16_FRACTION = 0.2
 
 _MIB = 1 << 20
@@ -35,7 +35,7 @@ _GB_PER_MIB = _MIB / 1e9
 
 @dataclass(frozen = True)
 class CpuVideoHostNeed:
-    """Decimal GB of anonymous host memory; denoiser_mapped means a GGUF read from its file mapping."""
+    """Decimal GB of anonymous host memory; denoiser_mapped: a GGUF read from its file mapping."""
 
     denoiser_gb: float
     text_encoder_gb: float
@@ -93,7 +93,7 @@ def _denoiser_gb(
     from .diffusion_transformer_quant import normalize_transformer_quant
 
     pinned = normalize_transformer_quant(transformer_quant)
-    # The loader keeps the checkpoint's quantization unless the request pins the dense DiT.
+    # The loader keeps checkpoint quantization unless the request pins the dense DiT.
     keeps_packed = transformer_quant is None or pinned is not None
     if model_kind == "single_file" and single_file_packed_gb is not None and keeps_packed:
         return float(single_file_packed_gb), False
@@ -114,7 +114,7 @@ def cpu_video_host_need(
     gguf_copy_gb: Optional[float] = None,
     single_file_packed_gb: Optional[float] = None,
 ) -> Optional[CpuVideoHostNeed]:
-    """The anonymous host-RAM floor, or None if unsizable; gguf_copy_gb=None means the GGUF is read mapped."""
+    """Anonymous host-RAM floor, None if unsizable; gguf_copy_gb=None means the GGUF is read mapped."""
     if getattr(fam, "name", None) == "minimax-h3":
         if model_kind != "gguf":
             return None
@@ -133,7 +133,7 @@ def cpu_video_host_need(
     te, te_dense, te_alt, te_alt_label = _text_encoder_gb(
         fam, te_scheme, te_hosted, te_hosted_available, sizes[1]
     )
-    # The third term is bf16 unless the family keeps its VAE in float32.
+    # Third term: bf16 unless the family keeps its VAE in float32.
     other = sizes[2] * (1.0 if getattr(fam, "vae_force_fp32", False) else 2.0)
     return CpuVideoHostNeed(
         denoiser,
@@ -198,7 +198,7 @@ def single_file_packed_gb(
         if not fp8:
             return None
         if size and getattr(fam, "is_moe", False):
-            # A dual-expert pick loads its partner too; count this file again when the partner is unread.
+            # A dual-expert pick loads its partner too; count this file twice if the partner is unread.
             from .video_moe_pair import moe_partner_filename
 
             partner = moe_partner_filename(filename)
@@ -206,7 +206,7 @@ def single_file_packed_gb(
             size += partner_size or size
         if size:
             return size / 1e9
-        sizes = _sizes(fam)  # The table already covers both experts.
+        sizes = _sizes(fam)  # Table already covers both experts.
         return sizes[0] / 2.0 if sizes else None
     except Exception:  # noqa: BLE001 -- unsized: price it dense, as before
         return None

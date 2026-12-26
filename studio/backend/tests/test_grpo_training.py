@@ -393,6 +393,19 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
     assert _score({**wide, "tolerance": 5}, ["4", "4 × 10^0"], ["0.5", "0.5"]) == [1, 1]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_tiny_e_notation_uses_the_same_tolerance_as_powers_of_ten(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [_chat("1.6e-19"), "0", "9e-31", "-1.6e-19", "1.600001e-19"]
+    for answer in ("1.6e-19", "1.6E−19", r"1.6 \times 10^{-19}"):
+        assert _score(spec, completions, [answer] * 5) == [1, 0, 0, 0, 1]
+    assert _score(spec, ["9e-31"], ["0.0000001"]) == [0]
+    for tiny in (".5e-19", "5.E−20"):
+        assert _score(spec, ["5e-20", "0", "-19"], [tiny] * 3) == [1, 0, 0]
+    assert _score(spec, ["Used 1e-9. Final: 0.0000015"], ["0.000001"]) == [1]
+    assert _score({**spec, "tolerance": 0.01}, ["0"], ["1.6e-19"]) == [1]
+
+
 def test_numeric_match_preserves_math_minus():
     for mode in ("auto", "last_number"):
         spec = {"type": "numeric_match", "extract": mode}
@@ -472,6 +485,38 @@ def test_numeric_match_reads_thousands_separators_in_fractions(mode, fraction, v
     spec = {"type": "numeric_match", "extract": mode}
     completions = [fraction, fraction, value, denominator]
     assert _score(spec, completions, [value, denominator, fraction, fraction]) == [1, 0, 1, 0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "fraction, value, misread",
+    [
+        (r"\frac12", "0.5", "12"),
+        (r"$\dfrac59$", "5/9", "59"),
+        (r"-\tfrac 34", "-0.75", "34"),
+        (r"\frac3 4.", "0.75", "4"),
+        (r"\frac{3}4", "0.75", "4"),
+        (r"\frac{−13}4", "-3.25", "4"),
+        (r"\frac3{20}", "0.15", "20"),
+        (r"\frac1{2,\!000}", "0.0005", "2000"),
+        (r"\boxed{\frac12}", r"\boxed{\frac{1}{2}}", "12"),
+        (r"\frac12 \times 10^{3}", "500", "1000"),
+    ],
+)
+def test_numeric_match_reads_latex_fractions_without_braces(mode, fraction, value, misread):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [fraction, _chat(fraction), value, misread]
+    assert _score(spec, completions, [value, misread, fraction, fraction]) == [1, 0, 1, 0]
+
+
+def test_numeric_match_leaves_unclear_latex_fraction_shorthand_alone():
+    from core.training.grpo import parse_number
+
+    assert parse_number(r"\frac10") is None
+    # TeX takes one digit per argument: these are not 1/23 or 1/2.5.
+    assert parse_number(r"\frac123") == 123
+    assert parse_number(r"\frac12.5") == 12.5
+    assert parse_number(r"\frac{x}2") == 2
 
 
 def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():

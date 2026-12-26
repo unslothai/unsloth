@@ -18,7 +18,7 @@ from typing import Optional
 _STUB_SENTINEL = object()
 
 
-# peft's isinstance() against a stub must not raise.
+# peft's isinstance() on a stub must not raise.
 class _StubTypeMeta(type):
     def __instancecheck__(cls, instance):
         return False
@@ -41,7 +41,7 @@ def _make_stub_type(name):
     return _StubTypeMeta(name, (), {})
 
 
-# Below every version minimum; transformers 5 parses this when there is no dist-info.
+# Below every version minimum; transformers 5 parses this without dist-info.
 STUB_VERSION = "0.0.0"
 
 
@@ -175,7 +175,7 @@ def is_stubbed(package: str) -> bool:
 
 
 def install_torchao_windows_rocm_stub() -> None:
-    """Run before importing transformers or unsloth_zoo on Windows ROCm."""
+    """On Windows ROCm, run before transformers or unsloth_zoo loads."""
     if _is_windows_rocm():
         _ensure_finder()
         for _tao_name in (
@@ -226,7 +226,7 @@ class _FqnAliasBeforeDiffusers(importlib.abc.MetaPathFinder):
 
 
 def alias_torchao_fqn_to_config() -> None:
-    """diffusers 0.41 needs FqnToConfig, which torchao < 0.15 lacks."""
+    """diffusers 0.41 needs FqnToConfig; torchao < 0.15 lacks it."""
     if "diffusers" in sys.modules or "torchao.quantization" in sys.modules:
         _alias_fqn_to_config_now()
     elif not any(isinstance(f, _FqnAliasBeforeDiffusers) for f in sys.meta_path):
@@ -234,7 +234,7 @@ def alias_torchao_fqn_to_config() -> None:
 
 
 def _load_torchao_nodist():
-    """Loads unsloth/_torchao_nodist.py by path, as importing unsloth would start its GPU stack."""
+    """Loads unsloth/_torchao_nodist.py by path: importing unsloth starts its GPU stack."""
     try:
         spec = importlib.util.find_spec("unsloth")
         locations = list(spec.submodule_search_locations or ()) if spec else []
@@ -310,7 +310,7 @@ def install_torchao_windows_rocm_real_or_stub() -> bool:
     """Loads real torchao on Windows ROCm if its no-distributed shim works; True if loaded."""
     if not _is_windows_rocm():
         return False
-    # A spawn child's __mp_main__ may have stubbed torchao first.
+    # A spawn child's __mp_main__ may stub torchao first.
     if is_stubbed("torchao") and not any(m in sys.modules for m in _STUB_CONSUMERS):
         for name in [n for n in sys.modules if n == "torchao" or n.startswith("torchao.")]:
             if getattr(sys.modules[name], "_unsloth_stub", None) is _STUB_SENTINEL:

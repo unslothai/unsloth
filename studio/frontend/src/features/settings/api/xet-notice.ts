@@ -31,7 +31,7 @@ function markLegacyMigrated(): void {
   try {
     window.localStorage.setItem(LEGACY_MIGRATED_KEY, "1");
   } catch {
-    // Nothing to record it in; the hint is re-sent next time, which is harmless.
+    // No storage: the hint is harmlessly re-sent next time.
   }
 }
 

@@ -3,7 +3,7 @@
 
 export type FenceMode = "off" | "defer" | "tokenize" | "window";
 
-// "window" can stall Chrome scrolls.
+// "window" can stall Chrome scroll.
 export const SHIP_DEFAULT: FenceMode = "defer";
 
 export const resolveFenceMode = (
