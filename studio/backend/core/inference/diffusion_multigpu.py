@@ -23,6 +23,7 @@ import types
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from . import diffusion_card_trial as card_trial
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
@@ -4723,6 +4724,8 @@ class CfgParallelRouter:
         }
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
+        self.step_trial = card_trial.StepTrial()
+        self._split_warm: set = set()
         self.edit_split_off: Optional[str] = None
         self._split_skip_logged: Optional[str] = None
         self._uneven_logged: Optional[tuple] = None
@@ -4804,6 +4807,7 @@ class CfgParallelRouter:
         self.shared_states = ()
         self.warm_primary.clear()
         self.warm_replica.clear()
+        self._split_warm.clear()
         self.prefetched.clear()
         self.carry = []
         self.next_carry = []
@@ -5199,6 +5203,11 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
+        size = None
+        if sp.mode() != "force" and card_trial.applies(self.primary):
+            size = (sp.call_tokens(module, latent, kwargs), int(latent.shape[0]), edit)
+            if not self.step_trial.share_next(size):
+                return self._whole_step(size, latent, kwargs)
         self.prefetched.clear()
         _mirror_hook_state(self.pairs)
         try:
@@ -5213,6 +5222,7 @@ class CfgParallelRouter:
             self.next_carry = []
             self.prefetched.clear()
         worker = self.worker
+        begin = 0.0 if size is None else card_trial.finished(self.primary)
         try:
             out = sp.run(
                 module,
@@ -5257,6 +5267,8 @@ class CfgParallelRouter:
             self.prev_latent = latent
             self.branch = 0
             return None
+        if size is not None:
+            self._time_split(size, card_trial.finished(self.primary) - begin)
         # a new step's latent is told apart by identity: keep this one
         self.prev_latent = latent
         self.branch = 0
@@ -5279,6 +5291,37 @@ class CfgParallelRouter:
                     sum(uneven),
                 )
         return out
+
+    def _whole_step(self, size: tuple, latent: Any, kwargs: dict) -> Any:
+        """One card's step where two could share it: timed until this size has a time, then only run."""
+        trial = self.step_trial
+        sig = self._signature((), kwargs)
+        # a first call of these shapes also compiles: no time to compare with
+        timed = trial.whole_s(size) is None and sig in self.warm_primary
+        begin = card_trial.finished(self.primary) if timed else 0.0
+        out = self._primary_noting(sig, (), kwargs)
+        if timed:
+            trial.note_whole(size, card_trial.finished(self.primary) - begin)
+        self.stats["sequence_split_skip"] = trial.refusal(size) or "one card's step is timed first"
+        self.prev_latent = latent
+        self.branch = 0
+        self.stats["primary_calls"] += 1
+        return out
+
+    def _time_split(self, size: tuple, seconds: float) -> None:
+        trial, known = self.step_trial, self.step_trial.wins(size)
+        if size not in self._split_warm:
+            # the first shared step of a size warms the other card up
+            self._split_warm.add(size)
+            return
+        trial.note_shared(size, seconds)
+        if trial.wins(size) != known and self.logger is not None:
+            self.logger.info(
+                "diffusion.multigpu: single-branch steps of %s tokens run on %s (%s)",
+                size[0],
+                "both cards" if trial.wins(size) else self.primary,
+                trial.speeds(size),
+            )
 
     def _split_room_refusal(
         self,
@@ -5560,6 +5603,9 @@ class CfgParallelRouter:
                 )
             self.stats["replica_rebuilds"] += 1
             self.drop_replica()
+            self.step_trial = (
+                card_trial.StepTrial()
+            )  # other weights, another LoRA: other step times
             return
         # A step cache may be installed on the source after the build; the copy would then run uncached.
         hooked = _hooks_present(module)
