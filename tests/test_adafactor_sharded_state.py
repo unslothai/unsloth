@@ -75,3 +75,24 @@ def test_the_sums_go_through_the_wire_device(monkeypatch):
     a, b = torch.ones(3), torch.ones(())
     adafactor_sharded._all_reduce([(a, ["g"]), (b, ["g"])])
     assert asked == ["g"] and a.tolist() == [2, 2, 2] and b.item() == 2
+
+
+def test_new_state_stays_where_the_weight_is(monkeypatch):
+    # FSDP2's CPU offload: DTensor.from_local moves a host tensor to the mesh's GPU, away from its weight and gradient.
+    from types import SimpleNamespace
+
+    import torch.distributed.tensor as dt
+
+    class _Moved:
+        def __init__(self, local, *args, **kwargs):
+            self._local_tensor = local.clone()
+
+        from_local = classmethod(lambda cls, *args, **kwargs: cls(*args, **kwargs))
+
+    monkeypatch.setattr(dt, "DTensor", _Moved)
+    part = adafactor_sharded._Part()
+    part.axes = SimpleNamespace(dtensor = True, shape = (6, 4))
+    part.p = SimpleNamespace(ndim = 2, placements = (dt.Shard(0),), device_mesh = None)
+    for key, shape in (("exp_avg", (3, 4)), ("exp_avg_sq_row", (3,)), ("exp_avg_sq_col", (4,))):
+        local = torch.zeros(shape)
+        assert adafactor_sharded._state_like(part, local, key)._local_tensor is local, key
