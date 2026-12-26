@@ -7,7 +7,6 @@ from fastapi import HTTPException, Request
 
 
 async def signed_in(request: Request) -> bool:
-    """Whether the request carries a valid Unsloth session, for routes that also serve anonymous loads."""
     from fastapi.security import HTTPAuthorizationCredentials
 
     from auth.authentication import get_current_subject

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Planner inputs the small-host route depends on, kept apart from ``test_diffusion_small_host.py`` so they run
-against trees without that module: Qwen-Image computes in fp32 on an fp16-only card (fp16 renders NaN / black), and
-the dense measured activation peak scales with that compute dtype. CPU only."""
+"""Kept apart from test_diffusion_small_host.py so these run against trees without that module."""
 
 from __future__ import annotations
 
@@ -30,13 +28,12 @@ def test_dense_measured_peak_scales_with_fp32_compute(monkeypatch):
     fp32 = dm.measured_image_runtime_mib(
         "qwen-image", "off", dense_transformer_mib = 19525, compute_bytes = 4
     )
-    # measured: 4248 MiB above the weights at fp16, 8480 at fp32
+    # Measured above weights: 4248 MiB fp16, 8480 fp32.
     assert fp16 == 5120 and fp32 >= 8480 * 1.15
 
 
 @pytest.mark.parametrize("bf16_table", [True, False])
 def test_dense_table_places_bf16_only_from_its_own_measurements(monkeypatch, bf16_table):
-    """bf16 is priced only by its own table; with it off a bf16 card keeps the flat plan."""
     import types
 
     for name in (

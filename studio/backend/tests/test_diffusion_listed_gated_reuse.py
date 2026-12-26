@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A pipeline load lists its repo with model_info once; the base access check reuses that gated=False answer
-instead of asking model_info again. A gated or unknown answer still runs the full check."""
-
 from __future__ import annotations
 
 import ast
@@ -95,7 +92,6 @@ def test_pipeline_listing_reports_gated(monkeypatch, tmp_path, gated):
 
 
 def test_run_load_threads_the_listing_into_the_access_check():
-    """The load that lists the repo passes the same dict to both calls, keyed by the fetch base."""
     tree = ast.parse(Path(dmod.__file__).read_text(encoding = "utf-8"))
     estimate_kw, access_kw = [], []
     for node in ast.walk(tree):

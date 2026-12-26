@@ -3690,10 +3690,16 @@ def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bo
         preserve_thinking = None
     elif preserve_thinking is None:
         preserve_thinking = getattr(backend, "_preserve_thinking_default", False)
-    return not template or any(
-        _template_replays_past_thought(template, preserve_thinking, tool_turn) is not False
+    if not template:
+        return True
+    shown = {
+        _template_replays_past_thought(template, preserve_thinking, tool_turn)
         for tool_turn in (False, True)
-    )
+    }
+    if True in shown or shown == {None}:
+        return True
+    # Many templates refuse one of the two chats, mostly the tool call, and read no thought at all.
+    return None in shown and bool(re.search("reason|think|thought", template, re.IGNORECASE))
 
 
 def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
@@ -5352,7 +5358,8 @@ def _cached_candidate_matches_revision_size(
     paths = [main, *shards]
     try:
         from huggingface_hub import get_paths_info
-        infos = list(
+        from utils.models.model_config import scoped_paths_info
+        infos = scoped_paths_info(repo_id, hf_token, snap.name, paths) or list(
             call_hub_with_anonymous_retry(
                 get_paths_info,
                 hf_token,
@@ -11335,6 +11342,12 @@ def _windows_igpu_spill_maps_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
+# Less fixed graphics memory than this was not measured.
+_WINDOWS_APU_FIXED_MEMORY_MIN_MIB = 16 * 1024
+# Windows and its apps hold about 1.5 GiB of it; more is another model, also not measured.
+_WINDOWS_APU_OTHERS_MAX_MIB = 4 * 1024
+
+
 def _fitter_caps_unified_free(binary: Optional[str]) -> bool:
     """Whether the server's fitter already caps an unmapped integrated GPU's free memory at host RAM."""
     raw = str(os.environ.get(_FIT_UNIFIED_CAP_AWARE_ENV, "1")).strip().lower()
@@ -15401,7 +15414,7 @@ _QWEN4_PROMPT_ROOM = {
 def _qwen4_prompt_room_env(
     cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path
 ) -> dict[str, str]:
-    """Only for the launch it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
+    """Only for the launches it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     pool, graphs = _QWEN4_PROMPT_ROOM
     if (
@@ -15409,7 +15422,7 @@ def _qwen4_prompt_room_env(
         or not _x86_64_linux()
         or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
-        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in ("1536", "2048")
         or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or any(name in env for name in (*_QWEN4_PROMPT_ROOM, _LM_GROW_FLOOR_ENV))
@@ -16604,6 +16617,8 @@ _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
+# Archs that passed on Strix Halo under Windows; Qwen4 and Qwen3.6 have no valid run there yet.
+_HIP_PROMPT_GFX11_WINDOWS = frozenset({"lfm2moe"})
 
 
 def _hip_prompt_kernels_on() -> bool:
@@ -16629,6 +16644,17 @@ def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
 
 
+def _hip_prompt_gfx11_f16_kv(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if sys.platform != "win32":
+        return _hip_prompt_kernels_f16_kv(cmd, env)
+    return (
+        arch in _HIP_PROMPT_GFX11_WINDOWS
+        and _moe_switch(_HIP_PROMPT_KERNELS_SWITCH) != "off"
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+    )
+
+
 # Measured on gfx1151 (UD-Q4_K_XL, 4 slots); GLM-4.7-Flash gained nothing, so it is not listed.
 _HIP_PROMPT_GFX11_MOE = {
     "qwen35moe": (
@@ -16646,7 +16672,7 @@ _HIP_PROMPT_GFX11_MOE = {
 
 def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     width, experts = _HIP_PROMPT_GFX11_MOE[arch][0]
-    return _hip_prompt_kernels_f16_kv(cmd, env) and _argv_gguf_ints_match(
+    return _hip_prompt_gfx11_f16_kv(arch, cmd, env) and _argv_gguf_ints_match(
         cmd, env, {f"{arch}.embedding_length": width, f"{arch}.expert_count": experts}
     )
 
@@ -17508,7 +17534,7 @@ _PIN_OPT_INS = (
         _GGML_GPU_LIB_GLOBS["hip"],
         _QWEN4_ARCHS,
         backends = _HIP_PROMPT_GFX11_BACKENDS,
-        when = _hip_prompt_kernels_f16_kv,
+        when = functools.partial(_hip_prompt_gfx11_f16_kv, "qwen4exp"),
         gpu_only = True,
         hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
@@ -17569,7 +17595,7 @@ _PIN_OPT_INS = (
                 _HIP_PROMPT_GFX11_ENV,
                 *((_HIP_HC_PROMPT_FUSE_ENV,) if name == "GGML_HIP_HC_UPMIX" else ()),
             ),
-            when = _hip_prompt_kernels_f16_kv,
+            when = functools.partial(_hip_prompt_gfx11_f16_kv, "qwen4exp"),
             gpu_only = True,
             hip_archs = _HIP_PROMPT_GFX11_ARCHS,
         )
@@ -17849,7 +17875,20 @@ _PIN_OPT_INS = (
         None,
         single_gpu = False,
         when = _several_slots,
+        host = _x86_64_linux_or_windows,
+        value = "25",
+    ),
+    # Strix Halo: the question behind a 48K prompt starts after 3 s, not 82 s. Other Radeon cards: not measured.
+    _PinOptIn(
+        "LLAMA_SERVER_PROMPT_SHARE",
+        "UNSLOTH_SERVER_PROMPT_SHARE",
+        ("llama-server", "llama-server.exe", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset({"rocm", "unified", "vulkan"}),
+        single_gpu = False,
+        when = _several_slots,
         host = _x86_64_linux,
+        hip_archs = frozenset({"gfx1151"}),
         value = "25",
     ),
     _PinOptIn(
@@ -31512,8 +31551,8 @@ class LlamaCppBackend:
         return flags, headroom_mib
 
     @staticmethod
-    def _igpu_dedicated_used_bytes() -> Optional[int]:
-        """Dedicated Usage of the lone AMD adapter whose carve-out was read, or None."""
+    def _igpu_dedicated_used_bytes(counter: str = "Dedicated Usage") -> Optional[int]:
+        """``counter`` of the lone AMD adapter whose carve-out was read, or None."""
         try:
             from utils.hardware.hardware import (
                 _AMD_PCI_VENDOR_ID,
@@ -31528,7 +31567,7 @@ class LlamaCppBackend:
             if not records or len(records) != 1:
                 return None
             (luid,) = records
-            samples = _rocm_windows_perf_counter_vram_by_adapter("Dedicated Usage")
+            samples = _rocm_windows_perf_counter_vram_by_adapter(counter)
             used = [b for name, b in samples or () if _parse_adapter_luid(name) == luid]
         except Exception:  # noqa: BLE001 -- unreadable usage keeps the measured headroom
             return None
@@ -31645,6 +31684,57 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001 -- an unreadable host or GGUF keeps the lock as asked
             logger.debug("Host lock pricing skipped.", exc_info = True)
             return False
+
+    def _windows_apu_lazy_table_flags(
+        self,
+        cmd: list,
+        env: Optional[Mapping[str, str]],
+        *,
+        model_path: Optional[str],
+        binary: Optional[str],
+        caps: Optional[Mapping[str, object]],
+        avail_mib: Optional[int],
+    ) -> list[str]:
+        """``--lazy-mode on`` on an AMD APU under Windows when the model is larger than the free RAM
+        but fits its fixed graphics memory: auto is off there and copies the lookup table into RAM.
+
+        Qwen4-35B-A3B (36 GB, 11 GB of it the table) on Strix Halo with 32 GB of RAM: first answer
+        after 31 s instead of 39 s, with 10 GiB more RAM free."""
+        if (
+            sys.platform != "win32"
+            or not (model_path and avail_mib)
+            or not load_mode_left_auto(cmd, env)
+            or not self._argv_offloads_every_layer(cmd, env)
+        ):
+            return []
+        try:
+            weights_mib = self._gguf_read_bytes(model_path) / 1024**2
+            flags = self._paged_lookup_table_flags(model_path, caps, cmd, env)
+            if (
+                not flags
+                or weights_mib <= avail_mib
+                or not self._vulkan_targets_are_amd_igpus(binary)
+            ):
+                return []
+            fixed_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) / 1024**2
+            if fixed_mib < _WINDOWS_APU_FIXED_MEMORY_MIN_MIB:
+                return []
+            # "Dedicated Usage" misses an idle model that Windows moved to the RAM.
+            held = self._igpu_dedicated_used_bytes("Total Committed")
+            if held is None:
+                return []
+            held_mib = held / 1024**2
+            if held_mib > _WINDOWS_APU_OTHERS_MAX_MIB or fixed_mib - held_mib < weights_mib:
+                return []
+        except Exception as e:  # noqa: BLE001 -- unread hardware keeps the launch as it is
+            logger.debug("Lookup tables: could not price this APU: %s", e)
+            return []
+        logger.info(
+            "Lookup tables: %s, the model is larger than the free RAM (--lazy-mode off in the "
+            "extra arguments keeps the table in RAM).",
+            " ".join(flags),
+        )
+        return flags
 
     def _page_an_oversized_unmapped_load(
         self,
@@ -59530,6 +59620,19 @@ class LlamaCppBackend:
                     device_list = False,
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
+                if _launch_auto_unmapped and is_vulkan_backend:
+                    _apu_lazy_flags = self._windows_apu_lazy_table_flags(
+                        cmd,
+                        env,
+                        model_path = model_path,
+                        binary = binary,
+                        caps = server_caps,
+                        avail_mib = self._launch_host_reading[0],
+                    )
+                    if _apu_lazy_flags:
+                        cmd = [*cmd, *_apu_lazy_flags]
+                        # Lazy reads map the file, which a network folder can refuse: retries drop them.
+                        self._lazy_mode_flags = _apu_lazy_flags
                 _paged_headroom = []
                 _ctx_halve_floor = _CTX_HALVE_FLOOR
                 _paged_headroom_mib = self._paged_fit_headroom_mib(
@@ -66163,14 +66266,14 @@ class LlamaCppBackend:
         return ["-ngl", "-1", "--fit", "off", *tokens]
 
     def _drop_managed_lazy_mode(self, run_cmd: "list[str]", why: str) -> "list[str]":
-        """Take Unsloth's ``--lazy-mode off`` back out of an argv for a retry."""
+        """Take Unsloth's own ``--lazy-mode`` back out of an argv for a retry."""
         if not getattr(self, "_lazy_mode_flags", None):
             return run_cmd
         stripped = _without_subsequence(run_cmd, self._lazy_mode_flags)
         if stripped == run_cmd:
             return run_cmd
         logger.info(
-            "Lookup tables: dropping %s for the %s retry; llama.cpp streams the table.",
+            "Lookup tables: dropping %s for the %s retry; llama.cpp chooses how to read them.",
             " ".join(self._lazy_mode_flags),
             why,
         )
@@ -69119,6 +69222,10 @@ class LlamaCppBackend:
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
                 )
+                if truncation and truncation.pop("thoughts_off", False):
+                    preserve_thinking = False
+                    _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                    payload["chat_template_kwargs"] = _reasoning_kw
                 if truncation and _needs_archive(truncation):
                     _recalled = _archive_and_recall(
                         openai_messages,
@@ -70277,8 +70384,22 @@ class LlamaCppBackend:
             )
 
         _document_shortened = False
+        _live_payload: dict = {}
 
         def _fit_with_document(messages, **fit):
+            nonlocal preserve_thinking, _reasoning_kw
+            fitted, truncation = _fit_around_document(messages, **fit)
+            if truncation and truncation.pop("thoughts_off", False):
+                preserve_thinking = False
+                _reasoning_kw = {**(_reasoning_kw or {}), "preserve_thinking": False}
+                # A respawn or a continuation sends a payload built before this fit once more.
+                _live_payload["chat_template_kwargs"] = {
+                    **(_live_payload.get("chat_template_kwargs") or {}),
+                    "preserve_thinking": False,
+                }
+            return fitted, truncation
+
+        def _fit_around_document(messages, **fit):
             nonlocal _document_shortened
             call_id = _document_call_id
             if _auto and _auto.get("long"):
@@ -70683,6 +70804,7 @@ class LlamaCppBackend:
             """Evicts older turns from a continuation one eviction short, using the plain fit only, not the full preflight (which would archive and recall again)."""
             if context_overflow != "truncate_oldest" or not self._effective_context_length:
                 return None
+            _kept_thoughts = preserve_thinking
             try:
                 _fitted, _truncation = _fit_with_document(
                     list(candidate),
@@ -70710,7 +70832,7 @@ class LlamaCppBackend:
             ):
                 return _fitted
             if not _truncation or not _truncation.get("dropped_messages"):
-                return None
+                return _fitted if preserve_thinking is not _kept_thoughts else None
             logger.info(
                 "Continuation did not fit; evicted %s older message(s) to try to keep it",
                 _truncation.get("dropped_messages"),
@@ -71378,6 +71500,7 @@ class LlamaCppBackend:
                 payload["timings_per_token"] = True
             if logit_bias:
                 payload["logit_bias"] = logit_bias
+            _live_payload = payload
             # An empty list would still advertise tool use.
             if _reasoning_kw is not None:
                 payload["chat_template_kwargs"] = _reasoning_kw
@@ -74803,6 +74926,7 @@ class LlamaCppBackend:
             stream_payload["tool_choice"] = "none"
             if _final_opener_id is not None:
                 stream_payload["logit_bias"] = _with_banned_token(logit_bias, _final_opener_id)
+        _live_payload = stream_payload
         if _reasoning_kw is not None:
             stream_payload["chat_template_kwargs"] = _reasoning_kw
         _budget = self._window_thinking_budget(

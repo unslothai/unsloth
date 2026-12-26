@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 Diffusers on a host whose RAM is below the generate-time host floor (24 GB card, 32 GB host): the floor
-never reads the resolution, so the load must be refused before the ~58 GB pull instead of loading and then refusing
-every render. The refusal names the GGUF quant that actually fits."""
-
 import types
 
 import pytest
@@ -39,7 +35,6 @@ def weights_need_ram(monkeypatch):
 
 @pytest.fixture
 def host(monkeypatch):
-    """A host with ``total_gb`` RAM, ``available_gb`` of it available, ``held_gb`` held by this process."""
     from utils import host_memory
     import psutil
 
@@ -75,17 +70,14 @@ def host(monkeypatch):
 
 
 def test_the_floor_is_the_smallest_generate_time_floor_and_resolution_free():
-    # The int8 conditioner streamed with the hosted int8 / fp8 denoiser: the measured streamed set.
     assert vmh3.h3_diffusers_min_host_ram_gb() == vmh3.H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     import inspect
 
-    # The generate-time floor takes no width / height / frames, so no render size can lower it.
     params = inspect.signature(vmh3.estimate_h3_diffusers_host_ram_gb).parameters
     assert not {"width", "height", "frames", "num_frames"} & set(params)
 
 
 def test_a_32gb_host_is_refused_before_any_download(host, monkeypatch):
-    # The Vast RTX 3090 / 3070 hosts: ~33.6 GB of RAM, 28 GB available at render time.
     host(total_gb = 33.6, available_gb = 30.4)
     pulls, threads = [], []
     import huggingface_hub
@@ -125,13 +117,13 @@ def test_a_64gb_host_loads_as_before(host):
 @pytest.mark.parametrize(
     "total_gb, available_gb, held_gb",
     [
-        (39.6, 36.0, 0.5),  # just above the floor less the generate-time 0.5 GB tolerance
+        (39.6, 36.0, 0.5),  # This is just above the floor less the 0.5 GB tolerance.
         (39.6, 20.0, 0.5),  # little available now: another process may be evicted before the load
         (
             33.6,
             30.0,
             10.0,
-        ),  # whole RAM short but the capacity reading (held memory added back) passes
+        ),  # The capacity reading, which adds held memory back, passes.
     ],
 )
 def test_a_host_just_above_the_threshold_loads(host, total_gb, available_gb, held_gb):
@@ -165,7 +157,6 @@ def test_gguf_and_cpu_targets_are_untouched(host, monkeypatch, kind):
 
 
 def test_the_generate_time_check_still_fires_for_other_shortfalls(host):
-    # A 128 GB host passes the load gate; a large engaged set (bf16 conditioner resident) is still refused at render.
     host(total_gb = 134.0, available_gb = 40.0, held_gb = 20.0)
     assert vmh3.h3_diffusers_preload_host_shortfall() is None
     message = vmh3.h3_host_ram_shortfall(
@@ -186,8 +177,6 @@ def test_message_names_q2_as_a_manual_pick_when_the_default_gguf_does_not_fit(ho
 
 
 def test_generate_time_message_tells_the_same_truth(host):
-    # A 48 GB host with 30 GB usable while the load is held (16 available + 14 held): the render is refused, and
-    # the GGUF default (34.3 GiB) does not fit that room either while Q2_K (26.9 GiB) does.
     host(total_gb = 48.0, available_gb = 16.0, held_gb = 14.0)
     message = vmh3.h3_host_ram_shortfall(
         23.0, text_encoder_gb = 27.2, transformer_gb = 20.3, text_encoder_streamed = True

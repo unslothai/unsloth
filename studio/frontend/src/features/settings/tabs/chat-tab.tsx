@@ -83,8 +83,6 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 // Off the startup bundle: the settings chunk loads eagerly, this section only when the Chat tab opens.
 
-// Adjustable "+" menu items shown in settings; the list shows them in the user's order. Icons mirror
-// the ones used in the composer + menu itself.
 const PLUS_MENU_ICON_CLASS = "size-[calc(18px*var(--ui-space-scale,1))]";
 const PLUS_MENU_SETTINGS: {
   id: PlusMenuItemId;

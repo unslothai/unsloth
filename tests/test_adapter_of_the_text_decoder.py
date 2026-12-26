@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A LoRA of the text decoder alone (a CPU run, text_only = True) loaded into the full vision model by FastModel."""
+"""A text-decoder-only LoRA loaded into the full vision model by FastModel."""
 
 import ast
 import contextlib
@@ -20,7 +20,6 @@ IDS = torch.arange(5, 25)[None]
 
 
 def _run_loader_block(**names):
-    """The statements of FastModel.from_pretrained that prepare the names of a saved LoRA, on their own."""
     source = LOADER.read_text(encoding = "utf-8")
     block = [
         node

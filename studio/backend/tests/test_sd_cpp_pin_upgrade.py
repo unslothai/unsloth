@@ -147,8 +147,7 @@ def test_an_install_that_cannot_say_its_pin_is_left_alone(tmp_path, monkeypatch,
 
 
 def test_a_fallback_install_for_the_current_pin_is_not_redownloaded(tmp_path, monkeypatch):
-    """A host the mirror does not build gets the upstream release (or latest), whose tag can never equal the pin.
-    requested_tag records what the install was FOR, so it is not re-fetched on every load."""
+    """requested_tag records what the install was for, so no re-fetch."""
     bk, root, cli, server = _tree(
         tmp_path,
         monkeypatch,

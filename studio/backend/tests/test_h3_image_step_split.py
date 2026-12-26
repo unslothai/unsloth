@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One MiniMax-H3-Image step split over two cards equals the one-card step (CPU: both "cards" are the host)."""
-
 from __future__ import annotations
 
 import copy
@@ -38,13 +36,12 @@ def _env(monkeypatch):
     monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
     monkeypatch.setenv("UNSLOTH_H3_IMAGE_BATCHED", "0")
     monkeypatch.delenv(split.SPLIT_ENV, raising = False)
-    # both "cards" are the host here: a copy to another card never shares memory with its source
+    # Both fake cards are the host, so deepcopy stops a replica sharing memory with its source.
     real = mg.build_replica
     monkeypatch.setattr(mg, "build_replica", lambda m, d: real(copy.deepcopy(m), d))
 
 
 def _strided(transformer):
-    """The attention processors and the row modulation a streamed fp16 load installs."""
     assert attn.install_strided_attention(transformer, qk_rope = False, native_default = True)
     for block in transformer.transformer_blocks:
         block.forward = types.MethodType(rowmod._row_mod_block_forward, block)
@@ -99,7 +96,6 @@ def _inputs(
 
 
 def _streamer(blocks, streamed):
-    """What the pinned streamer exposes: the host copies of the blocks it streams."""
     groups = []
     for i in streamed:
         host = {t: t.detach().clone() for t in [*blocks[i].parameters(), *blocks[i].buffers()]}
@@ -186,7 +182,7 @@ def test_blocks_that_are_not_alike_are_not_split():
 
 
 def test_the_attention_a_t4_load_installs_is_split(monkeypatch):
-    """The load's own speed install with the card faked: hand-set flags once hid that this route was refused."""
+    """Use the load's own speed install: hand-set flags once hid that this route was refused."""
     import test_h3_image_fp16_strided as fp16
 
     fp16.base._fake_card(monkeypatch, fp16.T4)
@@ -225,7 +221,6 @@ def _arm(pipe, monkeypatch):
     monkeypatch.setattr(split, "_cards", lambda pipe, o: (CPU, CPU))
     monkeypatch.setattr(split, "card_free_bytes", lambda card: 10**12)
     monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_split_card", 1)
-    # a link this fast makes every size worth it
     monkeypatch.setitem(pipe.__dict__, "_unsloth_h3_link", (1e9, 1.0))
 
 
@@ -274,7 +269,7 @@ def test_a_failing_second_card_finishes_the_image_on_one(pipe, monkeypatch):
     got = _render(pipe)
     assert torch.equal(got[0], want[0])
     assert pipe._unsloth_h3_split_card is None and pipe._unsloth_h3_split is None
-    assert recorded == [None]  # the page no longer says that both cards share the steps
+    assert recorded == [None]
     failures = split.STATS["failures"]
     assert torch.equal(_render(pipe)[0], want[0]) and split.STATS["failures"] == failures
 
@@ -314,12 +309,11 @@ def test_every_render_is_priced_against_the_second_cards_free_memory(pipe, monke
     _render(pipe)
     built = pipe._unsloth_h3_split
     before = split.STATS["steps"]
-    # the shells are there, but this render's own rows do not fit beside them
+    # The shells exist, but this render's own rows do not fit beside them.
     room["free"] = split.RESERVE_BYTES
     _render(pipe)
     assert "GB needed" in pipe._unsloth_h3_last_stats["split"]
     assert split.STATS["steps"] == before
-    # kept for the next picture that fits
     assert pipe._unsloth_h3_split is built
     room["free"] = 10**12
     _render(pipe)
@@ -328,14 +322,13 @@ def test_every_render_is_priced_against_the_second_cards_free_memory(pipe, monke
 
 
 def test_the_working_set_covers_the_largest_tensors_of_half_a_step():
-    # 2048x2048: the feed-forward's two halves in float32, and Q, K, V before and after the swap in 16 bit
     half = 2100
     assert split.working_bytes(2 * half) > half * 2 * 14336 * 4 + 6 * half * 56 * 128 * 2
     assert split.working_bytes(4 * 4200) > 3 * split.working_bytes(4200) - 2 * split.RESERVE_BYTES
 
 
 def test_the_second_card_is_done_before_a_step_returns(pipe, monkeypatch):
-    """Emptying the cache right after the last step must not take memory the second card still computes with."""
+    """Emptying the cache after the last step must not take memory the second card still uses."""
     _arm(pipe, monkeypatch)
     order = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda d = None: order.append("wait"))
@@ -343,7 +336,7 @@ def test_the_second_card_is_done_before_a_step_returns(pipe, monkeypatch):
 
     def as_on_a_card(self, states, swap):
         real(self, states, swap)
-        self.feeder.cuda = True  # only the wait after the halves met is asked for
+        self.feeder.cuda = True
         order.append("half")
 
     monkeypatch.setattr(split.StepSplit, "_other_half", as_on_a_card)
@@ -398,7 +391,7 @@ def test_a_new_prompt_gets_the_room_of_the_shells_on_the_encoders_card(pipe, mon
     monkeypatch.setattr(split, "drop", lambda pipe: dropped.append(1))
     monkeypatch.setattr(pipe, "_unsloth_h3_split", object())
     pipe._enter("text_encoder")
-    assert not dropped  # the encoder is not on the second card
+    assert not dropped
     monkeypatch.setattr(pipe._unsloth_h3_plan, "te_card", 1)
     pipe._enter("text_encoder")
     pipe._enter("transformer")

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Failures and mutations must always log, so the volume cap cannot be met by silencing real errors."""
-
 from __future__ import annotations
 
 import sys
@@ -26,7 +24,6 @@ def _drive(
     requests,
     gap_s = 0.0,
 ):
-    """Send requests through one middleware instance, advancing the clock by `gap_s`."""
     from loggers.handlers import LoggingMiddleware
 
     clock = replay.install(hmod, monkeypatch)
@@ -50,8 +47,6 @@ def _drive(
 
 
 class TestFailuresAreNeverSuppressed:
-    """A failing poll must log every time, however fast it repeats."""
-
     @pytest.mark.parametrize("status", FAILURE_STATUSES)
     def test_repeated_failures_all_log_on_every_classified_path(self, status, monkeypatch):
         # `excluded` is left out: it drops the path before status is considered.
@@ -90,7 +85,6 @@ class TestFailuresAreNeverSuppressed:
         )
 
     def test_a_failure_inside_a_quiet_window_still_logs(self, monkeypatch):
-        """The case that matters most: a poll that was quiet and starts failing."""
         quiet = [
             p
             for p in session.ALL_POLLS
@@ -118,7 +112,6 @@ class TestFailuresAreNeverSuppressed:
         )
 
     def test_the_chat_list_401_exemption_is_only_pre_auth(self, monkeypatch):
-        """Chat-list 401s are silenced only before the first token refresh, not after."""
         from loggers.handlers import LoggingMiddleware
         import asyncio
 
@@ -176,8 +169,6 @@ class TestFailuresAreNeverSuppressed:
 
 
 class TestTheGuardIsNotVacuous:
-    """Prove the replay exercised the real thing before trusting any count from it."""
-
     def test_the_replay_actually_reaches_the_middleware(self, monkeypatch):
         result = replay.replay(hmod, monkeypatch, session.IDLE_POLLS, 60.0, session.BOOT_REQUESTS)
         assert result.sent, "the scenario issued no requests at all"
@@ -188,7 +179,6 @@ class TestTheGuardIsNotVacuous:
         )
 
     def test_the_capture_is_the_logger_the_middleware_calls(self, monkeypatch):
-        """A no-op logger would satisfy every ceiling in the budget file."""
         capture = _drive(monkeypatch, [replay.Request("GET", "/api/nope", 404)])
         assert hmod.logger is capture, (
             "the middleware is not logging through the captured object, so the budget "
@@ -197,7 +187,7 @@ class TestTheGuardIsNotVacuous:
         assert capture.events, "a 404 produced no record through the real middleware"
 
     def test_boot_emits_one_mutation_and_one_failure_sentinel(self, monkeypatch):
-        """Lower bounds on the known-good scenario, so silent deletion fails here."""
+        """Lower bounds, so silently deleting log lines fails here."""
         result = replay.replay(hmod, monkeypatch, {}, 0.0, session.BOOT_REQUESTS)
         records = [kw for _l, _e, kw in result.capture.events]
 
@@ -227,7 +217,6 @@ class TestTheGuardIsNotVacuous:
         )
 
     def test_every_scenario_path_is_actually_requested(self, monkeypatch):
-        """A path that quietly stops being polled would lower every count for free."""
         result = replay.replay(hmod, monkeypatch, session.ALL_POLLS, 60.0)
         requested = {r.path for r in result.sent}
         missing = sorted(set(session.ALL_POLLS) - requested)
@@ -238,7 +227,7 @@ class TestTheGuardIsNotVacuous:
 
 
 class TestSlowSuccessIsNotYetSignal:
-    """Suppression keys on status code only, so a slow 2xx is treated like a fast one; pinned on purpose."""
+    """Suppression keys on status code only, so slow 2xx is treated as fast; pinned on purpose."""
 
     SLOW_MS = 30_000.0
 
@@ -270,7 +259,6 @@ class TestSlowSuccessIsNotYetSignal:
         )
 
     def test_the_harness_can_tell_a_slow_request_from_a_fast_one(self, monkeypatch):
-        """Proves duration_ms reaches the clock, so slow-request tests cannot pass vacuously."""
         path = "/api/models/list"
         capture = _drive(
             monkeypatch,

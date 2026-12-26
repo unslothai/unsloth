@@ -90,7 +90,7 @@ def _resolve_adapter_format(adapter_format: Optional[str]) -> Tuple[Optional[str
 
 
 def _load_in_4bit_kwargs(load_in_4bit: bool) -> dict:
-    # True is the loaders' default; passing it reads as an explicit request to requantize fp8 checkpoints to NF4.
+    # Passing the default True reads as an explicit request to requantize fp8 checkpoints to NF4.
     return {} if load_in_4bit else {"load_in_4bit": False}
 
 
@@ -3736,6 +3736,9 @@ class ExportBackend:
                 fields["unsloth_gguf_file"] = gguf_base
             if fields:
                 _stamp_training_precision(directory, fields)
+            if precision:
+                from core.training.low_precision import copy_base_precision_note
+                copy_base_precision_note(self.current_checkpoint, directory)
             self.current_tokenizer.save_pretrained(directory)
             self._package_drafter_lora(directory)
 

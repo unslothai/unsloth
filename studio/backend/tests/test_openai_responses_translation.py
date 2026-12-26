@@ -475,9 +475,6 @@ def test_responses_function_call_output_translates_to_delta_tool_calls(monkeypat
 
 
 def test_responses_parallel_function_calls_get_distinct_indices(monkeypatch):
-    """Parallel function_call items must get distinct delta.tool_calls[].index slots, or index-keyed
-    clients merge the second call into the first."""
-
     def handler(request: httpx.Request) -> httpx.Response:
         events = [
             {"type": "response.created"},

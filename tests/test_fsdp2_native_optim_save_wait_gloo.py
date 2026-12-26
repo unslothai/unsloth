@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""native_save_optimizer (gloo CPU world of 2): only rank 0 writes the full optimizer state, and the
-other rank must not leave before that write finishes, or its next collective (the next step's
-all-gather) waits on rank 0 for as long as a large torch.save takes and can hit the collective
-timeout. Rank 0's write is slowed down; rank 1 must find the file complete when the call returns."""
+"""Rank 1 must not leave before rank 0's save ends, or its next collective may time out."""
 
 import datetime
 import os
@@ -47,7 +44,7 @@ def _worker(rank, world, init_file, path, out):
             save = torch.save
 
             def slow_save(*args, **kwargs):
-                time.sleep(DELAY_S)  # a large state still being written
+                time.sleep(DELAY_S)
                 return save(*args, **kwargs)
 
             torch.save = slow_save

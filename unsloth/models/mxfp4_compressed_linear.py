@@ -534,9 +534,7 @@ class Mxfp4PackedState:
     """Quant state for a packed base in Unsloth's LoRA kernels: ``W`` is ``weight_packed`` (or its ``.t()``)."""
 
     _unsloth_packed_weight_state = True
-    _unsloth_fp8_dgrad = (
-        True  # the LoRA kernels call lora_first / dgrad / dgrad_accum: base + LoRA is rounded once
-    )
+    _unsloth_fp8_dgrad = True  # the LoRA kernels call lora_first / dgrad / dgrad_accum
 
     def __init__(self, packed, scale, dtype):
         self.packed, self.scale, self.dtype = packed, scale, dtype
@@ -567,7 +565,6 @@ class Mxfp4PackedState:
         alpha,
         out = None,
     ):
-        """``alpha * XA @ Bt + X @ D(W).t()``, rounded once."""
         from ..kernels.utils import addmm_
 
         delta = addmm_(X.new_empty((X.shape[0], Bt.shape[1])), XA, Bt, alpha = alpha, beta = 0)
@@ -577,20 +574,19 @@ class Mxfp4PackedState:
     def _add(self, delta, X, forward):
         from ..kernels.utils import addmm_
 
-        eager = not torch.compiler.is_compiling()
-        if not (eager and X.is_cuda and X.shape[0] <= _FUSED_MAX_ROWS):
+        # A direct gradient through X would keep the 16-bit weight until backward.
+        direct_grad = torch.is_grad_enabled() and X.requires_grad
+        if not direct_grad and not (X.is_cuda and X.shape[0] <= _FUSED_MAX_ROWS):
             try:
                 weight = dequantize_mxfp4_packed(self.packed, self.scale, X.dtype)
                 return addmm_(delta, X, weight.t() if forward else weight)
             except torch.cuda.OutOfMemoryError:
-                if not eager:
+                if torch.compiler.is_compiling():
                     raise
                 weight = None
-        # A few rows, or no room for the 16-bit weight: the kernels that never build it.
         return delta.add_(mxfp4_packed_matmul(X, self.packed, self.scale, transpose = not forward))
 
     def dgrad_accum(self, dY, W, delta):
-        """``delta + dY @ D(W)``, rounded once."""
         return self._add(delta, dY, False)
 
     def dgrad(

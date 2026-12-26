@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Reaching 100% means the optimizer loop ended, not that the save succeeded, so completion
- * must come from the phase; applyStatus never touches progressPercent.
- */
+/** Completion must come from the phase: 100% means the loop ended, not that the save succeeded. */
 
 import assert from "node:assert/strict";
 import test from "node:test";

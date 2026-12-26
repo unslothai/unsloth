@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Integrity gates abort the run; each guards a defect that once gave a plausible but wrong table."""
-
 from __future__ import annotations
 
 import time
@@ -15,7 +13,7 @@ STALL_TOLERANCE_MS = 20.0
 INJECTED_STALL_MS = 120.0
 # Same order as the real per-chunk streaming cost the metric must resolve.
 INJECTED_STREAM_COST_MS = 3.0
-# Below 1.0 since app work shares the chain; under-recovery is the failure that matters.
+# Below 1.0 since app work shares the chain; under-recovery is what matters.
 MIN_STREAM_COST_RECOVERY = 0.70
 INJECTED_INPUT_DELAY_MS = 400.0
 MIN_INPUT_P95_SHIFT_MS = 350.0
@@ -30,8 +28,6 @@ class SelfCheckFailure(AssertionError):
 
 @dataclass
 class Gate:
-    """One integrity gate: what it measured, what it required, and whether it held."""
-
     name: str
     passed: bool
     measured: Measure
@@ -70,8 +66,6 @@ class SelfCheckReport:
         return [gate for gate in self.gates if gate.fatal and not gate.passed]
 
     def raise_if_failed(self) -> None:
-        """Abort the run. A failed gate means the numbers would be about the instrument."""
-
         if self.ok:
             return
         detail = "\n".join(f"  {gate.name}: {gate.detail}" for gate in self.failures)
@@ -100,8 +94,6 @@ def evaluate_stall_gate(
     injected_ms: float = INJECTED_STALL_MS,
     tolerance_ms: float = STALL_TOLERANCE_MS,
 ) -> Gate:
-    """The frame recorder must see an injected stall, at roughly the size it was injected."""
-
     if observed_ms is None:
         return Gate(
             name = "injected_stall_seen",
@@ -133,8 +125,6 @@ def evaluate_input_delay_gate(
     injected_ms: float = INJECTED_INPUT_DELAY_MS,
     min_shift_ms: float = MIN_INPUT_P95_SHIFT_MS,
 ) -> Gate:
-    """A 400 ms input delay must move keystroke p95 by at least 350 ms."""
-
     if baseline_p95_ms is None or delayed_p95_ms is None:
         return Gate(
             name = "input_delay_seen",
@@ -170,8 +160,6 @@ def evaluate_scene_contrast_gate(
     *,
     min_pct: float = MIN_SCENE_CONTRAST_PCT,
 ) -> Gate:
-    """A deliberately heavy scene and a trivial one must differ, or the instrument is blind."""
-
     if heavy_ms is None or trivial_ms is None or trivial_ms <= 0:
         return Gate(
             name = "scene_contrast",
@@ -198,7 +186,7 @@ def evaluate_scene_contrast_gate(
 
 
 def evaluate_longtask_support(supported_entry_types: Sequence[str] | None) -> Gate:
-    """Read support from `supportedEntryTypes`. Never from whether `observe()` throws."""
+    """Read supportedEntryTypes; whether observe() throws does not show support."""
 
     if supported_entry_types is None:
         return Gate(
@@ -237,8 +225,6 @@ def evaluate_clock_pair(
     *,
     tolerance_pct: float = CLOCK_PAIR_TOLERANCE_PCT,
 ) -> Gate:
-    """The control ratio between the page's wall clock and the driver's monotonic clock."""
-
     if page_ms is None or driver_ms is None or driver_ms <= 0:
         return Gate(
             name = "clock_pair_control",
@@ -268,8 +254,6 @@ def evaluate_clock_pair(
 
 @dataclass
 class TriClockVerdict:
-    """Three clocks over one window, and whether the window survives."""
-
     agreed: bool
     wall_ms: float
     spans: dict[str, float | None]
@@ -307,7 +291,7 @@ def evaluate_tri_clock(
     raf_frames: int | None = None,
     tolerance_pct: float = TRI_CLOCK_TOLERANCE_PCT,
 ) -> TriClockVerdict:
-    """A clock spanning materially less than wall time missed part of the window, which is unmeasured."""
+    """A clock spanning materially less than wall time missed part of the window."""
 
     spans: dict[str, float | None] = {
         "raf": None if raf_span_ms is None else float(raf_span_ms),
@@ -380,7 +364,7 @@ def evaluate_tri_clock(
     )
 
 
-# Busy wait, not sleep: a sleep is recovered through a different scheduler path.
+# Busy wait: a sleep is recovered through a different scheduler path.
 
 STALL_INJECT_JS = """
 (stallMs) => {
@@ -394,7 +378,7 @@ STALL_INJECT_JS = """
 }
 """
 
-# Burns main-thread time per SSE chunk, queued as a microtask so wrapper order does not matter.
+# Burns time per SSE chunk, queued as a microtask so wrapper order does not matter.
 STREAM_COST_INJECT_JS = """
 (() => {
   if (window.__sbStreamCostInject) { return; }
@@ -431,7 +415,6 @@ def evaluate_stream_cost_recovery_gate(
     *,
     min_recovery: float = MIN_STREAM_COST_RECOVERY,
 ) -> Gate:
-    """A metric blind to an injected cost cannot be trusted on real ones; report the recovery fraction."""
     missing = [
         name
         for name, value in (
@@ -505,7 +488,7 @@ def input_delay_init_script(delay_ms: float = INJECTED_INPUT_DELAY_MS) -> str:
 
 
 def clock_pair(page: Any) -> tuple[float, float]:
-    """Driver time is the midpoint around evaluate; a post-call reading charges the page's stall to it."""
+    """Use the midpoint; a post-call reading charges the page's stall to driver time."""
 
     before = time.monotonic()
     page_ms = page.evaluate("() => Date.now()")
@@ -533,7 +516,7 @@ def run_gates(
     injected_stall_ms: float = INJECTED_STALL_MS,
     injected_input_delay_ms: float = INJECTED_INPUT_DELAY_MS,
 ) -> SelfCheckReport:
-    """Judges collected readings without a browser, so failing cases can be unit-tested."""
+    """No browser needed, so failing cases can be unit-tested."""
 
     report = SelfCheckReport()
     report.gates.append(evaluate_stall_gate(stall_observed_ms, injected_ms = injected_stall_ms))
@@ -551,8 +534,6 @@ def run_gates(
 
 
 def guard(report: SelfCheckReport, *, on_abort: Callable[[str], None] | None = None) -> None:
-    """Abort the run if any fatal gate failed. Called before the first cell is measured."""
-
     if report.ok:
         return
     message = report.render()

@@ -36,7 +36,7 @@ export function paletteFilter(
   if (haystackHasTerms(paletteHaystack(value, keywords ?? []), terms)) {
     return defaultFilter(value, search, keywords) || 0.001;
   }
-  // Typos of a short alias list still match; a settings tab's long keyword list would match nearly anything.
+  // Long keyword lists would fuzzy-match nearly anything.
   return defaultFilter(
     value,
     search,
