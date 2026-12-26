@@ -407,7 +407,7 @@ def _nvidia_smi_executable() -> str:
 
 
 def run_smi(*args: str, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess:
-    """Run nvidia-smi, found off PATH too, with no console window and no native-path secret."""
+    """Finds nvidia-smi off PATH too; no console window, no native-path secret."""
     return gpu_query.run_nvidia_smi(
         [_nvidia_smi_executable(), *args],
         capture_output = True,
@@ -422,7 +422,7 @@ def run_smi(*args: str, timeout: float, **kwargs: Any) -> subprocess.CompletedPr
 
 
 def query_rows(fields: str, timeout: float = 5) -> Optional[list[list[str]]]:
-    """Stripped ``--query-gpu`` cells of each card, without units; None when nvidia-smi does not answer."""
+    """Unitless ``--query-gpu`` cells per card; None when nvidia-smi does not answer."""
     try:
         result = run_smi(f"--query-gpu={fields}", "--format=csv,noheader,nounits", timeout = timeout)
         if result.returncode != 0:
@@ -443,8 +443,7 @@ def parse_compute_cap(raw: str) -> Optional[tuple[int, int]]:
 
 @functools.cache
 def driver_versions() -> tuple[Optional[str], Optional[str]]:
-    """(driver, CUDA) from the nvidia-smi header, which newer drivers label "KMD Version" and "CUDA UMD
-    Version"; None for each unreadable one. Cached: the driver does not change under a running server."""
+    """(driver, CUDA) from nvidia-smi's header; newer drivers print "KMD Version" and "CUDA UMD Version"."""
     try:
         header = run_smi(timeout = 10).stdout or ""
     except Exception as e:
@@ -594,8 +593,7 @@ def get_checkpoint_quant_dequant_only(formats: list[str]) -> list[str]:
 def get_compute_capabilities() -> dict[int, tuple[int, int]]:
     capabilities: dict[int, tuple[int, int]] = {}
     for row in query_rows("index,compute_cap") or ():
-        # A device with no compute capability (an NPU nvidia-smi lists beside the GPU) runs no CUDA
-        # kernels, so no load lands there; skip it rather than reading the whole host as unknown.
+        # An NPU listed beside the GPU runs no CUDA kernels; skip it, not the whole host.
         if row[-1].strip("[]").upper() == "N/A":
             continue
         cap = parse_compute_cap(row[-1])

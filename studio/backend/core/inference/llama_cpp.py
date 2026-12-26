@@ -25445,7 +25445,7 @@ class LlamaCppBackend:
 
     @classmethod
     def _nvidia_host_link(cls) -> Optional[float]:
-        """Fastest host link (GB/s) among the NVIDIA GPUs; None when none is readable."""
+        """Fastest readable link (GB/s)."""
         return max(cls._nvidia_host_links().values(), default = None)
 
     @staticmethod
