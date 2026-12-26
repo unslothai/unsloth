@@ -91,7 +91,7 @@ const NVIDIA_X11_BLANK_WITHOUT_COMPOSITING: (u32, u32, u32) = (2, 54, 0);
 pub struct GpuInputs {
     pub setting: GpuRendering,
     pub unsafe_flag: bool,
-    pub amd_only: bool,
+    pub single_amd: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,8 +290,8 @@ fn mesa_render_node_accessible(dev_dir: &Path, drm_class_dir: &Path) -> bool {
     })
 }
 
-/// Mixed-GPU hosts hit Error 71 (#13875), so every render node must be amdgpu.
-fn amd_only_host(
+/// One GPU only: mixed hosts hit Error 71 (#13875), and KWin 6.8.0/1 wakes an idle second GPU on each GPU-drawn frame (KDE bug 527244).
+fn single_amd_gpu_host(
     env: impl Fn(&str) -> Option<OsString>,
     dev_dir: &Path,
     drm_class_dir: &Path,
@@ -303,10 +303,12 @@ fn amd_only_host(
     let mut nodes = entries
         .flatten()
         .filter(|entry| entry.file_name().as_bytes().starts_with(b"renderD"));
-    nodes.all(|entry| {
-        std::fs::read_link(entry.path().join("device/driver"))
-            .is_ok_and(|driver| driver.file_name() == Some(OsStr::new("amdgpu")))
-    }) && hardware_gl_available(env, dev_dir, drm_class_dir, egl_vendor_dirs)
+    let (Some(node), None) = (nodes.next(), nodes.next()) else {
+        return false;
+    };
+    std::fs::read_link(node.path().join("device/driver"))
+        .is_ok_and(|driver| driver.file_name() == Some(OsStr::new("amdgpu")))
+        && hardware_gl_available(env, dev_dir, drm_class_dir, egl_vendor_dirs)
 }
 
 fn egl_vendor_libraries(dirs: &[&Path]) -> Vec<String> {
@@ -494,7 +496,7 @@ fn rendering_plan(
                 };
             }
             GpuRendering::Auto
-                if (nvidia_driver_loaded || gpu.amd_only)
+                if (nvidia_driver_loaded || gpu.single_amd)
                     && wayland_session
                     && !missing_appimage_gles
                     && webkit_version >= WAYLAND_GPU_MIN_VERSION =>
@@ -787,8 +789,8 @@ pub fn configure_renderer(
     let gpu = GpuInputs {
         setting,
         unsafe_flag: unsafe_flag(webkit_version, decision.wayland_session),
-        amd_only: nvidia.is_none()
-            && amd_only_host(
+        single_amd: nvidia.is_none()
+            && single_amd_gpu_host(
                 env,
                 Path::new(DEV_DIR),
                 Path::new(DRM_CLASS_DIR),
@@ -2130,13 +2132,13 @@ mod tests {
         GpuInputs {
             setting,
             unsafe_flag,
-            amd_only: false,
+            single_amd: false,
         }
     }
 
     fn amd(setting: GpuRendering, unsafe_flag: bool) -> GpuInputs {
         GpuInputs {
-            amd_only: true,
+            single_amd: true,
             ..gpu(setting, unsafe_flag)
         }
     }
@@ -2196,7 +2198,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_all_amdgpu_host_with_a_usable_node_counts_as_amd() {
+    fn only_one_usable_amdgpu_node_counts_as_amd() {
         let root = tempfile::tempdir().unwrap();
         let (dev, class, vendors) = (
             root.path().join("dev"),
@@ -2220,15 +2222,15 @@ mod tests {
             )
             .unwrap();
         };
-        let amd_only = || amd_only_host(|_| None, &dev, &class, &[&vendors]);
-        assert!(!amd_only(), "no GPU");
+        let single_amd = || single_amd_gpu_host(|_| None, &dev, &class, &[&vendors]);
+        assert!(!single_amd(), "no GPU");
         node("card1", "simple-framebuffer");
         node("renderD128", "amdgpu");
-        assert!(!amd_only(), "no accessible device");
+        assert!(!single_amd(), "no accessible device");
         std::fs::write(dev.join("dri/renderD128"), "").unwrap();
-        assert!(amd_only());
+        assert!(single_amd());
         assert!(
-            !amd_only_host(
+            !single_amd_gpu_host(
                 |name| (name == "LIBGL_ALWAYS_SOFTWARE").then(|| "1".into()),
                 &dev,
                 &class,
@@ -2236,10 +2238,15 @@ mod tests {
             ),
             "software GL was requested"
         );
-        node("renderD129", "amdgpu");
-        assert!(amd_only());
-        node("renderD130", "i915");
-        assert!(!amd_only(), "mixed GPUs");
+        for second in ["amdgpu", "i915"] {
+            node("renderD129", second);
+            assert!(!single_amd(), "second GPU: {second}");
+            std::fs::remove_dir_all(class.join("renderD129")).unwrap();
+        }
+        assert!(single_amd());
+        std::fs::remove_dir_all(class.join("renderD128")).unwrap();
+        node("renderD128", "i915");
+        assert!(!single_amd(), "not AMD");
     }
 
     #[test]
