@@ -876,6 +876,10 @@ def h3_on(served, monkeypatch):
         ("linux", [NVIDIA], "cuda", "cuda"),
         ("win32", [NVIDIA], "cuda", "cuda"),
         ("linux", [NVIDIA, RADEON], "cuda", "cuda"),
+        ("linux", [RADEON], "vulkan", "vulkan"),
+        ("win32", [RADEON], "vulkan", "vulkan"),
+        ("linux", [ARC, UHD], "vulkan", "vulkan"),
+        ("win32", [ARC], "vulkan", "vulkan"),
         ("darwin", [], "mps", "auto"),
         ("linux", [UHD], "cpu", "auto"),
         ("win32", [], "cpu", "auto"),
@@ -883,6 +887,15 @@ def h3_on(served, monkeypatch):
 )
 def test_minimax_h3_renders_on_the_card_without_pytorch(h3_on, system, cards, device, build):
     assert h3_on(system, *cards) == (device, [build])
+
+
+def test_a_clip_left_to_the_processor_keeps_the_engine_of_the_card(h3_on, served, monkeypatch):
+    monkeypatch.setattr(v, "_h3_vulkan_card_declined", False)
+    monkeypatch.setattr(v, "_h3_vulkan_card_unproven", lambda _b: True)
+    device, asked = h3_on("win32", RADEON)
+    assert device == "cpu" and set(asked) == {"vulkan"}
+    flags = served.backend._state.pipe.offload_flags
+    assert flags[-len(sd_cpp_args.CPU_BACKEND_FLAGS) :] == tuple(sd_cpp_args.CPU_BACKEND_FLAGS)
 
 
 def test_with_pytorch_minimax_h3_keeps_the_device_pytorch_names(monkeypatch):
