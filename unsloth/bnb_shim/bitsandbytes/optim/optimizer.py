@@ -1740,6 +1740,8 @@ class Optimizer1State(Optimizer8bit):
                 self.fill_qmap()
             self.name2qmap["dynamic"] = self.name2qmap["dynamic"].to(p.device)
             state["state1"] = self.get_state_buffer(p, dtype = torch.uint8)
+            if _v_floor_of(p):
+                state["state1"].fill_(127)  # own_8bit._lion_init_state
             state["qmap1"] = self.name2qmap["dynamic"]
             n = p.numel()
             blocks = (n // 256) + bool(n % 256)
