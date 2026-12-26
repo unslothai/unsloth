@@ -15,14 +15,14 @@ import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useId, useState } from "react";
 import { type ApiKey, createApiKey } from "../api/api-keys";
+import {
+  API_KEY_EXPIRY_PRESETS,
+  MAX_CUSTOM_EXPIRY_DAYS,
+  parseCustomExpiryDays,
+} from "../lib/api-key-expiry";
 import { apiKeyActionMessage } from "./api-key-action-message";
 
-const EXPIRY_PRESETS = [
-  { label: "Never", value: null as number | null },
-  { label: "7d", value: 7 },
-  { label: "30d", value: 30 },
-  { label: "90d", value: 90 },
-];
+const EXPIRY_PRESETS = API_KEY_EXPIRY_PRESETS;
 
 export function nextDefaultTokenNumber(
   names: readonly string[],
@@ -50,7 +50,10 @@ export function CreateKeyForm({
   const pillId = useId();
   const [name, setName] = useState("");
   const [expiry, setExpiry] = useState<number | null>(null);
+  const [customMode, setCustomMode] = useState(false);
+  const [customDaysInput, setCustomDaysInput] = useState("14");
   const [loading, setLoading] = useState(false);
+  const resolvedExpiry = customMode ? parseCustomExpiryDays(customDaysInput) : expiry;
   const [prefix, suffix] = t("settings.apiKeys.defaultTokenName").split("{n}");
   const escape = (text = "") => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const defaultName = t("settings.apiKeys.defaultTokenName", {
@@ -65,10 +68,14 @@ export function CreateKeyForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
+    if (customMode && resolvedExpiry === null) {
+      onError(t("settings.apiKeys.createError"));
+      return;
+    }
     setLoading(true);
     onError(null);
     try {
-      const result = await createApiKey(name.trim() || defaultName, expiry);
+      const result = await createApiKey(name.trim() || defaultName, resolvedExpiry);
       onCreated(result.key, result.api_key);
       setName("");
     } catch (cause) {
@@ -90,13 +97,16 @@ export function CreateKeyForm({
         />
         <div className="hub-tab-toggle inline-flex h-control items-center rounded-full">
           {EXPIRY_PRESETS.map((p) => {
-            const active = expiry === p.value;
+            const active = !customMode && expiry === p.value;
             return (
               <Tooltip key={p.label}>
                 <TooltipTrigger asChild={true}>
                   <button
                     type="button"
-                    onClick={() => setExpiry(p.value)}
+                    onClick={() => {
+                      setCustomMode(false);
+                      setExpiry(p.value);
+                    }}
                     aria-pressed={active}
                     className={cn(
                       "relative inline-flex h-control items-center rounded-full px-3.5 text-ui-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -119,7 +129,33 @@ export function CreateKeyForm({
               </Tooltip>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setCustomMode(true)}
+            aria-pressed={customMode}
+            className={cn(
+              "relative inline-flex h-control items-center rounded-full px-3.5 text-ui-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              customMode
+                ? "text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {customMode && <SegmentedPill group={`${pillId}-expiry`} />}
+            Custom
+          </button>
         </div>
+        {customMode && (
+          <Input
+            type="number"
+            min={1}
+            max={MAX_CUSTOM_EXPIRY_DAYS}
+            step={1}
+            value={customDaysInput}
+            onChange={(e) => setCustomDaysInput(e.target.value)}
+            aria-label="Custom expiration days"
+            className="h-control w-24 text-sm tabular-nums"
+          />
+        )}
         <Tooltip>
           <TooltipTrigger asChild={true}>
             <Button type="submit" variant="dark" size="sm" disabled={loading}>
