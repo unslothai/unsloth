@@ -289,10 +289,11 @@ def _pick(
     updates = [index for index in takeable if _TASK_UPDATE.search(texts[index])]
 
     def _finished(index: int) -> bool:
-        """An answered question, or a request the tools were used for that sets no rule."""
-        return _only_asks(texts[index]) or (
-            index in worked and not _sets_rule(index) and index not in updates
-        )
+        """An answered question, or a request the tools were used for that sets no rule. A question beside
+        another sentence counts as a statement: that one may tell a fact."""
+        if _ASKS.search(texts[index]):
+            return _only_asks(texts[index])
+        return index in worked and not _sets_rule(index) and index not in updates
 
     finished = {index for index in takeable if _finished(index)}
     statements = [index for index in takeable if index not in finished]

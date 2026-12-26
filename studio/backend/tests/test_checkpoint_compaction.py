@@ -4204,6 +4204,21 @@ def test_a_rule_beside_a_request_for_the_tools_stays():
     assert rule in carried_forward_items([row for turn in chat for row in turn])
 
 
+@pytest.mark.parametrize(
+    "told",
+    [
+        "Can you check plan.txt? My budget is 900 now.",
+        "Mein Budget beträgt jetzt 900. Kannst du plan.txt prüfen?",
+        "你能看一下plan.txt吗？我的预算现在是900。",
+    ],
+)
+def test_a_fact_beside_a_question_ranks_with_the_statements(told):
+    chat = [_user_turns("Hello, this is about the depot."), _tool_turn(told, 0)]
+    chat += [_tool_turn(f"Read {name}.txt.", index) for index, name in enumerate(_NAMES, 1)]
+
+    assert told in carried_forward_items([row for turn in chat for row in turn])
+
+
 @pytest.mark.parametrize("running", [False, True])
 def test_a_look_into_the_chat_or_rounds_of_a_later_request_do_not_finish_a_statement(running):
     fact = "Our boat arrives on 9 October."
