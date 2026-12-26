@@ -846,6 +846,8 @@ export interface OpenAIChatChunk {
     shared_prompt_tokens?: number;
     // absolute request boundary prevents repeated refits from advancing past evicted turns
     boundary_messages?: number;
+    // absent for a rolling cut
+    checkpoint?: boolean;
     // true when this fit started a checkpoint, including inside the current tool loop
     checkpoint_started?: boolean;
     // true while the checkpoint in force was started by /compact

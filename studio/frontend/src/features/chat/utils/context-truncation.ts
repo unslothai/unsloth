@@ -213,6 +213,13 @@ export function mergeContextTruncation(
     ...spreadSum("recalled_chunks", current.recalled_chunks, incoming.recalled_chunks),
   };
 
+  // Only a fit that dropped messages says which policy cut them; one that left out thoughts does not.
+  if (current.dropped_messages > 0 !== incoming.dropped_messages > 0) {
+    const cut = current.dropped_messages > 0 ? current : incoming;
+    if (cut.checkpoint === undefined) delete merged.checkpoint;
+    else merged.checkpoint = cut.checkpoint;
+  }
+
   // The irreducible diagnosis describes one failed fit, so drop it once a later fit succeeds.
   if (incoming.fits) {
     delete merged.irreducible_tokens;
