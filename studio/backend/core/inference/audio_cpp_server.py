@@ -772,6 +772,7 @@ class AudioCppServer:
         full = audio_cpp_full_runtime.full_binary(slim, cancel_event)
         if self._stopped:
             raise AudioCppUnavailableError("The audio runtime stopped while serving the request.")
+        # Only now: a slim server that refused one request still serves the others.
         self._stop_process()
         server = self._start_on(
             full,

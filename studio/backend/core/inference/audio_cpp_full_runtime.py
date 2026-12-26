@@ -16,7 +16,9 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
+# The refusal text of audio.cpp's llama-runtime.patch; change both together.
 _REFUSED = re.compile(r"shared (?:llama\.cpp )?runtime", re.IGNORECASE)
+# SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV; Windows: abort(), illegal instruction, access violation, fast fail.
 _CRASHES = frozenset((-4, -6, -7, -8, -10, -11, 3, 0xC000001D, 0xC0000005, 0xC0000409))
 _STOPPED = frozenset((-9, -15))
 _MODELS_FILE = "full_models.json"
@@ -76,6 +78,7 @@ def slim_failed(
         return False
     if refused(text):
         return True
+    # The full package would share a known failure (out of memory, no GPU, broken file).
     if returncode is None or known_failure is not None:
         return False
     if starting:
