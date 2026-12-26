@@ -78,7 +78,7 @@ def _cublas_pkg_for(dockerfile: str, soname: str) -> str:
     ],
 )
 def test_guard_installs_the_matching_cublas_major(dockerfile: str, soname: str, expected: str):
-    # NVIDIA dropped the -cuXX wheel suffix at CUDA 13.
+    # NVIDIA dropped the -cuXX suffix at CUDA 13.
     assert _cublas_pkg_for(dockerfile, soname) == expected
 
 

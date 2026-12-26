@@ -71,7 +71,7 @@ EXEMPT_SUBTREE_KEYS = frozenset(
         "record_counts",
         "histogram",
         "potency_counters",
-        # Observation subtrees (DOM censuses) where 0 is a true statement; never scored.
+        # Observation subtrees where 0 is a true statement; never scored.
         "census",
         "census_before",
         "census_after",
@@ -299,7 +299,7 @@ def _walk_for_bare_zeros(node: Any, path: str, problems: list[str]) -> None:
             problems.append(f"{path}: measure object without `attempted`")
         return
     if isinstance(node, Mapping):
-        # An `<name>_attempted` flag covers zeros directly inside this mapping, not nested mappings.
+        # `*_attempted` covers zeros directly in this mapping, not nested ones.
         attested = any(k.endswith("_attempted") and v is True for k, v in node.items())
         for key, child in node.items():
             if key in EXEMPT_SUBTREE_KEYS:

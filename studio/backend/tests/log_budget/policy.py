@@ -69,7 +69,7 @@ def expected_emissions(window_ms_value: Optional[int], period_s: float, duration
     if polls <= 0:
         return 0
     if window_ms_value <= 0:
-        return polls  # window off (--verbose): every poll logs
+        return polls  # --verbose
     polls_per_emission = max(1, math.ceil((window_ms_value / 1000.0) / period_s))
     return (polls - 1) // polls_per_emission + 1
 

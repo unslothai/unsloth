@@ -201,7 +201,7 @@ def spoof_hardware(monkeypatch):
             fake_mlx.core = fake_mlx_core
             monkeypatch.setitem(sys.modules, "mlx", fake_mlx)
             monkeypatch.setitem(sys.modules, "mlx.core", fake_mlx_core)
-            # detect_hardware gates MLX via utils.mlx_repair; stub both, as the gate reads the blockers too.
+            # detect_hardware gates MLX via utils.mlx_repair, reading blockers too; stub both.
             if str(STUDIO_BACKEND) not in sys.path:
                 sys.path.insert(0, str(STUDIO_BACKEND))
             import utils.mlx_repair as _mlx_repair  # type: ignore

@@ -94,7 +94,7 @@ def _config(softcap):
 
 
 LENGTHS, PAD = [5, 1, 7, 3, 3, 9, 2, 4, 6, 1], 3
-# Whole row is 93,440 elements; a group of a few documents fits 40,000.
+# The row is 93,440 elements; a few documents fit in 40,000.
 LIMIT = 40_000
 
 
@@ -129,7 +129,7 @@ def test_overflowing_row_runs_flash_in_groups_matching_the_whole_row(monkeypatch
 
 def test_one_document_over_the_limit_still_raises_for_softcap(monkeypatch):
     calls = []
-    # One 40-token document alone is (40 + 128) * 64 = 10,752 elements.
+    # A 40-token document is (40 + 128) * 64 = 10,752 elements.
     _setup(monkeypatch, 10_000, calls)
     (q, k, v), context = _row([40, 2], 0)
     with pytest.raises(RuntimeError, match = "softcap=5.0"):

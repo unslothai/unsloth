@@ -8,7 +8,7 @@ import types
 import pytest
 
 _GONE = object()
-_CHANGES = {}  # path: [(_places() index, name, value inside)]
+_CHANGES = {}  # path: [(_places index, name, value)]
 
 
 def _places():
@@ -24,7 +24,7 @@ def _places():
 
     def item(module, name):
         def put(key, value):
-            mapping = getattr(module, name)  # importing unsloth replaces os.environ
+            mapping = getattr(module, name)  # unsloth replaces os.environ
             if value is _GONE:
                 mapping.pop(key, None)
             else:
@@ -64,7 +64,7 @@ def _ask_again():
 
 
 def _of_a_library(value):
-    """Library imports and patches apply once: keep them."""
+    """Libraries patch once: keep."""
     if isinstance(value, types.ModuleType):
         return value.__spec__ is not None
     module = getattr(value, "__module__", None) or ""
