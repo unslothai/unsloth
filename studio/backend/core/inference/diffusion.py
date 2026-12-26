@@ -4507,7 +4507,9 @@ def _deferred_profile_headroom_short(state: Any) -> Optional[str]:
             _deferred_peak_now(dev),
             int(getattr(state.pipe, _DEFERRED_EAGER_PEAK_ATTR, 0) or 0),
         )
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info(dev)
         capacity = int(free) + int(torch.cuda.memory_reserved(dev)) + int(mapped_bytes(dev.index))
     except Exception:  # noqa: BLE001 - unreadable: engage as before
         return None

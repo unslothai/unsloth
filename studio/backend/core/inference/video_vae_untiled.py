@@ -354,7 +354,9 @@ def _free_bytes(device: Any) -> Optional[int]:
 
         from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes
 
-        free, total = torch.cuda.mem_get_info(device)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, total = cuda_mem_get_info(device)
         own = rocm_windows_apu_own_memory(device)
         if own is not None:
             free, total = min(free, own[0]), own[1]
