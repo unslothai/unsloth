@@ -11733,11 +11733,14 @@ def _triton_kernels_step() -> None:
 
 ZIGLANG_SPEC = "ziglang>=0.13.0"
 USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
+_ZIG_SHIM_NAME = "unsloth-zig-cc"
 
 
 def _host_has_c_compiler() -> bool:
+    cc = (os.environ.get("CC") or "").strip()
+    # An update from inside Studio inherits the shim that core/_linux_cc.py wrote for zig.
     return bool(
-        (os.environ.get("CC") or "").strip()
+        (cc and os.path.basename(cc) != _ZIG_SHIM_NAME)
         or shutil.which("gcc")
         or shutil.which("clang")
         or shutil.which("cc")
@@ -11811,16 +11814,34 @@ def _ensure_python_headers() -> None:
 
 def _ensure_user_c_compiler() -> None:
     _ensure_python_headers()
-    if not IS_LINUX or _host_has_c_compiler():
+    if not IS_LINUX:
         return
-    if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
-        _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
+    choice = (os.environ.get(USER_CC_FALLBACK_ENV) or "").strip().lower()
+    has_compiler = _host_has_c_compiler()
+    if choice in ("0", "off", "false", "no"):
+        if not has_compiler:
+            _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
         return
-    if _installed_distribution_version("ziglang"):
+    installed = _installed_distribution_version("ziglang")
+    # Setting the variable to 1 asks for it now, for a PC that is offline later.
+    if choice and not has_compiler:
+        if not installed and not pip_install_try(
+            "Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False
+        ):
+            _note(
+                "could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels"
+            )
         return
-    _note("no C compiler found -- adding zig cc (ziglang) so Triton can build Unsloth's kernels")
-    if not pip_install_try("Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False):
-        _note("could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels")
+    # Setup used to add 400 MB on every such PC. The shim is there once a kernel has needed them.
+    if installed and (has_compiler or not (Path(sys.prefix) / "bin" / _ZIG_SHIM_NAME).exists()):
+        if _uninstall_distribution("ziglang"):
+            _note("removed ziglang (400 MB), which nothing used -- Studio gets it again if needed")
+            installed = None
+    if not has_compiler and not installed:
+        _note(
+            "no C compiler found -- Studio downloads one (ziglang, about 100 MB) when a GPU kernel first "
+            f"needs it; {USER_CC_FALLBACK_ENV}=1 installs it now"
+        )
 
 
 DIFFUSERS_MAIN_ENV = "UNSLOTH_DIFFUSERS_MAIN"

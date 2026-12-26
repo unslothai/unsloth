@@ -27,8 +27,18 @@ def install(log = None) -> bool:
                 # torch 2.15 still needs a C compiler for some kernels.
                 if "torch._native" in sys.modules:
                     from core._linux_cc import ensure_linux_c_compiler
-                    ensure_linux_c_compiler(log, warn = False)
+                    found = ensure_linux_c_compiler(log, warn = False, download = False)
+                    if found is None and sys.platform.startswith("linux"):
+                        # torch.bmm alone is as good without Triton, so no download and no warning.
+                        module._DRIVER["ready"] = False
                 return applied
     except Exception as exc:  # noqa: BLE001 - torch then behaves as it does on its own
         log.debug("torch native Triton fallback skipped: %r", exc)
     return False
+
+
+def triton_works_now() -> None:
+    """Triton was built after install(): torch.bmm may use it too."""
+    module = sys.modules.get("_unsloth_torch_native")
+    if module is not None:
+        module._DRIVER["ready"] = True
