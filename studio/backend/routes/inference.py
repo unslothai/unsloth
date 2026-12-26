@@ -5862,6 +5862,10 @@ async def _anthropic_studio_prompt(llama_backend, payload, request, messages, se
     return await asyncio.to_thread(restore_replayed_tool_results, messages), server_tools
 
 
+# Tokens, characters and hash of the last requests counted with earlier thoughts; never their text.
+_anthropic_counts: collections.deque[tuple[int, int, int]] = collections.deque(maxlen = 8)
+
+
 async def _anthropic_messages_that_fit(
     llama_backend, payload, request, messages, client_tools, server_tools, translate
 ):
@@ -5883,16 +5887,25 @@ async def _anthropic_messages_that_fit(
         prompt, tools = await _anthropic_studio_prompt(
             llama_backend, payload, request, messages, server_tools
         )
+    room -= _anthropic_image_allowance(llama_backend, messages)
+    model = getattr(llama_backend, "model_identifier", None)
+    asked = [model, _anthropic_reasoning_args(payload), tools, prompt]
 
     def count() -> int:
+        text = json.dumps(asked)
+        # One that adds little to a counted request is not counted again.
+        for tokens, length, start in list(_anthropic_counts):
+            if tokens + len(text) - length <= room and hash(text[:length]) == start:
+                return room
         args = _resolved_anthropic_reasoning_args(llama_backend, payload, prompt)
         kwargs = _anthropic_count_template_kwargs(llama_backend, args)
-        return llama_backend.count_chat_tokens(
+        tokens = llama_backend.count_chat_tokens(
             prompt, None, tools or None, strict = True, chat_template_kwargs = kwargs
         )
+        _anthropic_counts.append((tokens, len(text) - 2, hash(text[:-2])))
+        return tokens
 
-    room -= _anthropic_image_allowance(llama_backend, messages)
-    fits = await asyncio.to_thread(earlier_thoughts_fit, room, [tools, prompt], count)
+    fits = await asyncio.to_thread(earlier_thoughts_fit, room, asked, count)
     return messages if fits else await translate(False)
 
 

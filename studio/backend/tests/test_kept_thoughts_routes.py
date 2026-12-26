@@ -267,6 +267,32 @@ def test_what_is_counted_and_what_a_failed_count_does(
     assert (asyncio.run(fit) is messages) is kept and len(counted) == counts
 
 
+def test_a_request_that_adds_little_to_a_counted_one_is_not_counted_again(monkeypatch):
+    counted = []
+    backend = _mock_backend(
+        monkeypatch,
+        count_chat_tokens = lambda rows, *a, **k: counted.append(1) or len(str(rows)) // 3,
+        context_length = 1000,
+    )
+    payload = AnthropicMessagesRequest(max_tokens = 100, messages = _run(2))
+
+    async def without(preserve_thinking):
+        return "without"
+
+    def fit(*contents, model = "a"):
+        backend.model_identifier = model
+        rows = [{"role": "user", "content": content} for content in contents]
+        done = inf._anthropic_messages_that_fit(backend, payload, None, rows, [], None, without)
+        return asyncio.run(done) is rows, len(counted)
+
+    first = "digits 0123456789 " * 60
+    assert fit(first) == (True, 1) and fit(first, "more") == (True, 1)
+    assert fit(first, "more", model = "b") == (True, 2)
+    assert fit(first, "x" * 900) == (True, 3) and fit(first, "x" * 1900) == (False, 4)
+    assert fit("other", first) == (True, 5)
+    assert "0123456789" not in str(inf._anthropic_counts)
+
+
 @pytest.mark.parametrize("server_tools", [False, True])
 def test_what_studio_adds_to_the_prompt_counts_too(monkeypatch, server_tools):
     sent = []
