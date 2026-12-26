@@ -61,9 +61,9 @@ def locked(lock: Path) -> dict[str, str]:
     return pins
 
 
-def floors() -> dict[str, str]:
-    """{name: specifier} of security-floors.constraints, the oldest versions without a serious flaw."""
-    lines = (HERE / "security-floors.constraints").read_text(encoding = "utf-8").splitlines()
+def specifiers(path: Path) -> dict[str, str]:
+    """{name: specifier} of a constraints or overrides file, {} when a lock has none."""
+    lines = path.read_text(encoding = "utf-8").splitlines() if path.is_file() else []
     wanted = [Requirement(line) for line in lines if line and not line.startswith("#")]
     return {normalize(requirement.name): str(requirement.specifier) for requirement in wanted}
 
@@ -170,9 +170,8 @@ def build(stem: str) -> dict:
     markers = environment(target["python"])
     extras: dict[str, set[str]] = {name: {""} for name in pins}
     # A floor counts as a requirement: a shared engine must not reuse an older copy of Studio's.
-    requires: dict[str, set[str]] = {
-        name: {floor} for name, floor in floors().items() if name in pins
-    }
+    floors = specifiers(HERE / "security-floors.constraints")
+    requires: dict[str, set[str]] = {name: {floors[name]} for name in floors if name in pins}
     changed = True
     while changed:
         changed = False
@@ -190,6 +189,9 @@ def build(stem: str) -> dict:
                 if new:
                     extras[target] |= new
                     changed = True
+    # An override replaces what packages declare, as in the compile, but not the floor.
+    for name, override in specifiers(lock.with_suffix(".overrides")).items():
+        requires[name] = {override, floors.get(name, override)}
     return {
         "lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
         "requires": {name: sorted(specs) for name, specs in sorted(requires.items())},

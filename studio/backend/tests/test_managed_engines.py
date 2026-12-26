@@ -395,7 +395,11 @@ def test_compat_file_matches_its_lock(engine):
 def _security_floors():
     from packaging.requirements import Requirement
 
-    lines = (install._REQUIREMENTS / "security-floors.constraints").read_text().splitlines()
+    lines = (
+        (install._REQUIREMENTS / "security-floors.constraints")
+        .read_text(encoding = "utf-8")
+        .splitlines()
+    )
     wanted = [Requirement(line) for line in lines if line and not line.startswith("#")]
     return {requirement.name: requirement.specifier for requirement in wanted}
 
@@ -420,19 +424,24 @@ def test_locks_name_no_version_with_a_known_serious_flaw(monkeypatch, stem):
     below = {n: pins[n] for n, floor in floors.items() if n in pins and not floor.contains(pins[n])}
     assert not below, "recompile with --constraints security-floors.constraints"
     # The floor also decides whether a shared engine may reuse Studio's copy.
-    compat = json.loads((install._REQUIREMENTS / f"{stem}.compat.json").read_text())["requires"]
+    compat = install._REQUIREMENTS / f"{stem}.compat.json"
+    compat = json.loads(compat.read_text(encoding = "utf-8"))["requires"]
     for name in floors.keys() & pins.keys():
         assert str(floors[name]) in compat.get(name, ()), "regenerate with engine_compat.py"
 
 
 @_LOCAL_ENGINE_HOST
+@pytest.mark.parametrize("torch", ["2.13.0", "2.14.1"])
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
-@pytest.mark.parametrize("pillow, reused", [("12.3.0", False), ("13.0.0", True)])
+@pytest.mark.parametrize("pillow, reused", [("12.3.0", False), ("13.0.0", True), ("13.0.1", True)])
 def test_shared_engine_does_not_reuse_a_pillow_below_the_floor(
-    isolated, monkeypatch, tmp_path, engine, pillow, reused
+    isolated, monkeypatch, tmp_path, engine, torch, pillow, reused
 ):
     site = tmp_path / "studio-site"
     fake_dist(site, "pillow", pillow)
+    monkeypatch.setattr(install, "_driver_rows", lambda gpu_id, wait = True: None)
+    monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": torch})
+    assert install.profile(engine)["torch"] == torch
     studio_with_engine_torch(monkeypatch, engine, pillow = pillow)
     monkeypatch.setattr(install, "_studio_site", lambda: [str(site)])
     plan = install.install_plan(engine)
