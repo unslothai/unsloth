@@ -1808,6 +1808,21 @@ def _on_two_cards(pipe: Any) -> bool:
         return False
 
 
+def _copy_armed(pipe: Any) -> bool:
+    """One whole denoiser here, room for a copy of it on a second card."""
+    from .diffusion_layer_split import is_layer_split
+    from .diffusion_multigpu import _CFG_ROUTERS
+    from .diffusion_tp2 import is_installed
+
+    transformer = getattr(pipe, "transformer", None)
+    if is_installed(transformer) or is_layer_split(transformer):
+        return False
+    try:
+        return _CFG_ROUTERS.get(pipe) is not None
+    except TypeError:
+        return False
+
+
 def _compiled_blocks(transformer: Any) -> list:
     """Blocks a render can stop between: each is compiled by itself, so a stop hook on it stays outside its graph."""
     from .diffusion_block_graph import repeated_blocks
@@ -23393,8 +23408,10 @@ class DiffusionBackend:
         if getattr(state, "after_load", None) is None:
             return
         try:
-            if self.card_replicas_serving() or _on_two_cards(state.pipe):
-                # Skipped on two cards: it is not measured there and could start a second card's copy for no picture.
+            if self.card_replicas_serving() or (
+                _on_two_cards(state.pipe) and not _copy_armed(state.pipe)
+            ):
+                # Skipped on a split: it is not measured there.
                 object.__setattr__(state, "after_load", None)
                 return
             bg_compile.after_load(self, state, logger)
@@ -23432,6 +23449,20 @@ class DiffusionBackend:
         with batch_idle_race.idle_render(left) as stopped:
             if stopped is None:
                 return False
+            pictures = 1
+            if _on_two_cards(state.pipe):
+                # The first request that runs on the copy would wait for its build and its compile.
+                if not self._generate_lock.acquire(blocking = False):
+                    return False
+                try:
+                    from .diffusion_multigpu import prepare_copy_while_idle
+                    pictures = prepare_copy_while_idle(state.pipe)
+                finally:
+                    self._generate_lock.release()
+                if pictures is None:
+                    return True
+                if stopped():
+                    return False
             logger.info(
                 "diffusion.bg_compile: the first image's %s starts, the load is over",
                 "compile" if compiles else "one-time work",
@@ -23476,6 +23507,7 @@ class DiffusionBackend:
                             (spec["id"], spec["weight"]) for spec in _baked_lora_specs(state.pipe)
                         ]
                         or None,
+                        batch_size = pictures,
                         live_preview = False,
                     )
                 complete = True

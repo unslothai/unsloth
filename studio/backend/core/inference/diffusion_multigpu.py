@@ -3240,6 +3240,18 @@ def _execution_device(module: Any) -> Any:
     return device
 
 
+def _card_mib(device: Any) -> Optional[tuple]:
+    """(allocated, reserved, free) MiB of a CUDA card, None elsewhere."""
+    if getattr(device, "type", None) != "cuda" or device.index is None:
+        return None
+    try:
+        cuda = _torch().cuda
+        held = (cuda.memory_allocated(device), cuda.memory_reserved(device))
+        return (*(int(n) >> 20 for n in held), _free_total_mib(device.index)[0])
+    except Exception:  # noqa: BLE001 - only logged
+        return None
+
+
 def _empty_cache_synced() -> None:
     from .diffusion_cuda_graph import empty_cache_synced
     empty_cache_synced(_torch())
@@ -3865,7 +3877,7 @@ def _hooks_present(module: Any) -> Optional[str]:
             return f"{name or '<root>'}._hf_hook"
         for attr in ("_forward_hooks", "_forward_pre_hooks"):
             for hook in (getattr(sub, attr, None) or {}).values():
-                if _is_offload_object(hook):
+                if _is_offload_object(hook) or getattr(hook, "_unsloth_stop_hook", False):
                     continue
                 if name and not _trusted_hook(hook):
                     return f"{name}.{attr}"
@@ -3952,17 +3964,12 @@ def _set_up_kernels(replica: Any, device: Any) -> None:
         return
     from loggers import get_logger
 
-    from . import diffusion_flux_convrot_fused as flux
     from .diffusion_int8_gemm import after_layer_split
 
     logger = get_logger(__name__)
     try:
         with _device_context(device):
             after_layer_split(replica, logger, copy_card = device.index)
-            if flux._rotated_count(replica) and (
-                flux.producer_probe_expected(replica) or flux.gelu_probe_expected(replica)
-            ):
-                flux._arm_cards(replica, logger)
     except Exception as exc:  # noqa: BLE001 - the copy keeps the slower path
         logger.warning("diffusion.multigpu: no kernels for the copy on %s (%s)", device, exc)
 
@@ -4026,7 +4033,7 @@ def _copy_module(module: Any, device: Any) -> Any:
                 memo[id(value)] = _DROP
         for attr in ("_forward_hooks", "_forward_pre_hooks"):
             for hook in (getattr(sub, attr, None) or {}).values():
-                if _is_offload_object(hook):
+                if _is_offload_object(hook) or getattr(hook, "_unsloth_stop_hook", False):
                     memo[id(hook)] = _DROP
         # shared, or the two CFG branches of one step run different GEMMs
         for value in _shared_state_values(sub):
@@ -5856,8 +5863,15 @@ class CfgParallelRouter:
             self.fingerprint = weights_fingerprint(module)
             # Copying weights to the replica card is CUDA work another pipeline's capture prohibits.
             with outside_capture(), _device_context(self.secondary):
+                # the encoder's unused cache there is too scattered for the copy's weights
+                _empty_cache_synced()
+                before = _card_mib(self.secondary)
                 self.probe = weights_probe(module, self.probe_index)
                 self.replica = self.replica_factory()
+                self.stats["replica_card_mib"] = {
+                    "before": before,
+                    "after": _card_mib(self.secondary),
+                }
             self.probed_this_render = True
             self.admitted_tokens = int(tokens or _replica_tokens(module))
             self.pairs = list(zip(module.modules(), self.replica.modules()))
@@ -5867,9 +5881,12 @@ class CfgParallelRouter:
             self.stats["replica_build_s"] = round(time.perf_counter() - t0, 3)
             if self.logger is not None:
                 self.logger.info(
-                    "diffusion.multigpu: CFG-parallel replica on %s built in %.2fs",
+                    "diffusion.multigpu: CFG-parallel replica on %s built in %.2fs (allocated / reserved / free MiB "
+                    "there: %s before, %s after)",
                     self.secondary,
                     time.perf_counter() - t0,
+                    self.stats["replica_card_mib"]["before"],
+                    self.stats["replica_card_mib"]["after"],
                 )
         except Exception as exc:  # noqa: BLE001
             self.replica = None
@@ -6845,6 +6862,26 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
             router.stats.get("replica_build_s"),
         )
     return why
+
+
+def prepare_copy_while_idle(pipe: Any) -> Optional[int]:
+    """Build the armed copy ahead of the first picture that needs it: the pictures one request must have to run on it,
+    or None when this load uses no copy now. A failed build leaves the first picture's own build."""
+    if not replica_at_load_enabled():
+        return None
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return None
+    if router is None or router.disabled_reason is not None:
+        return None
+    request = default_request(pipe)
+    guided = request is not None and bool(request.guided)
+    if not guided and router.rows_pair_refusal() is not None:
+        return None
+    if router.replica is None and router._build_replica(None, at_load = True) is not None:
+        return None
+    return 1 if guided else 2
 
 
 def release_sequence_split_replica(

@@ -787,7 +787,7 @@ def test_a_quantised_nvidia_load_traces_after_the_load(monkeypatch, device, enga
 
 
 @pytest.mark.parametrize("split", ["", "tensor", "layer", "cfg", "replicas"])
-def test_a_load_on_two_cards_is_left_alone(engine, monkeypatch, split):
+def test_a_load_split_over_two_cards_is_left_alone(engine, monkeypatch, split):
     from core.inference import diffusion_multigpu as mg, diffusion_tp2
 
     class Pipe:
@@ -801,8 +801,41 @@ def test_a_load_on_two_cards_is_left_alone(engine, monkeypatch, split):
     monkeypatch.setattr(engine.b, "card_replicas_serving", lambda: split == "replicas")
     monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: object()} if split == "cfg" else {})
     engine.b._arm_after_load(state)
-    assert len(started) == (0 if split else 1)
-    assert state.after_load == (None if split else "compile")
+    # a copy on the second card is prepared too: otherwise the first request that uses it waits for its build
+    runs = split in ("", "cfg")
+    assert len(started) == (1 if runs else 0)
+    assert state.after_load == ("compile" if runs else None)
+
+
+@pytest.mark.parametrize("pictures", [1, 2, None])
+def test_the_pass_prepares_the_copy_on_the_second_card(engine, monkeypatch, pictures):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+
+    asked = []
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+
+    def prepare(pipe):
+        assert engine.b._generate_lock.locked()  # no render may start on a copy that is being built
+        asked.append(pipe)
+        return pictures
+
+    monkeypatch.setattr(mg, "prepare_copy_while_idle", prepare)
+    engine.state.after_load = "compile"
+    assert engine.b.after_load_pass(engine.state) is True
+    assert asked == [engine.state.pipe] and not engine.b._generate_lock.locked()
+    drawn = [kw["batch_size"] for kw in engine.b.log if isinstance(kw, dict)]
+    assert drawn == ([] if pictures is None else [pictures])
+
+
+def test_a_render_that_holds_the_engine_goes_before_the_copy(engine, monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+    monkeypatch.setattr(mg, "prepare_copy_while_idle", lambda pipe: pytest.fail("built"))
+    with engine.b._generate_lock:
+        assert engine.b.after_load_pass(engine.state) is False
 
 
 def test_a_stopped_pass_leaves_no_traceback_in_the_log(caplog):

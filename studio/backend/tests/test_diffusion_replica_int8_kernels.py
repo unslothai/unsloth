@@ -49,6 +49,7 @@ def swaps(monkeypatch):
 
     monkeypatch.setattr(gemm, "_swap_on", swap_on)
     monkeypatch.setattr(flux, "_arm_cards", lambda t, logger = None: calls.append(("flux", t)))
+    monkeypatch.setattr(mg, "_empty_cache_synced", lambda: None)
     return calls
 
 
@@ -154,3 +155,60 @@ def test_a_source_whose_compile_was_taken_back_gives_an_eager_copy(monkeypatch):
         block._unsloth_below_hook_ref.forward = types.MethodType(Block.forward, block)
     replica = mg.build_replica(net, "cpu")
     assert replica._unsloth_replica_compiled == 0
+
+
+def test_the_stop_hooks_of_the_idle_pass_do_not_rule_the_copy_out(monkeypatch):
+    from core.inference import diffusion_bg_compile
+
+    net = _streamed_and_compiled(monkeypatch)
+    stops = []
+    restore = diffusion_bg_compile.stop_between(net.blocks, lambda *a: stops.append(1))
+    assert mg._hooks_present(net) is None
+    replica = mg.build_replica(net, "cpu")
+    assert not any(b._forward_pre_hooks for b in replica.blocks)
+    x = torch.randn(3, 16)
+    with torch.no_grad():
+        replica(x)
+        assert not stops
+        net(x)
+    assert len(stops) == 2
+    restore()
+
+
+class _Router:
+    disabled_reason = replica = None
+
+    def __init__(
+        self,
+        refused = None,
+        fails = None,
+    ):
+        self.refused, self.fails, self.built = refused, fails, 0
+
+    def rows_pair_refusal(self):
+        return self.refused
+
+    def _build_replica(self, latent, *, at_load):
+        assert at_load  # a failure must leave the router armed
+        self.built += 1
+        return self.fails
+
+
+@pytest.mark.parametrize(
+    "guided, router, pictures, built",
+    [
+        (True, _Router(refused = "no batch split"), 1, 1),
+        (False, _Router(), 2, 1),
+        (False, _Router(refused = "no room"), None, 0),
+        (True, _Router(fails = "card is busy"), None, 1),
+        (True, None, None, 0),
+    ],
+)
+def test_which_loads_get_their_copy_while_idle(monkeypatch, guided, router, pictures, built):
+    pipe = type("Pipe", (), {})()
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", {} if router is None else {pipe: router})
+    mg.note_default_request(pipe, guided = guided, steps = 4, tokens = 64, why = "test")
+    assert mg.prepare_copy_while_idle(pipe) == pictures
+    assert (router.built if router else 0) == built
+    monkeypatch.setenv(mg.REPLICA_AT_LOAD_ENV, "0")
+    assert mg.prepare_copy_while_idle(pipe) is None
