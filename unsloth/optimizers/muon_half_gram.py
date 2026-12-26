@@ -295,7 +295,7 @@ def gram_newton_schulz_sym(
                     Q = B
                     Q.diagonal(dim1 = -2, dim2 = -1).add_(a * _GRAM_SQ_SCALE)
                 else:
-                    Q = sym_gram(B, Q, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = Q)
+                    Q = sym_gram(B, Q, alpha = 1 / _GRAM_SQ_SCALE, beta = a, W = Q)  # P Q = a Q + B Q
                 B = None
             R = None
             # alpha unscales Q in float32, before the float16 store.

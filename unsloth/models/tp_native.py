@@ -4889,6 +4889,7 @@ def vocab_parallel_cross_entropy(
         and not torch.compiler.is_compiling()
         and not (x.device.type == "cuda" and torch.cuda.is_current_stream_capturing())
     ):
+        # Ranks share labels, so they drop the same rows.
         # nonzero syncs with the host, which CUDA capture forbids; all-ignored keeps one row for collectives.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
@@ -7589,6 +7590,7 @@ def _read_params4bit_shard(module, reader, key, proj, rank, tp, device):
     )
 
 
+# The _tp_load_quantizing call that owns this context's loads; its setter passes every other load through.
 _TP_QUANTIZE_OWNER = contextvars.ContextVar("_unsloth_tp_quantize_owner", default = None)
 _NESTED_LOAD = object()
 
@@ -10224,7 +10226,7 @@ def _tp_router_aux_scale(trainer, tp):
     # Without cross-device token averaging the Trainer does not multiply the loss by the world size.
     if not getattr(getattr(trainer, "args", None), "average_tokens_across_devices", False):
         return 1.0
-    if _forward_weights_router_aux(inner):
+    if _forward_weights_router_aux(inner):  # Zoo's scaler already divides by tp
         return 1.0
     if _compute_loss_adds_router_aux(getattr(type(trainer), "compute_loss", None)):
         return 1.0

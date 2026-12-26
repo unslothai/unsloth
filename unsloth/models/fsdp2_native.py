@@ -998,6 +998,7 @@ def _restore_offloaded_replicated(
                         host
                     )
                 else:
+                    # Not through home (cuda:0): every rank would allocate the whole weight there.
                     packed.data = host.to(device)
             module.__dict__.pop("_unsloth_gguf_packed_home", None)
             module.__dict__.pop("_unsloth_gguf_packed_host", None)

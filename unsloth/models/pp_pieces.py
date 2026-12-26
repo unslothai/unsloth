@@ -79,7 +79,7 @@ def _whole_logits(inner):
 
 
 def _tokens_that_fit(stage, config):
-    """Tokens per micro-batch that surely fit, counting 512 B per hidden unit and layer, logits, grads, optimizer."""
+    """Tokens per micro-batch that surely fit, counting 512 B per hidden unit in one layer, logits, grads, optimizer."""
     each = 512 * config.hidden_size
     if stage.is_last and _whole_logits(stage.parts.inner):
         each += 10 * config.vocab_size

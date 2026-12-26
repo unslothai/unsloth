@@ -11180,7 +11180,7 @@ def _unsloth_gkd_right_align(
         return inputs
     aligned = dict(inputs)
     labels = inputs["labels"]
-    if layout["shift"] == "prompt" and not liger:
+    if layout["shift"] == "prompt" and not liger:  # TRL's Liger branch scores every label
         labels = labels.clone()
         labels[:, : inputs["prompts"].shape[1]] = -100
         aligned["prompts"] = inputs["prompts"][:, :1]

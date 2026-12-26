@@ -7798,7 +7798,7 @@ def _async_grpo_masked_compute_loss(compute_loss):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
-# StableReinforce (Tinker) KL(sampler || policy), r = p / q; deliberately not masked.
+# StableReinforce (Tinker) KL(sampler || policy), r = p / q: k1 = -log r, k3 = r - 1 - log r; deliberately not masked.
 _ASYNC_GRPO_SAMPLER_KL = (
     "{i}_unsloth_kl_log_ratio = torch.clamp(torch.nan_to_num(log_probs - old_log_probs, nan = 0.0), min = -20.0, max = 20.0)\n"
     "{i}per_token_loss = per_token_loss + self._unsloth_sampler_kl_coef * ("

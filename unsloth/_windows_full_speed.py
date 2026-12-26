@@ -12,6 +12,7 @@ _MARK = "_unsloth_full_speed"
 
 
 def _cover_workers(package, ask):
+    """A worker never inherits it. datasets' map() uses `multiprocess`, a copy of multiprocessing."""
     try:
         popen = importlib.import_module(package + ".popen_spawn_win32").Popen
     except ImportError:

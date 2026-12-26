@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""One-token attention: the kernel reads the cached length on the GPU, so one CUDA graph fits every length."""
+
 import torch
 
 from ..rocm_build import is_rocm_torch
