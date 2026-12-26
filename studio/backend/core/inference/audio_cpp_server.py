@@ -410,7 +410,7 @@ def runtime_runs_on_cpu() -> bool:
     backend = select_backend(binary, False)
     if backend != "vulkan" or (os.environ.get("UNSLOTH_AUDIO_CPP_BACKEND") or "").strip():
         return backend == "cpu"
-    # A Vulkan server exits without a device. A failed listing is not cached and proves nothing.
+    # A failed listing is not cached and proves nothing.
     return not _vulkan_device_rows(binary) and (
         binary_scan.file_identity(binary) in _vulkan_rows_cache
     )

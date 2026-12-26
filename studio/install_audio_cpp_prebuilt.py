@@ -341,7 +341,6 @@ def _vulkan_driver_manifests() -> list[str]:
 
 
 def _vulkan_host_state() -> list[str]:
-    """What decides whether Vulkan finds a GPU; a CPU fallback is retried once this changes."""
     state, nodes = [], []
     files = _vulkan_driver_manifests()
     if sys.platform == "win32":
@@ -1066,7 +1065,7 @@ def _record_fits_request(record: dict, requested: str, detected: Optional[str]) 
         # Retry CUDA: its runtime is here now, or the CPU fallback predates the wheel step.
         return False
     if _vulkan_fell_back(record):
-        # False: the release has no Vulkan bundle. Absent: the record predates this check.
+        # False: no Vulkan failure was recorded. Absent: the record predates this check.
         tried = record.get("vulkan_unusable")
         return tried is False or _vulkan_host_state() in (tried or [])
     return True
