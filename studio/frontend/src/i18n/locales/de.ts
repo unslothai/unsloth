@@ -4988,6 +4988,8 @@ export const de = {
         dockerCopyData: "Um sie zu behalten, kopieren Sie sie in ein neues Volume, bevor Sie auf das neueste Image wechseln. Der Befehl stoppt Unsloth zuerst. Dateien in anderen Ordnern des Containers werden nicht kopiert. Führen Sie ihn unter Windows in der Eingabeaufforderung (cmd) aus, weil PowerShell die Kopie beschädigen kann:",
         dockerCopyDataCommand: "Docker-Kopierbefehl",
         dockerPullThenAddVolume: "Laden Sie dann das neueste Image herunter, entfernen Sie den Container und starten Sie ihn mit demselben docker run-Befehl neu, ergänzt um die folgende Volume-Option:",
+        dockerModelsNotKept: "Heruntergeladene Modelle liegen weder auf einem benannten Volume noch in einem Ordner des Hosts und gehen deshalb verloren, wenn dieser Container entfernt wird. Mit der folgenden Volume-Option bleiben die Modelle erhalten, die Sie danach herunterladen. Das Volume ist anfangs leer und bringt Ihre jetzigen Modelle nicht zurück.",
+        dockerPullAndAddVolume: "Um auf das neueste Image zu wechseln, laden Sie es herunter, entfernen Sie dann den Container und starten Sie ihn mit demselben docker run-Befehl und denselben Volumes neu, ergänzt um die folgende Volume-Option:",
         dockerVolumeOption: "Volume-Option für docker run",
         desktopReady: "Updates für die Desktop-App",
         desktopReadyDescription:

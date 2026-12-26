@@ -5006,6 +5006,8 @@ export const he = {
         dockerCopyData: "כדי לשמור אותם, העתיקו אותם ל-volume חדש לפני המעבר לאימג' החדש ביותר. הפקודה עוצרת תחילה את Unsloth. קבצים שנשמרו בתיקיות אחרות בקונטיינר אינם מועתקים. ב-Windows הריצו אותה בשורת הפקודה (cmd), כי PowerShell עלול לפגום בעותק:",
         dockerCopyDataCommand: "פקודת ההעתקה של Docker",
         dockerPullThenAddVolume: "לאחר מכן משכו את האימג' החדש ביותר, מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run, בתוספת אפשרות ה-volume שלמטה:",
+        dockerModelsNotKept: "המודלים שהורדתם אינם נמצאים ב-volume בעל שם או בתיקייה במארח, ולכן הם יאבדו כשהקונטיינר הזה יימחק. אפשרות ה-volume שלמטה שומרת את המודלים שתורידו מכאן והלאה. ה-volume מתחיל ריק ואינו מחזיר את המודלים שיש לכם עכשיו.",
+        dockerPullAndAddVolume: "כדי לעבור לאימג' החדש ביותר, משכו אותו, ואז מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run ואותם volumes, בתוספת אפשרות ה-volume שלמטה:",
         dockerVolumeOption: "אפשרות ה-volume של docker run",
         desktopReady: "עדכוני אפליקציית שולחן עבודה",
         desktopReadyDescription:

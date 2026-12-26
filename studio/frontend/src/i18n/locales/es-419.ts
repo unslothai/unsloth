@@ -5292,6 +5292,8 @@ export const es419 = {
         dockerCopyData: "Para conservarlos, cópialos en un volumen nuevo antes de pasar a la imagen más reciente. El comando detiene Unsloth primero. Los archivos guardados en otras carpetas del contenedor no se copian. En Windows, ejecútalo en el Símbolo del sistema (cmd), porque PowerShell puede dañar la copia:",
         dockerCopyDataCommand: "Comando de copia de Docker",
         dockerPullThenAddVolume: "Luego descarga la imagen más reciente, elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run, agregando la opción de volumen de abajo:",
+        dockerModelsNotKept: "Los modelos descargados no están en un volumen con nombre ni en una carpeta del host, así que se perderán cuando se elimine este contenedor. La opción de volumen de abajo conserva los modelos que descargues a partir de entonces. El volumen empieza vacío y no recupera los que tienes ahora.",
+        dockerPullAndAddVolume: "Para pasar a la imagen más reciente, descárgala, luego elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run y los mismos volúmenes, agregando la opción de volumen de abajo:",
         dockerVolumeOption: "Opción de volumen de docker run",
         desktopReady: "Actualizaciones de la app de escritorio",
         desktopReadyDescription:

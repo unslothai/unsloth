@@ -4740,6 +4740,8 @@ export const it = {
         dockerCopyData: "Per conservarli, copiali in un nuovo volume prima di passare all'immagine più recente. Il comando arresta prima Unsloth. I file salvati in altre cartelle del container non vengono copiati. Su Windows eseguilo nel Prompt dei comandi (cmd), perché PowerShell può danneggiare la copia:",
         dockerCopyDataCommand: "Comando di copia Docker",
         dockerPullThenAddVolume: "Poi scarica l'immagine più recente, rimuovi il container e avvialo di nuovo con lo stesso comando docker run, aggiungendo l'opzione volume qui sotto:",
+        dockerModelsNotKept: "I modelli scaricati non si trovano in un volume con nome né in una cartella dell'host, quindi andranno persi quando questo container verrà rimosso. L'opzione volume qui sotto conserva i modelli che scaricherai da quel momento in poi. Il volume parte vuoto e non riporta indietro quelli che hai ora.",
+        dockerPullAndAddVolume: "Per passare all'immagine più recente, scaricala, poi rimuovi il container e avvialo di nuovo con lo stesso comando docker run e gli stessi volumi, aggiungendo l'opzione volume qui sotto:",
         dockerVolumeOption: "Opzione volume di docker run",
         desktopReady: "Aggiornamenti dell'app desktop",
         desktopReadyDescription:

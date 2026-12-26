@@ -5229,6 +5229,8 @@ export const vi = {
         dockerCopyData: "Để giữ lại, hãy sao chép chúng vào một volume mới trước khi chuyển sang image mới nhất. Lệnh này dừng Unsloth trước. Các tệp lưu trong thư mục khác của container sẽ không được sao chép. Trên Windows, hãy chạy lệnh trong Command Prompt (cmd), vì PowerShell có thể làm hỏng bản sao:",
         dockerCopyDataCommand: "Lệnh sao chép Docker",
         dockerPullThenAddVolume: "Sau đó pull image mới nhất, xóa container và khởi động lại bằng cùng lệnh docker run, thêm tùy chọn volume bên dưới:",
+        dockerModelsNotKept: "Các mô hình đã tải xuống không nằm trên volume có tên hay thư mục trên máy chủ, nên sẽ mất khi container này bị xóa. Tùy chọn volume bên dưới giữ các mô hình bạn tải xuống từ lúc đó. Volume này ban đầu trống và không đưa các mô hình bạn đang có trở lại.",
+        dockerPullAndAddVolume: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume, thêm tùy chọn volume bên dưới:",
         dockerVolumeOption: "Tùy chọn volume của docker run",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:

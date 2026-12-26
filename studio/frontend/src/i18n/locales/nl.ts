@@ -5276,6 +5276,8 @@ export const nl = {
         dockerCopyData: "Kopieer ze naar een nieuw volume voordat je naar de nieuwste image gaat om ze te behouden. De opdracht stopt Unsloth eerst. Bestanden in andere mappen van de container worden niet gekopieerd. Voer hem in Windows uit in de Opdrachtprompt (cmd), omdat PowerShell de kopie kan beschadigen:",
         dockerCopyDataCommand: "Docker-kopieeropdracht",
         dockerPullThenAddVolume: "Haal daarna de nieuwste image op, verwijder de container en start hem opnieuw met dezelfde docker run-opdracht, aangevuld met de volume-optie hieronder:",
+        dockerModelsNotKept: "Gedownloade modellen staan niet op een volume met een naam of in een map op de host, dus ze gaan verloren wanneer deze container wordt verwijderd. De volume-optie hieronder bewaart de modellen die je daarna downloadt. Het volume begint leeg en brengt de modellen die je nu hebt niet terug.",
+        dockerPullAndAddVolume: "Om naar de nieuwste image te gaan: haal hem op, verwijder dan de container en start hem opnieuw met dezelfde docker run-opdracht en dezelfde volumes, aangevuld met de volume-optie hieronder:",
         dockerVolumeOption: "Volume-optie voor docker run",
         desktopReady: "Updates van de desktop-app",
         desktopReadyDescription:

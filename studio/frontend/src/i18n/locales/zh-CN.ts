@@ -4851,6 +4851,8 @@ export const zhCN = {
         dockerCopyData: "要保留这些数据，请在换到最新镜像之前先将其复制到新的卷。该命令会先停止 Unsloth。保存在容器内其他文件夹中的文件不会被复制。在 Windows 上，请在命令提示符 (cmd) 中运行，因为 PowerShell 可能会损坏副本：",
         dockerCopyDataCommand: "Docker 复制命令",
         dockerPullThenAddVolume: "然后拉取最新镜像，删除容器，并用相同的 docker run 命令加上下面的卷选项重新启动：",
+        dockerModelsNotKept: "下载的模型既不在命名卷上，也不在主机文件夹中，因此删除此容器后会丢失。下面的卷选项会保留您之后下载的模型。该卷一开始是空的，不会恢复您现在的模型。",
+        dockerPullAndAddVolume: "要换到最新镜像，请先拉取它，然后删除容器，并用相同的 docker run 命令和相同的卷，加上下面的卷选项重新启动：",
         dockerVolumeOption: "docker run 卷选项",
         desktopReady: "桌面应用更新",
         desktopReadyDescription: "检查是否有更新的桌面应用版本。",
