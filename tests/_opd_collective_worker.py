@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One gloo rank of the on-policy distillation collective-count check (tests/test_on_policy_distillation.py).
-
-Each forward of the stub model all-reduces, like an FSDP2 / ZeRO-3 gather or a tensor parallel block, and the
-ranks score rollouts of different lengths, so their teacher chunk counts differ. Usage:
-python _opd_collective_worker.py RANK WORLD INIT_FILE OPD_PATH SCENARIO"""
+"""Stub forwards all-reduce like a tensor parallel block; ranks' chunk counts differ."""
 
 import collections
 import contextlib
@@ -18,7 +14,7 @@ import types
 import torch
 import torch.distributed as dist
 
-VOCAB = 1 << 17  # with the default row budget: 3 rows per chunk at L = 600, 1 row at L = 1500
+VOCAB = 1 << 17  # With the default row budget: 3 rows per chunk at L = 600, 1 at L = 1500.
 
 
 class CollectiveLM(torch.nn.Module):
@@ -31,7 +27,7 @@ class CollectiveLM(torch.nn.Module):
             self.embed.weight.copy_(torch.randn(VOCAB, 4, generator = g))
             self.lm_head.weight.copy_(torch.randn(VOCAB, 4, generator = g))
         self.config = types.SimpleNamespace(vocab_size = VOCAB)
-        # Marks the forward as collective for unsloth_zoo's grpo_forwards_are_collective.
+        # Marks the forward collective for unsloth_zoo's grpo_forwards_are_collective.
         self._unsloth_reshard_after_forward = True
         self.collective = True
         self.calls = 0
@@ -51,7 +47,7 @@ class CollectiveLM(torch.nn.Module):
     ):
         self.calls += 1
         if self.collective:
-            dist.all_reduce(torch.ones(1))  # the per-forward gather of a sharded model
+            dist.all_reduce(torch.ones(1))
         h = self.embed(input_ids).cumsum(dim = 1) / torch.arange(1, input_ids.shape[1] + 1).view(
             1, -1, 1
         )
@@ -91,7 +87,7 @@ def _batch(
     rows = 4,
     completion = 8,
 ):
-    prompt = 592 if rank == 0 else 1492  # L = 600 vs 1500
+    prompt = 592 if rank == 0 else 1492
     g = torch.Generator().manual_seed(rank)
     prompt_ids = torch.randint(1, VOCAB, (rows, prompt), generator = g)
     prompt_mask = torch.ones(rows, prompt, dtype = torch.long)
@@ -143,7 +139,6 @@ def main():
         completion_mask = completion_mask,
     )
     if scenario == "one_rank_sampled" and rank == 0:
-        # Rank 0 has the sampler's logprobs, rank 1 rescores the student.
         output["sampling_per_token_logps"] = -torch.rand(completion_ids.shape)
     opd.grpo_add_distillation_advantages(trainer, output)
     calls = inner.calls
@@ -151,7 +146,6 @@ def main():
     counts = [None] * world
     dist.all_gather_object(counts, calls)
 
-    # Unsharded reference: the same scoring with the collective off, one process.
     inner.collective = False
     with student.disable_adapter():
         teacher = opd.score_completion_logps(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Free-text workflow inputs must reach `run:` scripts through env, never `${{ }}` (CWE-78)."""
-
 from __future__ import annotations
 
 import re
@@ -14,8 +12,9 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
+# Free-text workflow inputs reach run: scripts through env, never ${{ }} (CWE-78).
 _EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
-# Typed inputs (choice / boolean / number) cannot carry shell syntax; strings can.
+# Only string inputs can carry shell syntax.
 _SAFE_TYPES = {"choice", "boolean", "number", "environment"}
 # Event fields an actor controls as free text.
 _EVENT_TEXT = re.compile(

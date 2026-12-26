@@ -67,7 +67,7 @@ for (const style of styles) {
         [...resolved.reasoningEffortLevels],
         ["none", "low", "medium", "high"],
       );
-    for (const level of ["low", "medium", "high"]) {
+    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
       assert.deepEqual(
         reasoning.customReasoningRequestFields(config, true, level),
         effort

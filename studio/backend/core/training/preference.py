@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Preference training in Studio (DPO, ORPO, KTO): column resolution, the dataset mapping to TRL's
-conversational layouts, the trainer config fields and the preference metrics.
-
-Importing this module needs no torch, so the route validates with the same code the worker runs.
-"""
+"""Preference training (DPO, ORPO, KTO); importing this module must not need torch."""
 
 from __future__ import annotations
 
@@ -13,6 +9,7 @@ import json
 import math
 import re
 from contextlib import contextmanager
+from os.path import commonprefix
 from typing import Any, Iterable, Optional
 
 from .grpo import (
@@ -24,6 +21,9 @@ from .grpo import (
     _row_system_prompt,
     _turn_keys,
     map_rows,
+    row_tools_kwargs,
+    text_token_count,
+    tools_cell,
     turn_features,
 )
 
@@ -53,9 +53,6 @@ def method_label(method: Optional[str]) -> str:
     return METHOD_LABELS.get(str(method or ""), "Preference")
 
 
-# ---------------------------------------------------------------- columns
-
-
 def _pick(columns: list[str], explicit: Optional[str], candidates: Iterable[str], what: str):
     if explicit:
         if explicit not in columns:
@@ -71,8 +68,7 @@ def _pick(columns: list[str], explicit: Optional[str], candidates: Iterable[str]
 
 
 def resolve_columns(method: str, column_names: Iterable[str], settings: dict) -> dict:
-    """The dataset columns a run reads: {prompt, chosen, rejected} for DPO / ORPO; KTO reads
-    {prompt, completion, label}, or paired chosen / rejected columns that it splits into two rows."""
+    """KTO reads {prompt, completion, label}, or paired chosen / rejected columns split into two rows."""
     columns = list(column_names or [])
     settings = settings or {}
     prompt = _pick(columns, settings.get("prompt_column"), PROMPT_COLUMN_CANDIDATES, "prompt")
@@ -105,9 +101,6 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
     if chosen == rejected:
         raise PreferenceConfigError("The chosen and rejected columns must differ.")
     return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
-
-
-# ---------------------------------------------------------------- rows
 
 
 def _same_turn(left: dict, right: dict) -> bool:
@@ -250,7 +243,10 @@ def _check_pairs_render_apart(dataset, render) -> None:
         if not pair or pair[0] == pair[1] or not only_call_turns_differ(*pair):
             continue
         try:
-            texts = [render(row["prompt"] + reply, tokenize = False) for reply in pair]
+            texts = [
+                render(row["prompt"] + reply, tokenize = False, **row_tools_kwargs(row))
+                for reply in pair
+            ]
         except PreferenceConfigError:
             raise
         except Exception:
@@ -262,18 +258,59 @@ def _check_pairs_render_apart(dataset, render) -> None:
             )
 
 
+def text_tokenizer(tokenizer):
+    """The tokenizer inside a vision model's processor, with the processor's chat template; else the tokenizer itself."""
+    inner = getattr(tokenizer, "tokenizer", None)
+    if not callable(inner):
+        return tokenizer
+    if getattr(tokenizer, "chat_template", None):
+        inner.chat_template = tokenizer.chat_template
+    return inner
+
+
+def _typed_text(turns):
+    if turns and isinstance(turns[0], list):
+        return [_typed_text(chat) for chat in turns]
+    return [
+        {**turn, "content": [{"type": "text", "text": turn["content"]}]}
+        if isinstance(turn.get("content"), str)
+        else turn
+        for turn in turns
+    ]
+
+
+def _typed_text_render(tokenizer):
+    """The renderer for a vision model whose chat template skips plain text content, else None."""
+    if "type" not in str(getattr(tokenizer, "chat_template", None)):
+        return None
+    render = tokenizer.apply_chat_template
+
+    def typed(conversation, *args, **kwargs):
+        return render(_typed_text(conversation), *args, **kwargs)
+
+    def shows_text(form):
+        try:
+            return "probe" in form([{"role": "user", "content": "probe"}], tokenize = False)
+        except Exception:
+            return False
+
+    return typed if not shows_text(render) and shows_text(typed) else None
+
+
 @contextmanager
 def tool_call_rendering(tokenizer, *datasets):
-    """Adapt the tool calls to the chat template while TRL renders the pairs, or one or a batch of GRPO prompts."""
+    """Adapt tool calls and text content to the chat template while TRL renders."""
     from utils.datasets.chat_templates import _drop_none_values
 
     features = str([getattr(dataset, "features", None) for dataset in datasets])
-    if not any(f"'{key}'" in features for key in _TOOL_FIELDS):
+    has_tools = any(f"'{key}'" in features for key in _TOOL_FIELDS)
+    typed = _typed_text_render(tokenizer)
+    if not has_tools and typed is None:
         yield
         return
     own = vars(tokenizer).get("apply_chat_template")
-    render = tokenizer.apply_chat_template
-    form = _tool_call_form(render)
+    render = typed or tokenizer.apply_chat_template
+    form = _tool_call_form(render) if has_tools else None
 
     def apply_chat_template(conversation, *args, **kwargs):
         if conversation and isinstance(conversation[0], list):
@@ -294,11 +331,11 @@ def tool_call_rendering(tokenizer, *datasets):
             )
         return _without_tool_calls(turns)
 
-    for dataset in datasets:
+    for dataset in datasets if has_tools else ():
         columns = getattr(dataset, "column_names", ("chosen",))
         if dataset is not None and {"chosen", "completion"} & set(columns):
             _check_pairs_render_apart(dataset, apply_chat_template)
-    tokenizer.apply_chat_template = apply_chat_template
+    tokenizer.apply_chat_template = apply_chat_template if has_tools else typed
     try:
         yield
     finally:
@@ -356,7 +393,6 @@ def _assistant(text: str) -> list[dict]:
 
 
 def label_value(value: Any) -> bool:
-    """A KTO label: booleans, 0 / 1, and words like true / false, good / bad."""
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value in (0, 1):
@@ -372,8 +408,7 @@ def label_value(value: Any) -> bool:
 def _shared_prefix_row(
     chosen_messages: list[dict], rejected_messages: list[dict], system_prompt: Optional[str]
 ) -> dict:
-    """Implicit prompt from two conversations: their longest shared prefix (never a final turn);
-    each side keeps everything after it, so histories that diverge early are not rewritten."""
+    """The prompt is the longest shared prefix, never a final turn; each side keeps everything after it."""
     for messages in (chosen_messages, rejected_messages):
         if messages[-1]["role"] != "assistant":
             raise PreferenceConfigError(
@@ -436,8 +471,7 @@ def _after_whole_prompt(turns: list[dict], prompts: list[list[dict]], start: int
 
 
 def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict]:
-    """A response next to an explicit prompt column. A conversation that repeats one of `prompts` keeps
-    every turn after it, so multi-turn completions are not cut down to their last reply."""
+    """A conversation that repeats one of `prompts` keeps every turn after it, not just the last reply."""
     messages = _messages(value)
     if messages is None:
         text = _content_text(value)
@@ -480,8 +514,7 @@ def _prompt_cell(example: dict, cols: dict) -> Any:
 
 
 def _prompt_prefixes(example: dict, cols: dict, raw: Any) -> list[list[dict]]:
-    """Prompt turns a response conversation may repeat: the training prompt, or the instruction alone
-    when an Alpaca input was joined to it."""
+    """Prompt turns a response may repeat: the training prompt, and the bare instruction if an input was joined."""
     prefixes = [_prompt_messages(raw, None)]
     value = example[cols["prompt"]]
     if value != raw and isinstance(value, str) and value.strip():
@@ -555,8 +588,9 @@ def build_preference_dataset(
     method: str,
     settings: Optional[dict] = None,
 ):
-    """Map a Hugging Face Dataset to TRL's conversational preference layout:
-    DPO / ORPO prompt, chosen, rejected; KTO prompt, completion, label. Returns (dataset, columns)."""
+    """Map a Hugging Face Dataset to TRL's conversational preference layout; returns (dataset, columns)."""
+    from datasets import Value
+
     settings = settings or {}
     if method not in METHODS:
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
@@ -583,30 +617,79 @@ def build_preference_dataset(
         row = _paired_row(example, cols, _system(example))
         if method != "kto":
             return [row]
-        # Paired data for KTO: every pair becomes a desirable and an undesirable row.
         return [
             {"prompt": row["prompt"], "completion": row[key], "label": label}
             for key, label in (("chosen", True), ("rejected", False))
         ]
 
     features = _row_features(dataset, cols, method)
-    return map_rows(dataset, _rows, features, EmptyRowError, desc), cols
+    if "tools" not in columns or "tools" in cols.values():
+        return map_rows(dataset, _rows, features, EmptyRowError, desc), cols
+
+    def _rows_with_tools(example):
+        tools = tools_cell(example)
+        return [{**row, "tools": tools} for row in _rows(example)]
+
+    features["tools"] = Value("string")
+    mapped = map_rows(dataset, _rows_with_tools, features, EmptyRowError, desc)
+    return mapped, {**cols, "tools": "tools"}
+
+
+def fit_rows_with_tools(
+    dataset,
+    tokenizer,
+    config: dict,
+    max_prompt_length: Optional[int] = None,
+):
+    """Drops tool rows that overflow the context; the limits in `config` may grow."""
+    limit = config["max_length"]
+    longest = {"max_prompt_length": 0, "max_completion_length": 0}
+    kept = []
+    for index, row in enumerate(dataset):
+        if not row["tools"]:
+            kept.append(index)
+            continue
+
+        def render(turns, **kwargs):
+            return tokenizer.apply_chat_template(
+                turns, tokenize = False, **row_tools_kwargs(row), **kwargs
+            )
+
+        ends_on_reply = row["prompt"][-1]["role"] == "assistant"
+        prompt_text = render(row["prompt"], add_generation_prompt = not ends_on_reply)
+        # One token of room at each end: older TRL adds a BOS and an EOS.
+        prompt, answer = text_token_count(tokenizer, prompt_text) + 1, 0
+        for key in ("chosen", "rejected", "completion"):
+            if row.get(key):
+                text = render(row["prompt"] + row[key])
+                start = len(commonprefix([prompt_text, text]))
+                answer = max(answer, text_token_count(tokenizer, text[start:]) + 1)
+        if prompt + answer > limit or prompt > (max_prompt_length or limit):
+            continue
+        kept.append(index)
+        longest["max_prompt_length"] = max(longest["max_prompt_length"], prompt)
+        longest["max_completion_length"] = max(longest["max_completion_length"], answer)
+    if not kept:
+        raise PreferenceConfigError(
+            f"In every row the tools, the prompt and the answer are longer than the context length ({limit:,} "
+            "tokens). Raise the context length, or shorten the tool descriptions."
+        )
+    for key, tokens in longest.items():
+        if config.get(key) is not None:
+            config[key] = max(config[key], tokens)
+    dropped = len(dataset) - len(kept)
+    return (dataset.select(kept) if dropped else dataset), dropped
 
 
 def skipped_rows(dataset, mapped, method: str, columns: dict) -> int:
-    """Rows of `dataset` that build_preference_dataset left out."""
     per_row = 2 if method == "kto" and "completion" not in columns else 1
     return len(dataset) - len(mapped) // per_row
-
-
-# ---------------------------------------------------------------- trainer arguments and metrics
 
 
 def preference_config_kwargs(
     method: str, settings: Optional[dict], max_seq_length: int, config_fields: Iterable[str]
 ) -> dict:
-    """The DPOConfig / ORPOConfig / KTOConfig fields Studio sets, kept to the ones the installed TRL
-    defines (TRL 1.x dropped max_prompt_length from DPO and KTO). An unset optional keeps TRL's default."""
+    """Keeps only fields the installed TRL defines: TRL 1.x dropped max_prompt_length from DPO and KTO."""
     settings = settings or {}
     fields = set(config_fields or ())
     max_length = int(max_seq_length)
@@ -665,7 +748,6 @@ def is_preference_log(logs: Optional[dict]) -> bool:
 
 
 def preference_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
-    """The preference numbers in one trainer log record; eval_ keys land as eval_<name>."""
     if not logs:
         return None
     out: dict[str, Any] = {}

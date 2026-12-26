@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Auth-fetched blobs bypass the browser cache; entries a card still shows are never evicted.
+// Auth-fetched blobs bypass the browser cache; entries still shown are never evicted.
 
 const MAX_CACHED_URLS = 300;
 const MAX_CACHED_BYTES = 128 * 1024 * 1024;
@@ -77,7 +77,6 @@ export function acquireObjectUrl(
   };
 }
 
-/** The URL already loaded for `key`, so a remounting reader can show it before paint; hold it with acquireObjectUrl. */
 export function peekObjectUrl(key: string): string | undefined {
   return objectUrls.get(key)?.resolved;
 }

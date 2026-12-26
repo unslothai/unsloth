@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/_shared/module_identity_guard.py restores a real unsloth.trainer a leaked stand-in replaced, and names it."""
-
 import sys
 import types
 
@@ -16,7 +14,7 @@ def real_trainer(monkeypatch):
     real = types.ModuleType("unsloth.trainer")
     real.__file__ = "/repo/unsloth/trainer.py"
     monkeypatch.setitem(sys.modules, "unsloth.trainer", real)
-    # The guard also re-binds the parent's attribute (`import unsloth.trainer as t` reads it): undo that too.
+    # The guard also re-binds unsloth.trainer on the parent package; undo that too.
     if sys.modules.get("unsloth") is not None:
         monkeypatch.setattr(sys.modules["unsloth"], "trainer", real, raising = False)
     monkeypatch.setattr(guard, "_REAL", {})
@@ -25,9 +23,7 @@ def real_trainer(monkeypatch):
 
 
 def test_a_leaked_stand_in_is_named_and_the_real_module_restored(real_trainer):
-    sys.modules["unsloth.trainer"] = types.ModuleType(
-        "unsloth.trainer"
-    )  # the leak: no monkeypatch undo
+    sys.modules["unsloth.trainer"] = types.ModuleType("unsloth.trainer")
     with pytest.raises(AssertionError, match = "unsloth.trainer -> <module 'unsloth.trainer'>"):
         guard.after_test()
     assert sys.modules["unsloth.trainer"] is real_trainer

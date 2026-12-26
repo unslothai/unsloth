@@ -216,9 +216,15 @@ def test_pad_columns_read_the_rows_last_token():
 
 
 class _Backbone(torch.nn.Module):
-    def __init__(self, ignore_packing = False):
+    def __init__(
+        self,
+        ignore_packing = False,
+        rounding = 0.0,
+        faint_leak = 0.0,
+    ):
         super().__init__()
         self.params = _params()
+        self.rounding, self.faint_leak = rounding, faint_leak
         self.embed_tokens = torch.nn.Embedding(V, D)
         self.layers = torch.nn.ModuleList()
         self.ignore_packing = ignore_packing
@@ -241,15 +247,23 @@ class _Backbone(torch.nn.Module):
         lengths = packed_seq_lengths.tolist()
         pos = position_ids[0] if position_ids is not None else torch.arange(input_ids.shape[1])
         mask = _block_mask(lengths, leak = self.ignore_packing)
-        return (_stack(self.params, input_ids[0], pos, mask).unsqueeze(0),)
+        hidden = _stack(self.params, input_ids[0], pos, mask)
+        # One token of the last text: off by a fixed amount, as from another kernel, or by what the first text says.
+        hidden[sum(lengths) - 1] *= 1 + self.rounding
+        hidden[sum(lengths) - 1] += self.faint_leak * hidden[: lengths[0]].mean(dim = 0)
+        return (hidden.unsqueeze(0),)
 
 
 class _CausalLM(torch.nn.Module):
     base_model_prefix = "model"
 
-    def __init__(self, ignore_packing = False):
+    def __init__(
+        self,
+        ignore_packing = False,
+        **fault,
+    ):
         super().__init__()
-        self.model = _Backbone(ignore_packing)
+        self.model = _Backbone(ignore_packing, **fault)
         self.config = types.SimpleNamespace()
 
     def get_input_embeddings(self):
@@ -299,6 +313,37 @@ def test_backbone_that_ignores_packing_is_turned_off(monkeypatch):
     want = _padded_hidden(lm.model.params, ids, am)
     keep = am.bool()
     torch.testing.assert_close(got[keep], want[keep], rtol = 0, atol = 0)
+
+
+def _checked(**fault):
+    lm = _CausalLM(**fault).train()
+    backbone, _ = _hook(lm)
+    ids, am = _batch([9, 4, 12, 6], 12)
+    backbone(input_ids = ids, attention_mask = am)
+    return backbone, vp.LAST_VERIFY
+
+
+def test_one_rounded_token_does_not_turn_packing_off(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
+    backbone, seen = _checked(rounding = 0.6)
+    assert seen["max_rel"] > dps._VERIFY_MAX_TOL and seen["mean_rel"] < dps._VERIFY_MEAN_TOL
+    assert getattr(backbone, vp._VERIFIED, False) and not getattr(backbone, vp._UNSAFE, False)
+    assert seen["other_texts_move"] is False
+    # The check, then the same row again with another first text.
+    assert backbone.calls == ["packed", "padded", "packed", "packed"]
+
+
+def test_one_token_that_reads_another_text_turns_packing_off(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
+    size = 1.0
+    while True:  # as far off as above: too much for one token, too little for the average
+        backbone, seen = _checked(faint_leak = size)
+        if seen["max_rel"] > dps._VERIFY_MAX_TOL:
+            break
+        size *= 1.5
+    assert seen["mean_rel"] < dps._VERIFY_MEAN_TOL
+    assert seen["other_texts_move"] is True
+    assert getattr(backbone, vp._UNSAFE, False) and not getattr(backbone, vp._VERIFIED, False)
 
 
 def test_first_call_check_ignores_dropout(monkeypatch):
@@ -362,6 +407,7 @@ def test_neftune_and_padded_kwargs_stay_padded(monkeypatch):
 
 
 def test_kill_switch_and_scope(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "0")
     lm = _CausalLM().eval()
     trainer = types.SimpleNamespace(model = lm, ref_model = None, args = None)
     monkeypatch.setattr(vp, "varlen_model_eligible", lambda *a, **k: True)
@@ -519,3 +565,44 @@ def test_policy_and_reference_take_the_same_path_when_graphs_switch_off_in_betwe
         graphs_possible[0] = True
         backbone(input_ids = ids, attention_mask = am, use_cache = False)
     assert backbone.calls == ["padded", "padded", "packed", "packed"]
+
+
+@pytest.mark.parametrize("pair_share", [False, True])
+def test_the_reference_pass_reads_no_lengths_again(monkeypatch, pair_share):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "100000")
+    built = []
+    for module, name in ((vp, "build_varlen_layout"), (dps, "build_pair_layout")):
+        build = getattr(module, name)
+        monkeypatch.setattr(
+            module,
+            name,
+            lambda *a, _build = build, _name = name, **k: built.append(_name) or _build(*a, **k),
+        )
+    lm = _CausalLM().eval()
+    backbone, _ = _hook(lm, pair_share = pair_share)
+    ids, am = _batch([9, 4, 12, 6], 12)
+    with torch.no_grad():
+        first = backbone(input_ids = ids, attention_mask = am)[0]
+        again = backbone(input_ids = ids, attention_mask = am)[0]
+        once = list(built)
+        other = backbone(input_ids = ids.clone(), attention_mask = am)[0]
+    assert once == ["build_pair_layout"] * pair_share + ["build_varlen_layout"]
+    assert len(built) == 2 * len(once)
+    for got in (again, other):
+        torch.testing.assert_close(got, first, rtol = 0, atol = 0)
+    assert backbone.calls == ["packed"] * 3
+
+
+def test_a_model_that_fails_the_sharing_check_still_packs_the_reference_pass(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
+    lm = _CausalLM().eval()
+    backbone, _ = _hook(lm, pair_share = True)
+    ids, am = _batch([9, 4, 12, 6], 12)
+    state = getattr(backbone, dps._STATE)
+    # The policy pass shared its prompts, then the check turned sharing off.
+    state.shared_layouts[(id(ids), id(am))] = (object(), ids, am)
+    setattr(backbone, dps._UNSAFE, True)
+    with torch.no_grad():
+        backbone(input_ids = ids, attention_mask = am)
+    assert backbone.calls == ["packed"]

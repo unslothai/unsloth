@@ -14,6 +14,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/i18n";
+import { useWindowForm } from "@/stores/window-drafts";
 import { useRef, useState } from "react";
 import { validateChatTemplate } from "../api/templates";
 import {
@@ -25,6 +26,7 @@ import {
 interface ChatTemplateEditorDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  modelKey: string;
   value: string | null;
   defaultTemplate: string | null;
   defaultLoading: boolean;
@@ -35,6 +37,7 @@ interface ChatTemplateEditorDialogProps {
 export function ChatTemplateEditorDialog({
   open,
   onOpenChange,
+  modelKey,
   value,
   defaultTemplate,
   defaultLoading,
@@ -42,12 +45,19 @@ export function ChatTemplateEditorDialog({
   readOnly = false,
 }: ChatTemplateEditorDialogProps) {
   const t = useT();
-  const [draft, setDraft] = useState<string | null>(null);
+  const { field, forget } = useWindowForm(
+    open && !readOnly ? `chat-template:${modelKey}` : null,
+    (): { template: string | null } => ({ template: null }),
+    [],
+    () => ({ template: value }),
+  );
+  const [draft, setDraft] = field("template");
   const [error, setError] = useState<string | null>(null);
   const [validating, setValidating] = useState(false);
   // Bumped on close so an in-flight validation cannot apply a dismissed template.
   const validationToken = useRef(0);
-  const renderedDraft = draft ?? value ?? defaultTemplate ?? "";
+  const saved = value ?? defaultTemplate ?? "";
+  const renderedDraft = draft ?? saved;
 
   const byteLength = chatTemplateByteLength(renderedDraft);
   const overLimit = !isChatTemplateWithinLimit(renderedDraft);
@@ -56,16 +66,20 @@ export function ChatTemplateEditorDialog({
 
   const handleClose = () => {
     validationToken.current += 1;
-    setDraft(null);
     setError(null);
     setValidating(false);
     onOpenChange(false);
   };
 
+  const handleDone = () => {
+    forget();
+    handleClose();
+  };
+
   const handleSave = async () => {
     if (renderedDraft.trim().length === 0 || matchesDefault) {
       onSave(null);
-      handleClose();
+      handleDone();
       return;
     }
     if (overLimit) {
@@ -84,7 +98,7 @@ export function ChatTemplateEditorDialog({
         return;
       }
       onSave(renderedDraft);
-      handleClose();
+      handleDone();
     } catch {
       if (token === validationToken.current) {
         setError(t("modelConfigPage.chatTemplateEditor.validateFailed"));
@@ -123,7 +137,7 @@ export function ChatTemplateEditorDialog({
             value={renderedDraft}
             onChange={(event) => {
               if (readOnly) return;
-              setDraft(event.target.value);
+              setDraft(event.target.value === saved ? null : event.target.value);
               setError(null);
             }}
             readOnly={readOnly}
@@ -174,7 +188,7 @@ export function ChatTemplateEditorDialog({
                 )}
               </Button>
               <div className="flex gap-2">
-                <Button type="button" variant="ghost" onClick={handleClose}>
+                <Button type="button" variant="ghost" onClick={handleDone}>
                   {t("common.cancel")}
                 </Button>
                 <Button

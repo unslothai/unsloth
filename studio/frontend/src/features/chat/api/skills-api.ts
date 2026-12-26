@@ -15,12 +15,12 @@ export { SKILL_MENTION_PATTERN } from "./skill-tools";
 export type SkillRecord = {
   name: string;
   description: string;
-  source: "agents" | "claude" | "bundled";
+  source: "project" | "agents" | "claude" | "bundled";
   enabled: boolean;
   valid: boolean;
   shadowed: boolean;
   linked?: boolean;
-  shadowed_by?: "agents" | "claude" | "bundled" | null;
+  shadowed_by?: "project" | "agents" | "claude" | "bundled" | null;
   error?: string | null;
   license?: string | null;
   compatibility?: string | null;
@@ -144,7 +144,19 @@ export function listSkills(force = false): Promise<readonly SkillRecord[]> {
   return request;
 }
 
-// Pin an unset switch first, or unticking the last skill would read as Skills off.
+export async function fetchProjectSkills(projectId: string): Promise<readonly SkillRecord[]> {
+  const response = await authFetch(`/api/skills?project_id=${encodeURIComponent(projectId)}`);
+  return parseResponse<SkillRecord[]>(response);
+}
+
+export async function fetchFolderSkills(
+  projectId: string,
+): Promise<{ folder: string | null; skills: SkillRecord[] }> {
+  const response = await authFetch(`/api/skills/projects/${encodeURIComponent(projectId)}/folder`);
+  return parseResponse(response);
+}
+
+// Pin an unset switch first, or unticking the last skill reads as Skills off.
 function pinSkillsSwitch(): void {
   const { on, setOn } = useSkillsSwitchStore.getState();
   if (on !== null) {
@@ -157,7 +169,7 @@ function pinSkillsSwitch(): void {
   );
 }
 
-// Sends wait on these, or a mention picked just before sending could go out still disabled.
+// Sends wait on these, or a just-picked mention could go out still disabled.
 const enabling = new Set<Promise<SkillRecord>>();
 
 export async function setSkillEnabled(
@@ -174,12 +186,13 @@ export async function setSkillEnabled(
   return run;
 }
 
-async function putSkillEnabled(
+export async function putSkillEnabled(
   name: string,
   enabled: boolean,
+  projectId?: string,
 ): Promise<SkillRecord> {
   const response = await authFetch(
-    `/api/skills/${encodeURIComponent(name)}/enabled`,
+    `/api/skills/${encodeURIComponent(name)}/enabled${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -187,6 +200,7 @@ async function putSkillEnabled(
     },
   );
   const updated = await parseResponse<SkillRecord>(response);
+  if (projectId) return updated;
   requestGeneration += 1;
   publish({
     skills: snapshot.skills.map((skill) =>
@@ -206,7 +220,7 @@ async function putSkillEnabled(
   return updated;
 }
 
-/** set every skill state; null restores fresh-install defaults. */
+/** null restores fresh-install defaults. */
 export async function setAllSkillsEnabled(
   enabled: boolean | null,
 ): Promise<readonly SkillRecord[]> {
@@ -225,7 +239,6 @@ export async function setAllSkillsEnabled(
   publish({ skills, loading: false, initialized: true, error: null });
   channel?.postMessage("changed");
   void refreshContextUsage({ invalidate: true });
-  // Reset to defaults (null) unsets it again.
   if (enabled !== false) {
     useSkillsSwitchStore.getState().setOn(enabled);
   }
@@ -256,8 +269,10 @@ export async function createSkill(draft: SkillDraft): Promise<SkillRecord> {
   return created;
 }
 
-export async function getSkillManifest(name: string): Promise<SkillManifest> {
-  const response = await authFetch(`/api/skills/${encodeURIComponent(name)}`);
+export async function getSkillManifest(name: string, projectId: string | null = null): Promise<SkillManifest> {
+  const response = await authFetch(
+    `/api/skills/${encodeURIComponent(name)}${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+  );
   return parseResponse<SkillManifest>(response);
 }
 
@@ -362,7 +377,7 @@ export async function exportSkill(name: string): Promise<Blob> {
 // authFetch has no deadline, so a hung /api/skills must not stall the send.
 const SETTLE_TIMEOUT_MS = 3000;
 
-// Finish any in-flight fetch and re-read when the text names an unknown skill (pasted @mentions never refreshed).
+// Re-read on unknown names, since pasted @mentions never refreshed the catalog.
 export async function settleSkillsForText(text: string): Promise<void> {
   noteRecentSkills(Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => match[2] ?? "").filter(Boolean).reverse());
   const deadline = new Promise<void>((resolve) =>
@@ -370,7 +385,7 @@ export async function settleSkillsForText(text: string): Promise<void> {
   );
   if (enabling.size > 0) await Promise.race([Promise.allSettled([...enabling]), deadline]);
   if (pending) await Promise.race([pending.catch(() => undefined), deadline]);
-  // Usable entries only: an invalid, shadowed or disabled one may have been fixed since.
+  // Usable entries only: an unusable one may have been fixed since.
   const known = new Set(
     snapshot.skills
       .filter((skill) => skill.valid && !skill.shadowed && skill.enabled)
@@ -389,7 +404,6 @@ export async function settleSkillsForText(text: string): Promise<void> {
   }
 }
 
-// Skills are edited while Studio is open, so the dialog and @ re-read; throttled to one request per burst.
 export function refreshSkillsCatalog(maxAgeMs = 1500): void {
   if (pending || Date.now() - lastFetchedAt < maxAgeMs) return;
   void listSkills(true).catch(() => undefined);
@@ -408,7 +422,7 @@ export function useSkillsCatalog(): SkillsSnapshot {
   return value;
 }
 
-// The snapshot is module state, so a sign-out must drop it or the next account inherits it.
+// A sign-out must drop this module snapshot, or the next account inherits it.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     sessionEpoch += 1;

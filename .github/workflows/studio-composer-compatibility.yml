@@ -20,6 +20,7 @@ on:
       # `*` does not cross `/`, so the patterns above miss playwright_queue_localization.py.
       - 'tests/studio/*queue_localization*'
       - 'tests/studio/_playwright_robust.py'
+      - 'tests/studio/_shared_smoke_server.py'
       - 'tests/studio/_en_catalog.py'
       - '.github/workflows/studio-composer-compatibility.yml'
       - 'scripts/lockfile_supply_chain_audit.py'
@@ -39,21 +40,13 @@ concurrency:
 
 jobs:
   composer:
-    name: Composer (${{ matrix.os }}, ${{ matrix.suite }})
+    name: Composer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            suite: browsers
-          - os: macos-latest
-            suite: browsers
-          - os: windows-latest
-            suite: browsers
-          - os: macos-latest
-            suite: safari
+        os: [ubuntu-latest, macos-latest, windows-latest]
     defaults:
       run:
         shell: bash
@@ -76,29 +69,27 @@ jobs:
       - name: Audit dependencies
         run: python scripts/lockfile_supply_chain_audit.py
       - name: Install frontend dependencies without lifecycle scripts
+        id: npm
         working-directory: studio/frontend
         run: npm ci --ignore-scripts --no-fund --no-audit
-      # Runs first in every frontend lane so a long-chat typing regression fails within minutes;
-      # ratio, not timing: selector matching per keystroke, 200-turn over 40-turn chat, plus :has()
-      # budget; slow runners pass.
+      # The typing gate has one owner per OS (tests/studio/test_browser_gates_have_one_owner.py): Linux
+      # and Windows run it in studio-frontend-ci.yml, macOS here. Runs first so a long-chat typing
+      # regression fails within minutes; ratio, not timing: selector matching per keystroke, 200-turn
+      # over 40-turn chat, plus :has() budget; slow runners pass.
       - name: Chromium for the long-chat typing gate
-        working-directory: ${{ github.workspace }}
-        shell: bash
+        if: matrix.os == 'macos-latest'
         timeout-minutes: 10
-        env:
-          APT_ACQUIRE_RETRIES: '0'
         run: |
           python -m pip install 'playwright>=1.45,<2'
           python -m playwright install chromium
-          if [ "$RUNNER_OS" = Linux ] && ! python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()"; then
-            bash .github/scripts/retry-with-apt-lock.sh python -m playwright install-deps chromium
-          fi
       - name: Browser gate for long-chat typing cost
-        working-directory: ${{ github.workspace }}
-        shell: bash
+        if: matrix.os == 'macos-latest'
         timeout-minutes: 15
         run: python tests/studio/playwright_long_thread_gate.py
+      # From here on also after a red typing gate, so the browser and Safari checks keep their own verdicts.
       - name: Create isolated test environment
+        id: env
+        if: ${{ !cancelled() && steps.npm.outcome == 'success' }}
         run: |
           # Chrome/Edge abort when their TMPDIR socket path exceeds 107 bytes; RUNNER_TEMP is short.
           mkdir -p "$RUNNER_TEMP/qv"
@@ -118,10 +109,12 @@ jobs:
               path_file.write(str(bin_dir) + "\n")
           PY
       - name: Install browser engines
-        if: matrix.suite == 'browsers'
+        id: engines
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         timeout-minutes: 10
         run: python -m playwright install chromium firefox webkit
       - name: Install Linux browser libraries
+        id: libraries
         if: runner.os == 'Linux'
         timeout-minutes: 10
         env:
@@ -141,11 +134,11 @@ jobs:
               python -m playwright install-deps chromium firefox webkit
           fi
       - name: Queue engine and composer regressions
-        if: matrix.suite == 'browsers'
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         working-directory: studio/frontend
         run: node --experimental-strip-types --test tests/composer-*.test.ts tests/prompt-queue-*.test.ts tests/model-lifecycle-gate.test.ts tests/loading-model-selection.test.ts tests/pre-stream-run-reservation.test.ts tests/auto-compaction-settings.test.ts
       - name: Browser simulations
-        if: matrix.suite == 'browsers'
+        if: ${{ !cancelled() && steps.engines.outcome == 'success' && steps.libraries.outcome != 'failure' }}
         run: |
           mkdir -p temp/queue-validation/compatibility
           status=0
@@ -160,13 +153,20 @@ jobs:
             # The retry logs the browser process too (launch, stderr, exit), so a webkit
             # target that closes twice leaves why in the artifact instead of only
             # TargetClosedError. Seen on two unrelated PRs, not reproducible off the runner.
-            if DEBUG=pw:browser "$@" >> "$log" 2>&1; then
+            if DEBUG=pw:browser env -u BASE_URL -u PW_BASE_URL "$@" >> "$log" 2>&1; then
               echo "::notice::$* passed on $browser after one retry"
               return 0
             fi
             echo "::error::$* failed twice on $browser"
             return 1
           }
+          # One dev server for every first attempt, so the pages compile once and not in each of the
+          # 20 driver runs. The retry unsets the URL and boots its own server.
+          python tests/studio/_shared_smoke_server.py --port 5430 \
+            > temp/queue-validation/compatibility/vite.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          export BASE_URL=http://127.0.0.1:5430 PW_BASE_URL=http://127.0.0.1:5430
           for browser in chromium firefox webkit chrome msedge; do
             export PW_ENGINE=chromium
             unset PW_CHANNEL PW_EXECUTABLE
@@ -174,6 +174,8 @@ jobs:
               firefox|webkit) export PW_ENGINE="$browser" ;;
               chrome|msedge) export PW_CHANNEL="$browser" ;;
             esac
+            # One at a time: the queue driver limits the frame time of a drag, and with three browsers
+            # at once a menu item in WebKit did not settle within 30 s.
             run_driver "temp/queue-validation/compatibility/$browser-queue.log" \
               python tests/studio/playwright_prompt_queue_actions.py || status=1
             run_driver "temp/queue-validation/compatibility/$browser-composer.log" \
@@ -185,7 +187,8 @@ jobs:
           done
           exit "$status"
       - name: Native Safari simulations
-        if: ${{ !cancelled() && matrix.suite == 'safari' }}
+        # In the macOS job, not one of its own: a macOS slot for one minute of checks costs four.
+        if: ${{ !cancelled() && steps.env.outcome == 'success' && matrix.os == 'macos-latest' }}
         run: |
           sudo safaridriver --enable
           python tests/studio/selenium_composer_safari.py
@@ -193,7 +196,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: composer-${{ runner.os }}-${{ matrix.suite }}
+          name: composer-${{ runner.os }}
           path: temp/queue-validation/compatibility
           retention-days: 7
           if-no-files-found: warn

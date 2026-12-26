@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The offload path keeps the VAE on the CUDA card when its free VRAM holds the tiled decode, else the CPU VAE."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -28,6 +26,8 @@ from core.inference.sd_cpp_args import (
     offload_flags,
 )
 from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB
+
+from ._sparse_file import extend_sparse
 
 VAE_MIB = 320
 
@@ -76,12 +76,11 @@ def test_gpu_vae_flags(policy):
     assert "--offload-to-cpu" in flags and "--clip-on-cpu" in flags
     assert flags.count("--vae-tiling") == 1
     assert flags[-2:] == ["--vae-tile-size", "512"]
-    # The device pin then keeps the VAE on the card and the text encoder on the CPU.
     assert device_backend_flags("CUDA0", flags) == ["--backend", "diffusion=CUDA0,te=cpu,vae=CUDA0"]
 
 
 def test_video_opt_out_is_unchanged():
-    """video.py drops --vae-on-cpu without a tile size: still the bare --vae-tiling."""
+    """video.py drops --vae-on-cpu without a tile size."""
     flags = offload_flags(OFFLOAD_MODEL, vae_tiling = False, diffusion_fa = True, vae_on_cpu = False)
     assert (
         "--vae-on-cpu" not in flags and "--vae-tile-size" not in flags and "--vae-tiling" in flags
@@ -91,13 +90,12 @@ def test_video_opt_out_is_unchanged():
 def _files(tmp_path, vae_mib: int = VAE_MIB) -> SimpleNamespace:
     path = tmp_path / "vae.safetensors"
     with open(path, "wb") as f:
-        f.truncate(vae_mib << 20)
+        extend_sparse(f, vae_mib << 20)
     return SimpleNamespace(diffusion_model = None, vae = str(path))
 
 
 @pytest.fixture
 def card(monkeypatch):
-    """Pixel-unit build, no VRAM Budget, RAM tile stub; returns a setter for the card's (free, total) reading."""
     from core.inference import diffusion_memory
 
     monkeypatch.delenv(GPU_VAE_ENV, raising = False)
@@ -176,7 +174,7 @@ def test_other_accelerators_keep_the_cpu_vae(tmp_path, card, klass):
 
 
 def test_off_torch_vulkan_card_keeps_the_vae_on_the_card(tmp_path, card):
-    """An AMD / Intel card torch cannot see auto-offloads on Vulkan; its sysfs reading sizes the decode."""
+    """An AMD / Intel card torch cannot see; its sysfs reading sizes the decode."""
     seen = card(CARD_RESERVE_MIB + _need(512))
     flags = backend_mod._offload_vae_flags(
         OFFLOAD_MODEL,
@@ -191,7 +189,7 @@ def test_off_torch_vulkan_card_keeps_the_vae_on_the_card(tmp_path, card):
 
 
 def test_unread_vulkan_card_keeps_the_cpu_vae(tmp_path, card):
-    """Windows AMD / Intel Vulkan: no sysfs reading, so the CPU VAE stays."""
+    """Windows AMD / Intel Vulkan has no sysfs reading."""
     card(None, None)
     assert "--vae-on-cpu" in _flags(tmp_path, klass = "vulkan")
 
@@ -283,8 +281,7 @@ def test_te_kill_switch_through_the_backend(tmp_path, card, monkeypatch):
 @pytest.mark.parametrize("free", [10**6, CARD_RESERVE_MIB + _need(512)])
 @pytest.mark.parametrize("cpu_tile", [768, None])
 def test_cpu_backend_restart_gets_the_cpu_vae_flags(tmp_path, card, monkeypatch, free, cpu_tile):
-    # A restart onto the CPU backend decodes in host RAM: it gets the flags the CPU VAE path sends, not the GPU
-    # VAE's VRAM-sized tile.
+    # A CPU-backend restart decodes in host RAM, so it must not get the VRAM-sized tile.
     card(free)
     monkeypatch.setattr(backend_mod, "_cpu_vae_tile_size", lambda files, binary: cpu_tile)
     flags = _flags(tmp_path)

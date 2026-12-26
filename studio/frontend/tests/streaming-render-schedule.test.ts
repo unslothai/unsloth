@@ -593,8 +593,7 @@ test("unterminated HTML delimiters do not rescan the remaining reply", () => {
   );
 });
 
-// Scope decides what is committed, so it cannot follow the reply's line ending.
-// This label is 999 normalised, 1000 raw under CRLF.
+// Scope must not follow the line ending.
 test("the render scope does not depend on the reply's line ending", () => {
   const label = `foo${" ".repeat(995)}`;
   const usage = `Before [reference][foo].\n\n${paragraphs(20)}`;
@@ -695,19 +694,84 @@ test("single-dollar parity affects the retained tail repair", () => {
   }
 });
 
-test("a code character class matches Streamdown's own footnote short-circuit", () => {
-  const escaped = `\`\`\`js\nconst token = /[^\\s]+/;\n\`\`\`\n\n${paragraphs(100)}`;
-  const render = new IncrementalMarkdownCache().update(escaped);
-  assert.ok(render.markdown.length < escaped.length / 4);
+test("a character class in code is not a footnote", () => {
+  // Streamdown's splitter tests raw text, code included.
+  const later = paragraphs(100);
+  for (const code of [
+    "```js\nconst re = /[^a-z]/;\n```",
+    "~~~py\nre.sub(r'[^0-9]:', '')\n~~~",
+    "1. Strip it:\n\n   ```js\n   s.replace(/[^\\w-]|[^a-z]/g, '')\n   ```",
+    "> ```js\n> /[^a-z]/\n> ```",
+    "Use `[^a-z0-9]` here.",
+  ]) {
+    const source = `${code}\n\n${later}`;
+    const cache = new IncrementalMarkdownCache();
+    let render = cache.update("");
+    for (let length = 1; length <= code.length + 2; length += 1) {
+      render = cache.update(source.slice(0, length));
+      assert.equal(
+        (cache as unknown as { fullDocumentMode: boolean }).fullDocumentMode,
+        false,
+        source.slice(0, length),
+      );
+    }
+    render = cache.update(source);
+    assert.ok(render.markdown.length < source.length / 4, code);
+    const blocks = parseMarkdownIntoRenderableBlocks(source);
+    assert.deepEqual(render.parseMarkdownIntoBlocks(render.markdown), blocks);
+    // The split of the same reply without anything that looks like a footnote.
+    assert.deepEqual(
+      blocks.map((block) => block.replaceAll("^", "")),
+      parseMarkdownIntoBlocks(source.replaceAll("^", "")),
+    );
+  }
+});
 
-  const matching = `\`\`\`js\nconst re = /[^a-z]/;\n\`\`\`\n\n${paragraphs(100)}`;
-  assert.equal(parseMarkdownIntoBlocks(remend(matching)).length, 1);
-  const fallback = new IncrementalMarkdownCache().update(matching);
-  assert.equal(fallback.markdown, remend(matching));
-  assert.deepEqual(
-    fallback.parseMarkdownIntoBlocks(fallback.markdown),
-    parseMarkdownIntoBlocks(remend(matching)),
-  );
+test("a footnote in prose keeps the reply in one document beside code", () => {
+  const fence = "```js\nconst re = /[^a-z]/;\n```\n\n";
+  for (const prose of [
+    "A claim[^1].\n\n[^1]: The note.\n\n",
+    "A claim[^a-z].\n\n",
+    "[^a-z]: The note.\n\n",
+    "- A claim[^1]\n\n  ```js\n  /[^a-z]/\n  ```\n\n",
+    "> A claim[^1]\n>\n> ```js\n> /[^a-z]/\n> ```\n\n",
+    "1. A claim\n\n   [^a-z]: The note.\n\n",
+    "Escaped \\`[^1]\\` ticks.\n\n",
+    // The ticks pair up wrongly here; the definition alone still decides.
+    "\\` A claim[^1] `\n\n[^1]: The note.\n\n",
+  ]) {
+    for (const source of [prose + fence, fence + prose, `${fence}${prose}${fence}`]) {
+      assert.deepEqual(parseMarkdownIntoRenderableBlocks(source), [source]);
+      const cache = new IncrementalMarkdownCache();
+      let render = cache.update("");
+      for (let length = 1; length <= source.length; length += 1) {
+        render = cache.update(source.slice(0, length));
+      }
+      assert.deepEqual(render.parseMarkdownIntoBlocks(render.markdown), [
+        repairStreamingMarkdown(source),
+      ]);
+    }
+  }
+});
+
+test("the render key moves once per footnote label, also when the reply starts with code", () => {
+  for (const before of [
+    "A claim[^1] and[^2].\n\n",
+    "```js\nconst re = /[^a-z]/;\n```\n\nA claim[^1] and[^2].\n\n",
+    "~~~\ncode\n~~~\n\nA claim[^1] and[^2].\n\n",
+    "    code\n\nA claim[^1] and[^2].\n\n",
+  ]) {
+    const source = `${before}[^1]: The first note.\n[^2]: The second.\n`;
+    const keys = new Set<string>();
+    for (let length = 1; length <= source.length; length += 1) {
+      keys.add(markdownRenderKey(source.slice(0, length)));
+    }
+    assert.deepEqual(
+      [...keys],
+      ["blocks", "document:[^1]:", "document:[^1]:\n[^2]:"],
+      before,
+    );
+  }
 });
 
 test("a marker the reply never closes gives up on the retained prefix", () => {

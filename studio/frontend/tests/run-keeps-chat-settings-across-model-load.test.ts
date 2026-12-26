@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A send that waits on a model load must not pick up the settings of the chat opened meanwhile.
+// A send awaiting a model load keeps its own chat's settings.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -181,7 +181,7 @@ test("chat A's Code-off under Full access holds after chat B picks Ask for appro
   assert.equal(codeToolsOn(run), false);
 });
 
-// The adapter's post-wait block, lifted from source: importing the adapter drags in stores and network.
+// Lifted from source: importing the adapter drags in stores and network.
 const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
 const selectionStart = ADAPTER.indexOf(
   "      const liveRuntime = useChatRuntimeStore.getState();",
@@ -198,6 +198,7 @@ const selectRunRuntime = new Function(
   "withRunThreadScopedSettings",
   "withLoadedModelOverrides",
   "mergeQueuedModelCapabilities",
+  "queuedEmptyModelSampling",
   `let runtime;\n${ts.transpileModule(ADAPTER.slice(selectionStart, selectionEnd), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
   }).outputText}\nreturn runtime;`,
@@ -238,6 +239,24 @@ test("the adapter keeps the sent chat's settings when another chat is on screen"
   assert.equal(run.params.temperature, 0.2);
   assert.equal(run.params.checkpoint, "unsloth/new-model-GGUF");
   assert.equal(run.supportsTools, true);
+});
+
+test("a turn queued before its model resolved runs on that model's engine", () => {
+  const runQueued = (queuedOn: string, loadedOn: string, resolved: object | null) => {
+    const live = loadedB({ loadedEngine: loadedOn });
+    const queued = { ...chatState({}, { checkpoint: "" }), loadedEngine: queuedOn };
+    return selectRunRuntime(
+      { getState: () => live }, queued, resolved, live, live, "chat-a",
+      withRunThreadScopedSettings, (run: unknown) => run, () => [],
+      () => ({}),
+    ) as unknown as { loadedEngine: string };
+  };
+  for (const [stale, loaded] of [["auto", "vllm"], ["vllm", "auto"]]) {
+    const resolved = { checkpoint: "org/next", loadedEngine: loaded };
+    // An external chat stays on screen with its own engine field; the resolved model's wins.
+    assert.equal(runQueued(stale, stale, resolved).loadedEngine, loaded);
+    assert.equal(runQueued(stale, loaded, null).loadedEngine, loaded);
+  }
 });
 
 test("the adapter reads the live store while the sent chat is still on screen", () => {
@@ -356,9 +375,9 @@ test("chat A's Think on a new model is what that model's load set", () => {
 });
 
 test("a load that leaves the model in place keeps chat A's effective values", () => {
-  // Kimi: Think on suppressed Search without persisting it; the chat's record still has Search on.
+  // Kimi's Think suppresses Search without persisting it; the chat's record keeps Search on.
   const model = { params: { checkpoint: "kimi::kimi-k2.6" }, activeGgufVariant: null };
-  // A rolled-back load restores the variant as null where the send may have had none at all.
+  // A rolled-back load restores the variant as null where the send may have had none.
   const atSend = chatState(
     { reasoningEnabled: true, toolsEnabled: false, ...model, activeGgufVariant: undefined },
     model.params,

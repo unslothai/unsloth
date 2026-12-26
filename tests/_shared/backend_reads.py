@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fails a test that reads an area it is not listed under. Nightly only: xdist order decides which test fills a shared cache first."""
+"""Nightly only: xdist order decides which test fills a shared cache first."""
 
 import importlib.util
 import os
@@ -17,6 +17,7 @@ _spec = importlib.util.spec_from_file_location(
 )
 plan = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(plan)
+LOADED_BY_THE_BACKEND = plan.loaded_by_the_backend()
 
 
 def area_of(path: str) -> str | None:
@@ -25,9 +26,9 @@ def area_of(path: str) -> str | None:
     if not path.startswith(root):
         return None
     path = path[len(root) :].replace(os.sep, "/")
-    # __pycache__/<name>.cpython-313.pyc stands for <name>.py in the same folder.
+    # A __pycache__ .pyc stands for its .py in the same folder.
     path = re.sub(r"__pycache__/([^/.]+)\.[^/]*$", r"\1.py", path)
-    if path.startswith(plan.EVERY_FILE) or path in plan.LOADED_BY_THE_BACKEND:
+    if path.startswith(plan.EVERY_FILE) or path in LOADED_BY_THE_BACKEND:
         return None
     return next((name for name, prefixes in plan.AREAS.items() if path.startswith(prefixes)), None)
 
@@ -77,7 +78,7 @@ class Recorder:
         missing = self.missing(name)
         assert not missing, (
             f"{name} reads {missing}, and a pull request that changes only that would not run it. In "
-            f".github/scripts/backend_ci_plan.py add the file to LOADED_BY_THE_BACKEND, or the test to UNNAMED."
+            f".github/scripts/backend_ci_plan.py add the file to LOADED_THROUGH_OTHERS, or the test to UNNAMED."
         )
 
 

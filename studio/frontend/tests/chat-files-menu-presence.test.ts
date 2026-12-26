@@ -27,6 +27,9 @@ const common = {
   "@/components/file-viewer": {
     looksLikeText: async (blob: Blob) => !(await blob.text()).includes("\0"),
   },
+  "@/components/assistant-ui/math-block-containment": {
+    engineFindsSkippedContent: () => true,
+  },
   "../attachment-content": {
     decodeHtmlAttachmentBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
   },
@@ -48,7 +51,10 @@ test("new inventories only build file groups and rows while the popover content 
   const children = (props: { children: React.ReactNode }) => props.children;
   const group = t.mock.fn(groupChatFiles);
   const outputs = t.mock.fn((list: ChatFile[]) => list);
-  const { ChatFilesMenu } = loadWithStubs<{ ChatFilesMenu: React.FC }>(
+  const { ChatFilesMenu, ActivityPages } = loadWithStubs<{
+    ChatFilesMenu: React.FC;
+    ActivityPages: React.FC<{ page: string; docked: boolean }>;
+  }>(
     new URL("chat-files-menu.tsx", components),
     {
       ...common,
@@ -99,7 +105,8 @@ test("new inventories only build file groups and rows while the popover content 
       "../hooks/use-chat-projects": { useChatProjects: () => ({ projects: [] }) },
       "../stores/activity-sidebar-store": {
         useActivitySidebar: (select: (s: { open: boolean }) => unknown) => select({ open: false }),
-        useActivitySidebarFits: () => true,
+        useActivitySidebarFits: () => false,
+        useActivitySidebarShown: () => false,
       },
       "@/features/library": {
         formatSize: (bytes: number | null) =>
@@ -145,7 +152,7 @@ test("new inventories only build file groups and rows while the popover content 
       "@assistant-ui/react": {},
       "../chat-project-scope": {},
       "../stores/chat-runtime-store": {},
-      "../utils/rewind": {},
+      "../utils/rewind": { userPromptPreview: (text: string) => text },
       "./chat-file-icon": {
         CHAT_FILE_ICON_BUTTON: "",
         ChatFileIcon: () => null,
@@ -171,12 +178,29 @@ test("new inventories only build file groups and rows while the popover content 
   present = true;
   assert.match(render(), /data-chat-file="1"/);
   assert.ok(outputs.mock.callCount() > 0);
+
+  const skipped = (tag: string) => {
+    const html = renderToStaticMarkup(
+      React.createElement(ActivityPages, { page: "files", docked: true }),
+    );
+    const tags = html.match(new RegExp(`<${tag}\\b[^>]*>`, "g")) ?? [];
+    return [tags.filter((it) => it.includes("content-visibility:auto")).length, tags.length];
+  };
+  const prompted = (id: number, promptId: string): ChatFile => ({
+    ...file(id),
+    prompt: { id: promptId, text: promptId },
+  });
+  files = Array.from({ length: 60 }, (_, i) => prompted(i, `p${i}`));
+  assert.deepEqual(skipped("section"), [60, 60]);
+  files = Array.from({ length: 60 }, (_, i) => prompted(i, "p"));
+  assert.deepEqual(skipped("li"), [60, 60]);
 });
 
 test("a clicked file opens in the browser panel, as a page or as a file", async () => {
   const pages: unknown[] = [];
   const views: unknown[] = [];
   const types: (string | undefined)[] = [];
+  const origins: unknown[] = [];
   const opened: {
     name: string;
     key?: string;
@@ -210,8 +234,10 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
         key?: string;
         diff?: string;
         contentType?: string;
+        sandbox?: unknown;
       }) => {
         types.push(input.contentType);
+        origins.push(input.sandbox);
         void input.blob.text().then((text) =>
           opened.push({
             name: input.name,
@@ -336,6 +362,10 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     await openChatFile({ ...file(5), name: "Makefile" }, { load: async () => new Blob([bytes], { type: "application/octet-stream" }) });
     assert.equal(types.at(-1), type);
   }
+
+  const picked = { ...file(6), name: "offer.md", sandbox: { sessionId: "project-shop", name: "letters/offer.md" } };
+  await openChatFile(picked, { load: async () => new Blob(["Dear"], { type: "text/markdown" }) });
+  assert.deepEqual(origins.at(-1), { sessionId: "project-shop", file: "letters/offer.md" }, "Request edits needs its place");
 
   panel = false;
   assert.equal(await openChatFile(snippet), false);

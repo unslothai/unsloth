@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A metric censored at some rungs must not print as a ladder number; the refusal labels, not raises."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ MEASURED_RUNG = "r100K"
 
 
 def _payload(tmp_path: Path) -> Path:
-    """A standard-tier ladder where `open_ms` answers at 100K and is censored at 500K."""
     rows: list[dict] = [
         {
             "row_type": "run_meta",
@@ -85,7 +82,6 @@ def _payload(tmp_path: Path) -> Path:
 
 
 def test_the_pooling_path_consults_the_censoring_guard(tmp_path):
-    """The guard is reachable from production code, not only from its own test."""
     path = _payload(tmp_path)
     found = floor_table.partial_censoring([path])
     assert "reasoning_toggle.open_ms" in found, (
@@ -97,7 +93,6 @@ def test_the_pooling_path_consults_the_censoring_guard(tmp_path):
 
 
 def test_the_partial_metric_is_marked_unpoolable_and_denied_a_verdict(tmp_path):
-    """It keeps its numbers, loses its claim to the ladder, and cannot clear a gate."""
     path = _payload(tmp_path)
     stats = floor_table.summarise([path])
     assert stats["reasoning_toggle.open_ms"]["poolable"] is False
@@ -107,7 +102,6 @@ def test_the_partial_metric_is_marked_unpoolable_and_denied_a_verdict(tmp_path):
 
 
 def test_the_rendered_table_says_so_where_the_number_is_printed(tmp_path, capsys):
-    """The caveat has to travel with the row, because rows get copied out of tables into prose."""
     path = _payload(tmp_path)
     floor_table.render([path], "PAIRED PER-METRIC TABLE")
     printed = capsys.readouterr().out
@@ -127,7 +121,6 @@ def test_the_rendered_table_says_so_where_the_number_is_printed(tmp_path, capsys
 
 
 def test_a_metric_censored_at_every_rung_is_not_a_partial_case(tmp_path):
-    """Censored at every rung is not partial; refusing it too would fire far more often than asked."""
     rows = [
         {"row_type": "run_meta", "tier": "standard", "session_id": "s1", "corpus_hash": "abc"},
     ]
@@ -150,7 +143,7 @@ def test_a_metric_censored_at_every_rung_is_not_a_partial_case(tmp_path):
 
 
 def _peer_censored_payload(tmp_path: Path) -> Path:
-    """open_ms censors above 100K; close_ms is discarded with the failed action and not marked censored."""
+    """close_ms is discarded with the failed action and is not marked censored."""
     rows: list[dict] = [
         {
             "row_type": "run_meta",
@@ -203,7 +196,6 @@ def _peer_censored_payload(tmp_path: Path) -> Path:
 
 
 def test_a_timing_discarded_with_its_action_counts_as_censored(tmp_path):
-    """A timing discarded with its failed action counts as censored, or it is pooled from the survivors."""
     path = _peer_censored_payload(tmp_path)
     found = floor_table.partial_censoring([path])
     assert "reasoning_toggle.close_ms" in found, (
@@ -216,7 +208,6 @@ def test_a_timing_discarded_with_its_action_counts_as_censored(tmp_path):
 
 
 def test_a_fully_measured_action_is_still_poolable(tmp_path):
-    """The rule must not mark everything: an action that passed keeps its verdict."""
     path = _payload(tmp_path)
     stats = floor_table.summarise([path])
     assert stats["keystroke.p50_ms"].get("poolable") is not False
@@ -224,7 +215,6 @@ def test_a_fully_measured_action_is_still_poolable(tmp_path):
 
 
 def _within_rung_payload(tmp_path: Path) -> Path:
-    """A single rung on the settle budget, where only the slow repetitions censor and the rest do not."""
     rows: list[dict] = [
         {
             "row_type": "run_meta",
@@ -281,7 +271,6 @@ def _within_rung_payload(tmp_path: Path) -> Path:
 
 
 def test_censoring_within_a_single_rung_is_still_partial(tmp_path):
-    """Censoring within one rung is still partial; comparing rung-name sets cannot see it."""
     path = _within_rung_payload(tmp_path)
     stats = floor_table.summarise([path])["reasoning_toggle.open_ms"]
     assert stats["n"] == 1, "fixture no longer reproduces the survivorship case"
@@ -294,7 +283,6 @@ def test_censoring_within_a_single_rung_is_still_partial(tmp_path):
 
 
 def test_a_metric_measured_on_every_completed_cell_is_untouched(tmp_path):
-    """The cell-granular rule must not fire on a payload with nothing censored at all."""
     path = _within_rung_payload(tmp_path)
     rows = [r for r in floor_table.read_rows(path)]
     for r in rows:
@@ -306,8 +294,6 @@ def test_a_metric_measured_on_every_completed_cell_is_untouched(tmp_path):
 
 
 def test_a_ladder_split_across_shards_is_judged_as_one_result(tmp_path):
-    """Censoring is judged over all shards at once, or a ladder split across files escapes refusal."""
-
     def shard(name: str, rung: str, censored: bool) -> Path:
         rows: list[dict] = [
             {
@@ -358,7 +344,7 @@ def test_a_ladder_split_across_shards_is_judged_as_one_result(tmp_path):
 
 
 def test_one_shards_failed_cell_does_not_censor_another_shards_good_one(tmp_path):
-    """Shards repeat cell ids, so one shard's failed cell must not censor another shard's completed one."""
+    """Shards repeat cell ids."""
 
     def shard(name: str, sess: str, failed: set[str]) -> Path:
         rows: list[dict] = [

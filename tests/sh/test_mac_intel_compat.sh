@@ -495,8 +495,7 @@ echo "=== Apple Silicon x86_64 (Rosetta) venv rebuild ==="
 
 # Extract the real guard block (comment header down to its column-0 fi).
 _GUARD_FILE=$(mktemp)
-# The guard calls these helpers; without them the check never fires. The awk anchors on the
-# "independent Apple Silicon venv" substring; keep that wording in install.sh.
+# The awk anchors on "independent Apple Silicon venv"; keep that wording in install.sh.
 {
     printf 'substep() { :; }\n'
     sed -n '/^PYTHON_SKIP=/p' "$INSTALL_SH"
@@ -519,8 +518,6 @@ if [ ! -s "$_GUARD_FILE" ]; then
     echo "  FAIL: could not extract Apple Silicon venv guard from install.sh"
     FAIL=$((FAIL + 1))
 else
-    # Prints "<final_arch> <final_ver> | <recreate_selectors>". The uv stub maps cpython-3.12-*
-    # to arm64 3.12.7 and cpython-3.13-* to arm64 $REBUILD_313_VERSION.
     _RUNNER=$(mktemp)
     cat > "$_RUNNER" << 'RUNNER_EOF'
 GUARD="$1"; VENV_DIR="$2"

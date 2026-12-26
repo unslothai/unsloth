@@ -22,6 +22,14 @@ def _public(task: tool_tasks.ToolTask, lines: int) -> dict:
     return data
 
 
+@router.get("")
+async def list_tool_tasks(
+    thread_id: str = Query(..., min_length = 1, max_length = 128),
+    _subject: str = Depends(get_current_subject),
+):
+    return {"tasks": [_public(task, 0) for task in tool_tasks.thread_tasks(thread_id)]}
+
+
 @router.get("/by-label")
 async def get_tool_task_by_label(
     thread_id: str = Query(..., min_length = 1, max_length = 128),

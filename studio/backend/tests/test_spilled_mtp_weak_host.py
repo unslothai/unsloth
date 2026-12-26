@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto stands a spilled MoE's embedded MTP down on a host with too few decode threads."""
-
 from __future__ import annotations
 
 import sys
@@ -18,21 +16,20 @@ import core.inference.llama_cpp as lc  # noqa: E402
 import test_spilled_moe_auto_context as spilled  # noqa: E402
 
 
-# Studio main's plan for each measured box (Qwen4-35B-A3B UD-Q4_K_XL, planner replay):
-# (resident expert share, decode threads Studio sees, MTP stands down for the host)
+# (resident expert share, decode threads, MTP stands down)
 @pytest.mark.parametrize(
     "share, threads, weak",
     [
-        (0.345, 2, True),  # Kaggle T4 16 GB, 4 vCPU: MTP n1 -7% d0 / -12% 16K vs off
-        (0.317, 2, True),  # RTX 5060 Ti on an EPYC host held to 2 threads: -3% / -11%
-        (0.317, 23, False),  # the same box at its 23 threads: +8% / -2%
-        (0.317, 7, False),  # RTX 5060 Ti, Xeon E5-2667 v4 x8: loses, but not by threads (open)
-        (0.319, 8, False),  # RTX 4060 Ti, EPYC 7532 x16: +13% / +2%
-        (0.204, 3, False),  # RTX 3060 12 GB: the share floor already turns MTP off
-        (0.093, 8, False),  # RTX 3070 8 GB: the share floor already turns MTP off
-        (1.0, 2, False),  # nothing spilled
-        (None, 2, False),  # unpriceable share
-        (0.3, None, False),  # unpriceable threads
+        (0.345, 2, True),
+        (0.317, 2, True),
+        (0.317, 23, False),
+        (0.317, 7, False),  # loses, not by threads (open)
+        (0.319, 8, False),
+        (0.204, 3, False),
+        (0.093, 8, False),
+        (1.0, 2, False),
+        (None, 2, False),
+        (0.3, None, False),
     ],
 )
 def test_the_weak_host_rule_per_measured_box(share, threads, weak):
@@ -46,7 +43,7 @@ def test_the_thread_floor_is_three():
 
 
 def _weak_host(monkeypatch, threads):
-    # Above every share floor, so only the host decides.
+    # Above every share floor: only the host decides.
     monkeypatch.setattr(lc, "_spill_mtp_below_floor", lambda _share, **_kw: False)
     real = lc._spill_mtp_host_too_weak
     seen = []

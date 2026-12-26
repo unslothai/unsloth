@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_heavy_thread.py: real Thread with a heavy thread built in
-// whole cycles of mixed content; local runtime since delete uses thread.export/import.
-
 import { holdProgressiveMounts } from "@/components/assistant-ui/progressive-messages";
 import { Thread } from "@/components/assistant-ui/thread";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -25,20 +22,18 @@ import { type ReactElement, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./src/index.css";
 
-// This page takes a census of the whole thread and times actions against all of it, so every row
-// stays mounted: the state an open find bar or a print puts the app in.
+// Keep every row mounted: the census and timings cover the whole thread.
 holdProgressiveMounts();
 
-// Explicit allowlist, never a blanket `/api/` match: unlisted requests must trip the stray counter.
+// Explicit allowlist: unlisted /api/ requests must trip the stray counter.
 const STUBBED_API: ReadonlyArray<readonly [RegExp, string]> = [
-  // Fork-count badges, one GET per thread; answer with the real `{"counts":{}}` shape.
   [/\/api\/chat\/threads\/[^/]+\/forks$/, '{"counts":{}}'],
-  // The delete action's own persistence (synthetic remoteId is truthy).
   [/\/api\/chat\/threads\/[^/]+\/messages$/, '{"messages":[]}'],
   [/\/api\/chat\/threads\/[^/]+$/, "{}"],
-  // App fan-out on reopen, stubbed but recorded in `__stubbedApi`.
   [/\/api\/chat\/projects(\?|$)/, '{"projects":[]}'],
   [/\/api\/rag\/knowledge-bases(\?|$)/, '{"knowledge_bases":[]}'],
+  [/\/api\/mcp\/servers\/?(\?|$)/, "[]"],
+  [/\/api\/settings\/systemone$/, "{}"],
 ];
 
 const stubbedApiCalls: string[] = [];
@@ -62,7 +57,7 @@ window.fetch = (input, init) => {
   return realFetch(input, init);
 };
 
-// Content must be unique per block: code-plugin.ts caches highlighting on the exact source.
+// Content must be unique per block: highlighting is cached on exact source.
 
 const PROSE_SENTENCES = [
   "The reception of a long thread is decided by what the renderer does on every interaction, not by what it did once at load.",
@@ -192,7 +187,7 @@ function htmlArtifact(index: number, targetChars: number): string {
 }
 
 function svgFence(index: number, targetChars: number): string {
-  // No <script>, on*= or <foreignObject>: any of those disable the inline svg preview.
+  // A <script>, on*= or <foreignObject> would disable the inline svg preview.
   const open = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 160" width="320" height="160">`];
   const close = ["</svg>"];
   const body: string[] = [];
@@ -248,7 +243,7 @@ const PNG_DATA_URL =
 
 const pngCache = new Map<number, string>();
 
-/** Unique PNG per block. assistant-ui drops non png/jpeg/gif/webp data URLs, so no SVG. */
+/** assistant-ui drops non png/jpeg/gif/webp data URLs, so no SVG. */
 function pngDataUrl(index: number): string {
   const cached = pngCache.get(index);
   if (cached !== undefined) return cached;
@@ -343,7 +338,7 @@ function buildBlock(index: number): Block {
         ],
       };
     case 4:
-      // No text part: CodeExecutionToolUI force-closes once its message carries text.
+      // No text part: CodeExecutionToolUI force-closes once its message has text.
       return {
         user: ask,
         assistant: [
@@ -469,7 +464,7 @@ type Plan = {
   expectedPerCycle: Record<string, number>;
 };
 
-/** Per-cycle DOM expectations; assistant-ui silently drops bad image parts. */
+/** assistant-ui silently drops bad image parts. */
 const EXPECTED_PER_CYCLE: Record<string, number> = {
   images: 3,
   toolParts: 2,
@@ -477,7 +472,7 @@ const EXPECTED_PER_CYCLE: Record<string, number> = {
   codeExecutionPanes: 2,
   artifactCards: 2,
   codeBlocks: 7,
-  /* Code characters, not tokens: deferred fences render as plain shells. 12,660 per cycle. */
+  /* Code characters, not tokens: deferred fences render as plain shells. */
   codeChars: 12000,
 };
 
@@ -553,7 +548,6 @@ function HeavyThreadApi({
         aui.thread().import(ExportedMessageRepository.fromArray(messages));
         return { ...built.plan, messages: messages.length };
       },
-      /** Gap below the last mounted row, measured to the viewport bottom edge. */
       gapMetrics(): Record<string, number> {
         const element = api.viewport();
         if (!element) return { ok: 0 };
@@ -584,7 +578,7 @@ function HeavyThreadApi({
         aui.thread().import(ExportedMessageRepository.fromArray(seeded.current));
         return seeded.current.length;
       },
-      /** Radix unmounts collapsed content, so open the cards to measure result panes. */
+      /** Radix unmounts collapsed content, so open cards to measure result panes. */
       expandTools(): number {
         const triggers = Array.from(
           document.querySelectorAll<HTMLElement>('[data-slot="tool-fallback-trigger"]'),
@@ -603,7 +597,7 @@ function HeavyThreadApi({
       isOpen(): boolean {
         return mounted;
       },
-      /** Cheap single query for polling; counts() is too expensive at large sizes. */
+      /** counts() is too expensive to poll at large sizes. */
       messageCount(): number {
         return document.querySelectorAll("[data-role]").length;
       },
@@ -618,14 +612,12 @@ function HeavyThreadApi({
           domNodes: document.getElementsByTagName("*").length,
           codeBlocks: document.querySelectorAll("pre").length,
           highlightedTokens: document.querySelectorAll("pre code span").length,
-          /* Characters, not tokens: deferred shells hold the same text node. */
           codeChars: Array.from(document.querySelectorAll("pre code")).reduce(
             (total, node) => total + (node.textContent?.length ?? 0),
             0,
           ),
           fenceBlocks: document.querySelectorAll('[data-streamdown="code-block"]').length,
           deferredFences: document.querySelectorAll("[data-unsloth-fence-deferred]").length,
-          /* Neither deferred nor highlighted at rest; a settled thread must hold none. */
           unhighlightedMountedFences: Array.from(
             document.querySelectorAll('[data-streamdown="code-block"]'),
           ).filter(
@@ -634,14 +626,14 @@ function HeavyThreadApi({
               block.querySelector("pre code span") === null,
           ).length,
           toolParts: document.querySelectorAll(".aui-tool-fallback-root").length,
-          // Present whether open or shut, so never gate a wait on it; use codeExecutionPanes.
+          // Present open or shut, so never gate a wait on it; use codeExecutionPanes.
           collapsibleOutputs: document.querySelectorAll(
             '[data-slot="tool-fallback-content"]',
           ).length,
           codeExecutionPanes: document.querySelectorAll(
             '[data-slot="tool-fallback-content"] pre',
           ).length,
-          // ArtifactCard has no class; the accessible name is its stable handle.
+          // ArtifactCard has no class; match its accessible name.
           artifactCards: document.querySelectorAll('button[aria-label^="Open "]').length,
           images: document.querySelectorAll("img").length,
           katexNodes: document.querySelectorAll(".katex").length,
@@ -664,7 +656,7 @@ function HeavyThreadApi({
       composer(): HTMLTextAreaElement | null {
         return document.querySelector<HTMLTextAreaElement>(".aui-composer-input");
       },
-      /** Read from the runtime: the textarea would just echo what the caller wrote. */
+      /** Read from the runtime: the textarea would just echo the caller's write. */
       composerText(): string {
         return aui.composer().getState().text;
       },
@@ -675,7 +667,7 @@ function HeavyThreadApi({
         const messages = document.querySelectorAll<HTMLElement>('[data-role="assistant"]');
         return messages[messages.length - 1] ?? null;
       },
-      /** TooltipIconButton puts the name in an sr-only span, so match on text. */
+      /** The button name is in an sr-only span, so match on text. */
       actionButton(label: string): HTMLButtonElement | null {
         const last = api.lastAssistantMessage();
         if (!last) return null;
@@ -707,7 +699,6 @@ function Harness(): ReactElement {
   );
 }
 
-// A memory router avoids per-render useRouter console warnings without the app shell.
 const rootRoute = createRootRoute({ component: Harness });
 const router = createRouter({
   routeTree: rootRoute,

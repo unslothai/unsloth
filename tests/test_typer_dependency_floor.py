@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A typer floor below 0.19.0 lets pip keep a typer that dies on unsloth_cli's Literal options."""
-
 from __future__ import annotations
 
 import ast
@@ -58,7 +56,6 @@ def _literal_annotated_typer_options():
 
 
 def test_the_cli_really_does_annotate_typer_options_with_literal():
-    """Premise of the floor; without it the next test passes vacuously."""
     annotated = _literal_annotated_typer_options()
     assert annotated, (
         "no typer command annotates an option with Literal any more; if that is "
@@ -82,7 +79,6 @@ def test_the_declared_typer_floor_supports_literal(path):
 
 
 def test_both_declarations_agree():
-    """The requirements file is installed --no-deps, so it cannot inherit the pyproject bound."""
     assert _declared_floor(PYPROJECT.read_text(encoding = "utf-8")) == _declared_floor(
         NO_TORCH_RUNTIME.read_text(encoding = "utf-8")
     )
