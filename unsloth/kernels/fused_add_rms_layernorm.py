@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Decode residual add + RMSNorm in one launch, rounding exactly as `X += residual` + fast_rms_layernorm_inference.
+# Must round exactly as `X += residual` followed by fast_rms_layernorm_inference.
 
 import os
 import torch
@@ -85,8 +85,7 @@ def fast_add_rms_layernorm_inference(
     eps,
     add = True,
 ):
-    """Decode step: residual = X + residual (rounded to X's dtype; add = False: residual = X),
-    then X = RMSNorm(residual) * weight in place. Returns X. No autograd."""
+    """In place, no autograd: residual = X + residual (or X if not add), then X = RMSNorm(residual) * weight."""
     n_cols = X.shape[-1]
     BLOCK_SIZE, num_warps = _settings(n_cols)
     device = X.device

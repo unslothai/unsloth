@@ -18,6 +18,7 @@ export type GitState = {
   rewritten: boolean;
   mainBranch: boolean;
   replying: string[];
+  inUse: boolean;
   operation: string | null;
   conflicts: number;
   changed: number;
@@ -54,6 +55,21 @@ export type GitLog = {
   total: number | null;
   compared: { base: string; ahead: number; behind: number } | null;
   github: string | null;
+};
+
+export type PullRequest = {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "draft" | "merged" | "closed";
+  added: number;
+  removed: number;
+  comments: number;
+  checks: {
+    state: "passed" | "pending" | "failed";
+    passed: number;
+    total: number;
+  } | null;
 };
 
 export type GitBranch = {
@@ -114,6 +130,22 @@ export async function getGitState(
       code && code !== "unsupported" ? new GitError(code, message ?? "") : null,
   };
 }
+
+export const getPullRequests = (projectId: string, signal?: AbortSignal) =>
+  request<{ pulls: PullRequest[] | null }>(projectId, "/pulls", { signal }).then(
+    ({ pulls }) => pulls,
+  );
+
+export const getPullTarget = (projectId: string) =>
+  request<{ defaultBranch: string; repository: string | null }>(
+    projectId,
+    "/pulls/target",
+  );
+
+export const createPullRequest = (
+  projectId: string,
+  body: { title: string; body: string; draft: boolean; branch: string; head: string },
+) => request<{ number: number; url: string }>(projectId, "/pulls", { body });
 
 export const gitCommit = (
   projectId: string,
@@ -205,4 +237,4 @@ export const gitOpenWorktree = (projectId: string, branch: string) =>
   request<ProjectRecord>(projectId, "/worktrees", { body: { branch } });
 
 export const gitRemoveWorktree = (projectId: string) =>
-  request<ProjectRecord>(projectId, "/worktree", { method: "DELETE" });
+  request<ProjectRecord & { savedEdits: Record<string, string> }>(projectId, "/worktree", { method: "DELETE" });

@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* Potency probe for `content-visibility: auto` on message roots. Installed via
- * `SBENCH_EXTRA_INIT_SCRIPT`, reporting via `SBENCH_PAGE_CONSOLE` (CSP blocks beacons); needs
- * `--password`/`--password-b`. A probe run forces layout and its payload is never scored. See the
- * studiobench README for the invocation.
- *
- * Answers only whether the browser really skipped rendering off-screen subtrees: `cvAuto`
- * (cascade only), `skipEvents` (engine-fired, so non-zero is proof) and `offUnrendered` (does
- * not work; see `descendantBoxes`). It also reports the contain-intrinsic-size sizing trap. */
+/* The potency probe forces layout, so a probe run is never scored. */
 (function () {
 	"use strict";
 
@@ -18,18 +11,14 @@
 	var SAMPLE_MS = 2000;
 	var MAX_ROOTS_SCANNED = 60;
 	var MAX_DESCENDANTS_PER_ROOT = 40;
-	/* A skipped root lands on either its declared fallback (fine) or its padding alone (a remembered
-	 * size of zero, the trap). They collide on this app, so each is matched against its own target,
-	 * fallback first. */
+	/* Padding-only height means remembered size zero; match fallback first. */
 	var ROLE_PX = {
 		assistant: { fallback: 300, padding: 18 },
 		user: { fallback: 60, padding: 40 }
 	};
-	/* getBoundingClientRect() is the border box, so both targets carry the root's padding. */
 	function targetHeight(px, which) {
 		return (which === "fallback" ? px.fallback : 0) + px.padding;
 	}
-	/* Sub-pixel layout defeats exact equality; too small for either test to reach the other target. */
 	var PX_EPS = 2;
 
 	if (typeof window === "undefined" || !window.document) {
@@ -43,7 +32,6 @@
 	var doc = window.document;
 	var watched = [];
 	var watchedSet = typeof WeakSet === "function" ? new WeakSet() : null;
-	/* Weak so a discarded root is not kept alive. */
 	var recOf = typeof WeakMap === "function" ? new WeakMap() : null;
 	var ev = { stateChange: 0, skip: 0, unskip: 0, watchers: 0, listenerErrors: 0 };
 	var seq = 0;
@@ -86,7 +74,6 @@
 		return a.bottom > b.top && a.top < b.bottom && a.right > b.left && a.left < b.right;
 	}
 
-	/* Attached before anything is read, once per element: the one signal CSS cannot fake. */
 	function watch(el) {
 		try {
 			if (watchedSet) {
@@ -123,8 +110,7 @@
 		}
 	}
 
-	/* A KNOWN FALSE NEGATIVE, KEPT ON PURPOSE: `getClientRects()` inside a locked subtree makes
-	 * Chromium render it to answer. Use `ev_skip`. */
+	/* KNOWN FALSE NEGATIVE: Chromium boxes locked subtrees; use ev_skip. */
 	function descendantBoxes(el, cap) {
 		var kids;
 		try {
@@ -228,8 +214,6 @@
 			var r = rect(el);
 			if (r) {
 				heights.push(Math.round(r.height));
-				/* Exclusive buckets; ties go to fallback, so a root as declared is not the trap. */
-				/* Only while skipped: size containment applies only then. */
 				var px = ROLE_PX[roleOf(el)];
 				if (cv === "auto" && px && skippedState(el) === true) {
 					if (Math.abs(r.height - targetHeight(px, "fallback")) <= PX_EPS) {
@@ -239,7 +223,6 @@
 					}
 				}
 			}
-			/* Forces layout, so capped: the probe must not become the load. */
 			if (cv === "auto" && r && vpRect && scanned < MAX_ROOTS_SCANNED) {
 				scanned += 1;
 				var hasOwnBox = r.width > 0 || r.height > 0;
@@ -272,7 +255,6 @@
 			}
 		}
 
-		/* Connected roots only: `thread_reopen` detaches old roots, whose last `skipped` would stick. */
 		var live = [];
 		for (i = 0; i < watched.length; i++) {
 			var wel = watched[i].el;
@@ -311,7 +293,7 @@
 				out.vp_clientHeight = vp.clientHeight;
 				out.vp_scrollTop = Math.round(vp.scrollTop);
 			} catch (e) {
-				/* leave the keys absent rather than reporting a zero that looks like a collapse */
+				/* Keys stay absent: a zero would look like a collapse. */
 			}
 		}
 
@@ -330,9 +312,7 @@
 
 	window.__cvPotSample = sample;
 
-	/* The listener must exist before the element's first transition: an off-screen root fires its
-	 * only event once. So roots are adopted at insertion by a MutationObserver on the Document (not
-	 * `documentElement`, which may not exist yet); the interval catches later-acquired properties. */
+	/* Watch roots at insertion: an off-screen root fires its only event once. */
 	function adoptAll() {
 		var roots = all(MESSAGE_SELECTOR);
 		for (var i = 0; i < roots.length; i++) {
@@ -340,7 +320,6 @@
 		}
 	}
 
-	/* Added nodes only: a document-wide re-scan per mutation would make the probe the load. */
 	function adoptAdded(records) {
 		for (var i = 0; i < records.length; i++) {
 			var added = records[i].addedNodes;

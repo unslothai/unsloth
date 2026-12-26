@@ -12,7 +12,7 @@ import type { FC } from "react";
 export const VoiceShortcuts: FC = () => {
   const aui = useAui();
   const t = useT();
-  // False for the single chat kept mounted behind Compare or off-route.
+  // False for the chat kept mounted behind Compare or off-route.
   const active = useChatShortcutsActive();
 
   useShortcut(

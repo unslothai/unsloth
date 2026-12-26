@@ -197,7 +197,7 @@ def test_the_notes_after_a_reset_show_a_declined_long_call_in_short(monkeypatch)
         [*streams, _ANSWER],
         [{"role": "user", "content": "Extract all."}],
         4096,
-        "record 17 of the set\n" * 110,
+        "record 17 of the set\n" * 102,
         context_policy = "checkpoint",
         confirm_tool_calls = True,
         session_id = "s",

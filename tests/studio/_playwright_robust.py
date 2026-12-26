@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared Playwright CI workarounds for standalone scripts; must not depend on pytest."""
-
 from __future__ import annotations
 
 import atexit
@@ -25,8 +23,7 @@ FRONTEND = Path(__file__).resolve().parents[2] / "studio" / "frontend"
 _LIVE_SERVERS: list[subprocess.Popen[str]] = []
 _PREV_HANDLERS: dict[int, Any] = {}
 
-# Throttling flags stop headless Chromium deprioritising timers; no `--single-process`: it caps
-# Chromium at one BrowserContext and a second context kills the browser.
+# No `--single-process`: it caps Chromium at one BrowserContext; a second kills the browser.
 _BASE_CHROMIUM_ARGS = (
     "--disable-dev-shm-usage",
     "--no-sandbox",
@@ -40,7 +37,6 @@ _BASE_CHROMIUM_ARGS = (
 
 
 def usable_sync_api() -> Any | None:
-    """Returns the real playwright.sync_api or None; a stub or namespace package has no file behind it."""
     try:
         import playwright.sync_api as sync_api
     except ImportError:
@@ -51,8 +47,6 @@ def usable_sync_api() -> Any | None:
 
 
 def chromium_launch_args(platform: str | None = None) -> list[str]:
-    """Chromium launch args. Same on every platform; `platform` is accepted so
-    callers that pass one keep working."""
     del platform
     return list(_BASE_CHROMIUM_ARGS)
 
@@ -107,24 +101,15 @@ _FOLLOW_OS_MOTION_JS = """
 
 
 def follow_os_reduced_motion(ctx: Any) -> None:
-    """Make Studio honour the context's reduced_motion emulation, as the old System default did."""
     ctx.add_init_script(_FOLLOW_OS_MOTION_JS)
 
 
 def install_view_transition_killer(ctx: Any) -> None:
-    """Inject the CSS view-transition killer into every page in `ctx`."""
     ctx.add_init_script(_VIEW_TRANSITION_KILLER_JS)
     follow_os_reduced_motion(ctx)
 
 
-# Health pre-flight; /api/health can return 200 while /api/auth still 503s.
-
-
-# `npm run dev &` puts the npm wrapper in $!, so kill the process group with SIGKILL escalation.
-
-
 def drain_process_output(proc: subprocess.Popen[str], sink: deque[str] | None = None) -> None:
-    """Consume vite's output so its pipe cannot fill and wedge; keep the tail for errors."""
     if proc.stdout is not None:
         for line in proc.stdout:
             if sink is not None:
@@ -153,20 +138,18 @@ def _handle_fatal_signal(signum, frame) -> None:
 
 
 def _arm_teardown_signals() -> None:
-    """`finally` covers exceptions and SIGINT but not SIGTERM, and a CI cancel sends SIGTERM.
-    Without this the server outlives the harness, which is the whole thing being fixed."""
+    """SIGTERM from a CI cancel skips `finally`, so the server would be orphaned."""
     if _PREV_HANDLERS or os.name == "nt":
         return
     for signum in (signal.SIGTERM, signal.SIGHUP):
         try:
             _PREV_HANDLERS[signum] = signal.signal(signum, _handle_fatal_signal)
         except (ValueError, OSError):
-            _PREV_HANDLERS.clear()  # not the main thread; leave signals alone
+            _PREV_HANDLERS.clear()
             return
 
 
 def _require_frontend_toolchain() -> None:
-    """Fails with the cause when node_modules is missing, not as a vite crash exiting 127."""
     if not FRONTEND.is_dir():
         raise RuntimeError(f"no frontend at {FRONTEND}; this harness must run from the repo")
     binaries = FRONTEND / "node_modules" / ".bin"
@@ -188,7 +171,7 @@ def start_vite(
     host: str = "127.0.0.1",
     preview: bool = False,
 ) -> subprocess.Popen[str]:
-    """Refuses an occupied port, so the readiness poll cannot be answered by another server."""
+    """Otherwise another server could answer the readiness poll."""
     if _port_is_taken(port, host):
         raise RuntimeError(
             f"{host}:{port} is already serving. Stop it, or move this harness with SMOKE_PORT."
@@ -229,7 +212,6 @@ def start_vite(
 
 
 def stop_process(proc: subprocess.Popen[str]) -> None:
-    """SIGTERM the process group, escalating to SIGKILL if it does not go."""
     if proc in _LIVE_SERVERS:
         _LIVE_SERVERS.remove(proc)
     if proc.poll() is not None:
@@ -263,7 +245,7 @@ def stop_process(proc: subprocess.Popen[str]) -> None:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        # Called from a `finally`: never raise over the failure that sent us here.
+        # Called from a `finally`: never raise over the original failure.
         try:
             proc.wait(timeout = 10)
         except subprocess.TimeoutExpired:
@@ -279,7 +261,6 @@ def open_session_with_retry(
     sleep: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] = print,
 ) -> Any:
-    """Retries only session creation, since safaridriver flakes on macOS runners; assertions run once."""
     if attempts < 1:
         raise ValueError("attempts must be at least 1")
     for attempt in range(1, attempts + 1):
@@ -301,7 +282,7 @@ def wait_for_smoke_page(
     timeout_s: float = 120.0,
     info: Callable[[str], None] | None = None,
 ) -> None:
-    """Waits for a page that references the entry module; SPA fallback answers 200 to unknown paths."""
+    """SPA fallback answers 200 to unknown paths."""
     deadline = time.monotonic() + timeout_s
     last = "no response"
     while time.monotonic() < deadline:
@@ -347,8 +328,6 @@ def wait_for_health(
     timeout: float = 30.0,
     info: Callable[[str], None] | None = None,
 ) -> bool:
-    """Poll {base_url}/api/health until status==200; True on success, False on
-    timeout, never raises. Diagnostic only (the workflow's wait is authoritative)."""
     deadline = time.monotonic() + timeout
     last_status: int | None = None
     last_body: dict | None = None
@@ -381,8 +360,6 @@ def recover_or_replace_page(
     settle_networkidle: bool = True,
     info: Callable[[str], None] | None = None,
 ) -> Any:
-    """Return a usable page, replacing `page` if closed; optionally navigate to
-    `goto_url`. Recovery errors are logged and swallowed for the caller to retry."""
     try:
         if page.is_closed():
             page = ctx.new_page()
@@ -413,9 +390,6 @@ def click_and_wait_for_response(
     timeout_ms: int = 30_000,
     info: Callable[[str], None] | None = None,
 ) -> tuple[int | None, Exception | None]:
-    """Click + wait for the matching XHR/fetch response; (status, None) on success
-    or (None, exception) on capture failure. Falls back to a fire-and-forget click
-    so the outer retry loop runs. Callers check `status >= 400`."""
     try:
         with page.expect_response(
             lambda r: url_substr in r.url and r.request.method == method,
@@ -437,7 +411,7 @@ def click_and_wait_for_response(
         return None, exc
 
 
-# Page-error patterns are CI noise the gate ignores; console patterns only filter diagnostic dumps.
+# The gate ignores these page errors; console patterns only filter diagnostic dumps.
 BENIGN_PAGE_ERROR_PATTERNS: tuple[str, ...] = (
     "Request failed (422)",
     "Failed to fetch",
@@ -456,7 +430,6 @@ BENIGN_CONSOLE_ERROR_PATTERNS: tuple[str, ...] = (
 )
 
 
-# Busy runners can briefly exhaust socket buffers (net::ERR_NO_BUFFER_SPACE); retry only that.
 SOCKET_BUFFER_BACKOFF_S: tuple[float, ...] = (5.0, 15.0)
 
 
@@ -479,8 +452,8 @@ def goto_with_socket_backoff(
 
 
 def wait_for_first(locator: Any, *, timeout_ms: int = 10_000) -> Any | None:
-    """Waits for a match: Locator.count() does not wait, so a render gap reads as a missing control."""
-    # Lazy import: contract tests import this module on runners without playwright.
+    """count() does not wait, so a render gap reads as a missing control."""
+    # Lazy import: contract tests import this module without playwright.
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
     try:
@@ -490,17 +463,13 @@ def wait_for_first(locator: Any, *, timeout_ms: int = 10_000) -> Any | None:
     return locator.first
 
 
-# composer-model-picker.tsx: with a model loaded the picker opens collapsed to that model's row, whose
-# aria-label ends in this suffix; clicking it shows the "Model sources" tabs, the search and the rows.
 PICKER_SHOW_ALL_SUFFIX = ": show all models"
 PICKER_SOURCES_TABLIST = '[role="tablist"][aria-label="Model sources"]'
-# model-config-page.tsx: accessible name of the run settings context number field (and its slider).
 RUN_SETTINGS_CONTEXT_LABEL = "Context"
 
 
 def expand_collapsed_model_picker(scope: Any, *, timeout_ms: int = 10_000) -> bool:
-    """Expands an open model picker that shows only its loaded model's row. True when it clicked."""
-    # On screen only: a hidden mounted copy is neither clickable nor proof the picker expanded.
+    # On screen only: a hidden mounted copy is no proof the picker expanded.
     show_all = scope.locator(f'button[aria-label$="{PICKER_SHOW_ALL_SUFFIX}"] >> visible=true')
     expanded = scope.locator(f"{PICKER_SOURCES_TABLIST} >> visible=true")
     if wait_for_first(expanded.or_(show_all), timeout_ms = timeout_ms) is None:
@@ -521,13 +490,11 @@ def is_benign_console_error(msg: str) -> bool:
 
 
 def is_vite_outdated_dep(response: Any) -> bool:
-    """Vite answers 504 "Outdated Optimize Dep" for a pre-bundle it just replaced, then reloads the page,
-    so it is not a missing asset. Its other 504, "Optimize Deps Processing Error", is a real failure."""
+    """ "Optimize Deps Processing Error" is a real failure."""
     return response.status == 504 and response.status_text == "Outdated Optimize Dep"
 
 
 def echo_browser_errors(page: Any, info: Callable[[str], None]) -> list[str]:
-    """Prints browser errors live and returns the uncaught ones, so a failure names its real cause."""
     thrown: list[str] = []
 
     def record(error: Any) -> None:
@@ -555,8 +522,6 @@ def dump_diagnostics(
     info: Callable[[str], None] | None = None,
     extra: dict | None = None,
 ) -> None:
-    """Write a screenshot + JSON sidecar (URL/title/body/storage) under art_dir.
-    Diagnostic only, never raises; both best-effort."""
     art = Path(art_dir)
     try:
         art.mkdir(parents = True, exist_ok = True)
@@ -605,7 +570,6 @@ def dump_diagnostics(
             info(f"diagnostics: json sidecar {name} failed: {exc}")
 
 
-# Lowercase: Playwright varies casing of these messages across versions.
 _CONTEXT_LOST_MARKERS = (
     "execution context was destroyed",
     "context with specified id",
@@ -626,9 +590,6 @@ def robust_evaluate(
     retries: int = 2,
     backoff_ms: int = 250,
 ) -> Any:
-    """`target.evaluate(expression, arg)` for a Page or Locator, retried when a
-    concurrent navigation destroys the execution context. Re-raises on a
-    non-transient error or after the final attempt."""
     page = target if hasattr(target, "wait_for_load_state") else getattr(target, "page", None)
     attempts = max(1, int(retries) + 1)
     for attempt in range(attempts):
@@ -655,7 +616,6 @@ def robust_evaluate(
             time.sleep((backoff_ms * (2**attempt)) / 1000.0)
 
 
-# page.evaluate has no timeout, so the fetch is bounded with an AbortController.
 def evaluate_fetch(
     page: Any,
     url: str,
@@ -668,7 +628,6 @@ def evaluate_fetch(
     transport_backoff_ms: int = 250,
     retry_on_context_loss: bool | None = None,
 ) -> dict[str, Any]:
-    """Default replays a context-lost fetch only for GET, HEAD and OPTIONS, never a mutating call"""
     body_arg: str | None
     if body is None:
         body_arg = None
@@ -709,10 +668,10 @@ def evaluate_fetch(
         "body": body_arg,
         "timeoutMs": int(timeout_ms),
     }
-    # Retry only status==0 transport failures (stale keepalive); real HTTP and AbortError propagate.
+    # Retry only status==0 transport failures; real HTTP and AbortError propagate.
     last: dict[str, Any] | None = None
     attempts = max(1, int(transport_retries) + 1)
-    # Mutating methods may already have hit the backend, so only idempotent reads are replayed.
+    # Replay only idempotent reads: mutating calls may already have hit the backend.
     if retry_on_context_loss is None:
         retry_on_context_loss = method.upper() in _IDEMPOTENT_METHODS
     ctx_retries = 2 if retry_on_context_loss else 0
@@ -746,10 +705,6 @@ def evaluate_fetch(
 
 
 class _WallClockWatchdog:
-    """A `deadline_s` budget that `kick()` restarts; never kicking is the absolute wall
-    a `threading.Timer` gave. Timer has no reschedule, hence a thread over a live deadline.
-    """
-
     def __init__(
         self,
         deadline_s: float,
@@ -760,7 +715,6 @@ class _WallClockWatchdog:
         self._on_expiry = on_expiry
         self._lock = threading.Lock()
         started = time.monotonic()
-        # Kicks move the deadline; total_deadline_s is a ceiling no kick moves.
         self._ceiling = started + float(total_deadline_s) if total_deadline_s else None
         self.step_name: str | None = None
         self.step_budget_s: float | None = None
@@ -772,17 +726,14 @@ class _WallClockWatchdog:
         self.kicked = False
 
     def at_ceiling(self) -> bool:
-        """Did the total cap, rather than the per-wait budget, decide the deadline?"""
         with self._lock:
             return self._ceiling is not None and self._deadline >= self._ceiling
 
     def at_step_ceiling(self) -> bool:
-        """Did the running step's own budget, rather than inactivity, decide the deadline?"""
         with self._lock:
             return self._step_ceiling is not None and self._deadline >= self._step_ceiling
 
     def step_elapsed_s(self) -> float | None:
-        """Seconds since the running step began, or None before the first begin_step()."""
         with self._lock:
             started = self._step_started
         return None if started is None else time.monotonic() - started
@@ -798,7 +749,6 @@ class _WallClockWatchdog:
         return self
 
     def kick(self) -> None:
-        """Progress was made: restart the budget."""
         with self._lock:
             self.kicked = True
             self._deadline = self._clamp(time.monotonic() + self._budget_s)
@@ -808,7 +758,6 @@ class _WallClockWatchdog:
         name: str,
         budget_s: float | None = None,
     ) -> None:
-        """budget_s gives the step a ceiling kicks cannot extend; without it only inactivity applies."""
         with self._lock:
             now = time.monotonic()
             self.kicked = True
@@ -829,12 +778,11 @@ class _WallClockWatchdog:
                 if not self._cancelled.is_set():
                     self._on_expiry()
                 return
-            # Capped so a mid-sleep kick is seen.
             if self._cancelled.wait(min(remaining, 1.0)):
                 return
 
 
-# Exit 2 propagates through the workflow's `set -e`; keep deadline_s above the longest wait.
+# Keep deadline_s above the longest wait.
 def install_wall_clock_watchdog(
     deadline_s: float,
     *,
@@ -842,9 +790,6 @@ def install_wall_clock_watchdog(
     info: Callable[[str], None] | None = None,
     total_deadline_s: float | None = None,
 ) -> _WallClockWatchdog:
-    """Hard-exit `deadline_s` after the last `kick()`, or at `total_deadline_s` from arming
-    if that comes first; returned so the caller can `.cancel()`."""
-
     def _kaboom() -> None:
         step = watchdog.step_name
         if total_deadline_s and watchdog.at_ceiling():
@@ -884,12 +829,10 @@ def install_wall_clock_watchdog(
     return watchdog
 
 
-# Stretches every per-step budget at once for lanes slower than hosted Linux.
 STEP_BUDGET_SCALE_ENV = "STUDIO_PW_STEP_BUDGET_SCALE"
 
 
 def step_budget_s(seconds: float) -> float:
-    """`seconds`, stretched by $STUDIO_PW_STEP_BUDGET_SCALE (default 1, never below 1)."""
     try:
         scale = float(os.environ.get(STEP_BUDGET_SCALE_ENV) or 1.0)
     except ValueError:
@@ -898,7 +841,6 @@ def step_budget_s(seconds: float) -> float:
 
 
 def report_failing_step(watchdog: _WallClockWatchdog, *, label: str = "playwright") -> None:
-    """On an uncaught exception, prints one line naming the step it happened in, from begin_step()."""
     previous = sys.excepthook
 
     def _hook(exc_type, exc, tb) -> None:
@@ -928,7 +870,7 @@ def wait_until(
     interval_s: float = 0.1,
     page: Any = None,
 ) -> Any:
-    """Pass page when the predicate reads event-filled state, so the pause is page.wait_for_timeout."""
+    """Pass page when the predicate reads event-filled state."""
     deadline = time.monotonic() + float(timeout_s)
     while True:
         value = predicate()
@@ -944,8 +886,6 @@ def wait_until(
             time.sleep(interval_s)
 
 
-# "settled" = same box and no running animations for `frames` frames; "detached" = node replaced.
-# The nonce keeps one call's count from carrying into the next.
 _SETTLED_JS = """
 ([el, frames, nonce]) => {
     if (!el || !el.isConnected) return "detached";
@@ -969,7 +909,6 @@ def wait_for_settled(
     frames: int = 3,
     timeout_ms: int = 10_000,
 ) -> None:
-    """Waits until locator.first stops moving for several frames; a replaced node restarts the count."""
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
     target = locator.first
@@ -1002,7 +941,7 @@ def click_forced(
     timeout_ms: int = 5_000,
     **click_kwargs: Any,
 ) -> None:
-    """Scrolls into view before a forced click, since force=True skips the scroll Playwright needs."""
+    """force=True skips Playwright's scroll into view, so scroll first."""
     try:
         locator.scroll_into_view_if_needed(timeout = timeout_ms)
     except Exception:

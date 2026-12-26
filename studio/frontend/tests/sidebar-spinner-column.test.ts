@@ -8,7 +8,6 @@ import { atDefaultUiScale, readSrc } from "./helpers/kit.ts";
 
 const APP_SIDEBAR = atDefaultUiScale(readSrc("components/app-sidebar.tsx"));
 
-// The chat spinner is anchored at right-N off the row edge, so measure from that edge.
 const TAILWIND_UNIT = 4;
 
 function inset(classes: string, prefix: string): number {
@@ -56,8 +55,7 @@ test("nav and Recents spinners land on one trailing column", async () => {
   );
 });
 
-// The kebab overlays the row's right edge, so a spinner row must pad past it; the spinner, approval
-// dot and unread dot share one slot, and a dot off that centre reads as misaligned.
+// A spinner row pads past the overlaid kebab; spinner and dots must share one centre.
 test("the Recents spinner, the approval mark and the unread dot share one centre", () => {
   const centre = (anchor: string, box: string) => inset(anchor, "right") + inset(box, "size") / 2;
   const spinnerAnchor = grab(
@@ -102,7 +100,6 @@ test("every trailing mark yields to the row actions on hover, an open menu and k
   assert.match(project, /group-hover\/project-chat-item:opacity-0/);
   assert.match(recent, /group-hover\/recent-item:opacity-0/);
   for (const fade of [
-    // The actions follow the mark, so the mark looks at its later siblings.
     "[&:has(~.sidebar-row-action[data-state=open])]:opacity-0",
     "[&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
   ]) {
@@ -149,7 +146,6 @@ test("the pin and options buttons do not overlap", () => {
     value.trim().endsWith("rem")
       ? Number.parseFloat(value) * 16
       : Number.parseFloat(value);
-  // Escape every metacharacter, backslash included.
   const quote = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const decl = (selector: string, prop: string) => {
     const block = new RegExp(`${quote(selector)} \\{([^}]*)\\}`).exec(css);
@@ -213,7 +209,6 @@ test("a pending row says what it is waiting for", async () => {
   assert.equal(pending.tooltip, "Checking this machine for training support...");
 });
 
-// Both renderers hid the tooltip for enabled rows, and a pending row is enabled.
 test("a pending row is marked so both renderers can show its tooltip", async () => {
   const { resolveNavRowState } = await import("../src/components/nav-row-state.ts");
 

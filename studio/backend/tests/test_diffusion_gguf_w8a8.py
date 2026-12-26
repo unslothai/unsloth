@@ -135,7 +135,7 @@ def test_the_real_ltx25_denoiser_marks_the_480_linears_of_the_hosted_int8_file(w
     for module in dit.modules():
         if isinstance(module, gguf_utils.GGUFLinear):
             module.weight = gguf_utils.GGUFParameter(torch.empty(1), quant_type = T.Q4_K)
-    assert w8.mark(dit, "ltx-2.5") == 480
+    assert w8.mark(dit, "ltx-2.5") == 480 and w8.whole(dit)
     names = {n.split(".", 2)[2] for n, m in dit.named_modules() if getattr(m, w8._MARK, False)}
     qkvo = ("to_q", "to_k", "to_v", "to_out.0")
     assert names == {f"attn{i}.{p}" for i in (1, 2) for p in qkvo} | {"ff.net.0.proj", "ff.net.2"}
@@ -214,7 +214,12 @@ def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeyp
     assert type(exact) is GELU
 
 
-def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkeypatch):
+@pytest.mark.parametrize(
+    "family, ff_bias", [("ltx-2.5", False), ("ltx-2", True)]
+)  # LTX-2.3 has the bias
+def test_a_small_real_ltx_denoiser_renders_the_same_latents_in_int8(
+    w8, monkeypatch, family, ff_bias
+):
     from core.inference.video_ltx25_qk_rope import install_ltx2_fused_qk_rope
 
     torch.manual_seed(0)
@@ -232,7 +237,7 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
         num_layers = 2,
         caption_channels = 512,
         use_prompt_embeddings = False,
-        ff_bias = False,
+        ff_bias = ff_bias,
         gated_attn = True,
         perturbed_attn = True,
     ).eval()
@@ -277,7 +282,7 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
     with torch.no_grad():
         want = dit(**call)[0]
         assert w8.call_count() == 0
-        assert w8.mark(dit, "ltx-2.5") == 20
+        assert family in w8.FAMILIES and w8.mark(dit, family) == 20
         out = dit(**call)[0]
     assert w8.call_count() == 20 and w8._STATE["shared"] == 4 and w8._SLOT.codes is None
     assert float((out.float() - want.float()).norm() / want.float().norm()) < 0.05
@@ -348,7 +353,7 @@ def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format()
     env = {
         **os.environ,
         "TRITON_INTERPRET": "1",
-        "PYTHONPATH": str(backend),
+        "PYTHONPATH": os.pathsep.join([str(backend), *sys.path]),
         "CUDA_VISIBLE_DEVICES": "",
     }
     run = subprocess.run(

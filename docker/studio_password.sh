@@ -38,7 +38,7 @@ else
     TIMEOUT=3600
 fi
 
-# Mirrors _format_duration there: seconds under a minute, else minutes and a remainder.
+# Mirrors _format_duration in bootstrap_timeout.py.
 plural() { echo "$1 $2$([[ "$1" == 1 ]] || echo s)"; }
 duration() {
     local s=$1
@@ -76,7 +76,7 @@ case "$STATE" in
 esac
 echo "Unsloth Studio login -> ${STUDIO_LINE}"
 
-# Both TLS variables set: `unsloth studio` serves HTTPS on the port (-k: the cert names the host, not 127.0.0.1).
+# curl uses -k below because the cert names the host, not 127.0.0.1.
 STUDIO_SCHEME=http
 [[ -n "${UNSLOTH_STUDIO_SSL_CERTFILE:-}" && -n "${UNSLOTH_STUDIO_SSL_KEYFILE:-}" ]] && STUDIO_SCHEME=https
 # Studio's socket opens before torch loads; wait for /api/health 200.
@@ -102,7 +102,6 @@ studio_text="not answering"
 [[ -n "$studio_ok" ]] && studio_text="$STUDIO_LINE"
 jupyter_text="not answering"
 [[ -n "$jupyter_ok" ]] && jupyter_text="${JUPYTER_NOTE:-password set or printed on the first start}"
-# Colour the summary so it stands out from the startup noise; NO_COLOR turns it off.
 if [[ -n "${NO_COLOR:-}" ]]; then
     _b=""; _g=""; _y=""; _r=""
 else
@@ -117,5 +116,18 @@ printf '  %s\n' "Ports are the container's: use the host side of your -p flags, 
 if python3 -I "${STUDIO_HOME}/src/studio/backend/utils/docker_data.py" "$STUDIO_HOME" 2>/dev/null; then
     printf '  %s\n' "${_y}WARNING: accounts, chats, projects and trained models are lost when this container is removed.${_r}"
     printf '  %s\n' "${_y}Settings > About shows how to copy them out. For a new container, add -v unsloth-studio:${STUDIO_HOME}${_r}"
+fi
+if models="$(
+    exec 2>/dev/null
+    cd "${STUDIO_HOME}/src/studio/backend" &&
+        timeout 20 "${STUDIO_HOME}/unsloth_studio/bin/python" -m utils.docker_data
+)" && [[ -n "$models" ]]; then
+    volumes=""
+    while IFS= read -r volume; do
+        [[ "$volume" == *[!A-Za-z0-9_.:/-]* ]] && volume="\"${volume}\""
+        volumes+=" -v ${volume}"
+    done <<< "$models"
+    printf '  %s\n' "${_y}WARNING: downloaded models are lost when this container is removed.${_r}"
+    printf '  %s\n' "${_y}For a new container, add${volumes} (it starts empty)${_r}"
 fi
 printf '%s\n' "${_g}${rule}${_r}"

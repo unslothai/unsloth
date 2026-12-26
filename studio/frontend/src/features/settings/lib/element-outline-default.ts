@@ -6,13 +6,12 @@ import { useEffect, useState } from "react";
 type ResolvedTheme = "light" | "dark";
 type Rgba = [number, number, number, number];
 
-/** Mirrors the --element-outline fallbacks on the glass rings in index.css. */
+/** Mirrors --element-outline glass ring fallbacks in index.css. */
 export const GLASS_ELEMENT_OUTLINE: Record<ResolvedTheme, number> = {
   light: 12,
   dark: 14,
 };
 
-/** The border as a slider value: how far it sits from the background towards the text colour. */
 export function outlineStrength(
   border: Rgba,
   background: Rgba,
@@ -33,7 +32,7 @@ export function outlineStrength(
   return Math.min(100, Math.max(0, Math.round((100 * along) / span)));
 }
 
-// Canvas resolves any CSS colour (oklch, color-mix, color()) to sRGB, which getComputedStyle does not.
+// Canvas resolves any CSS colour to sRGB; getComputedStyle does not.
 function readColors(tokens: string[]): Rgba[] | null {
   const context = document
     .createElement("canvas")
@@ -75,7 +74,6 @@ function readThemeOutline(): number | null {
   return colors ? outlineStrength(colors[0], colors[1], colors[2]) : null;
 }
 
-/** The current theme's own border strength, re-read whenever the theme, palette or glass changes. */
 export function useThemeElementOutline(active: boolean): number | null {
   const [value, setValue] = useState<number | null>(null);
   useEffect(() => {

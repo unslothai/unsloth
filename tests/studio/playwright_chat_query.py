@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Query-link routing/composer regression against a built frontend, with no model or backend.
-
-Uses the existing production build. BASE_URL can select an already-running preview.
-Auth responses are fixtures; other APIs return 503.
-The assertions cover the real router and composer, not backend authentication or inference.
-"""
-
 import json
 import os
 from urllib.parse import quote, urlparse
@@ -141,7 +134,7 @@ def run(browser):
     page = context.new_page()
     page.goto(BASE + "/chat?new=ordinary-test", wait_until = "networkidle")
     expect(composer(page)).to_have_value("my unsent message", timeout = 20000)
-    # Establish this session's draft by typing, independently of legacy cold-start restoration.
+    # Type this session's draft, independently of legacy cold-start restoration.
     composer(page).fill("message typed before the query")
     page.wait_for_function(
         f"localStorage.getItem('{NEW_DRAFT}') === 'message typed before the query'"

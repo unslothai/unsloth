@@ -74,7 +74,7 @@ export type CommitChoice = {
 const FIELD =
   "h-[calc(30px*var(--ui-space-scale,1))] min-w-0 flex-1 rounded-full bg-muted px-3 text-ui-13 outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring";
 
-function IdentityForm({ projectId }: { projectId: string }) {
+export function IdentityForm({ projectId }: { projectId: string }) {
   const t = useT();
   const { busy, act } = useGitAction();
   const [name, setName] = useState("");
@@ -260,7 +260,7 @@ function CommitBox({
             submit(false);
           }
         }}
-        className="field-sizing-content block max-h-40 min-h-12 w-full resize-none bg-transparent px-3 pt-2.5 text-ui-13 outline-none placeholder:text-muted-foreground"
+        className="field-sizing-content mt-2.5 me-1.5 block max-h-37.5 min-h-9.5 w-[calc(100%-var(--spacing)*1.5)] resize-none bg-transparent ps-3 pe-1.5 text-ui-13 outline-none placeholder:text-muted-foreground"
       />
       <div className="flex items-center gap-1.5 p-1.5">
         {hasModel ? (

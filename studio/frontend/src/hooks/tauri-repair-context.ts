@@ -4,13 +4,11 @@
 import { createContext, useContext } from "react";
 
 export type TauriRepairController = {
-  /** Reruns the bundled installer over the managed environment, then restarts the backend. */
   repairInstall: () => Promise<void>;
-  /** Terminal-started backend: startRepair would switch screens before refusing, so hide it. */
+  /** Hide repair for external servers: startRepair switches screens before refusing them. */
   isExternalServer: boolean;
 };
 
-// Null outside Tauri and on the startup screen; the consumer then renders nothing.
 export const TauriRepairContext = createContext<TauriRepairController | null>(
   null,
 );
@@ -19,7 +17,6 @@ export function useTauriRepairController(): TauriRepairController | null {
   return useContext(TauriRepairContext);
 }
 
-/** Off Mac the full install trains on the GPU, or on the CPU when there is none (`cpu_training`); `chat_only_hint` marks a Mac the MLX wheels skip. */
 export function canUpgradeToFullInstall(
   chatOnlyReason: string | null,
   chatOnlyHint: string | null,
@@ -35,7 +32,6 @@ export function canUpgradeToFullInstall(
   );
 }
 
-/** Not on a GPU-less host (no video device). On a Mac the MLX floor blocks training only: PyTorch MPS still runs video. */
 export function canUpgradeForVideo(
   chatOnlyReason: string | null,
   chatOnlyHint: string | null,

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 (gloo, 2 CPU ranks): block-streamed `generate` must decode without CUDA graphs
-(a captured graph holding NCCL all-gathers hung `destroy_process_group()` on 2 GPUs)."""
+"""Streamed generate must not capture CUDA graphs: NCCL all-gathers in them hang teardown."""
 
 import importlib
 import multiprocessing
@@ -11,7 +10,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import time  # noqa: E402

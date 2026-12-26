@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { GitState } from "../src/features/chat/api/project-git-api.ts";
-import { type FolderRead, afterFailedRead, commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import { type FolderRead, afterFailedRead, branchNameFor, canCreatePull, commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
 
 type Over = Partial<GitState>;
 const state = (over: Over = {}) =>
@@ -94,4 +94,13 @@ test("a failed read keeps the list, or the way to another one", () => {
     const { data: none, failed } = afterFailedRead(other, "p", "uncommitted");
     assert.deepEqual([none.repo, none.changes, failed], [false, [], true]);
   }
+});
+
+test("a pull request is offered when there is something to send and none is open", () => {
+  type Pulls = NonNullable<Parameters<typeof canCreatePull>[1]>;
+  const offered = (over: Over, at?: Pulls[number]["state"]) =>
+    canCreatePull(state({ changed: 0, leftOut: 0, ...over }), at ? ([{ state: at }] as unknown as Pulls) : []);
+  assert.ok(offered({}) && offered({ mainBranch: true, ahead: 1 }) && offered({ changed: 1 }, "merged"));
+  assert.ok(!offered({ mainBranch: true }) && !offered({ incoming: 1, ahead: 1 }) && !offered({ changed: 1 }, "draft") && !offered({}, "merged"));
+  assert.deepEqual(["Fix: the login page!", "修正"].map(branchNameFor), ["fix-the-login-page", "changes"]);
 });

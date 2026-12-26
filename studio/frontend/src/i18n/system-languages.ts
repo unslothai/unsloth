@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Stored while a desktop spell check language is picked: WebView2's `--lang` also replaces
- * `navigator.languages` and Intl's default locale, so Auto settings read the OS languages saved here. */
+/** OS languages, saved because desktop spell check's WebView2 --lang overrides the browser languages. */
 export const SYSTEM_LANGUAGES_STORAGE_KEY = "unsloth_system_languages";
 
 export function savedSystemLanguages(): string[] | null {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video passes --vae-tile-overlap 0.25 whenever Studio tiles its VAE (the reference's 64 px overlap)."""
-
 from __future__ import annotations
 
 import ast
@@ -23,7 +21,6 @@ from core.inference.video_minimax_h3 import h3_native_memory_fit, h3_native_rend
 
 
 def _h3_policy_flags(policy: str) -> tuple[str, ...]:
-    # The H3 native loader's call.
     return with_h3_vae_tile_overlap(
         offload_flags(policy, vae_tiling = False, diffusion_fa = True, vae_on_cpu = False)
     )
@@ -46,7 +43,6 @@ def test_no_tiling_no_overlap():
 def test_an_explicit_overlap_is_kept():
     flags = ("--vae-tiling", "--vae-tile-overlap", "0.5")
     assert with_h3_vae_tile_overlap(flags) == flags
-    # Idempotent.
     once = with_h3_vae_tile_overlap(["--vae-tiling"])
     assert with_h3_vae_tile_overlap(once) == once
 
@@ -88,7 +84,6 @@ def test_low_vram_overlap_survives_the_render_and_fit_steps():
 
 
 def test_the_h3_native_loader_wraps_its_offload_flags():
-    """The loader's native_offload is built through with_h3_vae_tile_overlap (no other H3 path adds --vae-tiling)."""
     tree = ast.parse(inspect.getsource(video))
     wrapped = []
     for node in ast.walk(tree):
@@ -99,4 +94,4 @@ def test_the_h3_native_loader_wraps_its_offload_flags():
         ):
             func = node.value.func
             wrapped.append(getattr(func, "id", getattr(func, "attr", None)))
-    assert wrapped == ["with_h3_vae_tile_overlap"]
+    assert wrapped == ["with_h3_vae_tile_overlap", "with_timed_flash_attn"]

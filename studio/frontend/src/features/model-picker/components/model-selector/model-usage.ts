@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Last-load times for the "Recent" sort; ids lowercased to match the picker's comparisons.
+// Ids are lowercased to match the picker's comparisons.
 
 import { useEffect, useState } from "react";
 
@@ -28,12 +28,10 @@ export function recordModelLoaded(id: string): ModelLoadTimes {
   return next;
 }
 
-/** Epoch ms the model was last loaded, or -1 if never. */
 export function loadedAt(times: ModelLoadTimes, id: string): number {
   return times[id.toLowerCase()] ?? -1;
 }
 
-/** The id to stamp for a selection: none unless it is actually loaded. */
 export function loadStampId(
   value: string | null | undefined,
   loaded?: boolean,
@@ -41,7 +39,6 @@ export function loadStampId(
   return loaded === false || !value ? undefined : value;
 }
 
-/** Load times, restamping whenever the active model changes. */
 export function useModelLoadTimes(currentValue?: string): ModelLoadTimes {
   const [times, setTimes] = useState<ModelLoadTimes>(() => readLoadTimes());
   useEffect(() => {

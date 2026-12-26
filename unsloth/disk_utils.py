@@ -1,15 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""Access to unsloth_zoo.disk_utils that survives an older zoo: the disk guard becomes a no-op, not
-an ImportError, and the Kaggle check still answers correctly."""
+"""Survives an older unsloth_zoo: the disk guard becomes a no-op, not an ImportError."""
 
 import os
 
@@ -50,7 +41,7 @@ except ImportError:
     _TRUE = ("1", "true", "yes", "on")
 
     def is_kaggle_environment():
-        # Kept in step with unsloth_zoo.disk_utils: KAGGLE_USERNAME etc. are also set by CLI users locally.
+        # Keep in step with unsloth_zoo.disk_utils: CLI users also set KAGGLE_USERNAME locally.
         override = os.environ.get("UNSLOTH_IS_KAGGLE", None)
         if override is not None:
             return str(override).strip().lower() in _TRUE
@@ -85,7 +76,7 @@ except ImportError:
             return None
 
     def logical_numel(param, name = ""):
-        # Packed storage cannot be unpacked without the zoo, so report numel(); barely reachable.
+        # Packed storage cannot be unpacked without unsloth_zoo, so report numel().
         try:
             return int(param.numel())
         except Exception:

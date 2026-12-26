@@ -19,9 +19,7 @@ import {
   useTemperatureUnit,
 } from "@/lib/temperature-unit";
 import { useChatRuntimeStore } from "@/features/chat";
-// From the keys module, not the barrel or the store: both are in an import cycle with this file,
-// so the key was still in its temporal dead zone when the module-scope list below read it, killing
-// the module graph. The keys module imports nothing, so it is always evaluated first.
+// both are in an import cycle with this file, so their keys would still be in the temporal dead zone.
 import { SIDEBAR_ORGANIZATION_STORAGE_KEY, SIDEBAR_SYNC_BASELINE_KEY } from "@/features/chat/stores/sidebar-organization-keys";
 import {
   LOADED_MODELS_PREFERENCE_KEYS,
@@ -134,9 +132,7 @@ const UPDATE_REMINDER_CHANNELS: {
   },
 ];
 
-// Keys cleared by "Reset all local preferences". NEVER include auth/session keys here -- that
-// would log the user out (unsloth_auth_token, unsloth_auth_refresh_token, and
-// unsloth_auth_must_change_password are excluded).
+// Keys cleared by "Reset all local preferences". NEVER add auth/session keys: it would log the user out.
 const PREFS_KEYS: string[] = [
   "theme",
   "palette",
@@ -147,7 +143,6 @@ const PREFS_KEYS: string[] = [
   SPELLCHECK_STORAGE_KEY,
   TIME_FORMAT_STORAGE_KEY,
   TIME_ZONE_STORAGE_KEY,
-  // UI state
   "sidebar_pinned",
   "sidebar_width",
   "chat_settings_width",
@@ -160,12 +155,10 @@ const PREFS_KEYS: string[] = [
   "unsloth_sidebar_collapse",
   "unsloth_settings_active_tab",
   SETTINGS_PANEL_PREFS_STORAGE_KEY,
-  // Rebound chords, so a bad binding has an escape hatch.
   KEYBOARD_SHORTCUTS_STORAGE_KEY,
   // Outranks the install-wide setting, so it must be cleared too.
   TRANSPORT_MODE_STORAGE_KEY,
   DOWNLOAD_DIR_STORAGE_KEY,
-  // Chat runtime prefs
   CHAT_PROJECT_ATTACHMENT_TARGET_KEY,
   "unsloth_chat_auto_title",
   "unsloth_chat_permission_mode",
@@ -173,7 +166,7 @@ const PREFS_KEYS: string[] = [
   "unsloth_chat_full_access_saved",
   "unsloth_full_access_banner_hidden",
   "unsloth_chat_sandbox_level",
-  // Legacy confirm key: loadPermissionMode falls back to it, so clear both or a reset restores it.
+  // loadPermissionMode falls back to this legacy key, so clear both or a reset restores it.
   "unsloth_chat_confirm_tool_calls",
   "unsloth_hf_token",
   "unsloth_auto_heal_tool_calls",
@@ -191,8 +184,7 @@ const PREFS_KEYS: string[] = [
   "unsloth_chat_load_on_selection",
   "unsloth_chat_expand_quantizations",
   "unsloth_chat_show_all_quantizations",
-  // Spelled out, not CHAT_SHOW_MEMORY_BAR_KEY: chat-runtime-store is in an import cycle with this
-  // file. A test pins this literal against the store's constant.
+  // Spelled out because of an import cycle with chat-runtime-store; a test pins it.
   "unsloth_chat_show_memory_bar",
   "unsloth_chat_pills_by_model",
   "unsloth_models_fit_on_device_only",
@@ -212,9 +204,7 @@ const PREFS_KEYS: string[] = [
   TEMPERATURE_UNIT_STORAGE_KEY,
   "unsloth_user_profile",
   "unsloth_profile_activity_chart",
-  // Guided tour flags
   "tour:studio:v1",
-  // Update notifications
   ...NOTIFICATION_PREF_KEYS,
   "unsloth_llama_update_offer_suppression",
   "unsloth_monitor_overlay",
@@ -223,7 +213,6 @@ const PREFS_KEYS: string[] = [
   LOADED_MODELS_PREFERENCE_KEYS.position,
   LOADED_MODELS_PREFERENCE_KEYS.dismissed,
   ...Object.values(FLOATING_PANEL_POSITION_KEYS),
-  // Voice settings
   "unsloth_voice_settings",
   // Retired keys: installs that ran the old onboarding wizard still carry its flag.
   "unsloth_onboarding_done",
@@ -343,7 +332,6 @@ export function GeneralTab() {
     draftRef.current = draftToken;
   }, [draftToken]);
 
-  // Commit on unmount (dialog close / tab switch), skipped during reset.
   useEffect(() => {
     return () => {
       if (resetInProgress || !tokenEditedRef.current) return;
@@ -409,7 +397,7 @@ export function GeneralTab() {
     setHfToken("");
   };
 
-  // Only after the validation endpoint confirms the token: a saved one may be expired or revoked.
+  // Only the validation endpoint confirms a token: a saved one may be expired or revoked.
   const tokenIsCurrent =
     draftToken.trim().length > 0 && draftToken.trim() === (hfToken ?? "");
   const tokenValidation = useHfTokenValidation(hfToken ?? "");
@@ -661,9 +649,7 @@ export function GeneralTab() {
             </Button>
           </div>
         </SettingsRow>
-        {/* The desktop owner authenticates via desktop auto-auth with a generated
-            secret, so the owner password only governs remote browsers and is
-            managed in Remote access instead. Managed accounts sign in here. */}
+        {/* The desktop owner uses auto-auth; their password is managed in Remote access. */}
         {isTauri && isOwner ? null : (
           <SettingsRow
             label={t("settings.general.password")}
@@ -1001,9 +987,7 @@ export function GeneralTab() {
             {t("settings.general.resetPreferences.action")}
           </Button>
         </SettingsRow>
-        {/* Same section as the reset row: both rewrite state the user cannot easily put
-            back, and the desktop-only repair renders nothing on the web build, which
-            would leave a section header with no rows under it if it had its own. */}
+        {/* The desktop-only repair renders nothing on web, so its own section would be empty there. */}
         <DesktopRepairControl />
       </SettingsSection>
 

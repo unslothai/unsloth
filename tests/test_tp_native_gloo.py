@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""apply_tensor_parallel on a gloo CPU world (2 and 4 ranks) vs the same model in one process, fp32."""
-
 import multiprocessing
 import os
 
@@ -31,7 +29,7 @@ from test_tp_native_oracle import (  # noqa: E402
 )
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Small next to a typical trained-weight gradient (~6e-6 on the tiny llama lm_head), so Adam still moves it.
+# Small next to trained-weight gradients, so Adam still moves the weights.
 _ADAM_EPS = 1e-6
 
 
@@ -58,7 +56,6 @@ def _train(model, ids, steps, clip):
         if step == 0:
             grads = _grads(model)
             logits = out.logits.detach().clone()
-            # Replicated factors' Partial grads are summed in backward: grads land in their param's layout.
             mismatched = [
                 n
                 for n, p in model.named_parameters()
@@ -73,7 +70,7 @@ def _train(model, ids, steps, clip):
 
 
 def _clip_fp64(params, max_norm):
-    """clip_grad_norm_ in float64: torch's CPU fp32 vector_norm is ~2e-4 off, above the parity tolerance."""
+    """float64 because torch's CPU fp32 vector_norm error exceeds the parity tolerance."""
     grads = [p.grad for p in params if p.grad is not None]
     total = torch.stack([g.double().square().sum() for g in grads]).sum().sqrt().float()
     coef = torch.clamp(max_norm / (total + 1e-6), max = 1.0)
@@ -83,7 +80,6 @@ def _clip_fp64(params, max_norm):
 
 
 def _tie_q_norms(model):
-    # Two regions sharing one trainable per-head norm weight: its tp sum must run once, not once per region.
     layers = tpn._unwrap(model).model.layers
     layers[1].self_attn.q_norm.weight = layers[0].self_attn.q_norm.weight
 
@@ -114,8 +110,8 @@ def _case_parity(
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
     tpn.apply_tensor_parallel(model, mesh["tp"], plan = plan)
     assert tpn.is_tensor_parallel(model)
-    assert tpn.apply_tensor_parallel(model, mesh["tp"]) is model  # idempotent
-    # The training forward below releases the generate replica, so parity also covers that release.
+    assert tpn.apply_tensor_parallel(model, mesh["tp"]) is model
+    # The training forward releases the generate replica, so parity also covers that release.
     generated = model.generate(
         input_ids = torch.zeros(1, 2, dtype = torch.long), max_new_tokens = 2, pad_token_id = 0
     )
@@ -131,7 +127,7 @@ def _case_parity(
     ref_out = _train(ref, ids, 3, _clip_fp64 if fp64_ref_clip else torch.nn.utils.clip_grad_norm_)
     tp_out = _train(model, ids, 3, tpn.tp_clip_grad_norm_)
     if freeze_before_save:
-        # Frozen adapter (e.g. after training): PEFT still saves bias = "all" biases, trainable or not.
+        # PEFT saves bias = "all" biases even when frozen.
         for m in (ref, model):
             for p in m.parameters():
                 p.requires_grad_(False)
@@ -155,7 +151,6 @@ def _case_parity(
 
 
 def _import_checkout_unsloth():
-    """`import unsloth` from this checkout (not the stub tp_native is loaded under); None, or why it failed."""
     import pathlib
 
     for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
@@ -170,9 +165,8 @@ def _import_checkout_unsloth():
         )
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
         import unsloth
-    except Exception as e:  # a CPU host that refuses `import unsloth`
+    except Exception as e:
         return repr(e)
-    # By path: compile setup may put other directories in front of sys.path.
     root = pathlib.Path(REPO).resolve()
     assert root in pathlib.Path(unsloth.__file__).resolve().parents, unsloth.__file__
     return None
@@ -187,7 +181,6 @@ def _raised(fn):
 
 
 def _case_guards(rank, world, tmp):
-    """Entry points outside the tp regions are refused on every wrapper level."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -253,7 +246,6 @@ def _case_guards(rank, world, tmp):
 
 
 def _case_fused(rank, world, tmp):
-    # The real package from this checkout, not the stub the oracle module loads tp_native under.
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -301,9 +293,7 @@ def _quantize_layers(
     nested,
     blocksize = 64,
 ):
-    """Every Linear in the decoder layers -> a bitsandbytes NF4 Linear4bit (the same bytes in every process)."""
     import bitsandbytes as bnb
-
     for name, module in list(model.named_modules()):
         for child_name, child in list(module.named_children()):
             if type(child) is not torch.nn.Linear or ".layers." not in f".{name}.":
@@ -395,8 +385,6 @@ def _case_qlora(rank, world, tmp, nested):
 
 
 class _DropoutMLP(torch.nn.Module):
-    """LlamaMLP with dropout between the column (gate / up) and row (down) projections."""
-
     def forward(self, x):
         return self.down_proj(self.drop(self.act_fn(self.gate_proj(x)) * self.up_proj(x)))
 
@@ -429,7 +417,7 @@ def _case_mlp_dropout(rank, world, tmp, quantized):
         ("ref", ref, torch.nn.utils.clip_grad_norm_),
         ("tp", model, tpn.tp_clip_grad_norm_),
     ):
-        torch.manual_seed(1234)  # the same dropout RNG state on every rank and in the reference
+        torch.manual_seed(1234)
         out[name] = _train(m, ids, 2, clip)
     out["widths"] = widths
     return out
@@ -438,7 +426,7 @@ def _case_mlp_dropout(rank, world, tmp, quantized):
 def _case_qlora_misaligned(rank, world, tmp):
     from torch.distributed.device_mesh import init_device_mesh
 
-    # blocksize 128: o_proj / down_proj row shards (in_features / 2 = 64) would split blocks.
+    # blocksize 128: row shards of in_features / 2 = 64 would split blocks.
     model = _qlora_model(False, blocksize = 128)
     before = {n: (type(p), p.data_ptr()) for n, p in model.named_parameters()}
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
@@ -451,7 +439,7 @@ def _case_qlora_misaligned(rank, world, tmp):
 def _case_save_subgroup(rank, world, tmp):
     from torch.distributed.device_mesh import init_device_mesh
 
-    # tp = 1 inside a 2-rank world (data parallel 2): the world-scoped writer / barrier would not match.
+    # tp = 1 in a 2-rank world: a world-scoped writer / barrier would not match.
     mesh = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("dp", "tp"))
     model = tpn.apply_tensor_parallel(build(LLAMA), mesh["tp"])
     return {"error": _raised(lambda: tpn.save_tp_adapter(model, os.path.join(tmp, "out")))}
@@ -462,7 +450,6 @@ def _save_checkpoint(
     directory,
     overrides = None,
 ):
-    """A tiny random model saved as several safetensors files (index + shards), like a Hub checkpoint."""
     repo, base_overrides = ARCHS[arch]
     model = build(repo, {**base_overrides, **(overrides or {})}, lora = False)
     model.generation_config.pad_token_id = None  # tiny repos ship -1, which save_pretrained rejects
@@ -471,7 +458,6 @@ def _save_checkpoint(
 
 
 def _save_refused(model):
-    """save_pretrained of a sharded load before apply: (message or "ran", what the destination holds after)."""
     dest = tempfile.mkdtemp()
     with open(os.path.join(dest, "keep.txt"), "w") as f:
         f.write("x")
@@ -491,7 +477,6 @@ def _case_sharded_load(
     ckpt,
     lora_kwargs = None,
 ):
-    """sharded_loading + get_peft_model + apply_tensor_parallel vs a full load (1 process, and v1 TP)."""
     from peft import LoraConfig, get_peft_model
     from safetensors.torch import load_file
     from torch.distributed.device_mesh import init_device_mesh
@@ -519,7 +504,6 @@ def _case_sharded_load(
     model = peft(model)
     tpn.apply_tensor_parallel(model, mesh["tp"])
     applied_holds = tpn._holds_unapplied_shards(model)
-    # Every local tensor equals the v1 shard bitwise (weights, biases, LoRA, buffers).
     a, b = full_tp.state_dict(), model.state_dict()
     local = lambda t: t.to_local() if tpn._is_dtensor(t) else t  # noqa: E731
     diffs = sorted(set(a) ^ set(b)) + [
@@ -568,8 +552,7 @@ def _case_tp_fsdp2(
     fit_layout = True,
     lora_kwargs = None,
 ):
-    """dp 2 x tp 2: apply_tensor_parallel over mesh['tp'], native FSDP2 shard_model over mesh['dp'], each dp
-    replica on its own half of the batch, vs one process on the whole batch."""
+    """dp 2 x tp 2: tp over mesh['tp'], then native FSDP2 shard_model over mesh['dp']."""
     import torch.distributed as dist
     from safetensors.torch import load_file
     from torch.distributed.device_mesh import init_device_mesh
@@ -585,7 +568,6 @@ def _case_tp_fsdp2(
     mine = ids[2 * dp : 2 * dp + 2]
     tpn.apply_tensor_parallel(model, mesh["tp"])
     if not native._supports_ignored_params(native._fsdp_api()[2]):
-        # torch < 2.7: no fully_shard(ignored_params) to keep the frozen tp shards out of FSDP2.
         config = native.FSDP2Config(param_dtype = torch.float32, mesh = mesh["dp"])
         return {"unsupported": _raised(lambda: native.shard_model(model, config))}
     refusals = {
@@ -610,9 +592,7 @@ def _case_tp_fsdp2(
     layouts = tpn._param_layouts(model)
     params = [p for p in model.parameters() if p.requires_grad]
     ref_params = [p for p in ref.parameters() if p.requires_grad]
-    # Adam's g / (sqrt(v) + eps) has slope lr / eps at g = 0. A full lm_head copy (modules_to_save) holds
-    # hundreds of entries with |g| ~ 1e-9, where the default eps = 1e-8 turns ~1e-12 of reduction-order
-    # noise into ~5e-6 of weight, half the saved-weight tolerance, and over it on some CI CPUs.
+    # At the default eps, Adam amplifies reduction-order noise in tiny grads past the weight tolerance.
     opt = torch.optim.AdamW(params, lr = 1e-2, eps = _ADAM_EPS, foreach = False)
     ref_opt = torch.optim.AdamW(ref_params, lr = 1e-2, eps = _ADAM_EPS, foreach = False)
     losses, ref_losses, norms, native_norms, ref_norms = [], [], [], [], []
@@ -641,7 +621,7 @@ def _case_tp_fsdp2(
         opt.step(), opt.zero_grad(set_to_none = True)
         ref_opt.step(), ref_opt.zero_grad(set_to_none = True)
         loss = out.loss.detach().clone()
-        dist.all_reduce(loss)  # mean over the 4 ranks = mean over the 2 dp halves (tp ranks agree)
+        dist.all_reduce(loss)
         losses.append(float(loss) / world)
         ref_losses.append(float(r.loss))
     ref_dir, tp_dir = os.path.join(tmp, f"ref{rank}"), os.path.join(tmp, "tp")
@@ -686,7 +666,6 @@ def _case_tp_fsdp2_trainable_norms(rank, world, tmp):
 
 
 def _case_tp_fsdp2_trainable_replicated(rank, world, tmp):
-    """Trainable replicated params (Inkling 2's relative_position_bias.proj) are refused; frozen ones compose."""
     from torch.distributed.device_mesh import init_device_mesh
     from test_fsdp2_native_units import _load_native
 
@@ -720,7 +699,6 @@ def _case_tp_fsdp2_writer(
     head_only = False,
     compiled = False,
 ):
-    """dp 2 x tp 2: the collective saves name one writer for the model, not one per tp group."""
     import importlib
     from torch.distributed.device_mesh import init_device_mesh
     from test_fsdp2_native_units import _load_native
@@ -761,7 +739,6 @@ def _case_tp_fsdp2_writer_pipeline_slice(rank, world, tmp):
     native = _load_native()
     save = importlib.import_module("unsloth.models.fsdp2_save")
     mesh = init_device_mesh("cpu", (2, 1, 2), mesh_dim_names = ("pp", "dp", "tp"))
-    # One pipeline stage per pp rank: a tp layer sharded by FSDP2 over the stage's dp slice.
     model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
     model[0].weight.requires_grad_(False)
     parallelize_module(model[0], mesh["tp"], ColwiseParallel())
@@ -819,8 +796,7 @@ def _case_trainer(
     tp,
     lora_kwargs = None,
 ):
-    """The HF Trainer on a tp (dp = 1) or dp x tp (shard_model over mesh['dp']) model; tp = 1: the 1-process
-    reference with a dp times larger batch. Sequential batches, so both read the same rows per step."""
+    """tp = 1 is the one-process reference with a dp times larger batch; batches must stay sequential."""
     import torch.distributed as dist
     import transformers
     from safetensors.torch import load_file
@@ -863,7 +839,7 @@ def _case_trainer(
             "eval": {
                 "eval_strategy": "steps",
                 "eval_steps": 1,
-            },  # evaluates over dp (test_tp_eval_gloo.py)
+            },
             "optim_8bit": {"optim": "adamw_bnb_8bit"},
         }.items():
             refusals[key] = _raised(
@@ -875,7 +851,6 @@ def _case_trainer(
                 )
             )
     if tp > 1 and lora_kwargs:
-        # A prebuilt scheduler already recorded the mixed groups: refused, not split under it.
         opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2)
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda step: 1.0)
         refusals["prebuilt_scheduler"] = _raised(
@@ -916,8 +891,6 @@ def _case_trainer(
 
 
 def _case_sharded_lora_init(rank, world, tmp, ckpt):
-    """Weight-dependent LoRA init (PiSSA) on sharded_loading slices is refused before any mutation;
-    orthogonal init only reads the full in / out features and the dtype, so it is allowed like gaussian."""
     from peft import LoraConfig, get_peft_model
     from torch.distributed.device_mesh import init_device_mesh
     from transformers import AutoModelForCausalLM
@@ -936,8 +909,7 @@ def _case_sharded_lora_init(rank, world, tmp, ckpt):
 
 
 def _case_sharded_random_lora_init(rank, world, tmp, ckpt, init, sync_trainable, seed_per_rank):
-    """A random LoRA init on sharded_loading slices vs the same init on a full load in one process. Each rank
-    seeds get_peft_model differently when seed_per_rank, so only the tp rank 0 broadcast can make them agree."""
+    """With seed_per_rank the ranks seed differently, so only the tp rank 0 broadcast makes them agree."""
     from peft import LoraConfig, get_peft_model
     from torch.distributed.device_mesh import init_device_mesh
     from transformers import AutoModelForCausalLM
@@ -967,7 +939,7 @@ def _case_sharded_random_lora_init(rank, world, tmp, ckpt, init, sync_trainable,
     )
     if error is not None:
         return {"error": error}
-    # Replicated factors hold this rank's own copy: the raw local tensors show any per-rank divergence.
+    # Raw local tensors of replicated factors show any per-rank divergence.
     local = {
         n: (p.to_local() if tpn._is_dtensor(p) else p).detach().clone()
         for n, p in model.named_parameters()
@@ -990,7 +962,6 @@ def _case_sharded_random_lora_init(rank, world, tmp, ckpt, init, sync_trainable,
 
 
 def _case_sampler(rank, world, tmp, dp, strategy):
-    """Rows each rank's dataloader yields under a length-aware sampler, after a rank-local RNG draw."""
     import transformers
 
     error = _import_checkout_unsloth()
@@ -1051,7 +1022,6 @@ def _case_sampler(rank, world, tmp, dp, strategy):
 
 
 def _case_sampler_resume(rank, world, tmp, dp, strategy):
-    """Rows per rank for an uninterrupted run vs resumes at epoch boundaries and mid epoch."""
     import transformers
 
     error = _import_checkout_unsloth()
@@ -1127,7 +1097,7 @@ def _case_sampler_resume(rank, world, tmp, dp, strategy):
     full = run()
     if full is None:
         return {"skip": "torch < 2.7: tensor parallel x FSDP2 is refused"}
-    # 3 steps per epoch, 2 micro-batches per step: 3 / 6 are epoch boundaries, 4 / 7 mid epoch 1 / 2.
+    # 3 steps per epoch: 3 / 6 are epoch boundaries, 4 / 7 are mid epoch.
     resumed = {k: run(os.path.join(ckpt, f"checkpoint-{k}")) for k in (3, 4, 6, 7)}
     return {"full": full, "resumed": resumed}
 
@@ -1176,7 +1146,7 @@ def _case_load_best(rank, world, tmp, dp, lora):
             snaps[state.global_step] = local()
 
     def args(**overrides):
-        # Highest eval loss = best: the loss falls, so the best checkpoint is an early one, not the last.
+        # Highest eval loss = best, so the best checkpoint is an early one, not the last.
         return _trainer_args(
             os.path.join(tmp, "ckpt"),
             2,
@@ -1222,7 +1192,6 @@ def _case_load_best(rank, world, tmp, dp, lora):
 
 
 def _case_teardown_abort(rank, world, tmp):
-    """Stands in for a C++ thread that aborts the interpreter's teardown after the work is done."""
     import atexit
 
     # This case has no collective to keep rank 0 alive while peers finish Gloo setup.
@@ -1232,8 +1201,6 @@ def _case_teardown_abort(rank, world, tmp):
 
 
 def _case_coalesced_adapter_gather(rank, world, tmp, arch):
-    """Adapter gathers (tp_full_state_dict, save_tp_adapter's selection, gather_replica "adapters") make one
-    coalesced all_gather instead of one per sharded tensor, bitwise equal to UNSLOTH_COALESCED_GATHER=0."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import DTensor
@@ -1292,8 +1259,6 @@ def _case_coalesced_adapter_gather(rank, world, tmp, arch):
 
 
 def _case_replica_adapters_tight_memory(rank, world, tmp):
-    """A rank without room for every adapter at once (the non-writer of a save too) makes all ranks gather
-    per tensor: same collectives everywhere, same result."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import DTensor
@@ -1354,8 +1319,6 @@ def _case_replica_adapters_tight_memory(rank, world, tmp):
 
 
 def _case_coalesce_disagreement(rank, world, tmp):
-    """Rank-local kill switch, bucket cap or memory differing across ranks: every rank gathers per tensor,
-    so the collective sequences match and nothing aborts."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.distributed.tensor import DTensor
@@ -1426,14 +1389,13 @@ def _case_coalesce_disagreement(rank, world, tmp):
 
 
 def _case_kv_spread_reload(rank, world, tmp, arch, overrides):
-    """Parity, then the tp-saved adapter reloaded into one process and into a fresh tp model."""
     from peft import PeftModel
     from torch.distributed.device_mesh import init_device_mesh
 
     res = _case_parity(rank, world, tmp, arch, overrides = overrides)
     import torch.distributed as dist
 
-    dist.barrier()  # rank 0 wrote the tp adapter
+    dist.barrier()
     repo, base_overrides = ARCHS[arch]
     overrides = {**base_overrides, **overrides}
     tp_dir, ref_dir = os.path.join(tmp, "tp"), os.path.join(tmp, f"ref{rank}")
@@ -1516,9 +1478,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     finally:
         dist.destroy_process_group()
     if finished:
-        # Result saved, group torn down. Interpreter teardown can still hit std::terminate on a
-        # joinable C++ thread ("terminate called without an active exception", exit -6), which
-        # failed ranks that had finished; skip teardown so only the case itself decides.
+        # Skip teardown: std::terminate on a joinable C++ thread (exit -6) can fail ranks that finished.
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)
@@ -1561,9 +1521,7 @@ def _check_parity(
         assert set(grads) == set(ref_grads), sorted(set(grads) ^ set(ref_grads))[:6]
         for name in ref_grads:
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-4, atol = 1e-6, msg = name)
-        # Step 0 runs on identical weights, so its loss and grad norm match tightly. Later steps run on weights the
-        # optimizer already moved; where Adam amplifies fp32 summation-order noise (see _KV_SPREAD_SAVED_ATOL) the
-        # caller passes the matching drift_rel for them.
+        # Only step 0 runs on identical weights; Adam amplifies fp32 noise later, hence drift_rel.
         assert losses[:1] == pytest.approx(ref_losses[:1], rel = 1e-5, abs = 1e-6), (
             rank,
             losses,
@@ -1605,7 +1563,6 @@ def test_tp2_refused_4bit_model_is_left_untouched():
 
 
 def test_tp2_trainable_biases_match_one_process():
-    # bias = "all": the row bias is added after the all-reduce, so its gradient is complete on every rank.
     results = _spawn("parity", 2, arch = "llama_bias", lora_kwargs = {"bias": "all"})
     _check_parity(results, 2)
     assert any("bias" in key for key in results[0]["saved_tp"])
@@ -1634,7 +1591,7 @@ def test_tp2_qlora_matches_one_process(nested):
 
 @pytest.mark.parametrize("quantized", [False, True], ids = ["bf16_weights", "4bit_weights"])
 def test_tp2_mlp_dropout_between_column_and_row_matches_one_process(quantized):
-    # The row projection's local in_features is intermediate_size / tp, also once a 4-bit weight is sharded.
+    # The row projection's local in_features is intermediate_size / tp, also with 4-bit weights.
     results = _spawn("mlp_dropout", 2, quantized = quantized)
     for res in results:
         assert res["widths"] and set(res["widths"]) == {QLORA_SIZES["intermediate_size"] // 2}, res[
@@ -1655,14 +1612,9 @@ def test_tp4_gqa_matches_one_process():
     _check_parity(_spawn("parity", 4, arch = "qwen3", overrides = overrides), 4)
 
 
-# num_key_value_heads not a multiple of tp (and tp not a multiple of it): each rank computes the key / value head
-# of each of its query heads from the replicated key / value projections.
 _KV_SPREAD = {"hidden_size": 96, "head_dim": 8, "intermediate_size": 64}
-# Step 0 grads match to ~1e-7; Adam normalizes a few near-zero (~1e-7) grad entries whose fp32 sums run in another
-# order, so after 3 steps those adapter entries differ by up to ~5e-5.
+# Adam normalizes near-zero grads with order-dependent fp32 sums, so saved adapters drift.
 _KV_SPREAD_SAVED_ATOL = 1e-4
-# The same drift reaches the grad norms of steps 1 and 2: a 12 / 3 llama run measured a relative gap of 1.02e-5 on
-# its last norm. Step 0 stays at 1e-5.
 _KV_SPREAD_DRIFT_REL = 1e-4
 
 
@@ -1701,16 +1653,14 @@ def test_fused_lora_functions_read_local_shards():
             fused["calls"],
         )
         for key in ("O", "dX"):
-            # fp32 sums err by an ulp of their largest term, so a small element that cancels out of large ones
-            # (dX here peaks near 1e3, where one ulp is 1.2e-4) needs an atol at the tensor's scale.
+            # fp32 sums err by an ulp of their largest term, so atol scales with the tensor.
             atol = max(1e-5, 1e-6 * plain[key].abs().max().item())
             torch.testing.assert_close(
                 fused[key], plain[key], rtol = 1e-5, atol = atol, msg = lambda m, key = key: f"{key}: {m}"
             )
         assert set(fused["grads"]) == set(plain["grads"]) and plain["grads"]
         for name in plain["grads"]:
-            # The fused order sums in a different order than PEFT, so as for O / dX an element that cancels out of
-            # large terms needs an atol at the tensor's scale; a wrong shard would be off by O(1).
+            # The fused path sums in a different order than PEFT, so atol scales with the tensor.
             ref = plain["grads"][name]
             torch.testing.assert_close(
                 fused["grads"][name],
@@ -1732,14 +1682,14 @@ def test_apply_refuses_a_2d_mesh():
 
 
 def test_tp2_phi3_fused_qkv_under_a_packed_plan_matches_one_process():
-    # The tiny Phi3 is GQA (4 heads, 2 kv heads): qkv_proj parts are (q, kv, kv), not two packed halves.
+    # The tiny Phi3 is GQA: qkv_proj parts are (q, kv, kv), not two packed halves.
     _check_parity(_spawn("parity", 2, arch = "phi3", plan = PHI3_PACKED_PLAN), 2)
 
 
 @pytest.mark.parametrize(
     "lora_kwargs,save_kwargs",
     [
-        ({"bias": "all"}, None),  # frozen bias-bearing adapter: every bias, trainable or not
+        ({"bias": "all"}, None),
         ({"bias": "lora_only"}, None),
         ({"modules_to_save": ["lm_head"]}, None),
         ({"modules_to_save": ["lm_head"]}, {"save_embedding_layers": True}),
@@ -1786,11 +1736,7 @@ def test_tp2_entry_points_outside_the_regions_are_refused_or_gather():
                         value,
                     )
                 elif "for_inference" in key or key.startswith("generate:"):
-                    assert value is None, (
-                        applied,
-                        key,
-                        value,
-                    )  # gathered a replica (tp_replica.py)
+                    assert value is None, (applied, key, value)
                 elif key.startswith("replica_released:"):
                     assert value is True, (applied, key, value)
                 elif key.startswith("model_init:"):
@@ -1800,8 +1746,6 @@ def test_tp2_entry_points_outside_the_regions_are_refused_or_gather():
                         value,
                     )
                 elif key.startswith("trainer:"):
-                    # The Trainer takes a tensor parallel model with its default args (save_strategy "steps":
-                    # per-rank checkpoints).
                     assert value is None, (applied, key, value)
                 elif key.startswith("cached:"):
                     assert value and "cached decoding" in value, (applied, key, value)
@@ -1818,7 +1762,7 @@ def test_save_refuses_a_tp_mesh_smaller_than_the_world():
         ("llama", 2, None),
         ("llama_bias", 2, None),  # colwise biases sliced on read, row biases whole
         ("phi3", 2, None),  # fused qkv [q, kv, kv] and packed gate_up read as per-part slices
-        ("gemma2", 2, None),  # tied embeddings, softcapping
+        ("gemma2", 2, None),
         ("qwen3", 4, {"num_attention_heads": 8, "num_key_value_heads": 4, "intermediate_size": 64}),
     ],
 )
@@ -1830,20 +1774,17 @@ def test_sharded_loading_matches_full_load(arch, world, overrides):
     _check_parity(results, world)
     for res in results:
         assert res["diffs"] == [], res["diffs"][:6]
-        # The sharded load trains exactly like v1's full load + apply_tensor_parallel.
         assert res["tp"][2] == res["v1"][2] and res["tp"][3] == res["v1"][3]
         torch.testing.assert_close(res["tp"][0], res["v1"][0], rtol = 0, atol = 0)
         assert res["unapplied"] and "call apply_tensor_parallel" in res["unapplied"], res[
             "unapplied"
         ]
         stats = res["stats"]
-        # Only this rank's slices of the sharded projections were read; replicated tensors were read whole.
         assert stats["read_bytes_sliced"] * world == stats["sharded_numel"] * 4, stats
         assert stats["read_bytes_full"] == stats["replicated_numel"] * 4, stats
         assert stats["sharded_numel"] > 0 and stats["regions"] > 0, stats
         full_local, sharded_local = res["local_numel"]
         assert full_local == sharded_local
-        # Saving the whole model before apply would write only this rank's slices: refused, nothing written.
         assert "apply_tensor_parallel" in res["unapplied_save"][0], res["unapplied_save"]
         assert res["unapplied_save"][1] == ["keep.txt"] and res["applied_holds"] is False, res
 
@@ -1861,8 +1802,6 @@ def test_sharded_loading_refuses_weight_dependent_lora_init():
 
 @pytest.mark.parametrize("init", ["orthogonal", "gaussian", True])
 def test_sharded_loading_random_lora_init_matches_one_process(init):
-    """Random LoRA inits read only the full in / out features, so the sharded factors are full size; tp rank 0's
-    broadcast makes per-rank seeds agree, and one AdamW step matches the unsharded run from the same seed."""
     with tempfile.TemporaryDirectory() as ckpt:
         _save_checkpoint("llama", ckpt, None)
         results = _spawn(
@@ -1879,14 +1818,13 @@ def test_sharded_loading_random_lora_init_matches_one_process(init):
     for res in results:
         assert set(res["init_tp"]) == set(res["init_ref"])
         for name, ref in res["init_ref"].items():
-            # Bit-identical to the one-process init from tp rank 0's seed: full-size factors, no shard-sized draw.
             assert torch.equal(res["init_tp"][name], ref), name
         if init == "orthogonal":
             for name, A in res["init_ref"].items():
                 if ".lora_A." not in name:
                     continue
                 B = res["init_ref"][name.replace(".lora_A.", ".lora_B.")]
-                # Orthogonal init: both factors non-zero, B @ A == 0 (rows from complementary halves of one Q).
+                # Orthogonal init: B @ A == 0, with rows from complementary halves of one Q.
                 assert A.abs().sum() > 0 and B.abs().sum() > 0, name
                 torch.testing.assert_close(
                     B @ A, torch.zeros_like(B @ A), rtol = 0, atol = 1e-6, msg = name
@@ -1901,7 +1839,6 @@ def test_sharded_loading_random_lora_init_matches_one_process(init):
         assert norms == pytest.approx(ref_norms, rel = 1e-5)
         for name, ref in res["step_ref"].items():
             torch.testing.assert_close(res["step_tp"][name], ref, rtol = 1e-4, atol = 1e-6, msg = name)
-    # Every rank's local copy of a replicated factor is the same tensor after the broadcast.
     for name in r0["local"]:
         if r0["local"][name].shape == r1["local"][name].shape and name in r0["init_ref"]:
             full = r0["init_ref"][name]
@@ -1918,9 +1855,7 @@ def test_sharded_loading_refuses_quantized_loads():
             )
 
 
-# phi3 fused qkv / gate_up shards add reduction-order noise the optimizer compounds (step-3 grad
-# norm 6.9e-5 / 7.7e-5 off one process on CI); the step-1 per-gradient check (rtol 1e-4, atol 1e-6)
-# catches real tp errors like a missed all-reduce.
+# phi3 fused shards add reduction-order noise the optimizer compounds; step-1 grads catch real errors.
 _TP_FSDP2_NORM_REL = {"phi3": 2e-4}
 
 
@@ -1928,18 +1863,18 @@ _TP_FSDP2_NORM_REL = {"phi3": 2e-4}
     "arch,fit_layout,lora_kwargs",
     [
         ("llama", True, None),
-        ("llama", None, None),  # automatic layout (frozen tp shards still replicated over dp)
-        ("phi3", True, None),  # packed / fused parts: saved in the 1-GPU order through FSDP2
+        ("llama", None, None),
+        ("phi3", True, None),
         (
             "llama_bias",
             True,
             {"bias": "all"},
-        ),  # trainable column (Shard) and row (Replicate) biases
+        ),
         (
             "llama",
             True,
             {"modules_to_save": ["lm_head"]},
-        ),  # a dp-only (1-D) trainable outside the tp regions
+        ),
     ],
 )
 def test_tp2_x_fsdp2_dp2_matches_one_process(arch, fit_layout, lora_kwargs):
@@ -1965,10 +1900,9 @@ def test_tp2_x_fsdp2_dp2_matches_one_process(arch, fit_layout, lora_kwargs):
             res["norms"],
             res["ref_norms"],
         )
-        # CPU vector_norm sums fp32 squares sequentially: about 3e-5 relative on the 2M-element lm_head copy.
+        # CPU vector_norm sums fp32 squares sequentially, inexact on the large lm_head copy.
         native_rel = 1e-4 if "modules_to_save" in (lora_kwargs or {}) else 1e-5
         assert res["native_norms"][0] == pytest.approx(res["ref_norms"][0], rel = native_rel)
-        # FSDP2 shards the LoRA DTensors over dp on top of their tp placement.
         assert all(
             len(pl) == (1 if "lm_head" in n else 2) for n, pl in res["placements"].items()
         ), res["placements"]
@@ -2009,8 +1943,7 @@ def test_tp_x_fsdp2_refuses_trainable_replicated_params():
 @pytest.mark.parametrize("compiled", [False, True])
 @pytest.mark.parametrize("head_only", [False, True])
 def test_tp2_x_fsdp2_dp2_saves_from_one_writer(head_only, compiled):
-    """A frozen tp weight's mesh is its own tp group: the writer must not follow it (two writers,
-    two concurrent writes of the same optimizer.pt / scheduler.pt and two Hub pushes)."""
+    """A frozen tp weight's mesh is its own tp group: a writer following it would mean two writers."""
     skip_unsupported("llama")
     results = _spawn("tp_fsdp2_one_writer", 4, head_only = head_only, compiled = compiled)
     if "unsupported" in results[0]:
@@ -2028,7 +1961,7 @@ def test_tp_fsdp2_writer_keeps_pipeline_stages_separate():
 
 
 def test_trainer_splits_mixed_optimizer_groups_for_tp_only():
-    # modules_to_save lm_head: a plain trainable next to the LoRA DTensors (foreach / fused take one kind).
+    # The plain lm_head copy sits next to LoRA DTensors; foreach / fused take one kind.
     kw = {"modules_to_save": ["lm_head"]}
     ref = _spawn("trainer", 1, dp = 1, tp = 1, lora_kwargs = kw)[0]
     if "skip" in ref:
@@ -2043,8 +1976,7 @@ def test_trainer_splits_mixed_optimizer_groups_for_tp_only():
             res["losses"],
             ref["losses"],
         )
-        # transformers 5.x would clip mixed DTensor / plain gradients itself (_mixed_mesh_grad_norm). The
-        # reference norm is torch's CPU fp32 vector_norm over the plain lm_head gradient: ~2e-4 off.
+        # Loose rel: torch's CPU fp32 vector_norm over the plain lm_head gradient is inexact.
         assert res["grad_norms"] == pytest.approx(ref["grad_norms"], rel = 1e-3), (
             rank,
             res["grad_norms"],
@@ -2076,13 +2008,11 @@ def test_trainer_trains_a_tensor_parallel_model_like_one_process(dp, tp):
         for key, value in ref["state"].items():
             torch.testing.assert_close(res["state"][key], value, rtol = 1e-4, atol = 1e-6, msg = key)
         refusals = res["refusals"]
-        # Checkpoints are per rank, bitsandbytes AdamW steps local shards (or switches to torch's AdamW).
         assert refusals["checkpoints"] is None, refusals
         assert refusals["eval"] is None, refusals
         assert refusals["optim_8bit"] is None, refusals
         if dp > 1:
             assert "covers 2 of 4 ranks" in (refusals["no_shard_model"] or ""), refusals
-    # The tp ranks of a replica read the same batches; dp replicas read different ones.
     for rank, res in enumerate(results):
         peer = results[rank ^ 1]  # same dp replica (tp is the inner mesh dimension)
         assert res["seen"] == peer["seen"]
@@ -2149,13 +2079,11 @@ def test_trainer_load_best_model_at_end_restores_every_rank(dp, lora):
 
 
 def test_a_rank_that_finished_is_not_failed_by_an_abort_in_teardown():
-    # The sampler-resume ranks finished and then died with -6 in interpreter teardown.
     assert _spawn("teardown_abort", 2) == [{"rank": 0}, {"rank": 1}]
 
 
 @pytest.mark.parametrize("arch", ["llama", "phi3"])
 def test_tp2_adapter_gathers_coalesced_bitwise(arch):
-    """phi3: fused qkv / gate_up adapters, so the coalesced gather also goes through the part unpermute."""
     skip_unsupported(arch)
     for res in _spawn("coalesced_adapter_gather", 2, arch = arch):
         assert res["sharded"] > 4, res["sharded"]

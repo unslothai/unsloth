@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spilled Gemma 4 on one 8 GB NVIDIA card: the KV cache starts small and the expert cache gets the rest."""
-
 from __future__ import annotations
 
 import sys
@@ -158,7 +156,7 @@ def test_planned_launches(tmp_path):
     new = [r + "lend_auto" for r in (r32, r64, r16)] + [
         r64 + p for p in profiles if p != "lend_auto"
     ]
-    # 32 GB of RAM can only memory-map these experts: their uploads are too slow, so today's plan stays.
+    # 32 GB of RAM can only mmap these experts, whose uploads are too slow to change the plan.
     lends = (r64 + "lend_auto",)
     on, off = H.plan_variants(tmp_path, [(new, {}), (new, {SWITCH: "0"})], profiles)
     for cell in lends:
@@ -170,7 +168,6 @@ def test_planned_launches(tmp_path):
         assert (H.flag(argv, "--ubatch-size"), H.flag(argv, "--batch-size")) == ("1120", "2240")
         assert not H.flag(argv0, "--batch-size")
         assert H.flag(argv, "--fit-target") == str(lc._GEMMA_SMALL_CARD_FIT_TARGET_MIB), summ
-        # Same context and drafter, and a prompt cache that still holds a chat.
         assert H.flag(argv, "--moe-cache-mib") != H.flag(argv0, "--moe-cache-mib")
         assert LEND not in row0["env_added"]
         for name in ("-c", "--spec-type", "--ubatch-size", "--parallel"):
@@ -181,3 +178,41 @@ def test_planned_launches(tmp_path):
             continue
         assert LEND not in on[cell][0]["env_added"], cell
         assert on[cell][2] == off[cell][2], cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_picked_q8_keeps_gemma_lending(tmp_path):
+    prefix = CELL.format(4, 64)
+    q8 = {"pin_oi_lib": True, "kv": "q8_0"}
+    profiles = {
+        "picked": q8,
+        "automatic": {"pin_oi_lib": True},
+        # Here the larger micro-batch still lends, but halves the context.
+        "picked_8000": {**q8, "free_mib": 8000},
+        "automatic_8000": {"pin_oi_lib": True, "free_mib": 8000},
+        "ubatch_on": {**q8, "env": {lc._MOE_SPILL_UBATCH_ENV: "1"}},
+        "explicit_ctx": {**q8, "ctx": 32768},
+        "slow_link": {**q8, "width": 4},
+        "no_lend": {**q8, "env": {LEND: "0"}},
+        "no_keep": {**q8, "pin_oi_no_keep": True},
+        "batch": {**q8, "n_batch": 1024},
+    }
+    cells = [prefix + name for name in profiles] + [CELL.format(4, 32) + "picked"]
+    switch = lc._GEMMA_KEEP_LENDING_ENV
+    before, after = H.plan_variants(tmp_path, [(cells, {switch: "0"}), (cells, {})], profiles)
+
+    def ctx(plan):
+        return int(H.flag(plan[2], "-c"))
+
+    assert ctx(before[prefix + "picked"]) < 2 * lc._KV_LEND_CELLS
+    moved = {prefix + "picked": "automatic", prefix + "picked_8000": "automatic_8000"}
+    for cell in cells:
+        if cell not in moved:
+            assert before[cell][2] == after[cell][2], cell
+            continue
+        row, _, argv = after[cell]
+        auto_row, _, auto_argv = before[prefix + moved[cell]]
+        assert ctx(before[cell]) < ctx(after[cell]), cell
+        assert argv == auto_argv and row["env_added"] == auto_row["env_added"], cell
+        assert H.flag(argv, "--moe-cache-mib") == "auto"
+        assert row["env_added"][LEND] == "8192"

@@ -1,21 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Loads Mistral-format checkpoints as transformers mistral4 (text decoder only); conversions apply
-to one load only; unrecognised checkpoints return None."""
 
 import contextlib
 import functools
@@ -420,8 +404,7 @@ def prepare_mistral_format_checkpoint(
             pass
     digest = hashlib.sha256(
         json.dumps(
-            # "linked": the view links its shards; older views list absolute paths, which
-            # transformers >= 5.27 refuses, so they must not be reused.
+            # "linked" stops reuse of older views: their absolute shard paths are refused by transformers >= 5.27.
             ["linked", os.path.realpath(source_dir), config, weight_map, source_files],
             sort_keys = True,
         ).encode()
@@ -438,9 +421,7 @@ def prepare_mistral_format_checkpoint(
     tmp = lambda name: os.path.join(view, name + suffix)
     with open(tmp("config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2)
-    # transformers >= 5.27 refuses index shard names that are absolute or leave the model dir, so
-    # link each shard into the view under its relative name; an absolute path is the fallback for a
-    # filesystem with neither symlinks nor hard links (older transformers still read it).
+    # transformers >= 5.27 refuses shard names that are absolute or leave the model dir.
     view_names = {shard: _link_shard_into_view(view, shard, shard_paths[shard]) for shard in shards}
     with open(tmp("model.safetensors.index.json"), "w", encoding = "utf-8") as f:
         json.dump(
@@ -471,8 +452,7 @@ def _link_shard_into_view(view, shard, source):
     """Expose `source` inside `view` as `shard` (relative); return the name the index should list."""
     name = os.path.normpath(str(shard)).replace(os.sep, "/")
     target = os.path.join(view, *name.split("/"))
-    # The caller already refuses absolute or parent-relative shard names; check again here, as this
-    # function removes whatever sits at `target`.
+    # Check again: this function removes whatever sits at `target`.
     root = os.path.abspath(view)
     if (
         os.path.isabs(name)
@@ -532,8 +512,7 @@ def _bytes_to_unicode():
 
 
 def _write_tokenizer_from_tekken(tekken_path, view, tmp):
-    """tokenizer.json (+ tokenizer_config.json) from tekken.json, as tiktoken-style byte-level BPE:
-    ids match mistral-common's Tekkenizer, and the tokenizer.json Mistral ships beside it."""
+    """Token ids must match mistral-common's Tekkenizer."""
     import base64
 
     from tokenizers import Tokenizer
@@ -714,8 +693,7 @@ def _mistral_format_conversions():
 
     _register_mistral4_causal_lm()
     cm.get_checkpoint_conversion_mapping("mistral4")
-    # Class-name lookup arrived with USER_REGISTERED_MAPPINGS; older releases look up model_type only.
-    # Never both: 5.17 would also apply a "mistral4" entry to the inner Mistral4Model.
+    # Never both keys: transformers 5.17 would also apply "mistral4" to the inner Mistral4Model.
     user_registered = getattr(cm, "USER_REGISTERED_MAPPINGS", None)
     keys = ("Mistral4ForCausalLM",) if user_registered is not None else ("mistral4",)
     cache = cm._checkpoint_conversion_mapping_cache

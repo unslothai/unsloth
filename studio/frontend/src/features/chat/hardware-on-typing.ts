@@ -8,12 +8,7 @@ import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 
 const COMPOSER = ".aui-composer-input";
 
-/**
- * The backend's hardware check imports PyTorch: seconds, and hundreds of MB it keeps. An open page does not ask for
- * it, but the first local model load needs it, so it starts with a click into the message box or the first typed
- * character, and Send finds it done. For somebody who trains or makes videos these days it starts with the page: the
- * first click on Train finds it done too.
- */
+/** Backend PyTorch import is slow, so detection starts early. */
 export function checkHardwareOnTyping(): () => void {
   let asked = false;
   const ask = () => {
@@ -22,7 +17,6 @@ export function checkHardwareOnTyping(): () => void {
     void fetchDeviceType({ detectHardware: true }).catch(() => undefined);
   };
   const onVerdict = ({ detectionDeferred }: { detectionDeferred: boolean }) => {
-    // A settled check or a replaced backend clears this, so the next deferral is asked about again.
     if (!detectionDeferred) asked = false;
     else if (hardwarePageOpenedLately()) ask();
   };

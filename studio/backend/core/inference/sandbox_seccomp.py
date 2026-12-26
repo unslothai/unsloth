@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Seccomp filter for bwrap: blocks AF_VSOCK, io_uring, keyrings and nested user namespaces; AF_UNIX/AF_INET allowed on purpose."""
-
 from __future__ import annotations
 
 import errno
@@ -12,7 +10,7 @@ import sys
 import tempfile
 from typing import BinaryIO
 
-# machine -> (AUDIT_ARCH, socket, socketpair); anything else is refused.
+# machine -> (AUDIT_ARCH, socket, socketpair)
 _ABIS = {
     "x86_64": (0xC000003E, 41, 53),
     "amd64": (0xC000003E, 41, 53),
@@ -26,7 +24,6 @@ _USERNS_SYSCALLS = {
     "arm64": (220, 97, 435),
 }
 _IO_URING = (425, 426, 427)
-# Denied rather than joining an empty keyring, since joining needs the syscall being removed.
 _KEYRING_SYSCALLS = {
     "x86_64": (248, 249, 250),
     "amd64": (248, 249, 250),
@@ -67,7 +64,6 @@ def program(machine: str, *, block_userns: bool = False) -> tuple[tuple[int, int
         # clone3() must report ENOSYS so glibc falls back to clone(), whose flags are checked.
         clone_nr, unshare_nr, clone3_nr = _USERNS_SYSCALLS[key]
         code += [
-            # unshare() is filtered on its flags, not refused: only CLONE_NEWUSER is the target.
             (_JEQ, 0, 4, unshare_nr),
             (_LOAD, 0, 0, 16),
             (_JSET, 0, 1, _CLONE_NEWUSER),
@@ -82,7 +78,7 @@ def program(machine: str, *, block_userns: bool = False) -> tuple[tuple[int, int
             (_LOAD, 0, 0, 0),
         ]
     if key in ("x86_64", "amd64"):
-        # x32 numbers alias the 64-bit table, so an unfiltered x32 call bypasses this filter.
+        # x32 numbers alias the 64-bit table, so an unfiltered x32 call would bypass this filter.
         code += [(_JSET, 0, 1, _X32_SYSCALL_BIT), (_RET, 0, 0, _KILL)]
     for number in (*_IO_URING, *_KEYRING_SYSCALLS[key]):
         code += [(_JEQ, 0, 1, number), (_RET, 0, 0, _EPERM)]
@@ -98,8 +94,7 @@ def program(machine: str, *, block_userns: bool = False) -> tuple[tuple[int, int
 
 
 def unix_socket_program(machine: str) -> tuple[tuple[int, int, int, int], ...]:
-    """Blocks socket(AF_UNIX), keyrings, io_uring (socket sans syscall); keeps stream socketpair();
-    datagrams can connect(); below ABI 9 connect() to pathnames is unmediated (docker.sock)"""
+    """Below Landlock ABI 9, path connect() is unmediated"""
     key = machine.lower()
     if key not in _ABIS or sys.byteorder != "little":
         raise RuntimeError(
@@ -114,7 +109,7 @@ def unix_socket_program(machine: str) -> tuple[tuple[int, int, int, int], ...]:
     ]
     if key in ("x86_64", "amd64"):
         code += [(_JSET, 0, 1, _X32_SYSCALL_BIT), (_RET, 0, 0, _KILL)]
-    # Keyrings too: the tool shares the server's UID and Landlock has no right for keys.
+    # Landlock has no right for keys; the tool shares the server's UID.
     for number in (*_IO_URING, *_KEYRING_SYSCALLS[key]):
         code += [(_JEQ, 0, 1, number), (_RET, 0, 0, _EPERM)]
     code += [
@@ -123,7 +118,6 @@ def unix_socket_program(machine: str) -> tuple[tuple[int, int, int, int], ...]:
         (_JEQ, 0, 1, _AF_UNIX),
         (_RET, 0, 0, _EACCES),
         (_RET, 0, 0, _ALLOW),
-        # args[1] (type, low word at 24) without SOCK_NONBLOCK / SOCK_CLOEXEC.
         (_JEQ, 0, 5, socketpair_nr),
         (_LOAD, 0, 0, 24),
         (_AND, 0, 0, _SOCK_TYPE_MASK),
@@ -141,7 +135,6 @@ def program_bytes(*, block_userns: bool = False, machine: str | None = None) -> 
 
 
 def filter_file(*, block_userns: bool = False) -> BinaryIO:
-    """Rewound because bwrap reads ``--seccomp FD`` to EOF."""
     stream = tempfile.TemporaryFile(prefix = "unsloth-sandbox-seccomp-")
     try:
         stream.write(program_bytes(block_userns = block_userns))

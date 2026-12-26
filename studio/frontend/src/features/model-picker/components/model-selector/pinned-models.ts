@@ -25,7 +25,7 @@ export function makePinRank(
   return (key) => pinIndex.get(key) ?? Number.MAX_SAFE_INTEGER;
 }
 
-// Hub ids match case-insensitively; a local path keeps its case (distinct dirs on case-sensitive filesystems).
+// Hub ids match case-insensitively, but local paths keep their case.
 function foldPinId(id: string, local: boolean): string {
   return local ? id.trim() : id.trim().toLowerCase();
 }
@@ -39,7 +39,6 @@ export function pinCoversId(pinned: readonly string[], id: string): boolean {
   });
 }
 
-/** Ranks a repo by its own pin, the one a drag moves, else by the first pin that covers it. */
 export function makeRepoPinRank(
   pinned: readonly string[],
 ): (repoId: string) => number {
@@ -63,7 +62,6 @@ export function makeRepoPinRank(
   };
 }
 
-/** Key to `movePinned` onto so `fromKey` lands on `edge` of `targetKey`, or null if nothing moves. */
 export function pinDropAnchor(
   pinned: readonly string[],
   fromKey: string,
@@ -116,11 +114,8 @@ function writePinned(pinned: string[]): void {
   }
 }
 
-// movePinned runs on every dragenter: a drag snapshots, moves in memory, and commits once on drop
-// or restores the snapshot, so a cancelled drag writes nothing.
 let dragSnapshot: string[] | null = null;
 
-// Order a storage event installed mid-drag; cancelling falls back to it instead of the stale snapshot.
 let dragExternalOrder: string[] | null = null;
 
 function sameOrder(a: readonly string[], b: readonly string[]): boolean {
@@ -130,14 +125,14 @@ function sameOrder(a: readonly string[], b: readonly string[]): boolean {
 interface PinnedModelsState {
   pinned: string[];
   togglePinned: (repoId: string, quant?: string) => void;
-  /** Also drops per-quant pins, which would otherwise outlive the row and be impossible to unpin. */
+  /** Also drops per-quant pins, which could not be unpinned otherwise. */
   unpinRepo: (repoId: string) => void;
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
-  /** Both keys must be pinned. Persisted immediately outside a drag, else held until endPinnedDrag. */
   movePinned: (fromKey: string, toKey: string) => void;
+  moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;
-  /** Idempotent: drop is followed by dragend and only the first may decide. */
+  /** Only the first of drop and dragend decides. */
   endPinnedDrag: (commit: boolean) => void;
 }
 
@@ -165,7 +160,6 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
   toggleRepoPinned: (repoId) => {
     const { pinned } = get();
     if (!pinCoversId(pinned, repoId)) return get().togglePinned(repoId);
-    // A local path keeps its letter case; a Hub id clears every pin it was counted by.
     if (looksLikeLocalPath(repoId)) return get().unpinRepo(repoId);
     const next = pinned.filter((key) => !pinCoversId([key], repoId));
     writePinned(next);
@@ -190,6 +184,26 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       if (dragSnapshot === null) writePinned(next);
       return { pinned: next };
     }),
+  moveRepoPinned: (fromId, targetId, edge) =>
+    set((state) => {
+      const rank = makeRepoPinRank(state.pinned);
+      const from = state.pinned[rank(fromId)];
+      const targetIndex = rank(targetId);
+      const target = state.pinned[targetIndex];
+      if (!from || !target) return state;
+      // A quant left behind would keep the row at its old rank.
+      const isMoving = (key: string) =>
+        from === fromId ? key === from : pinCoversId([key], fromId);
+      if (isMoving(target)) return state;
+      const next = state.pinned.filter((key) => !isMoving(key));
+      const slot = state.pinned
+        .slice(0, edge === "bottom" ? targetIndex + 1 : targetIndex)
+        .filter((key) => !isMoving(key)).length;
+      next.splice(slot, 0, ...state.pinned.filter(isMoving));
+      if (sameOrder(state.pinned, next)) return state;
+      writePinned(next);
+      return { pinned: next };
+    }),
   beginPinnedDrag: () =>
     set((state) => {
       dragSnapshot = [...state.pinned];
@@ -209,7 +223,7 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
         writePinned(state.pinned);
         return state;
       }
-      // A cancel writes nothing, so it must land on the order already in localStorage.
+      // A cancel writes nothing, so it must land on the stored order.
       if (sameOrder(base, state.pinned)) return state;
       return { pinned: base };
     }),

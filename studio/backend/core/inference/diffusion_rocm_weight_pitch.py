@@ -1,24 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm gfx11xx: store denoiser 16-bit ``nn.Linear`` weights as a view of an [N, K + P] buffer so hipBLASLt avoids
-power-of-two strides that alias on Strix Halo memory channels (gfx1151 1.1-1.3x block GEMMs, +P / K memory). Weights
-whose (N, K) has a table row keep lda = K and the tuned row; padded shapes gave byte-identical outputs on the measured
-gfx1151 shapes and renders (not proven for every shape / kernel choice).
-
-TunableOp rows are keyed on the leading dimension, so a padded weight misses the shipped table (0.90-0.94x). Env unset:
-weights whose (N, K) has a loaded table row stay contiguous (byte-identical to main). ``UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH``:
-``0`` off; ``<P>`` (multiple of 8) forces pitch P on any gfx11xx, keeping table rows only for ``TABLE_FAMILIES`` (or
-while tuning / with a local tuned cache / user-managed TunableOp). User-enabled TunableOp (``PYTORCH_TUNABLEOP_ENABLED=1``)
-guards its loaded rows the same way; enabled but unreadable keeps every weight contiguous.
-
-Env unset, ``ROW_FREE_FAMILIES`` also pad block weights whose rows were tuned at other token counts than they run;
-``UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE=0`` keeps those contiguous."""
+"""Padding Linear weights to [N, K + P] avoids power-of-two strides that alias on Strix Halo memory channels."""
 
 from __future__ import annotations
 
 import functools
 import os
+import sys
 import weakref
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
@@ -34,9 +23,7 @@ TABLE_STEM_TOKENS = {
     "flux3klein": ("flux.3-klein", "flux.3-klein-base"),
     "flux2klein4b": ("flux.2-klein",),
 }
-# LTX-2.x block weights share (N, K) with Qwen-Image-2.1's 4096 / 2 token rows; the default clip runs 3520 / 14080.
-# Outside the blocks, timestep embedders do run 2 tokens under CFG: they keep their rows. A 4096-token clip
-# (1024x1024x121) finds the same tuned solution in the tables' ld_4160 row.
+# LTX-2.x blocks share (N, K) with rows tuned at other token counts.
 ROW_FREE_FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
 ROW_FREE_BLOCKS = "transformer_blocks."
 ROW_FREE_ENV = "UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE"
@@ -53,7 +40,7 @@ def _env() -> str:
 
 
 def pitch(arch: Optional[str]) -> int:
-    """Pitch in elements for a gfx11xx ``arch`` (from ``_arch``); 0 = off."""
+    """Pitch in elements; 0 = off."""
     if not arch or not str(arch).startswith(ARCH_PREFIX):
         return 0
     raw = _env()
@@ -83,7 +70,7 @@ def _arch(device: Any) -> Optional[str]:
 
 
 def parse_row(param_sig: str) -> Optional[tuple]:
-    """``tn_N_M_K_ld_LDA_LDB_LDC`` -> (N, K, M) for a weight-on-the-left TN GEMM with an unpadded weight."""
+    """tn_N_M_K_ld_LDA_LDB_LDC -> (N, K, M), only for an unpadded weight."""
     parts = str(param_sig).split("_")
     if len(parts) < 8 or parts[0] != "tn" or parts[4] != "ld":
         return None
@@ -95,7 +82,6 @@ def parse_row(param_sig: str) -> Optional[tuple]:
 
 
 def _user_tunableop(torch: Any) -> bool:
-    """TunableOp enabled outside Studio (``PYTORCH_TUNABLEOP_ENABLED=1``, a user call): its rows are the user's."""
     try:
         return bool(torch.cuda.tunable.is_enabled())
     except Exception:  # noqa: BLE001 - no TunableOp in this build: nothing to guard
@@ -103,7 +89,6 @@ def _user_tunableop(torch: Any) -> bool:
 
 
 def table_shapes() -> Optional[set]:
-    """(N, K) of every TN row TunableOp currently holds, Studio- or user-enabled; None when TunableOp is off."""
     try:
         import torch
 
@@ -157,8 +142,7 @@ def install(
     family: Optional[str] = None,
     rearm: bool = False,
 ) -> int:
-    """Pads on the first forward (weights are placed by then, not at speed-optim time); 1 when armed.
-    ``rearm`` runs a spent pass once more for weights created since; padded ones are skipped."""
+    """Pads on the first forward, when weights are placed."""
     if module is None or _env() in ("0", "off", "false", "no"):
         return 0
     if not callable(getattr(module, "register_forward_pre_hook", None)):
@@ -173,7 +157,7 @@ def install(
         try:
             import torch
             if _must_defer(torch):
-                return  # stay armed: pad on the next eager, non-captured forward
+                return
         except Exception:  # noqa: BLE001 - fall through to a single pad attempt
             pass
         handle = mod.__dict__.get(_HOOK_ATTR)
@@ -191,7 +175,7 @@ def install(
     import torch
 
     module.__dict__[_HOOK_ATTR] = module.register_forward_pre_hook(hook)
-    # Child-first calls (MOSS ``refine_text``) must see padded strides; weakref partial, not a closure (replica check).
+    # Child-first calls (MOSS refine_text) must see padded strides.
     child_hook = functools.partial(_child_hook, weakref.ref(module))
     module.__dict__[_CHILD_HOOKS_ATTR] = [
         child.register_forward_pre_hook(child_hook)
@@ -210,7 +194,7 @@ def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
 
 
 def _must_defer(torch: Any) -> bool:
-    """Re-storing weights is illegal while tracing (compile) or capturing a CUDA / HIP graph."""
+    """Weights must not be re-stored while tracing or capturing a CUDA / HIP graph."""
     if _thread_compiling():
         return True
     try:
@@ -220,12 +204,21 @@ def _must_defer(torch: Any) -> bool:
 
 
 def _release_old_storage(torch: Any) -> None:
-    """Free the replaced weights, else reserved memory holds a second denoiser copy (Wan 5B +5.2 GiB)."""
     try:
         if torch.cuda.is_available() and not torch.cuda.is_current_stream_capturing():
             torch.cuda.empty_cache()
     except Exception:  # noqa: BLE001 - a later allocation reuses the blocks anyway
         pass
+
+
+def _host_buffer(torch: Any, buf: Any, size: int, dtype: Any) -> Any:
+    """One page-locked buffer for every copy: Windows HIP keeps the host pages of each pageable upload (~4 GiB)."""
+    if buf is not None and buf.dtype == dtype and buf.numel() >= size:
+        return buf
+    try:
+        return torch.empty(size, dtype = dtype, pin_memory = True)
+    except RuntimeError:
+        return torch.empty(size, dtype = dtype)
 
 
 def pad_weights(
@@ -251,6 +244,7 @@ def pad_weights(
     p = 0
     oom: Optional[BaseException] = None
     unreleased = 0
+    staging = None
     # Not inference tensors: later LoRA / training must save these weights for backward.
     try:
         with torch.inference_mode(False), torch.no_grad():
@@ -296,17 +290,20 @@ def pad_weights(
                 ):
                     skipped_table += 1
                     continue
-                # The weight is swapped only after the full copy, so a failure here leaves it untouched.
                 try:
                     if dest is None:
                         buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
                         buf[:, :K].copy_(w.data)
                     else:
-                        host = torch.empty((N, K + p), dtype = w.dtype)
+                        if sys.platform == "win32":
+                            staging = _host_buffer(torch, staging, N * (K + p), w.dtype)
+                            host = staging[: N * (K + p)].view(N, K + p)
+                        else:
+                            host = torch.empty((N, K + p), dtype = w.dtype)
                         host[:, :K].copy_(w.data)
                         buf = host.to(where)
                         del host
-                except torch.cuda.OutOfMemoryError as exc:  # torch.OutOfMemoryError on 2.5+
+                except torch.cuda.OutOfMemoryError as exc:
                     oom = exc
                     break
                 m.weight.data = buf[:, :K]
@@ -317,14 +314,12 @@ def pad_weights(
                     _release_old_storage(torch)
                     unreleased = 0
     finally:
-        # Also on error / OOM: replaced blocks stay reserved otherwise (system RAM on an APU).
         if n or oom is not None:
             _release_old_storage(torch)
         STATS["padded"] += n
         STATS["skipped_table"] += skipped_table
         STATS["skipped_other"] += skipped_other
     if oom is not None:
-        # Padding is optional: stop, keep every weight valid (padded or original) and let the render go on.
         STATS["oom"] += 1
         if logger is not None:
             logger.warning(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image keeps its text encoder on a second card (CPU: the card is faked, the planner is real)."""
-
 from __future__ import annotations
 
 import contextlib
@@ -47,7 +45,7 @@ CUDA = types.SimpleNamespace(type = "cuda", index = 0)
 
 
 class _CardScope(contextlib.nullcontext):
-    """A class, as the real one: on a machine with a card torch asks ``isinstance(x, torch.cuda.device)``."""
+    """A class: on a machine with a card torch asks isinstance(x, torch.cuda.device)."""
 
     def __init__(self, _device):
         super().__init__()
@@ -83,11 +81,9 @@ def test_two_t4_keep_the_encoder_and_more_dit_blocks(two_t4):
     assert two.as_dict()["te_card"] == 1 and "te_card" not in one.as_dict()
     assert two.te_resident_layers >= 15
     assert two.dit_resident_blocks >= one.dit_resident_blocks + 6
-    # the streamed encoder layers fit the page cache beside the pinned DiT blocks
     layer = (TE_GB - h3i.TE_TOP_GB) / 50
     dit_host = two.block_gb * (50 - two.dit_resident_blocks)
     assert dit_host + layer * (50 - two.te_resident_layers) < T4["host_gb"]
-    # and the second card holds what the plan put there
     held = h3i.TE_TOP_GB + layer * (two.te_resident_layers + T4["inflight"])
     assert held + cards.CARD_WORKING_GB <= (14900 - 1200) * 2**20 / 1e9
 
@@ -116,7 +112,7 @@ def test_one_card_plans_do_not_change(two_t4, monkeypatch):
     monkeypatch.setenv(cards.ENCODER_CARD_ENV, "0")
     assert cards.plan_with_encoder_card(one, TE_GB, T4, CUDA) is one
     monkeypatch.delenv(cards.ENCODER_CARD_ENV)
-    # a host that would be left with less than 4 GiB keeps today's path, 1 GB more RAM does not
+    # A host left under 4 GiB keeps the one-card path; 1 GB more RAM does not.
     two = cards.plan_with_encoder_card(one, TE_GB, T4, CUDA)
     edge = two.host_need_gb - 4.0 + cards.HOST_FLOOR_GB
     for host, card in ((edge - 0.1, None), (edge + 0.9, 1)):
@@ -145,7 +141,7 @@ def _load(
     card,
     layers = 2,
 ):
-    """A tiny pipeline on the per-prompt encoder tier; ``card``: its encoder has a (faked, CPU) second card."""
+    """card: the encoder has a (faked, CPU) second card."""
     rel, te = release
     real_plan = h3i.plan_placement
     built = []
@@ -190,7 +186,7 @@ def test_the_encoder_is_built_once_and_renders_the_same(release, monkeypatch):
         pipe.release()
     pipe, built = _load(release, monkeypatch, card = True)
     got = [_latents(pipe, p) for p in ("a red bicycle", "two cats")]
-    # off the pipe between prompts: the prompt cache keys on ``pipe.text_encoder``
+    # Off the pipe between prompts: the prompt cache keys on pipe.text_encoder.
     assert len(built) == 1 and pipe._unsloth_h3_te_kept is built[0] and pipe.text_encoder is None
     assert all(torch.equal(a, b) for a, b in zip(want, got))
     roles = [getattr(s, "_unsloth_role", None) for s in pipe._unsloth_h3_streamers]
@@ -214,9 +210,8 @@ def test_out_of_memory_on_the_second_card_gives_layers_back_then_leaves_it(relea
     monkeypatch.setattr(h3i, "qwen3vl_hidden_state", flaky)
     _latents(pipe, "a red bicycle")
     plan = pipe._unsloth_h3_plan
-    # 12 -> 7 layers, then back to the first card with its DiT blocks streamed again
     assert len(built) == 3 and plan.te_card is None and plan.dit_resident_blocks == 0
-    assert pipe.text_encoder is None  # per prompt again
+    assert pipe.text_encoder is None
     pipe.release()
 
 
@@ -293,7 +288,7 @@ def test_copies_stop_when_another_program_takes_the_memory(monkeypatch):
     before = [layer.weight.data_ptr() for layer in layers]
     pipe = types.SimpleNamespace(_unsloth_h3_streamers = [])
     streamer = cards.stream_encoder_layers(pipe, layers, layers, "cpu", 1, None)
-    # three of the five planned pins, then no plain copy either: the rest stays on the file
+    # Three of five planned pins, then no plain copy: the rest stays on the file.
     assert pinned == list(layers)[1:4] and streamer.streamed == 5
     assert [layer.weight.data_ptr() for layer in layers] == before
     streamer.remove()
@@ -349,7 +344,6 @@ def test_the_file_is_read_a_few_layers_ahead(monkeypatch):
     assert _wait_for(lambda: len(asked) == 3) and asked == first[:3]
     ahead.at(2)
     assert _wait_for(lambda: len(asked) == 5) and asked == first[:5]
-    # leaving early (Stop, an error) ends the reader
     ahead.close()
     ahead.at(7)
     assert asked == first[:5]
@@ -357,7 +351,6 @@ def test_the_file_is_read_a_few_layers_ahead(monkeypatch):
 
 
 def _held_copies(monkeypatch):
-    """The background copies start and then wait for ``go``."""
     began, go = threading.Event(), threading.Event()
     real = cards.stream_encoder_layers
 
@@ -374,9 +367,8 @@ def _held_copies(monkeypatch):
 def test_the_first_image_does_not_wait_for_the_host_copies(release, monkeypatch):
     pipe, built = _load(release, monkeypatch, card = True, layers = 1)
     began, go = _held_copies(monkeypatch)
-    want = _latents(pipe, "a red bicycle")  # returns while the copies are held
+    want = _latents(pipe, "a red bicycle")
     assert began.wait(60) and pipe._unsloth_h3_te_fill._thread.is_alive()
-    # the next prompt waits for them, and its Stop does not end them
     cancel = threading.Event()
     cancel.set()
     with h3i.deferred_te_stop_scope(cancel):
@@ -415,7 +407,6 @@ def test_stop_of_the_first_image_leaves_nothing_behind(release, monkeypatch):
     fill = pipe._unsloth_h3_te_fill
     assert began.wait(60) and fill._thread.is_alive()
     go.set()
-    # the copies belong to the next prompt: it uses them, and an unload frees them
     _latents(pipe, "two cats")
     assert len(built) == 1 and pipe._unsloth_h3_te_fill is fill and fill.error is None
     pipe.release()

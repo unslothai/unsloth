@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Layer split vs the load-time speed setup, CPU only: Studio's First-Block-Cache is installed before placement, so a
-split must remove it instead of refusing the denoiser, the load must re-read the cache state, and a decline must name
-the engine's real reason."""
-
 from __future__ import annotations
 
 import types
@@ -44,7 +40,6 @@ def _hook(module, *names):
 
 
 def _fbcache(dit):
-    """What apply_step_cache leaves: FBC hooks on the leader and the other blocks, and the marker."""
     blocks = [b for _, _, b in ls.find_blocks(dit)]
     _hook(blocks[0], "fbc_leader_block_hook")
     for block in blocks[1:]:
@@ -87,7 +82,7 @@ def test_placement_removes_the_step_cache_first(monkeypatch):
     calls = _fake_toggle(monkeypatch)
     monkeypatch.setattr(ls, "_move_weights", lambda *a, **k: None)
     ls.place_layer_split(pipe, primary = 0, cards = [1], budgets_mib = _two_card_budget(dit))
-    assert calls == [0]  # disengaged through the cache's own teardown
+    assert calls == [0]
     assert ls.is_layer_split(dit) and not ls.step_cache_hooked(dit)
     assert D._step_cache_dropped_by_layer_split(pipe)
     ls.undo_layer_split(pipe)
@@ -151,16 +146,10 @@ def test_the_speed_layer_is_set_up_for_a_split_the_placement_will_make():
     plan = types.SimpleNamespace(offload_policy = "group")
     split = types.SimpleNamespace(offload_policy = "none", layer_split = object())
     assert D._layer_split_expected(None, plan, lambda p, pl, lg: split)
-    assert not D._layer_split_expected(
-        None, plan, lambda p, pl, lg: plan
-    )  # the one-card plan stands
+    assert not D._layer_split_expected(None, plan, lambda p, pl, lg: plan)
     resident = types.SimpleNamespace(offload_policy = "none")
-    assert not D._layer_split_expected(
-        None, resident, lambda p, pl, lg: split
-    )  # already resident: nothing to change
-    assert not D._layer_split_expected(
-        None, plan, lambda p, pl, lg: 1 / 0
-    )  # a failing preview keeps the plan
+    assert not D._layer_split_expected(None, resident, lambda p, pl, lg: split)
+    assert not D._layer_split_expected(None, plan, lambda p, pl, lg: 1 / 0)
 
 
 def test_the_step_cache_goes_back_on_after_the_split_placed_the_blocks(monkeypatch):
@@ -200,9 +189,7 @@ def test_a_resident_torchao_free_int8_dit_is_compiled_like_a_torchao_one(monkeyp
     assert not D._native_quant_needs_compile(
         object(), "int8", resident = False
     )  # streamed: the offload path decides
-    assert not D._native_quant_needs_compile(
-        object(), None, resident = True
-    )  # torchao: the existing rule
+    assert not D._native_quant_needs_compile(object(), None, resident = True)
     monkeypatch.setattr(
         D, "native_quant_host", lambda target: True
     )  # ROCm / Apple keep their native policy
@@ -216,9 +203,7 @@ def test_a_companion_split_preview_counts_as_a_resident_denoiser():
     plan = types.SimpleNamespace(offload_policy = "group")
     companion = types.SimpleNamespace(offload_policy = "none", secondary_ordinal = 1, layer_split = None)
     assert D._companion_split_expected(None, plan, lambda p, pl, lg: companion)
-    assert not D._companion_split_expected(
-        None, plan, lambda p, pl, lg: plan
-    )  # the one-card plan stands
+    assert not D._companion_split_expected(None, plan, lambda p, pl, lg: plan)
     layered = types.SimpleNamespace(
         offload_policy = "none", secondary_ordinal = None, layer_split = object()
     )
@@ -226,12 +211,8 @@ def test_a_companion_split_preview_counts_as_a_resident_denoiser():
         None, plan, lambda p, pl, lg: layered
     )  # _layer_split_expected's case
     resident = types.SimpleNamespace(offload_policy = "none")
-    assert not D._companion_split_expected(
-        None, resident, lambda p, pl, lg: companion
-    )  # already resident
-    assert not D._companion_split_expected(
-        None, plan, lambda p, pl, lg: 1 / 0
-    )  # a failing preview keeps the plan
+    assert not D._companion_split_expected(None, resident, lambda p, pl, lg: companion)
+    assert not D._companion_split_expected(None, plan, lambda p, pl, lg: 1 / 0)
 
 
 def test_both_backends_price_a_companion_split_as_resident_for_the_quant_rule():

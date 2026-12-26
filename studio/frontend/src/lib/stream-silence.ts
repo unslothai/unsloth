@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Keep-alive every 15s: silence this long means the stream died; wall clock, so sleep counts. */
+/** Keep-alives come every 15s. */
 export const STREAM_SILENCE_TIMEOUT_MS = 45_000;
 
 export function watchStreamSilence(

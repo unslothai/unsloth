@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool sandboxes can write the Hub cache, so a snapshot entry may be a link to any host file.
-Server-side readers that hand cache contents to an account must not follow such a link out of the cache."""
+"""Tool sandboxes can write the Hub cache, so a cache link may point at any host file."""
 
 import json
 import os
@@ -103,7 +102,6 @@ def test_chat_template_walk_does_not_read_a_linked_host_file(tmp_path, monkeypat
 
     assert service.read_default_chat_template("org/model") != SECRET
 
-    # The same file kept inside the snapshot is still read.
     (snap / "tokenizer_config.json").unlink()
     (snap / "tokenizer_config.json").write_text(
         json.dumps({"chat_template": "IN_CACHE"}), encoding = "utf-8"
@@ -113,8 +111,7 @@ def test_chat_template_walk_does_not_read_a_linked_host_file(tmp_path, monkeypat
 
 @pytest.mark.skipif(os.name == "nt", reason = "symlinked blob layout")
 def test_a_recovered_shared_store_blob_maps_back_to_the_repos_own_link(tmp_path):
-    # A repo recovered from a shared blob store has scan paths resolved into the cache-wide store; its
-    # own blobs/<hash> link must still be found so the delete can unlink it and sweep the shared payload.
+    # Shared-store scan paths resolve outside the repo; its blobs/<hash> link must still be found.
     from hub.services.models import deletion
 
     digest = "a" * 64
@@ -126,7 +123,7 @@ def test_a_recovered_shared_store_blob_maps_back_to_the_repos_own_link(tmp_path)
     (repo / "blobs" / digest).symlink_to(shared)
     assert deletion._own_blob_link(shared, repo) == repo / "blobs" / digest
     assert deletion._own_blob_link(repo / "blobs" / digest, repo) == repo / "blobs" / digest
-    # Same name elsewhere, not where the repo's link leads: not the repo's to free.
+    # Same name, but not where the repo's link leads.
     stray = tmp_path / "elsewhere" / digest
     stray.parent.mkdir()
     stray.write_bytes(b"host file")

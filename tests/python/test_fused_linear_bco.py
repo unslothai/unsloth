@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""TRL 0.22 - 1.10 BCO ``forward`` (policy + reference pass) and ``compute_reference_log_probs`` (precompute pass)
-scored from hidden states by unsloth_zoo's fused linear op: TRL's own BCOTrainer against one whose two methods went
-through Unsloth's RL_FUNCTIONS chain, on a float64 tiny Qwen3 (loss, gradients, every logged metric, precomputed
-reference log-probs), plus the kill switches."""
 
 from __future__ import annotations
 
@@ -31,8 +27,7 @@ _STOCK = {}
 
 
 def _bco_module():
-    """TRL's real BCO module (0.22 - 0.25: trl.trainer, 0.26 - 1.10: trl.experimental), re-executed from its file:
-    importing unsloth replaces the trainer class in TRL's own module with Unsloth's generated one."""
+    """Re-executed from file: importing unsloth replaces the trainer class in TRL's own module."""
     pytest.importorskip("trl")
     import trl.import_utils as iu
 
@@ -70,8 +65,6 @@ def _sources(text):
 
 
 def _patched_class(module, text):
-    """BCOTrainer with ``forward`` / ``compute_reference_log_probs`` as unsloth/models/rl.py generates them: every
-    RL_FUNCTIONS["bco_trainer"] edit, in a namespace holding RL_PRE_ITEMS["bco_trainer"]."""
     ns = dict(vars(module))
     ns.update(os = os, re = re, torch = torch, inspect = inspect, textwrap = textwrap)
     for item in rl.RL_PRE_ITEMS["bco_trainer"]:
@@ -88,7 +81,7 @@ def _patched_class(module, text):
 
 
 def _honour_hidden_states(model):
-    """What Unsloth's forward does under UNSLOTH_RETURN_HIDDEN_STATES=1: the final hidden states as ``.logits``."""
+    """Mimics Unsloth's forward under UNSLOTH_RETURN_HIDDEN_STATES=1."""
     original = model.forward
 
     def forward(*args, **kwargs):
@@ -172,7 +165,7 @@ def _run(
     calls = fused_linear.CALLS["logprobs"]
     batch = next(iter(trainer.get_train_dataloader()))
     precompute_used = fused_linear.CALLS["logprobs"] - calls
-    # TRL stores the precomputed log-probs as float32; score one batch directly for the unrounded values.
+    # TRL stores precomputed log-probs as float32; score one batch directly for unrounded values.
     direct = None
     if precompute:
         padded = {k: v for k, v in batch.items() if k != "reference_logps"}
@@ -221,7 +214,7 @@ def test_bco_matches_trl_fp64(precompute, monkeypatch):
     monkeypatch.delenv("UNSLOTH_PREFERENCE_CHUNKED", raising = False)
     want = _run(module.BCOTrainer, module, precompute = precompute)
     got = _run(_patched_class(module, text), module, precompute = precompute)
-    # forward: policy + reference (the reference pass is skipped when precomputed); precompute: one per batch.
+    # The reference pass is skipped in forward when log-probs are precomputed.
     assert got["used"] >= (1 if precompute else 2), got["used"]
     assert (got["precompute_used"] >= 1) == precompute, got["precompute_used"]
     assert want["used"] == want["precompute_used"] == 0
@@ -269,7 +262,6 @@ def test_bco_rewrite_is_anchored_and_idempotent():
         assert rl.bco_trainer_chunked_logprobs(name, new) == new, name
         # TRL's statement stays as the fallback branch.
         assert "self.get_batch_logps(" in new, name
-    # A forward that reads the logits elsewhere (here: a mean) is left alone.
     forward = _sources(text)["forward"]
     broken = forward.replace(
         "chosen_logits = completion_logits[chosen_idx, ...]",
@@ -277,7 +269,6 @@ def test_bco_rewrite_is_anchored_and_idempotent():
     )
     assert broken != forward
     assert rl.bco_trainer_chunked_logprobs("forward", broken) == broken
-    # A precompute pass whose logits get another reader is left alone.
     ref = _sources(text)["compute_reference_log_probs"]
     broken = ref.replace(
         "        return completion_logps",

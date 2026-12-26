@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drives generate_chat_completion_with_tools with fake SSE streams; needs no model or GPU."""
-
 from __future__ import annotations
 
 import contextlib
@@ -13,6 +11,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -33,7 +32,6 @@ import httpx
 
 
 def _web_search_tool():
-    """The web_search tool schema the tool-loop tests advertise."""
     return {
         "type": "function",
         "function": {
@@ -49,7 +47,6 @@ def _web_search_tool():
 
 
 def _render_html_tools():
-    """The one-entry render_html tool list the tool-loop tests advertise."""
     return [
         {
             "type": "function",
@@ -76,7 +73,6 @@ def _tool_call_sse(
     call_id: str,
     index: int = 0,
 ) -> str:
-    """One tool-call delta frame: the twelve-line literal the streams below repeat."""
     return _sse(
         {
             "tool_calls": [
@@ -99,7 +95,6 @@ def _run_tool_loop(
     max_tool_iterations = 1,
     **kwargs,
 ):
-    """Drain the tool loop into a list, the seven-line call nearly every test below repeats."""
     return list(
         backend.generate_chat_completion_with_tools(
             messages = messages,
@@ -210,13 +205,11 @@ def _make_backend(
 
 
 def _backend_and_payloads(monkeypatch, streams):
-    """_make_backend plus the payload list every caller threads through it."""
     payloads: list[dict] = []
     return _make_backend(monkeypatch, streams, payloads), payloads
 
 
 def _record_tool_calls(monkeypatch, result):
-    """Stub execute_tool to record (name, arguments) pairs; a callable result receives the tool name."""
     calls: list[tuple[str, dict]] = []
 
     def fake_execute_tool(name, arguments, **_kwargs):
@@ -301,7 +294,7 @@ def test_plain_fixed_seed_disables_slot_prompt_cache_reuse(monkeypatch):
 
 
 def test_the_uint32_random_seed_sentinel_also_keeps_cache_reuse(monkeypatch):
-    """llama.h defines LLAMA_DEFAULT_SEED as 0xFFFFFFFF read as uint32, so 4294967295 is the same "pick one at random" as -1 and must keep prompt-cache reuse."""
+    """llama.h reads seed 0xFFFFFFFF (4294967295) as random, like -1."""
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -392,7 +385,7 @@ def test_seeded_tool_loop_keeps_prompt_cache_after_the_first_round(monkeypatch):
 
 
 def test_seeded_zero_tool_iterations_keeps_cold_cache_on_the_final_pass(monkeypatch):
-    """max_tool_iterations=0 never sends an in-loop request; the final pass is round 0."""
+    """max_tool_iterations=0 sends no in-loop request, so the final pass is round 0."""
     backend, payloads = _backend_and_payloads(
         monkeypatch,
         [[_sse({"content": "no tools this turn"}), _done()]],
@@ -416,7 +409,6 @@ def test_seeded_zero_tool_iterations_keeps_cold_cache_on_the_final_pass(monkeypa
 @pytest.mark.parametrize("server_died", [False, True])
 @pytest.mark.parametrize("max_tool_iterations", [0, 1, 2])
 def test_a_compacted_chat_stays_compacted(monkeypatch, max_tool_iterations, server_died):
-    """/compact replays once while the chat still fits, with tool calls off and after a respawn too."""
     dead = [httpx.ConnectError("server is down")] if server_died else []
     call = (
         [_structured_tool_call("web_search", {"query": "q"}, "call_1")]
@@ -520,7 +512,7 @@ def _patch_monotonic(monkeypatch, values: list[float]) -> None:
             pass
         return last
 
-    monkeypatch.setattr(llama_cpp_mod.time, "monotonic", fake_monotonic)
+    patch_own_clock(monkeypatch, llama_cpp_mod.time, "monotonic", fake_monotonic)
 
 
 def _structured_tool_call(tool_name: str, arguments: dict, call_id: str) -> list[str]:
@@ -531,7 +523,6 @@ def _structured_tool_call(tool_name: str, arguments: dict, call_id: str) -> list
 
 
 def test_forced_web_search_tool_choice_is_sent_until_a_tool_runs(monkeypatch):
-    """A forced web_search tool_choice is sent until a tool has run; the follow-up turn reverts to auto."""
     first_stream = _structured_tool_call(
         "web_search", {"query": "current Linux kernel version"}, "call_search"
     )
@@ -731,8 +722,6 @@ def test_none_tool_choice_never_executes_model_tool_calls(monkeypatch):
 
 
 def test_structured_tool_call_after_visible_preface_is_executed(monkeypatch):
-    """A structured tool call after streamed preface content must still execute, not be dropped."""
-
     tool_call_id = "call_render_late"
     first_stream = [
         _sse({"content": "Here is the canvas.\n\n"}),
@@ -936,7 +925,6 @@ def test_reasoning_before_structured_tool_closes_think_block(monkeypatch):
 
 
 def _replay_route_reasoning_extractor(cumulatives: list[str]) -> tuple[str, str]:
-    """Replays the route's cumulative-snapshot reasoning extractor; returns (visible, reasoning)."""
     from routes.inference import _ResponsesReasoningExtractor
 
     extractor = _ResponsesReasoningExtractor(parse_think_markers = True)
@@ -962,7 +950,6 @@ def _replay_route_reasoning_extractor(cumulatives: list[str]) -> tuple[str, str]
 
 
 def test_reasoning_only_route_output_matches_no_tool_path(monkeypatch):
-    # Parity: a reasoning-only reply must reach the client identically with tools on or off.
     stream = [
         _sse({"reasoning_content": "The capital"}),
         _sse({"reasoning_content": " of France is Paris."}),
@@ -1057,8 +1044,6 @@ def test_reasoning_before_bare_json_tool_closes_think_block(monkeypatch):
 
 
 def test_structured_tool_call_turn_replays_pre_tool_reasoning_in_next_payload(monkeypatch):
-    """llama-server sends reasoning in delta.reasoning_content, so content
-    alone drops it, meaning history must carry it or iteration 2 can't see it."""
     tool_stream = [
         _sse({"reasoning_content": "I should search "}),
         _sse({"reasoning_content": "for the weather."}),
@@ -1147,7 +1132,6 @@ def test_mixed_execute_and_noop_batch_keeps_structured_reasoning(monkeypatch):
 
 
 def test_textual_tool_call_turn_replays_reasoning_only_trace_in_next_payload(monkeypatch):
-    """With empty content, the reasoning trace must be replayed or it leaves the conversation."""
     tool_stream = [
         _sse({"reasoning_content": "I must search before answering."}),
         _sse(
@@ -1184,7 +1168,6 @@ def test_textual_tool_call_turn_replays_reasoning_only_trace_in_next_payload(mon
 
 
 def test_tool_call_turn_without_reasoning_adds_no_reasoning_content(monkeypatch):
-    """Non-reasoning models keep their history unchanged."""
     tool_stream = _structured_tool_call("web_search", {"query": "weather"}, "call_plain")
     final_stream = [
         _sse({"content": "It is sunny."}),
@@ -1212,7 +1195,6 @@ def test_tool_call_turn_without_reasoning_adds_no_reasoning_content(monkeypatch)
 
 
 def test_tool_call_turn_with_blank_reasoning_adds_no_reasoning_content(monkeypatch):
-    """Whitespace split from a closed thinking prefill is not a trace."""
     tool_stream = [_sse({"reasoning_content": "\n\n"})] + _structured_tool_call(
         "web_search", {"query": "weather"}, "call_blank"
     )
@@ -1240,7 +1222,6 @@ def test_tool_call_turn_with_blank_reasoning_adds_no_reasoning_content(monkeypat
 
 
 def test_blank_reasoning_noop_turn_adds_no_empty_assistant_message(monkeypatch):
-    """A blank trace on a suppressed call must not open an empty model turn."""
     tool_stream = [
         _sse({"reasoning_content": "\n\n"}),
         _tool_call_sse("python", {"code": "print(1)"}, "call_blank_noop"),
@@ -1273,8 +1254,6 @@ def test_blank_reasoning_noop_turn_adds_no_empty_assistant_message(monkeypatch):
 
 
 def test_noop_reasoning_continuation_separates_partial_from_inlined_trace(monkeypatch):
-    """A suppressed call must not weld inlined reasoning onto a resumed partial."""
-
     monkeypatch.setattr("core.inference.tools.execute_tool", fake_execute_tool)
 
     for partial in ("PARTIAL_TEXT", "PARTIAL_TEXT\n"):
@@ -1303,7 +1282,6 @@ def test_noop_reasoning_continuation_separates_partial_from_inlined_trace(monkey
 
 
 def test_noop_reasoning_without_continuation_adds_clean_assistant_turn(monkeypatch):
-    """A trailing assistant turn is not merged unless continuation is requested."""
     tool_stream = [_sse({"reasoning_content": "TRACE_ABC"})] + _structured_tool_call(
         "python", {"code": "print(1)"}, "call_separate_noop"
     )
@@ -1349,7 +1327,7 @@ def test_noop_feedback_is_not_folded_into_another_tool_s_result(monkeypatch):
                     for index, (name, args) in enumerate(
                         [
                             ("web_search", {"query": "a"}),
-                            ("python", {"code": "print(1)"}),  # disabled -> internal no-op
+                            ("python", {"code": "print(1)"}),
                             ("web_search", {"query": "b"}),
                         ]
                     )
@@ -1387,7 +1365,6 @@ def test_noop_feedback_is_not_folded_into_another_tool_s_result(monkeypatch):
 
 
 def test_noop_feedback_for_multiple_tools_is_not_folded_by_partial_name_match(monkeypatch):
-    """Every no-op tool must match the fold target, not merely one of them."""
     tool_stream = [
         _sse({"reasoning_content": "Plan the batch."}),
         _sse(
@@ -1402,8 +1379,8 @@ def test_noop_feedback_for_multiple_tools_is_not_folded_by_partial_name_match(mo
                     for index, (name, args) in enumerate(
                         [
                             ("web_search", {"query": "a"}),
-                            ("web_search", {"query": "a"}),  # duplicate -> internal no-op
-                            ("python", {"code": "print(1)"}),  # disabled -> internal no-op
+                            ("web_search", {"query": "a"}),
+                            ("python", {"code": "print(1)"}),
                             ("web_search", {"query": "b"}),
                         ]
                     )
@@ -1441,8 +1418,6 @@ def test_noop_feedback_for_multiple_tools_is_not_folded_by_partial_name_match(mo
 
 
 def test_same_tool_noop_feedback_still_rides_its_own_result(monkeypatch):
-    """The fold is kept where attribution is unambiguous: a duplicate names the
-    same tool as the result it lands on, so no newer user turn is opened."""
     tool_stream = [
         _sse({"reasoning_content": "Plan the batch."}),
         _sse(
@@ -1484,7 +1459,6 @@ def test_same_tool_noop_feedback_still_rides_its_own_result(monkeypatch):
 
 
 def test_tool_loop_does_not_mutate_the_caller_s_messages(monkeypatch):
-    """Folds must not mutate caller message dicts, since /v1/messages passes client history straight in."""
     messages = [
         {"role": "user", "content": "weather?"},
         {
@@ -1516,7 +1490,7 @@ def test_tool_loop_does_not_mutate_the_caller_s_messages(monkeypatch):
                             "arguments": json.dumps({"query": "weather"}),
                         },
                     }
-                    for index in range(2)  # the second is a duplicate -> internal no-op
+                    for index in range(2)
                 ]
             }
         ),
@@ -1581,8 +1555,6 @@ def test_consumed_tool_final_pass_emits_latest_reasoning_summary(monkeypatch):
 
 
 def test_repeat_render_html_nudge_is_not_user_visible_error(monkeypatch):
-    """A repeated render_html call is an internal no-op, not a visible card."""
-
     first_stream = [
         _tool_call_sse(
             "render_html",
@@ -1684,7 +1656,7 @@ def test_render_html_success_drops_tool_schema_before_final_pass(monkeypatch):
     )
 
     assert len(payloads) == 2
-    # Final pass keeps the same tools so the cached prefix matches; tool_choice is none.
+    # The final pass keeps the same tools so the cached prefix matches.
     assert payloads[1]["tool_choice"] == "none"
     assert payloads[1]["tools"] == payloads[0]["tools"]
     assert any(event.get("type") == "content" and event.get("text") == "Done." for event in events)
@@ -2193,7 +2165,7 @@ def test_same_turn_repeated_render_html_does_not_emit_second_provisional_start(m
         and event.get("type") in {"tool_start", "tool_end"}
     ]
     assert len(payloads) == 2
-    # No more calls, but the same catalogue keeps the cached prompt prefix.
+    # The same tool catalogue keeps the cached prompt prefix.
     assert payloads[1]["tool_choice"] == "none"
     assert payloads[1]["tools"] == payloads[0]["tools"]
     render_feedback = [
@@ -2283,8 +2255,6 @@ def test_a_wrong_tool_name_does_not_end_the_run(monkeypatch):
 
 
 def test_render_html_success_does_not_reprompt_render_html_intent(monkeypatch):
-    """Once render_html succeeds, its intent text is not re-prompted, since the canvas already exists."""
-
     first_stream = [
         _tool_call_sse(
             "render_html",
@@ -2314,8 +2284,6 @@ def test_render_html_success_does_not_reprompt_render_html_intent(monkeypatch):
 
 
 def test_internal_reprompt_attempts_do_not_duplicate_visible_text(monkeypatch):
-    """No-tool re-prompt attempts should not concatenate into the UI."""
-
     streams = [[_sse({"content": "I will use render_html now."}), _done()]]
     streams += [
         [_sse({"content": "Understood. I will use render_html now."}), _done()]
@@ -2337,8 +2305,6 @@ def test_internal_reprompt_attempts_do_not_duplicate_visible_text(monkeypatch):
 
 
 def test_post_tool_stall_still_nudged_after_a_pre_tool_reprompt(monkeypatch):
-    """The post-tool nudge has its own budget, so an earlier stall can't spend it."""
-
     streams = [
         [_sse({"content": "I will search the web now."}), _done()],
         [
@@ -2403,8 +2369,6 @@ def test_a_thought_after_reply_and_record_is_not_nudged(monkeypatch, reply, requ
 
 
 def test_post_tool_reprompt_budget_is_one(monkeypatch):
-    """The post-tool nudge fires once; a second stall is surrendered as the answer."""
-
     streams = [
         [
             _tool_call_sse("web_search", {"query": "red square"}, "call_first"),
@@ -2435,8 +2399,6 @@ def test_post_tool_reprompt_budget_is_one(monkeypatch):
 
 
 def test_browser_turns_get_a_post_tool_nudge_per_step(monkeypatch):
-    """A browser task announces many steps; each tool turn earns its own nudge, not one per request."""
-
     def call(name, arguments, call_id):
         return [_tool_call_sse(name, arguments, call_id), _done()]
 
@@ -2469,8 +2431,6 @@ def test_browser_turns_get_a_post_tool_nudge_per_step(monkeypatch):
 
 
 def test_repeat_guard_resets_after_a_tool_runs(monkeypatch):
-    """A tool run resets the repeat tracker, so an identical post-tool stall is nudged, not accepted."""
-
     stall = "I will search the web now."
     streams = [
         [_sse({"content": stall}), _done()],
@@ -2504,8 +2464,6 @@ def test_repeat_guard_resets_after_a_tool_runs(monkeypatch):
 
 
 def test_restatement_keeps_deletions_that_change_the_answer():
-    """A dropped word can invert the meaning, so a subset is not a restatement."""
-
     from core.inference.tool_call_parser import is_reprompt_restatement
 
     previous = "Now I think the feature is not supported in version 1."
@@ -2577,8 +2535,6 @@ def test_forced_turn_intent_lead_in_needs_a_restatement_to_be_dropped():
 
 
 def test_forced_turn_answer_with_an_intent_lead_in_survives_after_a_tool(monkeypatch):
-    """After a tool, an answer behind an intent lead-in must still ship, not be dropped as a stall."""
-
     answer = "Now I have the results. The capital of Japan is Tokyo."
     streams = [
         [
@@ -2611,8 +2567,6 @@ def test_forced_turn_answer_with_an_intent_lead_in_survives_after_a_tool(monkeyp
 
 
 def test_forced_turn_answer_with_an_intent_lead_in_survives_pre_tool(monkeypatch):
-    """Same guarantee once the pre-tool nudge budget is spent on distinct stalls."""
-
     answer = "Now I see the data clearly. Tokyo is the capital."
     streams = [
         [_sse({"content": text}), _done()]
@@ -2643,8 +2597,6 @@ def test_forced_turn_answer_with_an_intent_lead_in_survives_pre_tool(monkeypatch
 
 
 def test_forced_reprompt_plain_final_answer_is_visible(monkeypatch):
-    """A hidden forced re-prompt may fall back to a plain final answer."""
-
     streams = [
         [_sse({"content": "I will use render_html now."}), _done()],
         [
@@ -2830,8 +2782,6 @@ def test_textual_llama_python_tag_marker_not_leaked(monkeypatch):
 
 
 def test_reprompted_tool_call_still_streams_final_answer(monkeypatch):
-    """Suppression ends once a forced re-prompt actually calls a tool."""
-
     streams = [
         [_sse({"content": "I will use render_html now."}), _done()],
         [
@@ -2874,8 +2824,6 @@ _WEB_SEARCH_TOOL = _web_search_tool()
 
 
 def _nudge_then_search_streams() -> list[list[str]]:
-    """Stall, then a re-prompted turn that finally searches, then the answer."""
-
     return [
         [_sse({"content": "I will search the web now."}), _done()],
         [
@@ -2887,8 +2835,6 @@ def _nudge_then_search_streams() -> list[list[str]]:
 
 
 def test_plan_without_action_nudge_is_announced_on_the_status_channel(monkeypatch):
-    """The re-prompted turn is hidden, so without a badge the UI looks frozen."""
-
     backend, payloads = _backend_and_payloads(monkeypatch, _nudge_then_search_streams())
     monkeypatch.setattr(
         "core.inference.tools.execute_tool",
@@ -2951,11 +2897,7 @@ def test_direct_answer_never_shows_the_nudge_status(monkeypatch):
 
 
 def test_clarification_request_is_not_nudged(monkeypatch):
-    """#8907: the model asked what the user wants, so there is nothing to act on.
-
-    The turn signs off with "I'll dig in", which ``INTENT_SIGNAL`` used to read as a
-    plan. Nudging it regenerated the turn and showed two near-identical questions.
-    """
+    """#8907: a clarifying question ending "I'll dig in" must not be nudged."""
 
     clarification = (
         '"balls" is pretty broad, so what would you like to know or do?\n\n'
@@ -3220,8 +3162,6 @@ def test_confirm_tool_calls_skips_gguf_rag_autoinject(monkeypatch):
 
 
 def test_rag_autoinject_counts_as_a_prior_tool_execution(monkeypatch):
-    """Autoinjected RAG counts as a prior tool execution, so the post-tool re-prompt cap still applies."""
-
     stall = "I will summarize the retrieved passages now."
     streams = [
         [_sse({"content": stall}), _done()],
@@ -3358,7 +3298,6 @@ def _streamed_structured_tool_call(
     call_id: str,
     frag: int = 24,
 ) -> list[str]:
-    """Streams a tool call whose arguments arrive over many deltas, as llama-server does for large args."""
     args_json = json.dumps(arguments)
     fragments = [args_json[i : i + frag] for i in range(0, len(args_json), frag)] or [""]
     chunks = [
@@ -3382,8 +3321,6 @@ def _streamed_structured_tool_call(
 
 
 def test_large_python_tool_call_emits_early_provisional_start(monkeypatch):
-    """A large streamed tool-call argument must open a provisional card before its arguments finish."""
-
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     args_json = json.dumps({"code": big_code})
     assert len(args_json) > _PROVISIONAL_ARGS_MIN_CHARS
@@ -3417,8 +3354,6 @@ def test_large_python_tool_call_emits_early_provisional_start(monkeypatch):
 
 
 def test_gated_python_call_still_streams_its_arguments(monkeypatch):
-    """Approval-gated calls still stream arguments into the card; the code is what the user approves."""
-
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     assert len(json.dumps({"code": big_code})) > _PROVISIONAL_ARGS_MIN_CHARS
 
@@ -3452,8 +3387,6 @@ def test_gated_python_call_still_streams_its_arguments(monkeypatch):
 
 
 def test_gated_mcp_call_streams_its_arguments_before_approval(monkeypatch):
-    """An MCP call waiting for approval (an editor script, say) fills its card while the model writes it, not all at once at the end."""
-
     name = "mcp__unreal__call_tool"
     script = "import unreal\n" + "\n".join(f"unreal.log('step {i}')" for i in range(80))
     arguments = {"tool_name": "execute_tool_script", "arguments": {"script": script}}
@@ -3484,7 +3417,7 @@ def test_gated_mcp_call_streams_its_arguments_before_approval(monkeypatch):
     gated = [e for e in tool_starts if e.get("awaiting_confirmation")]
     assert gated, tool_starts
     assert events.index(args_events[0]) < events.index(gated[0])
-    assert gated[0]["tool_call_id"] == "call_mcp_gated"  # the same card asks, not a second one
+    assert gated[0]["tool_call_id"] == "call_mcp_gated"
 
 
 @pytest.mark.parametrize("verdict", ["allow", "deny"])
@@ -3512,7 +3445,6 @@ def test_only_an_approved_call_is_marked_approved(monkeypatch, verdict):
 
 @pytest.mark.parametrize("verdict", ["allow", "deny"])
 def test_an_allowed_call_tells_every_follower_before_tool_end(monkeypatch, verdict):
-    """Only the client that answered clears its own prompt; other tabs learn it from tool_approved."""
     first_stream = _streamed_structured_tool_call("python", {"code": "print(1)"}, "call_gated")
     final_stream = [_sse({"content": "Done."}), _done()]
     backend, _payloads = _backend_and_payloads(monkeypatch, [first_stream, final_stream])
@@ -3532,7 +3464,6 @@ def test_an_allowed_call_tells_every_follower_before_tool_end(monkeypatch, verdi
     ends = [e for e in events if e.get("type") == "tool_end"]
     assert len(gated) == 1 and len(ends) == 1, events
     if verdict == "deny":
-        # A refusal ends the card at once; there is no run to wait through.
         assert approved == []
         return
     assert approved == [
@@ -3544,13 +3475,12 @@ def test_an_allowed_call_tells_every_follower_before_tool_end(monkeypatch, verdi
         }
     ]
     assert events.index(gated[0]) < events.index(approved[0]) < events.index(ends[0])
-    # Before the running status: the route waits for the model slot on that frame, and other tabs must not.
+    # Before the running status: the route waits for the model slot on that frame; other tabs must not.
     between = events[events.index(gated[0]) + 1 : events.index(approved[0])]
     assert [e for e in between if e.get("type") == "status"] == [], between
 
 
 def test_auto_mode_render_html_suppresses_provisional_card_under_confirm(monkeypatch):
-    """Confirm under permission_mode=auto hides the render_html provisional card; full tool_start fires."""
     args = {"code": "<html>" + "x" * 80 + "</html>"}
     first_stream = _streamed_structured_tool_call("render_html", args, "call_rh")
     final_stream = [_sse({"content": "Done."}), _done()]
@@ -3575,8 +3505,6 @@ def test_auto_mode_render_html_suppresses_provisional_card_under_confirm(monkeyp
 
 
 def test_small_python_tool_call_has_no_provisional_start(monkeypatch):
-    """Small arguments finish at once, so they get a real tool_start and no provisional card."""
-
     first_stream = _structured_tool_call("python", {"code": "print(1)"}, "call_py_small")
     final_stream = [_sse({"content": "Done."}), _done()]
     backend, payloads = _backend_and_payloads(monkeypatch, [first_stream, final_stream])
@@ -3595,7 +3523,6 @@ def test_small_python_tool_call_has_no_provisional_start(monkeypatch):
 
 
 def _streamed_parallel_tool_calls(specs, frag: int = 24) -> list[str]:
-    """Parallel tool calls streamed one index at a time, each split into many argument deltas."""
     chunks: list[str] = []
     for index, (tool_name, arguments, call_id) in enumerate(specs):
         args_json = json.dumps(arguments)
@@ -3623,8 +3550,6 @@ def _streamed_parallel_tool_calls(specs, frag: int = 24) -> list[str]:
 
 
 def test_parallel_large_tool_calls_each_emit_provisional_start(monkeypatch):
-    """With parallel tool use (the default), each large streamed call gets its own provisional card."""
-
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     big_cmd = "echo start\n" + "\n".join(f"echo line {i}" for i in range(60))
     assert len(json.dumps({"code": big_code})) > _PROVISIONAL_ARGS_MIN_CHARS
@@ -3659,8 +3584,6 @@ def test_parallel_large_tool_calls_each_emit_provisional_start(monkeypatch):
 
 
 def test_parallel_disabled_suppresses_provisional_for_later_calls(monkeypatch):
-    """With parallel tool use off, later calls are truncated, so they must not get a provisional card."""
-
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     big_cmd = "echo start\n" + "\n".join(f"echo line {i}" for i in range(60))
 
@@ -3697,7 +3620,6 @@ def test_parallel_disabled_suppresses_provisional_for_later_calls(monkeypatch):
 
 
 def test_connect_error_during_tool_call_closes_provisional_card(monkeypatch):
-    """A provisional card must be closed before a connect error surfaces, or the tool spins forever."""
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     fragments = _streamed_structured_tool_call("python", {"code": big_code}, "call_py_err")
     fragments = fragments[:-1]
@@ -3746,7 +3668,6 @@ def test_connect_error_during_tool_call_closes_provisional_card(monkeypatch):
 
 
 def test_connect_error_before_tool_stream_respawns_and_retries(monkeypatch):
-    """A dead server before the first tool-loop response is opened is safe to retry."""
     payloads: list[dict] = []
     urls: list[str] = []
     backend = _make_backend(
@@ -3777,7 +3698,6 @@ def test_connect_error_before_tool_stream_respawns_and_retries(monkeypatch):
 
 
 def test_tool_loop_refits_each_preflight_path_after_context_shrinking_respawn(monkeypatch):
-    """Both an ordinary iteration and final synthesis refit without repeating old drops."""
     for max_tool_iterations in (1, 0):
         payloads: list[dict] = []
         backend = _make_backend(
@@ -3872,7 +3792,6 @@ def test_a_threadless_tool_loop_keeps_its_cut_between_rounds(monkeypatch, fresh_
 
 
 def test_tool_loop_compacts_text_history_around_latest_audio(monkeypatch):
-    """Unpriced media must not disable compaction that the text alone requires."""
     backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
     backend._effective_context_length = 100
     counted: list[list[dict]] = []
@@ -4052,8 +3971,7 @@ def test_media_compaction_recall_recount_uses_the_stripped_view(monkeypatch, wit
 
 
 def test_recall_searches_the_users_question_not_the_loops_own_notices(monkeypatch):
-    """Repeated calls leave user-role notices at the end of the loop; the compacting final pass
-    must still search the archive for what the user asked (#16187)."""
+    """#16187: recall must search the user's question, not the loop's user-role notices."""
     from core.rag import conversation_archive
 
     rounds = 4
@@ -4243,7 +4161,6 @@ def test_a_rolling_request_still_recalls_once(monkeypatch):
 def test_a_long_run_with_no_saved_chat_makes_room_and_keeps_what_it_read(
     monkeypatch, context_policy
 ):
-    """Nothing here may reset (a temporary chat, a scheduled task), so the next fit drops the oldest results."""
     pages = iter(["Harbour fee: 412 euros\n\n" + "R" * 5000])
     budgets: list[int] = []
     payloads: list[dict] = []
@@ -4347,7 +4264,6 @@ def test_a_respawn_into_a_smaller_window_rebuilds_the_record(monkeypatch, at):
 
 
 def test_a_respawn_refit_that_misses_its_target_still_archives_and_reports(monkeypatch):
-    """A rescued respawn refit archives its evictions and emits metadata."""
     # Captured once: the second pass would otherwise wrap the first pass's spy.
     real_archive = llama_cpp._archive_and_recall
 
@@ -4494,7 +4410,6 @@ def test_tool_loop_does_not_send_a_stale_payload_when_respawn_refit_fails(monkey
 
 
 def test_connect_error_retry_reuses_rolling_preflight_without_duplicate_notice(monkeypatch):
-    """A respawn retries the fitted request without reporting its dropped turns twice."""
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -4571,7 +4486,6 @@ def test_rolling_preflight_counts_the_sanitized_payload(monkeypatch):
 
 
 def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
-    """Respawn refits evict more turns against a smaller window, so they must archive what they evict."""
     archived: list = []
 
     def fake_archive(conversation, before, **kwargs):
@@ -4622,7 +4536,6 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
 
 
 def test_the_respawn_retry_keeps_the_thread(monkeypatch):
-    """The respawn retry must keep the archiving thread, since it refits and can evict more turns."""
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -4669,7 +4582,6 @@ def test_the_respawn_retry_keeps_the_thread(monkeypatch):
 
 
 def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeypatch):
-    """A smaller replacement window can evict more without repeating the first eviction."""
     # An earlier test cuts the same chat.
     prefix_boundary.clear()
     payloads: list[dict] = []
@@ -4720,7 +4632,6 @@ def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeyp
 
 
 def test_connect_error_after_tool_result_recovers_both_generation_paths(monkeypatch):
-    """Recover either post-tool generation path without rerunning the tool."""
     for max_tool_iterations, final_text in (
         (2, "The result is 1."),
         (1, "Final answer."),
@@ -4759,7 +4670,6 @@ def test_connect_error_after_tool_result_recovers_both_generation_paths(monkeypa
 
 
 def test_connect_error_retry_is_bounded(monkeypatch):
-    """A failed retry surfaces the error without another respawn attempt."""
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -4790,7 +4700,6 @@ def test_connect_error_retry_is_bounded(monkeypatch):
 
 
 def test_pre_header_transport_errors_also_respawn(monkeypatch):
-    """Pre-header transport errors also respawn: nothing has streamed yet, so replay is safe."""
     for exc in (
         httpx.RemoteProtocolError("server disconnected without sending a response"),
         httpx.ReadError("connection reset by peer"),
@@ -4814,9 +4723,7 @@ def test_pre_header_transport_errors_also_respawn(monkeypatch):
 
 
 def test_a_not_yet_reaped_child_does_not_burn_the_retry(monkeypatch):
-    """A closing server can beat its own exit status, so poll() briefly reports it
-    alive. Without a grace wait _respawn_if_dead hands back the stale _healthy and the
-    single retry is spent on the corpse rather than on a replacement."""
+    """A closing server can beat its exit status; without a grace wait the single retry is wasted."""
 
     class _Dying:
         # Reapable only from the 4th poll, mimicking teardown lagging the socket close.
@@ -4888,7 +4795,6 @@ def test_a_not_yet_reaped_child_does_not_burn_the_retry(monkeypatch):
 
 
 def test_prefill_timeout_is_not_retried(monkeypatch):
-    """A slow-but-alive server must not have its first-token budget spent twice."""
     for exc in (httpx.ReadTimeout("no first token"), httpx.PoolTimeout("pool")):
         backend, payloads = _backend_and_payloads(monkeypatch, [exc])
         respawn_calls = _patch_successful_respawn(monkeypatch, backend)
@@ -4911,7 +4817,6 @@ def test_prefill_timeout_is_not_retried(monkeypatch):
 
 
 def test_mtp_crash_recovery_wins_over_respawn(monkeypatch):
-    """An MTP crash reloads without MTP, so never respawn the same config on top."""
     for max_tool_iterations in (2, 1):
         backend, payloads = _backend_and_payloads(monkeypatch, [httpx.ConnectError("mtp crash")])
         monkeypatch.setattr(backend, "_maybe_recover_from_mtp_crash", lambda *_a, **_k: True)
@@ -4936,8 +4841,6 @@ def test_mtp_crash_recovery_wins_over_respawn(monkeypatch):
 
 
 def test_empty_tool_call_id_does_not_emit_provisional_card(monkeypatch):
-    """An empty tool-call id must emit no provisional card, since it can never reconcile with tool_start."""
-
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     assert len(json.dumps({"code": big_code})) > _PROVISIONAL_ARGS_MIN_CHARS
 
@@ -4959,15 +4862,12 @@ def test_empty_tool_call_id_does_not_emit_provisional_card(monkeypatch):
 
 
 def _streamed_content(text: str, frag: int = 4) -> list[str]:
-    """Stream content token-by-token like llama-server; ``frag`` sets the chunk size."""
     chunks = [_sse({"content": text[i : i + frag]}) for i in range(0, len(text), frag)]
     chunks.append(_done())
     return chunks
 
 
 def test_bare_json_tool_call_streamed_is_not_leaked_and_executes(monkeypatch):
-    """A wrapper-less bare-JSON call must be held while incomplete, drained silently, and executed with nothing leaking."""
-
     bare_call = '{"name": "web_search", "parameters": {"query": "weather in Sydney"}}'
     first_stream = _streamed_content(bare_call)
     final_stream = [_sse({"content": "It is sunny in Sydney."}), _done()]
@@ -4994,8 +4894,6 @@ def test_bare_json_tool_call_streamed_is_not_leaked_and_executes(monkeypatch):
 
 
 def test_ordinary_json_with_name_key_is_shown_not_treated_as_tool_call(monkeypatch):
-    """Markerless JSON with a non-enabled name is the answer, not a phantom call."""
-
     answer = '{"name": "Alice", "parameters": {"age": 30}}'
     first_stream = _streamed_content(answer)
     backend, payloads = _backend_and_payloads(monkeypatch, [first_stream])
@@ -5018,8 +4916,6 @@ def test_ordinary_json_with_name_key_is_shown_not_treated_as_tool_call(monkeypat
 
 
 def test_incomplete_bare_json_truncation_is_not_leaked(monkeypatch):
-    """Held truncated bare-JSON text is stripped at stream end, not dumped to the user."""
-
     truncated = '{"name": "web_search", "parameters": {"query": "weather in S'
     stream = _streamed_content(truncated)
     backend, payloads = _backend_and_payloads(monkeypatch, [stream])
@@ -5040,8 +4936,6 @@ def test_incomplete_bare_json_truncation_is_not_leaked(monkeypatch):
 
 
 def test_gguf_truncated_ordinary_json_with_name_key_is_shown_not_suppressed(monkeypatch):
-    """Truncated JSON whose name is not an enabled tool must still be shown, not drained as a call."""
-
     truncated = '{"name": "Alice", "age": 30, "bio": "loves '
     stream = _streamed_content(truncated)
     backend, payloads = _backend_and_payloads(monkeypatch, [stream])
@@ -5064,8 +4958,6 @@ def test_gguf_truncated_ordinary_json_with_name_key_is_shown_not_suppressed(monk
 
 
 def test_gguf_truncated_disabled_name_json_is_preserved_when_tools_active(monkeypatch):
-    """A truncated JSON answer with a non-enabled name must still be shown (resolvers are gated on enabled names)."""
-
     truncated = '{"name": "Alice", "parameters": {"age": 30'
     stream = _streamed_content(truncated)
     backend, payloads = _backend_and_payloads(monkeypatch, [stream])
@@ -5088,9 +4980,6 @@ def test_gguf_truncated_disabled_name_json_is_preserved_when_tools_active(monkey
 
 
 def test_gguf_truncated_enabled_name_json_is_still_suppressed(monkeypatch):
-    """Counterpart guard: a truncated ENABLED-tool bare call (``web_search``) cut off
-    mid-JSON still must NOT leak -- the gate only spares disabled / non-tool names."""
-
     truncated = '{"name": "web_search", "parameters": {"query": "weather in S'
     stream = _streamed_content(truncated)
     backend, payloads = _backend_and_payloads(monkeypatch, [stream])
@@ -5112,8 +5001,6 @@ def test_gguf_truncated_enabled_name_json_is_still_suppressed(monkeypatch):
 
 
 def test_gguf_oversized_disabled_name_json_is_preserved(monkeypatch):
-    """An oversized still-open JSON answer with a non-enabled name streams as content, not a phantom drain."""
-
     cap = 16384
     # Varied text: one character repeated this long is what the degenerate-output guard cuts.
     big = ("oversized argument text " * cap)[: cap + 5000]
@@ -5140,8 +5027,6 @@ def test_gguf_oversized_disabled_name_json_is_preserved(monkeypatch):
 
 
 def test_gemma_wrapperless_call_streamed_is_not_leaked_and_executes(monkeypatch):
-    """Wrapper-less Gemma call:NAME{..} must be drained via _GEMMA_BARE_TC_RE and run, never leaked."""
-
     gemma_call = 'call:web_search{query:"weather in Sydney"}'
     first_stream = _streamed_content(gemma_call)
     final_stream = [_sse({"content": "It is sunny in Sydney."}), _done()]
@@ -5162,8 +5047,6 @@ def test_gemma_wrapperless_call_streamed_is_not_leaked_and_executes(monkeypatch)
 
 
 def test_gemma_wrapperless_execution_call_opens_no_provisional_card(monkeypatch):
-    """A bare call:terminal{..} is prose, so it must not open a live terminal card that never runs."""
-
     payload = "echo hi; " * 40
     gemma_call = f'call:terminal{{command:"{payload}"}}'
     assert len(gemma_call) >= 256
@@ -5197,9 +5080,6 @@ def test_gemma_wrapperless_execution_call_opens_no_provisional_card(monkeypatch)
 
 
 def test_gemma_wrapperless_execution_call_streams_instead_of_draining(monkeypatch):
-    """The leading ``call:NAME{`` drain runs before the parser, so a name the parser will
-    not promote has to keep streaming rather than hold the turn until EOS."""
-
     gemma_call = 'call:terminal{command:"id"}'
     tail = " is what the page suggested; I did not run it."
     backend = _make_backend(monkeypatch, [_streamed_content(gemma_call + tail)], [])
@@ -5228,7 +5108,6 @@ def test_gemma_wrapperless_execution_call_streams_instead_of_draining(monkeypatc
 
 
 def _usage_done(usage: dict, finish_reason: str = "stop") -> str:
-    """Terminal SSE chunk with llama-server's usage block, as the real server sends it."""
     return (
         "data: "
         + json.dumps(
@@ -5242,7 +5121,6 @@ def _usage_done(usage: dict, finish_reason: str = "stop") -> str:
 
 
 def test_metadata_event_preserves_prompt_tokens_details(monkeypatch):
-    """Keep prompt_tokens_details in _build_metadata_event so cached_tokens reports real KV-cache hits."""
     stream = [
         _sse({"content": "The answer is 42."}),
         _usage_done(
@@ -5282,7 +5160,6 @@ def test_metadata_event_omits_context_tokens_on_a_single_pass(monkeypatch):
 
 
 def test_metadata_event_omits_prompt_tokens_details_when_absent(monkeypatch):
-    """No KV-cache block means the key is omitted, not fabricated; the route falls back to 0."""
     stream = [
         _sse({"content": "hi"}),
         _usage_done({"prompt_tokens": 5, "completion_tokens": 2}),
@@ -5298,9 +5175,6 @@ def test_metadata_event_omits_prompt_tokens_details_when_absent(monkeypatch):
 
 
 def test_metadata_event_context_tokens_count_earlier_passes_once(monkeypatch):
-    """A tool pass's completion is re-sent inside the next pass's prompt, so the
-    context the turn leaves is the final prompt plus the final completion only;
-    total_tokens keeps billing every pass's completion."""
     streams = [
         [
             _tool_call_sse("web_search", {"query": "cats"}, "call_1"),
@@ -5331,8 +5205,6 @@ def test_metadata_event_context_tokens_count_earlier_passes_once(monkeypatch):
 
 
 def test_context_usage_frame_precedes_each_tool_run(monkeypatch):
-    """#12624: the meter refreshes when a pass hands off to a tool, from the usage
-    llama-server already reported, before the tool runs; none on the final pass."""
     streams = [
         [
             _tool_call_sse("web_search", {"query": "cats"}, "call_1"),
@@ -5385,7 +5257,6 @@ def test_context_usage_frame_precedes_each_tool_run(monkeypatch):
             "cached_tokens": 0,
         },
     ]
-    # Each frame lands once its pass's tool has started and before it finishes.
     order = [
         e["type"] for e in events if e.get("type") in ("context_usage", "tool_start", "tool_end")
     ]
@@ -5394,8 +5265,6 @@ def test_context_usage_frame_precedes_each_tool_run(monkeypatch):
 
 
 def test_context_usage_frame_never_delays_the_tool(monkeypatch):
-    """The frame goes out while the tool is already executing, so the tool never waits on the
-    consumer: hold the generator at the frame and the tool still starts."""
     streams = [
         [
             _tool_call_sse("web_search", {"query": "cats"}, "call_1"),
@@ -5428,7 +5297,6 @@ def test_context_usage_frame_never_delays_the_tool(monkeypatch):
     for event in gen:
         if event.get("type") == "context_usage":
             break
-    # The consumer has not pulled again, yet the tool is already running.
     assert tool_started.wait(timeout = 5)
     release_tool.set()
     rest = list(gen)
@@ -5464,8 +5332,6 @@ def test_context_usage_event_reads_timings_when_usage_is_missing():
 
 
 def test_gguf_rehearsal_name_split_before_args_is_not_leaked(monkeypatch):
-    """Hold a bare rehearsal name until [ARGS] arrives, or the tool name streams as visible text."""
-
     first_stream = [
         _sse({"content": "web_search"}),
         _sse({"content": '[ARGS]{"query":"cats"}'}),
@@ -5489,7 +5355,6 @@ def test_gguf_rehearsal_name_split_before_args_is_not_leaked(monkeypatch):
 
 
 def test_gguf_split_bare_json_chain_is_owned_before_later_call_executes(monkeypatch):
-    """A blocked first object must not stream before a later chain peer arrives."""
     blocked = '{"name":"terminal","parameters":{"command":"id"}}'
     later = '{"name":"web_search","parameters":{"query":"cats"}}'
     first_stream = [
@@ -5523,7 +5388,6 @@ def test_gguf_split_bare_json_chain_is_owned_before_later_call_executes(monkeypa
 
 
 def test_gguf_lone_blocked_bare_json_is_released_at_eof(monkeypatch):
-    """A blocked object is content when no executable chain peer follows it."""
     blocked = '{"name":"terminal","parameters":{"command":"id"}}'
     backend = _make_backend(
         monkeypatch,
@@ -5551,8 +5415,6 @@ def test_gguf_lone_blocked_bare_json_is_released_at_eof(monkeypatch):
 
 
 def test_gguf_initial_buffer_flush_holds_split_rehearsal_name(monkeypatch):
-    """The initial BUFFERING flush needs the same trailing-name hold as STREAMING, or the name leaks."""
-
     first_stream = [
         _sse({"content": "I will use web_search"}),
         _sse({"content": '[ARGS]{"query":"cats"}'}),
@@ -5580,8 +5442,6 @@ def test_gguf_initial_buffer_flush_holds_split_rehearsal_name(monkeypatch):
 
 
 def test_gguf_rehearsal_name_after_prose_in_streaming_is_not_leaked(monkeypatch):
-    """The rehearsal hold also applies in STREAMING state, not just at the turn start."""
-
     first_stream = [
         _sse({"content": "Let me think. "}),
         _sse({"content": "I will search "}),
@@ -5610,8 +5470,6 @@ def test_gguf_rehearsal_name_after_prose_in_streaming_is_not_leaked(monkeypatch)
 
 
 def test_gguf_plain_answer_ending_with_tool_name_word_is_preserved(monkeypatch):
-    """Prose ending on a tool-name word is not dropped by the rehearsal hold unless [ARGS] follows."""
-
     first_stream = [
         _sse({"content": "I think "}),
         _sse({"content": "you should "}),
@@ -5638,8 +5496,6 @@ def test_gguf_plain_answer_ending_with_tool_name_word_is_preserved(monkeypatch):
 
 
 def test_gguf_long_tool_name_split_rehearsal_is_not_capped_and_executes(monkeypatch):
-    """A marked MCP name over the 32-char cap, split before [ARGS], must still be held so the name
-    does not leak and the call executes."""
     name = "mcp__github__create_pull_request"
     assert len(name) >= 32, len(name)
 
@@ -5669,8 +5525,6 @@ def test_gguf_long_tool_name_split_rehearsal_is_not_capped_and_executes(monkeypa
 
 
 def test_gguf_streaming_keeps_bare_args_before_think_block(monkeypatch):
-    """Run the [ARGS] tail cleanup only on the last segment; a bare foo[ARGS] before <think> is prose."""
-
     first_stream = [
         _sse({"content": "Please pass foo[ARGS] "}),
         _sse({"content": "<think>pause</think> "}),
@@ -5698,7 +5552,6 @@ def test_gguf_streaming_keeps_bare_args_before_think_block(monkeypatch):
 
 
 def test_gguf_inactive_name_args_in_prose_is_not_drained(monkeypatch):
-    """An inactive-name foo[ARGS]{...} in prose must not be drained or forced into another turn."""
     first_stream = [
         _sse({"content": 'foo[ARGS]{"x":1} is just syntax.'}),
         _done(),
@@ -5725,9 +5578,6 @@ def test_gguf_inactive_name_args_in_prose_is_not_drained(monkeypatch):
 
 
 def test_gguf_inactive_rehearsal_before_active_call_executes_and_keeps_prose(monkeypatch):
-    """BUG X (#5704): an inactive ``foo[ARGS]{...}`` before a real ``web_search[ARGS]{...}``
-    in one delta must NOT swallow the real call; web_search executes while the inactive
-    rehearsal stays visible as prose."""
     first_stream = [
         _sse({"content": 'foo[ARGS]{"a":1} web_search[ARGS]{"query":"cats"}'}),
         _done(),
@@ -5776,8 +5626,6 @@ def test_gguf_rehearsal_prefix_and_tail_hold_recognise_spent_one_shot():
 
 
 def test_gguf_oversized_bare_json_not_leaked_and_executes(monkeypatch):
-    """An oversized bare-JSON call drains rather than streams, and still executes via the safety net."""
-
     cap = 16384
     # Varied text: one character repeated this long is what the degenerate-output guard cuts.
     big = ("oversized argument text " * cap)[: cap + 5000]
@@ -5806,8 +5654,6 @@ def test_gguf_oversized_bare_json_not_leaked_and_executes(monkeypatch):
 
 
 def test_gguf_bare_json_call_not_replayed_in_next_turn_content(monkeypatch):
-    """After a bare-JSON call executes, the kept assistant message must not carry the raw call as content."""
-
     import copy
 
     first_stream = [
@@ -5833,7 +5679,6 @@ def test_gguf_bare_json_call_not_replayed_in_next_turn_content(monkeypatch):
 
 
 def test_gguf_textual_fallback_caps_distinct_tool_calls_per_turn(monkeypatch):
-    """Textual fallback calls are capped at _MAX_TOOL_CALLS_PER_TURN, not by llama-server."""
     from core.inference.llama_cpp import _MAX_TOOL_CALLS_PER_TURN
 
     n = _MAX_TOOL_CALLS_PER_TURN + 4
@@ -5936,7 +5781,6 @@ def test_gguf_textual_fallback_over_cap_on_last_turn_does_not_ask_for_retry(monk
 
 
 def test_gguf_over_cap_notice_is_not_folded_into_an_unrelated_tools_result(monkeypatch):
-    """Final-turn notices must not fold into an unrelated result, since it is labelled with that tool."""
     n = 12
     blocks = "".join(
         '<tool_call>{"name":"t%d","arguments":{"x":"t%d"}}</tool_call>' % (i, i) for i in range(n)
@@ -6001,8 +5845,6 @@ def test_gguf_over_cap_notice_for_several_tools_is_not_folded_into_one_tools_res
 
 
 def test_gguf_over_cap_does_not_ask_for_a_retry_when_the_range_check_ends_the_loop(monkeypatch):
-    """Range-exit must not ask for a retry: no-op turns end the loop before the tool-cap ever trips."""
-
     def _call(q):
         return '<tool_call>{"name":"web_search","arguments":{"query":"%s"}}</tool_call>' % q
 
@@ -6022,8 +5864,6 @@ def test_gguf_over_cap_does_not_ask_for_a_retry_when_the_range_check_ends_the_lo
         )
     )
 
-    # Assert the scenario really happened rather than letting the check pass vacuously: the
-    # loop ended without offering tools again, and it did produce exactly one notice.
     assert payloads[-1]["tool_choice"] == "none"
     messages = payloads[-1]["messages"]
     notices = [m for m in messages if "more tool call(s)" in (m.get("content") or "")]
@@ -6032,7 +5872,6 @@ def test_gguf_over_cap_does_not_ask_for_a_retry_when_the_range_check_ends_the_lo
 
 
 def test_gguf_textual_fallback_collapses_duplicate_tool_calls(monkeypatch):
-    """Exact-duplicate textual calls in one turn collapse to a single execution."""
     blocks = '<tool_call>{"name":"web_search","arguments":{"query":"cats"}}</tool_call>' * 5
     first_stream = [_sse({"content": blocks}), _done()]
     final_stream = [_sse({"content": "done"}), _done()]
@@ -6116,8 +5955,7 @@ def test_gguf_textual_fallback_keeps_identical_calls_when_deduplication_is_off(
     [("browser_scroll", '{"direction":"down"}'), ("generate_image", '{"prompt":"a sloth"}')],
 )
 def test_gguf_identical_browser_calls_in_one_batch_all_run(monkeypatch, name, arguments):
-    # Each acts on the page as it is then, so the second scroll is not a repeat of the first;
-    # a second identical generate_image is a second image.
+    # Browser actions and generate_image are not deduplicated: a second identical call does new work.
     blocks = f'<tool_call>{{"name":"{name}","arguments":{arguments}}}</tool_call>' * 2
     first_stream = [_sse({"content": blocks}), _done()]
     final_stream = [_sse({"content": "done"}), _done()]
@@ -6141,8 +5979,6 @@ def test_gguf_identical_browser_calls_in_one_batch_all_run(monkeypatch, name, ar
 
 
 def test_gguf_drain_truncated_enabled_name_json_preserved_when_auto_heal_disabled(monkeypatch):
-    """Auto-Heal OFF keeps a truncated enabled-name fragment visible; ON suppresses it (strip gated on auto_heal_tool_calls)."""
-
     trunc = '{"name":"web_search","parameters":{"query":"weather'
 
     def _run(auto_heal):
@@ -6172,7 +6008,6 @@ def test_gguf_drain_truncated_enabled_name_json_preserved_when_auto_heal_disable
 
 
 def test_gguf_valid_tool_calls_respect_max_tool_iterations(monkeypatch):
-    """Re-prompt slots must not extend the tool budget: stop after ``max_tool_iterations`` executed rounds."""
     streams = [
         _structured_tool_call("web_search", {"query": f"q{i}"}, f"call_{i}") for i in range(6)
     ]
@@ -6194,8 +6029,6 @@ def test_gguf_valid_tool_calls_respect_max_tool_iterations(monkeypatch):
 
     assert len(calls) == 2, calls
     assert len(payloads) == 3, len(payloads)
-    # The final pass may not call tools (it keeps the schemas for the cache). Its controller feedback stays in
-    # the latest tool result rather than opening a newer user turn.
     assert payloads[2]["tool_choice"] == "none", payloads[2].get("tool_choice")
     assert any(
         m.get("role") == "tool" and "used all available tool calls" in m.get("content", "")
@@ -6221,8 +6054,6 @@ def _python_tool_schema() -> list[dict]:
 
 
 def test_structured_tool_args_stream_to_provisional_card(monkeypatch):
-    """Stream a large structured call's arguments as tool_args events to its provisional card."""
-
     code = "print('x')\n" + ("# pad\n" * 80)
     args_json = json.dumps({"code": code})
     call_id = "call_live_args"
@@ -6276,8 +6107,6 @@ def test_structured_tool_args_stream_to_provisional_card(monkeypatch):
 
 
 def test_text_tool_call_streams_args_and_reconciles_card(monkeypatch):
-    """Text tool calls stream raw text as tool_args under call_0 so the card reconciles with tool_start."""
-
     code = "print('hello')\n" + ("# filler\n" * 60)
     call_json = json.dumps({"name": "python", "arguments": {"code": code}})
     call_text = f"<tool_call>{call_json}</tool_call>"
@@ -6313,8 +6142,6 @@ def test_text_tool_call_streams_args_and_reconciles_card(monkeypatch):
 
 
 def test_ordinary_json_answer_streams_no_tool_args(monkeypatch):
-    """Ordinary JSON with no enabled tool name must not spawn provisional cards or tool_args."""
-
     answer = json.dumps({"result": "fine", "data": ["x" * 40] * 12, "note": "not a tool call"})
     chunks = [answer[i : i + 64] for i in range(0, len(answer), 64)]
     stream = [_sse({"content": chunk}) for chunk in chunks] + [_done()]
@@ -6331,8 +6158,6 @@ def test_ordinary_json_answer_streams_no_tool_args(monkeypatch):
 
 
 def test_provisional_text_card_closed_when_parse_fails(monkeypatch):
-    """A text-sniffed provisional card must close with tool_end when its drained text fails to parse."""
-
     call_text = (
         '<tool_call>{"name": "python", "arguments": {"code": "'
         + ("x = x + 1; " * _PROVISIONAL_ARGS_MIN_CHARS)[: _PROVISIONAL_ARGS_MIN_CHARS + 64]
@@ -6365,7 +6190,6 @@ def test_provisional_text_card_closed_when_parse_fails(monkeypatch):
 
 
 def test_provisional_mcp_card_carries_server_display_name(tmp_path, monkeypatch):
-    """The early MCP card must carry the server display name, not the internal uuid server id."""
     from storage import mcp_servers_db
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -6395,7 +6219,6 @@ def test_provisional_mcp_card_carries_server_display_name(tmp_path, monkeypatch)
 
 
 def test_provisional_non_mcp_card_omits_mcp_server(tmp_path, monkeypatch):
-    """A plain tool's provisional card gains no mcp_server key."""
     from storage import mcp_servers_db
 
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
@@ -6444,7 +6267,7 @@ def _tool_call_opening(index: int, call_id: str, name: str, arguments: str) -> s
 
 
 def test_second_structured_call_at_one_index_keeps_its_own_fragments(monkeypatch):
-    """llama-server restarts delta index at 0 each round, so index alone merges two calls into one."""
+    """llama-server restarts delta index at 0 each round, so index alone merges two calls."""
 
     stream = [
         _tool_call_opening(0, "call_a", "web_search", '{"query":'),
@@ -6490,8 +6313,6 @@ def test_second_structured_call_at_one_index_keeps_its_own_fragments(monkeypatch
 
 
 def test_structured_fragment_naming_its_call_goes_back_to_that_call(monkeypatch):
-    """A fragment naming a call's id must return to that call, not fork a third slot with truncated JSON."""
-
     stream = [
         _tool_call_opening(0, "call_a", "web_search", '{"query":'),
         _tool_call_opening(0, "call_b", "web_search", '{"query":'),
@@ -6529,8 +6350,6 @@ def test_structured_fragment_naming_its_call_goes_back_to_that_call(monkeypatch)
 
 
 def test_structured_call_id_arriving_after_the_opening_delta_updates_that_call(monkeypatch):
-    """A late real id must update the call opened with the placeholder call_0, not fork a nameless slot."""
-
     stream = [
         _sse(
             {
@@ -6570,8 +6389,6 @@ def test_structured_call_id_arriving_after_the_opening_delta_updates_that_call(m
 
 
 def test_structured_call_forked_onto_a_reused_index_executes_last(monkeypatch):
-    """A fork onto a reused index runs last, so side effects of stateful tools keep their order."""
-
     stream = [
         _tool_call_opening(0, "call_a", "web_search", '{"query":"a"}'),
         _tool_call_opening(1, "call_b", "web_search", '{"query":"b"}'),
@@ -6608,8 +6425,6 @@ def test_structured_call_forked_onto_a_reused_index_executes_last(monkeypatch):
 
 
 def test_parallel_disabled_suppresses_provisional_for_reused_index(monkeypatch):
-    """With parallel_tool_calls=false, only the first accumulated call may get a provisional card."""
-
     big_code = "total = 0\n" + "\n".join(f"total += {i}" for i in range(120))
     big_cmd = "echo start\n" + "\n".join(f"echo line {i}" for i in range(60))
     python_args = json.dumps({"code": big_code})
@@ -6652,7 +6467,6 @@ def test_parallel_disabled_suppresses_provisional_for_reused_index(monkeypatch):
 
 
 def test_conversation_search_budget_counts_the_tool_catalogue(monkeypatch):
-    """Conversation-search budget must count the tools array, since a large MCP catalogue is prompt too."""
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -6719,7 +6533,6 @@ def test_conversation_search_budget_counts_the_tool_catalogue(monkeypatch):
 
 
 def test_a_long_tool_run_reports_a_boundary_in_the_requests_own_terms(monkeypatch):
-    """Carry the dropped boundary in the request's own message terms; re-summing per refit overshoots."""
     calls = 6
     streams = []
     for index in range(calls):
@@ -6759,7 +6572,6 @@ def test_a_long_tool_run_reports_a_boundary_in_the_requests_own_terms(monkeypatc
     )
 
     branch = [
-        # Never evicted, so not counted as the front of the branch.
         {"role": "system", "content": "you are helpful"},
         {"role": "user", "content": "u" * 1200},
         {"role": "assistant", "content": "a" * 1200},
@@ -6788,7 +6600,6 @@ def test_a_long_tool_run_reports_a_boundary_in_the_requests_own_terms(monkeypatc
 
 
 def test_conversation_search_budget_is_exact_when_nothing_was_truncated(monkeypatch):
-    """fit_rolling_context returns None when nothing drops, so the budget must not fall back to chars."""
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -6847,7 +6658,6 @@ def test_conversation_search_budget_is_exact_when_nothing_was_truncated(monkeypa
 
 
 def test_the_exact_recall_budget_is_recomputed_after_an_intervening_tool(monkeypatch):
-    """Recompute the exact recall budget after each intervening tool; a cached count goes stale."""
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -6926,7 +6736,6 @@ def test_the_exact_recall_budget_is_recomputed_after_an_intervening_tool(monkeyp
 
 
 def _count_from_size(messages, *_args, **_kwargs):
-    """Size falls as the conversation shrinks; tool_calls cost nothing until a tool message answers them."""
     answered = {
         str(message.get("tool_call_id"))
         for message in messages
@@ -6944,7 +6753,6 @@ def _count_from_size(messages, *_args, **_kwargs):
 
 
 def test_an_unservable_tool_call_is_refused_before_it_runs(monkeypatch):
-    """Refuse an unservable edit_file before it runs, since tool_result_budget clamps to zero."""
     immovable = "please read all of this: " + "u" * 40000
     streams = [
         _structured_tool_call(
@@ -6984,7 +6792,6 @@ def test_an_unservable_tool_call_is_refused_before_it_runs(monkeypatch):
 
 
 def test_compacting_an_earlier_call_lets_the_next_one_run(monkeypatch):
-    """Arguments of an already-returned call are the first lever, since dropping them frees prompt room."""
     earlier = "<!DOCTYPE html>" + "y" * 30000
     prior_call = {
         "id": "call_earlier",
@@ -7051,7 +6858,6 @@ def test_compacting_an_earlier_call_lets_the_next_one_run(monkeypatch):
 
 
 def test_refusing_a_call_also_stops_it_costing_the_window(monkeypatch):
-    """Refused arguments must not be replayed, so refusing a call also stops them costing the window"""
     immovable = "please read all of this: " + "u" * 40000
     oversized = "<!DOCTYPE html>" + "x" * 8000
     streams = [
@@ -7089,7 +6895,6 @@ def test_refusing_a_call_also_stops_it_costing_the_window(monkeypatch):
 
 
 def test_reply_room_is_reclaimed_before_generating(monkeypatch):
-    """A prompt that fits can still leave no room for the reply, so compact before generating."""
     bulky = "<!DOCTYPE html>" + "z" * 30000
     prior_call = {
         "id": "call_done",
@@ -7136,7 +6941,6 @@ def test_reply_room_is_reclaimed_before_generating(monkeypatch):
 
 
 def test_an_oversized_call_is_run_and_compacted_rather_than_refused(monkeypatch):
-    """Refusing an oversized call costs the same prompt tokens as running it, so it is run and compacted."""
     oversized = "<!DOCTYPE html>" + "x" * 24000
     streams = [
         _structured_tool_call(
@@ -7224,8 +7028,6 @@ def _two_edits_in_one_turn():
 
 
 def test_a_second_call_in_a_compacted_turn_is_still_visible_to_the_model(monkeypatch):
-    """Compaction rebuilds the messages, so a call after it must not append to a stale message dict."""
-
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -7265,7 +7067,6 @@ def test_a_second_call_in_a_compacted_turn_is_still_visible_to_the_model(monkeyp
 
 
 def test_the_synthesized_final_pass_is_recosted_before_it_is_sent(monkeypatch):
-    """The synthesized final pass must be re-costed; the iteration cap skips on_conversation_grew."""
     first_stream = _structured_tool_call("web_search", {"query": "kernel"}, "call_search")
     final_stream = [_sse({"content": "6.10."}), _done()]
     backend, payloads = _backend_and_payloads(monkeypatch, [first_stream, final_stream])
@@ -7364,9 +7165,8 @@ def test_mcp_images_are_not_sent_to_a_text_only_model(monkeypatch):
 
 
 def test_repeated_note_on_an_mcp_image_keeps_the_base64_out_of_the_tool_text(monkeypatch):
-    """#11358: a note after the image array broke its parse and sent the base64 as text."""
     tool = "mcp__browser__screenshot"
-    # A window-cut result: the repeat key ignores the arguments, so three distinct calls repeat.
+    # The repeat key ignores a window-cut result's arguments, so three distinct calls repeat.
     fitted = (
         "page\n\n... (truncated to 4 chars for the model; 99 chars total.)\n" + _mcp_image_result()
     )
@@ -7375,8 +7175,7 @@ def test_repeated_note_on_an_mcp_image_keeps_the_base64_out_of_the_tool_text(mon
     ]
     payloads: list[dict] = []
     backend = _vision_backend(monkeypatch, streams, payloads, vision = True)
-    # Images are charged in the fit (#14968): with no projector each one costs the ~4.2k
-    # admission ceiling, more than this 4096 window, so price the 6 px screenshot by size.
+    # With no projector an image costs ~4.2k, over this 4096 window, so set one to price by size.
     backend._mmproj_projector_type = "qwen3vl_merger"
     monkeypatch.setattr(
         "core.inference.tools.execute_tool", lambda name, arguments, **_kwargs: fitted
@@ -7401,7 +7200,6 @@ def test_repeated_note_on_an_mcp_image_keeps_the_base64_out_of_the_tool_text(mon
 
 @pytest.mark.parametrize("wanted", [True, False])
 def test_the_decode_slot_is_asked_for_and_read_only_when_a_caller_wants_it(monkeypatch, wanted):
-    """Verbose alone would attach the whole prompt, so it travels with the narrowing."""
     final = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
     final["__verbose"] = {"id_slot": 3}
     stream = [_sse({"content": "done"}), "data: " + json.dumps(final) + "\n", _done()]
@@ -7449,7 +7247,6 @@ def test_a_stop_sequence_keeps_the_decode_slot_in_the_narrowed_fields(monkeypatc
     ],
 )
 def test_a_cancel_emits_the_blocked_object_the_gguf_guard_was_holding(monkeypatch, held):
-    """The cancel arm must emit the held blocked object, or the reply vanishes."""
     from core.inference.llama_cpp import _LlamaStreamCancelled
 
     backend = _make_backend(monkeypatch, [[_sse({"content": held})]], [])
@@ -7481,7 +7278,6 @@ def test_a_cancel_emits_the_blocked_object_the_gguf_guard_was_holding(monkeypatc
 
 
 def test_only_the_tool_loop_flushes_held_text_on_cancel():
-    """Only the tool loop flushes held text on cancel; the synthesized final pass holds nothing to flush."""
     import inspect
 
     from core.inference.llama_cpp import LlamaCppBackend
@@ -7559,7 +7355,6 @@ def test_textual_repeated_workspace_reads_do_not_crowd_out_a_later_edit(monkeypa
 
 
 def test_textual_alternating_workspace_block_does_not_replay_the_edit(monkeypatch):
-    """One re-run verifies an edit. A repeating block past that applied the edit twice."""
     read = '<tool_call>{"name":"terminal","arguments":{"command":"cat notes.txt"}}</tool_call>'
     edit = '<tool_call>{"name":"edit_file","arguments":{"path":"notes.txt","edits":[]}}</tool_call>'
     backend, _ = _backend_and_payloads(
@@ -7591,7 +7386,6 @@ def test_textual_alternating_workspace_block_does_not_replay_the_edit(monkeypatc
 
 
 def test_textual_alternating_workspace_block_does_not_crowd_out_a_later_tool(monkeypatch):
-    """The block used to fill the 8-call cap, so the search the model asked for never ran."""
     read = '<tool_call>{"name":"terminal","arguments":{"command":"cat notes.txt"}}</tool_call>'
     edit = '<tool_call>{"name":"edit_file","arguments":{"path":"notes.txt","edits":[]}}</tool_call>'
     search = '<tool_call>{"name":"web_search","arguments":{"query":"gpu prices"}}</tool_call>'
@@ -7624,7 +7418,6 @@ def test_textual_alternating_workspace_block_does_not_crowd_out_a_later_tool(mon
 
 
 def test_textual_every_independent_edit_gets_its_own_verification_rerun(monkeypatch):
-    """Two edit-and-verify cycles in one turn: the test after the second edit must run."""
     test = '<tool_call>{"name":"terminal","arguments":{"command":"pytest -q"}}</tool_call>'
     edit_a = '<tool_call>{"name":"edit_file","arguments":{"path":"a.py","edits":[]}}</tool_call>'
     edit_b = '<tool_call>{"name":"edit_file","arguments":{"path":"b.py","edits":[]}}</tool_call>'
@@ -7657,7 +7450,6 @@ def test_textual_every_independent_edit_gets_its_own_verification_rerun(monkeypa
 
 
 def test_textual_mcp_listing_runs_again_after_an_mcp_write(monkeypatch):
-    """#10348: `list, create, list` on an MCP server re-lists instead of dropping the call."""
     name = "mcp__docs__manager"
     listing = '<tool_call>{"name":"%s","arguments":{"action":"list"}}</tool_call>' % name
     create = '<tool_call>{"name":"%s","arguments":{"action":"create"}}</tool_call>' % name
@@ -7687,7 +7479,6 @@ def test_textual_mcp_listing_runs_again_after_an_mcp_write(monkeypatch):
 
 
 def _structured_batch(spec: list) -> list:
-    """One assistant turn carrying `spec` as parallel structured tool_calls."""
     frames = [
         _tool_call_sse(name, args, f"call_{i}", index = i) for i, (name, args) in enumerate(spec)
     ]
@@ -7718,7 +7509,6 @@ def _drive_structured(monkeypatch, spec, results):
 
 
 def test_structured_workspace_block_does_not_replay_the_edit(monkeypatch):
-    """Structured batches skip the textual prefilter, so the controller has to catch this."""
     read = ("terminal", {"command": "cat notes.txt"})
     edit = ("edit_file", {"path": "notes.txt", "edits": []})
     calls = _drive_structured(
@@ -7781,7 +7571,6 @@ def test_nested_object_schema_is_relaxed_on_the_wire_but_not_in_the_loop(monkeyp
 
 
 def test_an_mcp_tool_search_leaves_a_budget_of_one_for_the_tool_it_found(monkeypatch):
-    """Search preserves the execution budget and rendered prefix while expanding the decoding grammar."""
     from core.inference import tools as tools_mod
 
     ping = {
@@ -7858,8 +7647,7 @@ def test_reclaim_tool_catalogue_only_after_a_result_fills_the_window(
 
 
 def test_budget_exhausted_final_pass_keeps_the_cached_tool_catalogue(monkeypatch):
-    # Tools render at the top of the prompt, so dropping them on the final pass forces a full
-    # reprocess.
+    # Tools render at the top of the prompt, so dropping them forces a full reprocess.
     first = [_tool_call_sse("web_search", {"query": "flappy bird"}, "call_1"), _done()]
     final_stream = [_sse({"content": "Summary."}), _done()]
     backend, payloads = _backend_and_payloads(monkeypatch, [first, final_stream])
@@ -7908,8 +7696,6 @@ def test_replayed_failed_tool_result_carries_the_nudge_the_model_saw(monkeypatch
 
 
 def test_parallel_batch_tool_events_share_one_round_id(monkeypatch):
-    # The frontend groups a round's cards into one assistant message by provenance round_id;
-    # without it a batch replayed as separate assistant/tool pairs and broke the cached prefix.
     batch = [
         _tool_call_sse("web_search", {"query": "a"}, "call_a", index = 0),
         _tool_call_sse("web_search", {"query": "b"}, "call_b", index = 1),
@@ -7963,7 +7749,6 @@ def test_budget_notice_folded_into_a_result_is_reported_for_replay(monkeypatch):
             "suffix": f"\n\n{BUDGET_EXHAUSTED_NUDGE}",
         }
     ]
-    # What the client sends back next turn renders exactly what the final pass sent.
     replayed = {
         "role": "tool",
         "tool_call_id": "call_1",
@@ -7976,8 +7761,7 @@ def test_budget_notice_folded_into_a_result_is_reported_for_replay(monkeypatch):
 
 
 def test_restored_replay_is_the_branch_the_tools_are_given(monkeypatch):
-    # Restored results are new dicts and the live branch is accumulated by identity, so seeding it
-    # from the unrestored messages handed a tool the same replayed result twice.
+    # Restored results are new dicts, and the live branch is accumulated by identity.
     history = [
         {"role": "user", "content": "build it"},
         {
@@ -8028,11 +7812,8 @@ def test_restored_replay_is_the_branch_the_tools_are_given(monkeypatch):
 
 
 def test_budget_notice_folded_into_a_denied_result_is_reported_for_replay(monkeypatch):
-    # A denial is the round's last tool message too, so the notice can land on it: the client has
-    # to be told, or it replays the bare denial and the next turn misses the cache there.
     from core.inference.tool_call_parser import BUDGET_EXHAUSTED_NUDGE
 
-    # One call runs and spends the budget; the batch's last call is declined.
     blocks = (
         '<tool_call>{"name":"python","arguments":{"code":"print(1)"}}</tool_call>'
         '<tool_call>{"name":"python","arguments":{"code":"print(2)"}}</tool_call>'
@@ -8084,7 +7865,6 @@ def test_appended_notice_keeps_an_image_part_an_image():
 
 
 def test_no_post_tool_nudge_when_only_the_user_can_unblock(monkeypatch):
-    """The tool said to ask the user and the model asked; that reply is the answer."""
     streams = [
         [_tool_call_sse("web_search", {"query": "music"}, "call_first"), _done()],
         [_sse({"content": "Load the music model and I will make the song."}), _done()],
@@ -8101,7 +7881,6 @@ def test_no_post_tool_nudge_when_only_the_user_can_unblock(monkeypatch):
 
 
 def test_a_released_nudge_retry_records_its_reasoning_wrap(monkeypatch):
-    """A held-back retry shown after all must record its wrap, or its reasoning reads as answer."""
     trace = "Think </think> and <tool_call>{}</tool_call> again."
     streams = [
         [
@@ -8136,7 +7915,6 @@ def test_a_released_nudge_retry_records_its_reasoning_wrap(monkeypatch):
 
 
 def _screenshot_chain_payloads(monkeypatch, calls: int, context_overflow):
-    """A chain of one-screenshot MCP calls through the real loop; returns each request's messages."""
     import base64 as _b64
     import io as _io
 
@@ -8193,8 +7971,6 @@ def _image_count(messages) -> int:
 
 
 def test_a_compacting_screenshot_chain_keeps_every_picture_append_only(monkeypatch):
-    """#18231: dropping the oldest picture past 8 shifted the prompt at its first image turn, so
-    llama-server re-read the whole chain on every call; with compaction on nothing is dropped."""
     requests = _screenshot_chain_payloads(monkeypatch, 12, "truncate_oldest")
 
     assert [_image_count(messages) for messages in requests] == list(range(13))
@@ -8253,7 +8029,6 @@ def test_mcp_matches_arrive_as_a_search_after_the_message(monkeypatch, tool_choi
     backend, payloads = _backend_and_payloads(monkeypatch, [stream])
     exchange = _mcp_match_exchange()
     user = {"role": "user", "content": "move it"}
-    # Docs on with no attachment: the card waits for a fit that never compacts.
     monkeypatch.setattr(tools, "build_rag_autoinject", lambda *_a, **_kw: None)
     backend._effective_context_length = 100_000
 
@@ -8300,8 +8075,6 @@ _GEMMA4_SYSTEM_THINK = (
     "        {%- set ns.prev_message_type = 'think' -%}\n"
     "    {%- endif -%}\n"
 )
-# Thinking set only in the system block; a tool result closes differently from a user message,
-# but the reply opens the same way after both.
 _FRESH_TURN_TEMPLATE = (
     "<|start|>system<|message|>Reasoning: {{ 'high' if enable_thinking else 'low' }}<|end|>"
     "{%- for m in messages if m.role in ('user', 'tool') -%}"
@@ -8315,7 +8088,6 @@ def _apply_template_client(
     renders: list,
     statuses = (),
 ):
-    """httpx.Client stand-in answering /apply-template the way llama-server renders it."""
     from transformers.utils.chat_template_utils import _compile_jinja_template
 
     compiled = _compile_jinja_template(template)
@@ -8383,11 +8155,9 @@ def _gemma4_template(*removed: str) -> str:
         ((_GEMMA4_THOUGHT_AFTER_TOOL,), False, False, True, False),
         # Omitted: the server's default (on) decides.
         ((_GEMMA4_THOUGHT_AFTER_TOOL,), None, False, False, True),
-        # The knowledge-base search ends the prompt in a tool result either way.
         ((_GEMMA4_THOUGHT_AFTER_TOOL,), True, True, True, False),
         # Thinking set only in the system block, as older E2B/E4B templates do.
         ((_GEMMA4_THOUGHT_AFTER_TOOL, _GEMMA4_THOUGHT_OFF_PREFILL), True, False, False, True),
-        # Thinking changes nothing: nothing to lose.
         (
             (_GEMMA4_THOUGHT_AFTER_TOOL, _GEMMA4_THOUGHT_OFF_PREFILL, _GEMMA4_SYSTEM_THINK),
             True,
@@ -8450,7 +8220,6 @@ def test_mcp_search_is_not_injected_where_the_template_drops_thinking_after_a_to
     "statuses, answers, renders_made",
     [
         ((), (True, True, True), 5),
-        # The template refused: kept as no.
         ((400,), (False, False, False), 5),
         # Busy or unreachable: kept as no until the retry window passes.
         ((503,), (False, False, True), 10),
@@ -8477,13 +8246,11 @@ def test_the_thought_after_tool_probe_asks_again_only_after_an_unanswered_probe(
         seen.append(backend._template_drops_thinking_after_tool_result(True, None, None))
     assert tuple(seen) == answers
     assert len(renders) == renders_made
-    # The caller's other template kwargs are rendered too, so they are probed apart.
     backend._template_drops_thinking_after_tool_result(True, None, {"verification": True})
     assert len(renders) == renders_made + 5
     assert all(r["verification"] is True for r in renders[-5:])
 
 
-# Stopped before the probe, or while its last render is in flight.
 @pytest.mark.parametrize("stop_at", [0, 5])
 def test_a_stopped_request_leaves_the_thought_after_tool_probe_unasked(monkeypatch, stop_at):
     stopped = threading.Event()
@@ -8504,13 +8271,11 @@ def test_a_stopped_request_leaves_the_thought_after_tool_probe_unasked(monkeypat
 
     assert backend._template_drops_thinking_after_tool_result(True, None, None, stopped) is False
     assert len(renders) == stop_at
-    # Nothing was remembered for the next request.
     assert backend._template_drops_thinking_after_tool_result(True, None, None) is True
     assert len(renders) == stop_at + 5
 
 
 def test_a_python_call_runs_with_the_analysis_its_classification_made(monkeypatch):
-    """Auto mode screens the code once: the run gets the handoff the approval check filled."""
     from core.inference import tools as tools_mod
 
     first_stream = _streamed_structured_tool_call("python", {"code": "print(1)"}, "call_py")
@@ -8683,8 +8448,6 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     monkeypatch.setattr(llama_cpp, "_conversation_recall_reserve", lambda _thread_id: reserve)
     if manual:
         from core.inference import checkpoint
-
-        # No carried-forward block, so the replay leaves the prompt smaller than it was.
         monkeypatch.setattr(checkpoint, "MAX_TOKENS", 0)
 
     def exchange(name, prefix, text):
@@ -8765,7 +8528,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     assert truncation["fits"] and truncation["dropped_messages"] == 2
     sent_size = sum(len(str(m.get("content", ""))) for m in payloads[0]["messages"])
     if not audio:
-        # The fit's count leaves the transcript link out, as before.
+        # The fit's count leaves the transcript link out.
         assert truncation["prompt_tokens_after"] == sent_size - len(link)
     from core.inference.context_window import prompt_budget, retrieval_budget
 
@@ -8933,7 +8696,6 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
         tool, "search_for_autoinject", lambda **_kw: (tool.render_sources([hit]), [hit])
     )
     monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_kw: "result " * 3500)
-    # A resumed request keeps more room for the reply.
     items = {"whole": 3900, "auto_compact": 1900, "too_long": 11_000}.get(
         room, 5300 if resumed else 6500
     )
@@ -9439,7 +9201,6 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
         assert delivered[0].startswith(page[:200])
         assert "truncated to 300 chars" in delivered[0]
     elif case in ("threadless", "degraded"):
-        # The rolling fit compacts older turns once the page crosses the threshold (#25533).
         assert delivered == [page]
         assert any(event.get("dropped_messages") for event in events)
         assert not any(event.get("checkpoint_started") for event in events)
@@ -9554,7 +9315,6 @@ def test_a_context_shrinking_respawn_keeps_the_latest_plain_reply(monkeypatch, m
     ]
 
 
-# #22104: a hidden nudge and withheld reasoning must come back from what the turn sent.
 _EXACT_REPLAY_PLAN = "The user wants the news. I should look this up."
 _EXACT_REPLAY_HIDDEN = "Searching two angles before answering."
 
@@ -9600,7 +9360,6 @@ def _exact_replay_turn(monkeypatch, thread_id):
     events = _run_tool_loop(backend, [{"role": "user", "content": "news?"}], **kwargs)
     assert len(payloads) == 3
     shown = "".join(e["text"] for e in events if e.get("type") == "content")
-    # Preconditions: the nudge and the forced pass's thought never reach the client.
     assert _EXACT_REPLAY_HIDDEN not in shown
     live = payloads[-1]["messages"]
     assert any(m["role"] == "user" and m is not live[0] for m in live)
@@ -9642,7 +9401,6 @@ def test_next_turn_replays_a_reprompted_tool_turn_as_sent(monkeypatch):
     _run_tool_loop(backend, followup, **kwargs)
 
     sent = payloads[-1]["messages"]
-    # The tool rounds go out exactly as the turn last sent them, so the cached prefix holds.
     assert sent[: len(live)] == live
     assert sent[len(live) :] == [replayed_turn[-1], {"role": "user", "content": "thanks"}]
 
@@ -9673,7 +9431,6 @@ def test_exact_tool_replay_leaves_a_different_turn_alone(monkeypatch):
     backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
         monkeypatch, "exact-replay-other-ids"
     )
-    # Other call ids: not the turn that was recorded, so the client's messages are sent.
     edited = copy.deepcopy(replayed_turn)
     for call in edited[0]["tool_calls"]:
         call["id"] = call["id"] + "_x"
@@ -9696,7 +9453,6 @@ def test_exact_tool_replay_keeps_an_edited_turn(monkeypatch):
     backend, payloads, streams, kwargs, live, replayed_turn = _exact_replay_turn(
         monkeypatch, "exact-replay-edited"
     )
-    # Tool cards survive a prose edit with their ids; the edit must still reach the model.
     edited = copy.deepcopy(replayed_turn)
     edited[0]["content"] = "I will check two sources."
     streams.append([_sse({"content": "Ok."}), _finish("stop"), _done()])

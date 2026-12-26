@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Metal build whose ggml-metal runs Inkling 2's indexed relative bias on the GPU (unslothai/llama.cpp#626,
-kill switch string GGML_METAL_FA_INDEXED_BIAS in the library) keeps flash attention on. Detection reads the
-build itself and fails closed; the estimate and the launch argv share the answer."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -44,8 +40,7 @@ WITHOUT_STRING = b"\x00junk\x00GGML_METAL_FUSION_DISABLE\x00GGML_METAL_FA_INDEXE
 
 @pytest.fixture
 def host(monkeypatch, tmp_path):
-    """One host: Apple Silicon or not, a Metal build or not, and the files beside llama-server.
-    Only names the base tree already has are patched, so the base arm fails on its answer."""
+    """Patch only names the base tree already has, so the base arm fails on its answer."""
     for name in (SWITCH, KILL, "LLAMA_ARG_FLASH_ATTN", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"):
         monkeypatch.delenv(name, raising = False)
     lib_dir = tmp_path / "build" / "bin"
@@ -100,7 +95,6 @@ def _assert_agrees(
     planned_cache_types = None,
     **load_kwargs,
 ):
-    """The resolver (installed build), the reserve priced at launch and the argv all say the same."""
     planned = _planned_flash_attn_state(
         architecture = "inkling2", planned_cache_types = planned_cache_types
     )
@@ -162,7 +156,7 @@ class TestOverrides:
 
 
 class TestLlamaCppKillSwitch:
-    """llama-server inherits Studio's env; ggml-metal reads it as env == NULL || atoi(env) != 0."""
+    """ggml-metal reads the inherited env as env == NULL || atoi(env) != 0."""
 
     @pytest.mark.parametrize("value", ["0", "", " 0", "-0", "off", "false", "00"])
     def test_a_disabling_value_keeps_it_off(self, tmp_path, host, monkeypatch, value):
@@ -208,7 +202,7 @@ def _raise(_binary):
 
 class TestFailsClosed:
     def test_a_lib_dir_that_raises(self, host):
-        """Resolver only: other launch steps call _llama_lib_dir too and are not under test here."""
+        """Resolver only: other launch steps call _llama_lib_dir too."""
         host(lib_dir_fn = _raise)
         assert _planned_flash_attn_state(architecture = "inkling2") is False
 

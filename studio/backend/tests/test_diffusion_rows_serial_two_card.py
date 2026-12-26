@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Two-card loads where a batched multi-image call cannot spread its rows, so it runs on one card while a single
-image already uses both (Kaggle 2xT4: Z-Image-Turbo rb4 0.74x of N1 with cuda:1 idle, Qwen-Image-2.1-Turbo rb4
-0.92x of N1). There, a multi-image request renders one image per call where ``request_batching`` is serial:
-
-- Z-Image on one card plus an armed CFG-parallel replica: an unguided batch has no row split (and the token split
-  takes batch 1 only), so each image alone token-splits over both cards as a single request does. Guided calls keep
-  the batch: the Z-Image CFG split sends their branches one per card.
-- Qwen-Image-2.1 under tensor parallel: every call runs on both cards, and a batched call is no faster per image.
-
-Split placements, one-card Qwen, guided calls and loads whose batched call measured faster keep today's batch.
-CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -72,21 +60,18 @@ def _clean(monkeypatch):
     for k in KILLS:
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(D.batch_idle_race, "racing", lambda: False)
-    # stands in for an NVIDIA CUDA load; the device gate has its own tests (test_diffusion_zimage_rows_serial)
     monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: True, raising = False)
 
 
 @pytest.fixture
 def router_pipe():
-    """One card plus a CFG-parallel replica on the second (Kaggle 2xT4 Z-Image-Turbo: ``cfg_replica``)."""
     pipe = _Pipe()
     mg._CFG_ROUTERS[pipe] = object()
     yield pipe
     mg._CFG_ROUTERS.pop(pipe, None)
 
 
-# ---------------------------------------------------------------------------------------------- Z-Image, two cards
-@pytest.mark.parametrize("guidance", [0.0])  # Z-Image-Turbo's default: no negative branch
+@pytest.mark.parametrize("guidance", [0.0])  # Z-Image-Turbo's default is unguided.
 def test_zimage_on_a_cfg_replica_renders_rows_alone_when_unguided(router_pipe, guidance):
     rows_alone = len(JOBS) > 1 and _rows_alone(SERIAL, router_pipe, "z-image", guidance)
     assert rows_alone
@@ -94,9 +79,7 @@ def test_zimage_on_a_cfg_replica_renders_rows_alone_when_unguided(router_pipe, g
     assert chunks == [[j] for j in JOBS]
 
 
-@pytest.mark.parametrize(
-    "guidance", [1.0, 3.0, None]
-)  # guided (Z-Image base default 3.0), or unknown
+@pytest.mark.parametrize("guidance", [1.0, 3.0, None])
 def test_zimage_on_a_cfg_replica_keeps_guided_batches(router_pipe, guidance):
     assert not _rows_alone(SERIAL, router_pipe, "z-image", guidance)
 
@@ -132,8 +115,7 @@ def test_zimage_rows_never_pair(router_pipe):
     assert D.DiffusionBackend._flux3_rows_pairs(SimpleNamespace(), state, 0.0) is False
 
 
-# ---------------------------------------------------------------------------------------- Qwen-Image-2.1, two cards
-@pytest.mark.parametrize("guidance", [0.0, 1.0])  # Turbo's default 1.0: no true-CFG branch
+@pytest.mark.parametrize("guidance", [0.0, 1.0])  # Turbo default: no true-CFG.
 def test_qwen21_tensor_parallel_renders_rows_alone(guidance):
     pipe = _tp_pipe()
     rows_alone = len(JOBS) > 1 and _rows_alone(SERIAL, pipe, "qwen-image-2.1", guidance)
@@ -156,7 +138,7 @@ def test_qwen21_batched_faster_keeps_the_batched_call(mode):
 
 def test_qwen21_one_card_is_unchanged(router_pipe):
     assert not _rows_alone(SERIAL, _Pipe(), "qwen-image-2.1", 1.0)
-    # a CFG replica is not tensor parallel: unmeasured, batched call kept
+    # A CFG replica is unmeasured, so keeps batching.
     assert not _rows_alone(SERIAL, router_pipe, "qwen-image-2.1", 1.0)
 
 
@@ -165,7 +147,6 @@ def test_qwen21_kill_switch_and_device_gate(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL", "0")
     assert not _rows_alone(SERIAL, pipe, "qwen-image-2.1", 1.0)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_QWEN21_ROWS_SERIAL")
-    # the Z-Image switch is Z-Image's own
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL", "0")
     assert _rows_alone(SERIAL, pipe, "qwen-image-2.1", 1.0)
     monkeypatch.setattr(D, "_zimage_rows_nvidia", lambda pipe: False)

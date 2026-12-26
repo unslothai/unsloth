@@ -29,11 +29,8 @@ from utils.upload_limits import (
     VIDEO_INPUT_REFERENCE_MAX_BYTES,
 )
 
-# /v1/videos takes a reference audio of at most 24 MB.
 MAX_REFERENCE_AUDIO_BYTES = 24 * 1024 * 1024
-# /v1/videos takes at most this many frames (MAX_VIDEO_NUM_FRAMES).
 MAX_NUM_FRAMES = 1024
-# One /v1/videos request carries about 32 MB of images once base64-encoded.
 TOO_MANY_IMAGE_BYTES = (
     "The images together are larger than the 32 MB one video request takes; "
     "send fewer or smaller images."
@@ -47,7 +44,7 @@ def _refuse_large_audio(caller: Any, audio: AudioInput) -> None:
         try:
             size = Path(audio.path).expanduser().stat().st_size
         except OSError:
-            return  # audio_ref reports the missing file
+            return
     elif audio.data_base64 is not None:
         size = len(audio.data_base64) * 3 // 4
     if size is not None and size > MAX_REFERENCE_AUDIO_BYTES:
@@ -132,7 +129,7 @@ async def generate_video(
     studio_status video.prompt_hint says how the loaded model reads prompts."""
     caller = current_caller()
     if isinstance(seconds, str) and seconds.strip().lower() in ("", "auto"):
-        seconds = None  # /v1/videos reads both as an omitted duration
+        seconds = None
     body: dict[str, Any] = {
         "prompt": prompt,
         **present(
@@ -149,7 +146,6 @@ async def generate_video(
     }
     if reference_audios and not reference_images and first_frame is None:
         raise ToolError("reference_audios need a reference image to go with: add reference_images.")
-    # Refused here as /v1/videos would, so no audio is uploaded for a call that cannot run.
     if seconds is not None and num_frames is not None:
         raise ToolError("Send seconds or num_frames, not both.")
     if last_frame is not None and (reference_images or reference_audios):
@@ -178,11 +174,8 @@ async def generate_video(
             too_large = TOO_MANY_IMAGE_BYTES,
             max_bytes = VIDEO_INPUT_REFERENCE_MAX_BYTES,
         )
-    # The request size cap counts the encoded body, prompt included. Checked before any audio is
-    # uploaded, with room for the short ids the uploads add, so a refused call stores nothing.
     sized = dict(body)
     if reference_audios:
-        # An id is at most 128 characters.
         sized["reference_audios"] = [{"input_id": "x" * 128} for _ in reference_audios]
     if len(json.dumps(sized)) > VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES:
         raise ToolError(TOO_MANY_IMAGE_BYTES)

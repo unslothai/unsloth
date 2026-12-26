@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Store tests: incremental writes, dedupe, delete, scope, dense + lexical."""
-
 import math
 import re
 import sqlite3
@@ -248,9 +246,7 @@ def test_dense_skips_nan_vectors_instead_of_raising(rag_conn):
 
 
 def test_dense_knn_binds_k_rather_than_limit(rag_conn):
-    """vec0's KNN bound must arrive as ``k = ?``, not a bare ``LIMIT ?``, which SQLite forwards
-    to a virtual table's planner only from 3.41 on. CI's SQLite accepts both and returns the
-    same rows, so nothing else here catches a revert and only the executed statement can say."""
+    """vec0 needs k = ?, since SQLite forwards a bare LIMIT ? to virtual tables only from 3.41."""
     _add_doc(rag_conn, "kb_a", "d1", "f", "h1", ["alpha alpha"])
     seen = []
     rag_conn.set_trace_callback(seen.append)
@@ -368,7 +364,6 @@ def _link_folder(
 
 
 def test_lexical_fast_path_only_while_no_folder_rows_exist(rag_conn):
-    """The plain FTS query is used exactly when the filters could not exclude anything."""
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
     assert store.linked_folder_rows_exist(rag_conn) is False
 
@@ -385,7 +380,6 @@ def test_lexical_fast_path_only_while_no_folder_rows_exist(rag_conn):
 
 
 def test_lexical_hides_retired_scope_and_unmapped_linked_document(rag_conn):
-    """The filters still apply once a folder row exists, fast path or not."""
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
     _add_doc(rag_conn, "kb_a", "d2", "d2.txt", "h2", ["alpha delta echo"])
     _link_folder(rag_conn, "f1", "kb_a")
@@ -413,7 +407,6 @@ def test_lexical_hides_retired_scope_and_unmapped_linked_document(rag_conn):
 
 
 def test_lexical_results_match_across_both_query_forms(rag_conn):
-    """The fast path is a shortcut in work, not in behaviour."""
     for i in range(12):
         _add_doc(
             rag_conn, "kb_a", f"d{i}", f"d{i}.txt", f"h{i}", [f"alpha bravo {'charlie ' * (i % 4)}"]
@@ -425,7 +418,6 @@ def test_lexical_results_match_across_both_query_forms(rag_conn):
 
 
 def test_lexical_gate_and_read_share_one_snapshot(rag_conn, monkeypatch):
-    """Gate and FTS read must share one snapshot, so a scope retired in between cannot leak rows."""
     from storage import rag_db
 
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
@@ -457,7 +449,6 @@ def test_lexical_gate_and_read_share_one_snapshot(rag_conn, monkeypatch):
 
 
 def test_lexical_reuses_a_transaction_the_caller_already_opened(rag_conn):
-    """A caller holding a transaction keeps its own snapshot, and keeps it open."""
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
     rag_conn.execute("BEGIN")
     assert [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", "alpha", 10)] == ["d1:0"]
@@ -466,7 +457,7 @@ def test_lexical_reuses_a_transaction_the_caller_already_opened(rag_conn):
 
 
 def test_gate_ignores_a_purged_tombstone(rag_conn):
-    """The gate must ignore purged tombstones, or every delete would disable the fast path for good."""
+    """Purged tombstones must not count, or every delete would disable the fast path for good."""
     _add_doc(rag_conn, "kb_a", "d1", "d1.txt", "h1", ["alpha bravo charlie"])
     rag_conn.execute(
         "INSERT INTO linked_folder_retired_scopes(scope, retired_at) "
@@ -484,7 +475,6 @@ def test_gate_ignores_a_purged_tombstone(rag_conn):
 
 
 def test_gate_counts_a_folder_document_that_outlived_its_folder(rag_conn):
-    """The gate must count an orphan document that outlived its folder, so unlinked content stays hidden."""
     _link_folder(rag_conn, "f1", "kb_a")
     store.create_document(
         rag_conn,
@@ -506,7 +496,7 @@ def test_gate_counts_a_folder_document_that_outlived_its_folder(rag_conn):
 
 
 def _pasted_prose(words: int) -> str:
-    """Prose words must be purely alphabetic; a letter-digit mix would hit the identifier check."""
+    """Prose words must be alphabetic; letter-digit mixes would hit the identifier check."""
     letters = "abcdefghijklmnopqrstuvwxyz"
     return " ".join(
         letters[index % 26]
@@ -519,7 +509,6 @@ def _pasted_prose(words: int) -> str:
 
 
 def test_a_pasted_log_does_not_make_the_archive_query_quadratic(monkeypatch):
-    """Query shaping must scan the question once, not per token, or the cost grows quadratically."""
     scans = {"n": 0}
     real = store._TOKEN
 
@@ -539,7 +528,6 @@ def test_a_pasted_log_does_not_make_the_archive_query_quadratic(monkeypatch):
 
 
 def test_query_shaping_stays_cheap_on_a_pasted_log():
-    """Wall-clock companion to the scan count: pasted-log query shaping must stay under 1.0s."""
     expressions = assert_linear(
         store.conversation_match_queries,
         lambda n: f"what is the current value of ZQXVARA123\n{_pasted_prose(n)}",
@@ -550,7 +538,6 @@ def test_query_shaping_stays_cheap_on_a_pasted_log():
 
 
 def test_a_quoted_function_word_survives_the_stopword_filter():
-    """Quoted words are not stopwords: a quoted word must survive the filter that drops it unquoted."""
     quoted = store.conversation_match_queries('What did I say about "this"?')
     plain = store.conversation_match_queries("What did I say about this?")
 
@@ -560,7 +547,7 @@ def test_a_quoted_function_word_survives_the_stopword_filter():
 
 
 def test_the_candidate_window_is_cut_in_conversation_order(rag_home, rag_conn):
-    """Candidate windows are cut in conversation order; cutting by chunk id could drop both true ends."""
+    """Cutting the candidate window by chunk id could drop both true ends."""
     import types
 
     from core.rag import store
@@ -623,7 +610,7 @@ def test_the_candidate_window_is_cut_in_conversation_order(rag_home, rag_conn):
 
 
 def test_the_candidate_order_survives_a_re_embed(rag_home, rag_conn):
-    """A re-embed must keep the rowid that the candidate ORDER BY sorts on, else order silently changes."""
+    """A re-embed must keep the rowid that the candidate ORDER BY sorts on."""
     import types
 
     from core.rag import store
@@ -715,7 +702,6 @@ def test_the_candidate_order_survives_a_re_embed(rag_home, rag_conn):
 
 
 def test_a_legacy_archive_still_gets_two_different_ends(rag_home, rag_conn):
-    """Legacy NULL-ordinal archives must still give two distinct window ends, not one repeated query."""
     import types
 
     from core.rag import store
@@ -760,8 +746,7 @@ def test_a_legacy_archive_still_gets_two_different_ends(rag_home, rag_conn):
 
 def test_dense_packs_float32_rows_without_struct_and_the_query_once(rag_conn, monkeypatch):
     np = pytest.importorskip("numpy")
-    # vec0 answers both searches: the first one queues the in-memory cache build (#15961) on a background
-    # thread, and a cache that lands between them scores in numpy, a few ulps away from vec0.
+    # A background vector-cache build (#15961) could score in numpy, a few ulps away from vec0.
     monkeypatch.setenv("RAG_VEC_CACHE", "0")
     texts = ["alpha alpha", "hotel golf", "alpha bravo"]
     for i, scope in enumerate(("kb_a", "kb_b", "kb_c")):

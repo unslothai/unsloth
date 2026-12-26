@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Leaving a chat mid-read must restore installation values over its edits, or the next chat
-// captures them. Retry and fork commit with the chat still open and must keep the edit.
+// Retry and fork commit with the chat open, so keep the edit.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";

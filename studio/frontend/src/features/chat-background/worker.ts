@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { renderEffect } from "./effects";
 import type { BackgroundEffect } from "./model";
-// Main thread decodes; only the pixel transform runs here (no OffscreenCanvas needed).
 self.onmessage = ({
 	data,
 }: MessageEvent<{

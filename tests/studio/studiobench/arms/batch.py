@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Calibration is per batch because noise and detection floors belong to a machine at one moment."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -37,8 +35,6 @@ class BatchPlanError(AssertionError):
 
 @dataclass(frozen = True)
 class PlannedCell:
-    """One cell of a batch: which arms are applied, and what it is for."""
-
     arms: frozenset[str]
     role: str  # "ladder" | "calibration" | "control" | "dose" | "recovery"
     label: str = ""
@@ -56,8 +52,6 @@ def plan_batch(
     *,
     calibration_arm_ids: Sequence[str] = CALIBRATION_ARM_IDS,
 ) -> list[PlannedCell]:
-    """Every cell this batch must run, ladder rungs first, calibration always."""
-
     cells = [PlannedCell(arms = rung, role = "ladder") for rung in required_rungs(routes)]
     cells.extend(
         PlannedCell(arms = frozenset({arm_id}), role = "calibration", label = arm_id)
@@ -71,7 +65,7 @@ def plan_batch(
 def assert_equal_scene_duration(
     scene_durations_ms: Mapping[str, float], *, tolerance_ms: float = 1.0
 ) -> None:
-    """Unequal scene durations confound the treatment with how much streaming each arm saw."""
+    """Unequal scene durations confound treatment with streaming seen."""
 
     if not scene_durations_ms:
         raise BatchPlanError("no scene durations were supplied, so equality was never checked")
@@ -90,8 +84,6 @@ def assert_equal_scene_duration(
 
 @dataclass
 class BatchResult:
-    """One batch, judged. Nothing in here is quotable unless `quotable` is true."""
-
     rung_tokens: int
     calibration: CalibrationVerdict
     outcomes: dict[str, ArmOutcome] = field(default_factory = dict)
@@ -144,7 +136,7 @@ def judge_batch(
     dose: DoseFit | None = None,
     recovery: RecoveryResult | None = None,
 ) -> BatchResult:
-    """Threads this batch's detection floor into every difference, so a step below it prints as a bound."""
+    """Every difference has the detection floor; a step below prints as a bound."""
 
     result = BatchResult(
         rung_tokens = int(rung_tokens),
@@ -172,6 +164,4 @@ def judge_batch(
 
 
 def missing_cells(planned: Iterable[PlannedCell], outcomes: Mapping[str, ArmOutcome]) -> list[str]:
-    """Which planned cells produced no outcome. Checked before the report, not after."""
-
     return [cell.key for cell in planned if cell.key not in outcomes]

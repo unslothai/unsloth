@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm, varlen refused inside the compiled graph: a packed layer the eager varlen wrapper rejects anyway
-(sinks, logit softcapping, head_dim not a multiple of 8, non-causal, attention dropout) keeps the dense path
-inside the block. Leaving the block for it only added a graph break before the same dense attention."""
-
 import os
 import types
 
@@ -81,8 +77,7 @@ def test_eligible_layers_still_leave_the_block(rocm_refusing):
 
 @pytest.mark.parametrize("rejected_first", [True, False])
 def test_cached_result_is_per_layer_eligibility(rocm_refusing, rejected_first):
-    # Layers of one forward share the lengths, mask and window; a rejected layer must not decide for
-    # an eligible one through the block-preparation cache, nor the other way round.
+    # A rejected layer must not decide for an eligible one via the block-prep cache, or vice versa.
     config = types.SimpleNamespace(
         _attn_implementation = "sdpa", num_attention_heads = 4, num_key_value_heads = 4
     )

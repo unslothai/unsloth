@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Q-GaLore INT8 requantization must keep DP ranks bitwise equal even when their global RNG use differs."""
+"""Q-GaLore INT8 requant must keep DP ranks bitwise equal despite differing global RNG use."""
 
 import importlib.util
 import os

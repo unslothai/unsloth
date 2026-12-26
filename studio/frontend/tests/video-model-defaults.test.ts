@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Video page seeds steps and guidance from a repo-id substring table before backend status
-// answers; the test lifts the table and matcher out of the page and runs them on real checkpoint
-// names, including separator spellings the backend family matcher already folds.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -72,22 +68,20 @@ test("the other families keep their recipes", () => {
     ["Lightricks/LTX-2.5-Diffusers", 8, 1],
     ["Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors", 8, 1],
     ["Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors", 30, 3],
-    // Every variant name the backend's ltx25_is_dev accepts, with or without the size tag.
+    // Every variant name the backend's ltx25_is_dev accepts.
     ["someone/LTX-2.5-GGUF/ltx-2.5-dev.safetensors", 30, 3],
     ["/models/ltx_2.5_full_bf16.safetensors", 30, 3],
     ["someone/LTX-2.5-sft", 30, 3],
     ["someone/LTX-2.5/ltx-2.5-transformer_full.safetensors", 30, 3],
-    // An opaque file name falls back to the repo: a Hub file's repo segment, a local file's own folder (the picker
-    // loads a local file from its directory), as the backend gets them.
+    // An opaque file name falls back to the Hub repo segment or a local file's own folder.
     ["/models/LTX-2.5-dev/model.safetensors", 30, 3],
     ["C:\\models\\LTX-2.5-dev\\model.safetensors", 30, 3],
     ["someone/LTX-2.5-sft/diffusion_models/model.safetensors", 30, 3],
     ["/models/LTX-2.5-sft/diffusion_models/model.safetensors", 8, 1],
     ["/home/dev/models/LTX-2.5/model.safetensors", 8, 1],
-    // Any non-alphanumeric boundary, as the backend's token regex.
     ["/models/LTX-2.5/ltx-2.5-(dev).safetensors", 30, 3],
     ["/models/LTX-2.5/ltx-2.5+sft.safetensors", 30, 3],
-    // Only the file and its repo count: an older LTX folder further up does not.
+    // Only the file and its repo count, not folders further up.
     ["/models/LTX-2.3-archive/LTX-2.5-dev/model.safetensors", 30, 3],
     ["/models/LTX-2.5-archive/LTX-2.3/model.safetensors", 40, 4],
     ["/models/LTX-2.5-dev/ltx-2.5-distilled.safetensors", 8, 1],
@@ -95,14 +89,12 @@ test("the other families keep their recipes", () => {
     ["someone/LTX-2.5-dev/ltx-2.5-distilled.safetensors", 8, 1],
     ["someone/LTX-2.5/ltx-2.5-dev-distilled.safetensors", 8, 1],
     ["someone/LTX-2.5/ltx-2.5-developer.safetensors", 8, 1],
-    // The compact spellings the backend's ltx_name_version accepts, and diffusers' pre-release "2.4".
     ["someone/LTX25", 8, 1],
     ["someone/ltx2.5", 8, 1],
     ["someone/LTX-Video-2.5", 8, 1],
     ["someone/LTXV-2.5-dev", 30, 3],
     ["/models/ltx25_dev.safetensors", 30, 3],
     ["someone/LTX-2.4-Diffusers", 8, 1],
-    // Neither the old releases nor a future one take the LTX-2.5 recipe.
     ["someone/LTX2", 40, 4],
     ["someone/ltx-2.3-dev", 40, 4],
     ["someone/LTX-2.6", 40, 4],
@@ -148,7 +140,7 @@ test("every Cosmos3 spelling seeds the recipe its backend family reports: Nano 3
   };
   const nano = backend("cosmos3-nano");
   const edge = backend("cosmos3-edge");
-  // The cards' Diffusers examples (nvidia/Cosmos3-Nano@e59a53c2, nvidia/Cosmos3-Edge@344d602b).
+  // Diffusers examples: nvidia/Cosmos3-Nano@e59a53c2, nvidia/Cosmos3-Edge@344d602b.
   assert.deepEqual([nano, edge], [{ steps: 35, guidance: 6 }, { steps: 20, guidance: 6 }]);
   const spellings: Array<[string, typeof nano]> = [
     ["nvidia/Cosmos3-Nano", nano],

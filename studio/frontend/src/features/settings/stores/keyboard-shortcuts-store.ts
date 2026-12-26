@@ -18,21 +18,19 @@ import {
 export const KEYBOARD_SHORTCUTS_STORAGE_KEY = "unsloth_keyboard_shortcuts";
 const STORAGE_KEY = KEYBOARD_SHORTCUTS_STORAGE_KEY;
 
-/** Per-slot delta. An absent slot means "use the shipped default"; `disabled` keeps the chords but fires none. */
+/** `disabled` keeps the chords but fires none. */
 export type ShortcutOverrideEntry = Partial<
   Record<ShortcutSlot, string | null>
 > & { disabled?: true };
 
-/** Deltas only, so changed defaults reach untouched rows. `null` = unassigned. */
+/** Deltas only, so changed defaults reach untouched rows; null = unassigned. */
 export type ShortcutOverrides = Partial<
   Record<ShortcutId, ShortcutOverrideEntry>
 >;
 
-/** Older builds stored `id -> string | null`; read that as the primary slot. */
 function normalizeEntry(value: unknown): ShortcutOverrideEntry | null {
-  // An old null cleared the single chord, so clear both, or a newly shipped alternate would fire.
+  // An old null cleared the only chord; clear both, or a new alternate fires.
   if (value === null) return { primary: null, alternate: null };
-  // An old rebind never saw an alternate, so that slot takes the shipped default.
   if (typeof value === "string") return { primary: value };
   if (!value || typeof value !== "object") return null;
   const entry: ShortcutOverrideEntry = {};
@@ -52,7 +50,6 @@ export function migrateStoredOverrides(parsed: unknown): ShortcutOverrides {
   if (!parsed || typeof parsed !== "object") return {};
   const out: ShortcutOverrides = {};
   for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-    // Drop ids from an older build so a removed action cannot resurrect.
     if (!isShortcutId(id)) continue;
     const entry = normalizeEntry(value);
     if (entry) out[id] = entry;
@@ -124,7 +121,6 @@ export function isShortcutEnabled(
   return overrides[id]?.disabled !== true;
 }
 
-/** The binding actually in force for one slot of `id`: none while the action is switched off. */
 export function resolveBinding(
   overrides: ShortcutOverrides,
   id: ShortcutId,
@@ -134,7 +130,6 @@ export function resolveBinding(
   return assignedBinding(overrides, id, slot);
 }
 
-/** Both chords in force for `id`, in slot order. */
 export function resolveBindings(
   overrides: ShortcutOverrides,
   id: ShortcutId,
@@ -183,7 +178,6 @@ export function shortcutOwningBinding(
   return owners.get(value) ?? null;
 }
 
-/** The tab flags clashes rather than refusing the edit. */
 export function findConflicts(overrides: ShortcutOverrides): Set<ShortcutId> {
   const byValue = new Map<string, Set<ShortcutId>>();
   for (const d of SHORTCUT_DEFS) {
@@ -202,8 +196,7 @@ export function findConflicts(overrides: ShortcutOverrides): Set<ShortcutId> {
   return out;
 }
 
-/** For handlers running before the window listener (the composer's Enter), using the same
- * ownership rule as useShortcut. */
+/** For handlers that run before the window listener, such as composer Enter. */
 export function shortcutMatchingEvent<Id extends ShortcutId>(
   overrides: ShortcutOverrides,
   ids: readonly Id[],
@@ -223,10 +216,8 @@ export function shortcutMatchingEvent<Id extends ShortcutId>(
 
 interface KeyboardShortcutsState {
   overrides: ShortcutOverrides;
-  /** Assign a serialized binding, e.g. "Mod+Shift+KeyO"; also switches the action back on. */
   setBinding: (id: ShortcutId, slot: ShortcutSlot, value: string) => void;
   setEnabled: (id: ShortcutId, enabled: boolean) => void;
-  /** Leave the slot with no binding at all. */
   clearBinding: (id: ShortcutId, slot: ShortcutSlot) => void;
   resetBinding: (id: ShortcutId, slot: ShortcutSlot) => void;
   resetAction: (id: ShortcutId) => void;
@@ -287,7 +278,7 @@ export const useKeyboardShortcutsStore = create<KeyboardShortcutsState>(
   }),
 );
 
-// Else this tab's next edit writes its stale copy over another tab's. A null key is localStorage.clear().
+// Else this tab overwrites another's edits; a null key is localStorage.clear().
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key === STORAGE_KEY || event.key === null) {
@@ -296,7 +287,6 @@ if (typeof window !== "undefined") {
   });
 }
 
-/** Binding in force right now, for non-React callers (keydown handlers). */
 export function currentBinding(
   id: ShortcutId,
   slot: ShortcutSlot = "primary",

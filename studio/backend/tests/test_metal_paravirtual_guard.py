@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins the discrimination: forcing gpu_layers=0 on every Mac would discard Metal for real users."""
-
 from __future__ import annotations
 
 import ast
@@ -22,7 +20,6 @@ from core.inference.llama_cpp import _metal_device_is_paravirtual
 
 @pytest.fixture(autouse = True)
 def _clear_cache():
-    """The detector is lru_cached so a real machine only pays for the probe once."""
     _metal_device_is_paravirtual.cache_clear()
     yield
     _metal_device_is_paravirtual.cache_clear()
@@ -40,7 +37,7 @@ def _fake_mlx(device_name: str):
     "device_name, expected",
     [
         ("Apple Paravirtual device", True),
-        ("apple paravirtual device", True),  # matching must not be case-sensitive
+        ("apple paravirtual device", True),
         ("Apple M1", False),
         ("Apple M3 Max", False),
         ("Apple M4 Pro", False),
@@ -59,7 +56,6 @@ def test_only_virtualised_apple_gpus_fall_back(monkeypatch, device_name, expecte
 
 
 def test_non_darwin_never_pays_for_the_probe(monkeypatch):
-    """Linux and Windows short-circuit: there is no Metal to be virtualised."""
     monkeypatch.setattr(sys, "platform", "linux")
 
     def explode(*args, **kwargs):  # pragma: no cover - must never run
@@ -70,7 +66,6 @@ def test_non_darwin_never_pays_for_the_probe(monkeypatch):
 
 
 def test_system_profiler_catches_it_when_mlx_is_absent(monkeypatch):
-    """Not every Mac has MLX; without this fallback, a VM without it reads as bare metal."""
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setitem(sys.modules, "mlx", None)
     monkeypatch.setattr(
@@ -83,8 +78,6 @@ def test_system_profiler_catches_it_when_mlx_is_absent(monkeypatch):
 
 
 def _probe_dispatch(responses):
-    """Stub keyed on the probe so SPDisplaysDataType and hw.model may answer differently."""
-
     def run(cmd, *a, **k):
         key = "hw.model" if "sysctl" in cmd[0] else "spdisplays"
         return types.SimpleNamespace(stdout = responses.get(key, ""))
@@ -93,7 +86,6 @@ def _probe_dispatch(responses):
 
 
 def test_a_headless_vm_is_caught_when_spdisplays_says_nothing(monkeypatch):
-    """With no display, SPDisplaysDataType reads zero bytes, so the hw.model fallback catches the VM."""
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setitem(sys.modules, "mlx", None)
     monkeypatch.setattr(
@@ -104,7 +96,6 @@ def test_a_headless_vm_is_caught_when_spdisplays_says_nothing(monkeypatch):
 
 
 def test_a_physical_mac_is_not_dragged_down_by_the_model_probe(monkeypatch):
-    """Negative: real hardware reports Mac<n>,<n>, which must not read as virtual."""
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setitem(sys.modules, "mlx", None)
     monkeypatch.setattr(
@@ -120,7 +111,6 @@ def test_a_physical_mac_is_not_dragged_down_by_the_model_probe(monkeypatch):
 
 
 def test_a_desktop_vm_still_answers_through_spdisplays(monkeypatch):
-    """Even when hw.model does not say virtual, the display probe still catches a VM."""
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setitem(sys.modules, "mlx", None)
     monkeypatch.setattr(
@@ -136,7 +126,6 @@ def test_a_desktop_vm_still_answers_through_spdisplays(monkeypatch):
 
 
 def test_mlx_short_circuits_before_any_subprocess(monkeypatch):
-    """MLX answering means no probe should spawn; SPDisplaysDataType is the slow one."""
     monkeypatch.setattr(sys, "platform", "darwin")
     parent, core = _fake_mlx("Apple Paravirtual device")
     monkeypatch.setitem(sys.modules, "mlx", parent)
@@ -150,8 +139,6 @@ def test_mlx_short_circuits_before_any_subprocess(monkeypatch):
 
 
 def test_a_broken_probe_leaves_gpu_offload_alone(monkeypatch):
-    """If neither source can answer, assume a real Mac: guessing "virtualised" would
-    silently drop everyone the probe fails on to CPU."""
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setitem(sys.modules, "mlx", None)
 
@@ -182,9 +169,7 @@ def _load_model_source() -> str:
 
 
 def test_fallback_is_settled_before_the_duplicate_load_check():
-    """The launch records the normalized placement ("manual"/0), so a repeat Auto request
-    must be normalized before comparison, or every duplicate /load tears down a healthy
-    CPU server."""
+    """Normalize before the duplicate-load check, or repeat Auto loads restart the server."""
     src = _load_model_source()
     assert src.index("_metal_device_is_paravirtual()") < src.index(
         "self.adopt_load_intent_if_matched("
@@ -192,7 +177,6 @@ def test_fallback_is_settled_before_the_duplicate_load_check():
 
 
 def test_repeat_auto_load_does_not_reload_a_healthy_cpu_server(monkeypatch, tmp_path):
-    """End-to-end: the second identical Auto /load must take the fast path."""
     _paravirtual(monkeypatch)
     backend = llama_cpp.LlamaCppBackend()
     backend._process = _FakeProcess()
@@ -211,7 +195,6 @@ def test_repeat_auto_load_does_not_reload_a_healthy_cpu_server(monkeypatch, tmp_
     def _never(*args, **kwargs):  # pragma: no cover - must never run
         raise AssertionError("tore down a healthy server on a duplicate /load")
 
-    # Binary lookup is on the fast path (revision check); fixed path keeps it unchanged.
     monkeypatch.setattr(
         backend, "_find_llama_server_binary", lambda *a, **k: "/nonexistent/llama-server"
     )
@@ -233,8 +216,7 @@ def test_repeat_auto_load_does_not_reload_a_healthy_cpu_server(monkeypatch, tmp_
 
 
 def test_a_pass_through_layer_flag_cannot_re_enable_the_corrupt_offload(monkeypatch):
-    """Auto never strips -ngl at the route, and user extras are appended after the managed
-    --gpu-layers 0, so llama.cpp's last-wins parser would undo the pin."""
+    """User extras follow --gpu-layers 0 and llama.cpp is last-wins, so strip -ngl."""
     _paravirtual(monkeypatch)
     backend = llama_cpp.LlamaCppBackend()
     seen = {}
@@ -266,7 +248,6 @@ def test_a_pass_through_layer_flag_cannot_re_enable_the_corrupt_offload(monkeypa
 
 
 def test_a_real_mac_keeps_its_offload_flags(monkeypatch):
-    """The stripping is scoped to the fallback: a physical Mac must keep -ngl."""
     monkeypatch.setattr(llama_cpp, "_metal_device_is_paravirtual", lambda: False)
     backend = llama_cpp.LlamaCppBackend()
     seen = {}
@@ -297,10 +278,10 @@ def test_a_real_mac_keeps_its_offload_flags(monkeypatch):
 
 
 def test_gpu_companions_are_pinned_to_cpu_too():
-    """--gpu-layers 0 misses mmproj (mmproj_use_gpu default true) and drafter n_gpu_layers -1."""
+    """--gpu-layers 0 misses the mmproj and drafter, which default to the GPU."""
     src = _load_model_source()
     assert '"--no-mmproj-offload"' in src
-    # Drafter flag name comes from the probe, never a literal; --spec-draft-ngl needs b8955 or newer.
+    # The drafter flag name must come from the probe; --spec-draft-ngl needs b8955.
     assert (
         '"--spec-draft-ngl", "0"' not in src
     ), "hardcoding the flag defeats the capability probe on builds that only have -ngld"
@@ -312,7 +293,7 @@ def test_gpu_companions_are_pinned_to_cpu_too():
     [
         ({"supports_no_mmproj_offload": False, "mtp_probe_inconclusive": False}, True, False),
         ({"supports_no_mmproj_offload": True, "mtp_probe_inconclusive": False}, False, True),
-        # Unanswered probe must not drop vision: any launchable build has --no-mmproj-offload.
+        # An unanswered probe must not drop vision.
         ({"supports_no_mmproj_offload": False, "mtp_probe_inconclusive": True}, False, True),
     ],
 )
@@ -345,7 +326,6 @@ def test_the_drafter_pin_falls_back_before_it_gives_up(caps, expected):
 
 
 def test_a_failed_probe_does_not_cost_the_user_their_drafter():
-    """The drop half of the same decision: an unanswered probe must not drop."""
     drafter, _extras, _warnings = _paravirtual_gate(
         caps = {"spec_draft_ngl_flag": None, "mtp_probe_inconclusive": True},
         drafter = "/m/mtp-model.gguf",
@@ -373,7 +353,6 @@ def test_only_gpu_bound_tensor_overrides_are_dropped(extras, kept):
 
 
 def test_the_override_strip_leaves_other_extras_alone():
-    """Negative: stripping must not disturb neighbouring arguments."""
     out = llama_cpp._paravirtual_strip_gpu_overrides(
         ["--top-k", "40", "-ot", ".*=Metal", "--temp", "0.7"]
     )
@@ -385,9 +364,7 @@ def _load_model_tree() -> ast.AST:
 
 
 def test_the_companion_pins_are_keyed_on_the_hardware_not_the_request():
-    """A caller already asking for Manual + 0 layers needs no placement rewrite, so
-    skipping the whole block for it left _paravirtual_cpu_forced False and silently
-    dropped the mmproj / drafter pins, which do not read --gpu-layers at all."""
+    """Key the flag on hardware: a Manual 0-layer request still needs companion pins."""
     tree = _load_model_tree()
     assigns = [
         node
@@ -416,7 +393,6 @@ def test_the_companion_pins_are_keyed_on_the_hardware_not_the_request():
 
 
 def test_a_user_owned_drafter_is_pinned_to_cpu_too():
-    """User --spec-type empties _build_speculative_flags, so their --model-draft ran corrupt."""
     user_extras = ["--spec-type", "draft-simple", "--model-draft", "/models/d.gguf"]
     backend = llama_cpp.LlamaCppBackend()
     assert (
@@ -450,9 +426,7 @@ def test_a_user_owned_drafter_is_pinned_to_cpu_too():
 
 
 def test_the_drafter_cpu_pin_outlives_the_pass_through_extras():
-    """llama.cpp is last-wins and the paravirtual strip covers only the main offload
-    flags, so a user -ngld 99 after a managed --spec-draft-ngl 0 would put the drafter
-    straight back on the corrupt device."""
+    """A user -ngld 99 after our --spec-draft-ngl 0 would put the drafter back on GPU."""
     assert "-ngld" not in llama_server_args._OFFLOAD_SHADOWING_FLAGS
     assert "--spec-draft-ngl" not in llama_server_args._OFFLOAD_SHADOWING_FLAGS
     assert "-ngld" not in llama_server_args._SPEC_FLAGS
@@ -495,7 +469,6 @@ def _mmproj_gate(
     is_vision: bool = True,
     mmproj = "/p.gguf",
 ):
-    """Run load_model's real projector statements; report what the launch would see."""
     body = None
     for node in ast.walk(_load_model_tree()):
         stmts = getattr(node, "body", None)
@@ -539,9 +512,6 @@ def _mmproj_gate(
 
 
 def test_a_projector_that_cannot_be_pinned_is_dropped():
-    """clip.cpp never reads --gpu-layers, so without --no-mmproj-offload the vision
-    encoder stays on the virtualised device. Serving image embeddings built from corrupt
-    output is the failure being prevented, so drop the projector."""
     path, vision, warnings = _mmproj_gate(paravirtual = True, caps = {})
     assert path is None
     assert vision is False
@@ -550,14 +520,11 @@ def test_a_projector_that_cannot_be_pinned_is_dropped():
 
 
 def test_dropping_the_projector_does_not_double_warn():
-    """Exactly one warning: the generic no-usable-mmproj line would blame a missing projector."""
     _path, _vision, warnings = _mmproj_gate(paravirtual = True, caps = {})
     assert len(warnings) == 1, warnings
 
 
 def test_a_pinnable_projector_survives_on_the_same_hardware():
-    """The negative that matters most: a build WITH the flag keeps vision, since
-    --no-mmproj-offload puts the encoder on the CPU where it is correct."""
     path, vision, warnings = _mmproj_gate(
         paravirtual = True, caps = {"supports_no_mmproj_offload": True}
     )
@@ -567,7 +534,6 @@ def test_a_pinnable_projector_survives_on_the_same_hardware():
 
 
 def test_a_real_mac_keeps_vision_on_a_build_without_the_flag():
-    """Drop is scoped to the virtualised device; physical hardware keeps the projector on GPU."""
     path, vision, warnings = _mmproj_gate(paravirtual = False, caps = {})
     assert path == "/p.gguf"
     assert vision is True
@@ -575,7 +541,6 @@ def test_a_real_mac_keeps_vision_on_a_build_without_the_flag():
 
 
 def test_a_text_only_gguf_is_unaffected_either_way():
-    """No projector to drop, so the guard must not manufacture a warning."""
     for caps in ({}, {"supports_no_mmproj_offload": True}):
         path, vision, warnings = _mmproj_gate(
             paravirtual = True, caps = caps, is_vision = False, mmproj = None
@@ -586,9 +551,6 @@ def test_a_text_only_gguf_is_unaffected_either_way():
 
 
 def test_the_drop_precedes_everything_the_projector_feeds():
-    """launch_mmproj_path drives the --mmproj flag, the mmproj VRAM budget and the
-    capability probe, so clearing it later would launch a projector the guard believes
-    it dropped (or offer audio or image input that is gone)."""
     src = _load_model_source()
     gate_at = src.index("_pv_mmproj_unpinnable = bool(")
     assert gate_at < src.index('cmd.extend(["--mmproj", launch_mmproj_path])')
@@ -605,7 +567,6 @@ def _drafter_gate(
     drafter = "/models/mtp-gemma.gguf",
     extra_args = None,
 ):
-    """Runs load_model's real unpinnable-drafter code and reports the drafter and warnings."""
     scope, warnings = _drafter_gate_scope(
         paravirtual = paravirtual, caps = caps, drafter = drafter, extra_args = extra_args
     )
@@ -620,7 +581,6 @@ def _drafter_gate_scope(
     extra_args = None,
     suppressed = None,
 ):
-    """The same statements, returning the scope, for callers reading more than the drafter."""
     body = None
     for node in ast.walk(_load_model_tree()):
         stmts = getattr(node, "body", None)
@@ -671,13 +631,11 @@ def _paravirtual_gate(
     paravirtual = True,
     **kwargs,
 ):
-    """_drafter_gate on a paravirtual host with no drafter and no probed caps."""
     return _drafter_gate(*args, caps = caps, drafter = drafter, paravirtual = paravirtual, **kwargs)
 
 
 @pytest.fixture(autouse = True)
 def _no_inherited_draft_env(monkeypatch):
-    """Parsers fall back to os.environ, so a stray host variable must not decide the case."""
     for var in (
         "LLAMA_ARG_SPEC_DRAFT_MODEL",
         "LLAMA_ARG_SPEC_DRAFT_HF_REPO",
@@ -687,17 +645,14 @@ def _no_inherited_draft_env(monkeypatch):
 
 
 def test_a_drafter_that_cannot_be_pinned_is_dropped(monkeypatch):
-    """A separate drafter takes params.speculative.draft.n_gpu_layers (default -1 = auto),
-    not the main --gpu-layers, so without a draft-layer flag it runs full-offload on the
-    virtualised device."""
     drafter, extras, warnings = _drafter_gate(paravirtual = True, caps = {})
     assert drafter is None
     assert any("draft-layer flag" in w for w in warnings), "the reason must be named"
     assert any("unsloth studio update" in w for w in warnings), "the fix must be named"
-    # Speculation cannot change emitted tokens, so the warning must not claim wrong output.
+    # Speculation cannot change tokens, so the warning must not claim corrupt output.
     assert not any("corrupt output" in w for w in warnings), warnings
     assert any("only costs speed" in w for w in warnings), warnings
-    # Without extras --spec-type the launch scrubs LLAMA_ARG_SPEC_DRAFT_*, so no drop needed.
+    # Without a user --spec-type the launch scrubs LLAMA_ARG_SPEC_DRAFT_*.
     monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_MODEL", "/models/env.gguf")
     tuning = ["--spec-draft-n-max", "6"]
     drafter, extras, warnings = _paravirtual_gate(extra_args = tuning)
@@ -709,7 +664,6 @@ def test_a_drafter_that_cannot_be_pinned_is_dropped(monkeypatch):
 
 
 def test_the_drop_takes_a_user_owned_drafter_with_it():
-    """Under a user --spec-type nothing is emitted, so clearing the path leaves --model-draft."""
     extras = ["--spec-type", "draft-simple", "--model-draft", "/models/d.gguf", "--top-k", "40"]
     drafter, out, warnings = _paravirtual_gate(extra_args = extras)
     assert drafter is None
@@ -720,7 +674,6 @@ def test_the_drop_takes_a_user_owned_drafter_with_it():
 
 
 def test_a_drafter_free_spec_mode_keeps_the_speculation_it_asked_for():
-    """Ngram modes load no drafter, so a sibling mtp-*.gguf must not cost the user their requested mode."""
     extras = [
         "--spec-type",
         "ngram-mod",
@@ -738,7 +691,6 @@ def test_a_drafter_free_spec_mode_keeps_the_speculation_it_asked_for():
 
 
 def test_a_sibling_drafter_still_goes_when_unsloth_owns_the_spec_block():
-    """With no user --spec-type, a sibling --model-draft is a real placement and still drops."""
     drafter, out, warnings = _drafter_gate(paravirtual = True, caps = {}, extra_args = ["--top-k", "40"])
     assert drafter is None
     assert out == ["--top-k", "40"]
@@ -746,7 +698,6 @@ def test_a_sibling_drafter_still_goes_when_unsloth_owns_the_spec_block():
 
 
 def test_a_drafter_requiring_mode_still_loses_its_drafter():
-    """draft-simple and draft-eagle3 load a separate model, so a user-owned spec type is no exemption."""
     for mode in ("draft-simple", "draft-eagle3"):
         extras = ["--spec-type", mode, "--model-draft", "/models/d.gguf", "--top-k", "40"]
         drafter, out, warnings = _drafter_gate(paravirtual = True, caps = {}, extra_args = extras)
@@ -756,7 +707,7 @@ def test_a_drafter_requiring_mode_still_loses_its_drafter():
 
 
 def test_a_drafter_free_mode_that_names_its_own_drafter_still_drops_it():
-    """llama.cpp loads any set draft path, so --model-draft under ngram-mod still hits the device."""
+    """llama.cpp loads any set draft path, even under ngram-mod."""
     extras = ["--spec-type", "ngram-mod", "--model-draft", "/models/d.gguf"]
     drafter, out, warnings = _drafter_gate(paravirtual = True, caps = {}, extra_args = extras)
     assert drafter is None
@@ -765,7 +716,6 @@ def test_a_drafter_free_mode_that_names_its_own_drafter_still_drops_it():
 
 
 def test_an_inherited_drafter_env_is_not_exempted_by_a_drafter_free_mode(monkeypatch):
-    """Drafter-free mode does not exempt the inherited env: child loads what --spec-type says."""
     monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_MODEL", "/models/env.gguf")
     drafter, _out, warnings = _paravirtual_gate(extra_args = ["--spec-type", "ngram-mod"])
     assert drafter is None
@@ -773,7 +723,6 @@ def test_an_inherited_drafter_env_is_not_exempted_by_a_drafter_free_mode(monkeyp
 
 
 def test_a_real_mac_keeps_the_sibling_and_the_mode_alike():
-    """Exemption changes nothing off the virtualised device; physical Macs keep both."""
     extras = ["--spec-type", "ngram-mod", "--model-draft", "/models/d.gguf"]
     drafter, out, warnings = _drafter_gate(paravirtual = False, caps = {}, extra_args = extras)
     assert drafter == "/models/mtp-gemma.gguf"
@@ -782,7 +731,6 @@ def test_a_real_mac_keeps_the_sibling_and_the_mode_alike():
 
 
 def test_the_env_the_child_inherits_is_dropped_too():
-    """argv cannot un-set LLAMA_ARG_SPEC_DRAFT_MODEL; llama.cpp appends spec types, so scrub the env."""
     src = _load_model_source()
     for var in (
         "LLAMA_ARG_SPEC_DRAFT_MODEL",
@@ -799,7 +747,7 @@ def test_the_env_the_child_inherits_is_dropped_too():
 
 
 def test_a_managed_spec_block_clears_the_inherited_spec_env():
-    """llama.cpp appends spec types, so argv cannot undo an inherited LLAMA_ARG_SPEC_TYPE; clear it."""
+    """llama.cpp appends spec types, so argv cannot undo an inherited LLAMA_ARG_SPEC_TYPE."""
     src = _load_model_source()
     at = src.index("for _pv_spec_var in _SPEC_ENV_VARS")
     gate = src[src.rindex("if ", 0, at) : at]
@@ -808,7 +756,6 @@ def test_a_managed_spec_block_clears_the_inherited_spec_env():
 
 
 def test_the_training_guard_sizes_the_cpu_pin_not_the_raw_request():
-    """Raw Auto request overstates VRAM: load_model rewrites GGUF placement to CPU first."""
     guard_src = inspect.getsource(_routes()._guard_chat_load_against_training)
     assert "_metal_device_is_paravirtual()" in guard_src
     assert "paravirtual_normalized_request(" in guard_src
@@ -818,7 +765,7 @@ def test_the_training_guard_sizes_the_cpu_pin_not_the_raw_request():
 
 
 def test_a_diffusion_split_that_cannot_be_pinned_is_refused():
-    """cpu_only checks torch.cuda alone, so a shim without --ngl must be refused, not left on Metal."""
+    """cpu_only checks only torch.cuda, so a shim without --ngl must be refused."""
     src = inspect.getsource(llama_cpp.LlamaCppBackend._start_diffusion_server)
     drop_at = src.index("not _shim_supports_ngl(shim_cmd)")
     guard = src[drop_at : drop_at + 700]
@@ -847,7 +794,7 @@ def test_the_hf_diffusion_refusal_also_lands_above_the_teardown():
 
 
 def test_the_crash_replay_keeps_the_extras_the_caller_still_sends():
-    """Comparators must see the caller's original extras, else the crashed MTP setup reloads."""
+    """Comparators must see the caller's original extras, or the crashed MTP setup reloads."""
     src = inspect.getsource(llama_cpp.LlamaCppBackend._maybe_recover_from_mtp_crash)
     load_at = src.index("self.load_model(fallback)")
     restore_at = src.index('restored["_requested_extra_args"] = (')
@@ -857,8 +804,6 @@ def test_the_crash_replay_keeps_the_extras_the_caller_still_sends():
 
 
 def test_a_pinnable_drafter_survives_on_the_same_hardware():
-    """The negative that matters most: a build WITH a draft-layer flag keeps its drafter,
-    because --spec-draft-ngl 0 puts it on the CPU where it is correct."""
     extras = ["--model-draft", "/models/d.gguf"]
     drafter, out, warnings = _drafter_gate(
         paravirtual = True,
@@ -889,7 +834,6 @@ def test_a_pinnable_drafter_survives_on_the_same_hardware():
     ],
 )
 def test_a_drafter_the_user_already_pinned_is_left_alone(pin):
-    """The probe only decides whether the flag can be emitted; a user-pinned drafter is already on CPU."""
     extras = [*pin, "--model-draft", "/models/d.gguf"]
     drafter, out, warnings = _drafter_gate(paravirtual = True, caps = {}, extra_args = extras)
     assert drafter == "/models/mtp-gemma.gguf"
@@ -902,7 +846,6 @@ def test_a_drafter_the_user_already_pinned_is_left_alone(pin):
 
 
 def test_a_real_mac_keeps_its_drafter():
-    """Drop only hits the virtualised device; physical Apple Silicon keeps the drafter on GPU."""
     extras = ["--spec-type", "draft-simple", "--model-draft", "/models/d.gguf"]
     drafter, out, warnings = _drafter_gate(paravirtual = False, caps = {}, extra_args = extras)
     assert drafter == "/models/mtp-gemma.gguf"
@@ -911,7 +854,6 @@ def test_a_real_mac_keeps_its_drafter():
 
 
 def test_a_load_with_no_separate_drafter_is_unaffected():
-    """With no separate drafter, nothing is dropped: an embedded MTP head already follows --gpu-layers 0."""
     for caps in ({}, {"spec_draft_ngl_flag": "--spec-draft-ngl"}):
         extras = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
         drafter, out, warnings = _paravirtual_gate(caps = caps, extra_args = extras)
@@ -923,7 +865,7 @@ def test_a_load_with_no_separate_drafter_is_unaffected():
 
 
 def test_mtp_detection_reads_every_accumulated_type():
-    """Each --spec-type accumulates, so MTP is on if any source names it; VRAM needs all."""
+    """--spec-type accumulates, so MTP is on if any source names it."""
     f = llama_cpp._extra_args_requests_mtp
     env = {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}
     assert f(["--spec-type", "ngram-mod"], env) is True
@@ -936,8 +878,7 @@ def test_mtp_detection_reads_every_accumulated_type():
 
 
 def test_a_diffusion_load_drops_the_drafter_state_it_inherits():
-    """Diffusion returns before recording the drafter; only unload clears it, so a stale drafter
-    would make the dedupe reload a healthy diffusion server."""
+    """Only unload clears drafter state, so a diffusion load must reset it."""
     src = _load_model_source()
     at = src.index("self._layer_preserves_tensor_intent = False")
     tail = src[at : at + 600]
@@ -947,7 +888,7 @@ def test_a_diffusion_load_drops_the_drafter_state_it_inherits():
 
 
 def test_the_drafter_pin_covers_the_device_not_just_the_layers():
-    """common_base_params_to_speculative replaces the draft device list; --device none never reaches it."""
+    """--device none never reaches the draft device list, so --device-draft is needed."""
     src = _load_model_source()
     pin_at = src.index("_pv_draft_cpu_pin = [")
     pin = src[pin_at : src.index("]", pin_at)]
@@ -959,9 +900,6 @@ def test_the_drafter_pin_covers_the_device_not_just_the_layers():
 
 
 def test_the_drafter_drop_precedes_the_flags_it_feeds():
-    """launch_mtp_draft_path becomes --model-draft and extra_args the pass-through tail,
-    so clearing either after _build_speculative_flags ran would launch a drafter the
-    guard believes it dropped."""
     src = _load_model_source()
     gate_at = src.index("_pv_draft_unpinnable = bool(")
     assert gate_at < src.index("spec_flags = self._build_speculative_flags(")
@@ -995,7 +933,6 @@ def test_a_pass_through_split_mode_cannot_fail_the_cpu_only_load(extra_args, exp
 
 
 def test_the_split_mode_override_is_scoped_to_the_virtualised_mac():
-    """Real Macs keep the user's row/none split; the call site gates on the detector, not zero layers."""
     tree = _load_model_tree()
     calls = [
         node
@@ -1019,7 +956,6 @@ def test_the_split_mode_override_is_scoped_to_the_virtualised_mac():
 
 
 def test_the_split_mode_override_outlives_the_pass_through_extras():
-    """llama.cpp is last-wins, so an override placed before the user's extras gets undone."""
     # Overridden, not stripped: comparators compare stored extras verbatim.
     assert "-sm" not in llama_server_args._OFFLOAD_SHADOWING_FLAGS
     assert "--split-mode" not in llama_server_args._OFFLOAD_SHADOWING_FLAGS
@@ -1046,7 +982,7 @@ def test_the_split_mode_override_outlives_the_pass_through_extras():
 
 
 def test_the_mtp_read_judges_the_env_the_child_will_actually_get():
-    """Env MTP counts only when extras own --spec-type, since Unsloth scrubs it otherwise."""
+    """Env MTP counts only when extras own --spec-type; Unsloth scrubs it otherwise."""
     env = {"LLAMA_ARG_SPEC_TYPE": "draft-mtp"}
     assert llama_cpp._child_spec_env([]) == {}
     assert llama_cpp._extra_args_requests_mtp([], llama_cpp._child_spec_env([])) is False
@@ -1060,7 +996,6 @@ def test_the_mtp_read_judges_the_env_the_child_will_actually_get():
 
 
 def test_the_training_guard_does_not_shrink_itself_for_mtp():
-    """MTP launches at the slots it asked for; under-sizing evicts the training run it guards."""
     route_src = inspect.getsource(_routes())
     assert "_extra_args_requests_mtp(llama_extra_args" not in route_src
     assert "if diffusion_kind is True:" in route_src
@@ -1068,7 +1003,6 @@ def test_the_training_guard_does_not_shrink_itself_for_mtp():
 
 
 def _if_block(predicate, tree = None):
-    """The one `if` statement in load_model whose test satisfies `predicate`."""
     found = [
         node
         for node in ast.walk(tree if tree is not None else _load_model_tree())
@@ -1087,7 +1021,7 @@ def _is_retry_spec_strip(test) -> bool:
 
 
 def test_the_startup_retry_drops_the_mtp_the_extras_and_the_env_carry():
-    """Spec types append, so a trailing --spec-default cannot override MTP; retry must strip the group."""
+    """Spec types append, so a trailing --spec-default cannot override MTP."""
     src = _load_model_source()
     retry = src[src.index("_fb_tail = cmd[_spec_at") : src.index("fallback_cmd = cmd[:_spec_at]")]
     compact = "".join(retry.split())
@@ -1106,7 +1040,6 @@ def test_the_startup_retry_drops_the_mtp_the_extras_and_the_env_carry():
 
 
 def test_the_startup_fallback_records_the_extras_it_actually_launched():
-    """Recording MTP after a fallback without spec group would repeat the crash on next Apply."""
     src = _load_model_source()
     strip_at = src.index("_fb_stripped_extras = strip_shadowing_flags(")
     swap_at = src.index("extra_args = _fb_stripped_extras")
@@ -1118,7 +1051,6 @@ def test_the_startup_fallback_records_the_extras_it_actually_launched():
 
 
 def _loaded_cpu_backend(monkeypatch, tmp_path):
-    """A healthy paravirtual CPU server, plus the drafter still sitting on disk."""
     _paravirtual(monkeypatch)
     monkeypatch.setattr(
         llama_cpp.LlamaCppBackend, "_kill_orphaned_servers", staticmethod(lambda: 0)
@@ -1167,7 +1099,6 @@ def _target_state_auto(
     speculative_type = "auto",
     **kwargs,
 ):
-    """_target_state for a full-offload auto load, the shape every case here starts from."""
     return _target_state(
         *args,
         gpu_layers = gpu_layers,
@@ -1178,7 +1109,6 @@ def _target_state_auto(
 
 
 def _gpu_pin_recorders():
-    """Every if in load_model writing self._gpu_ids, since the pin is recorded more than once."""
     tree = _load_model_tree()
     found = [
         node
@@ -1197,7 +1127,6 @@ def _gpu_pin_recorders():
 
 
 def test_a_forced_cpu_launch_records_no_effective_gpu_pin():
-    """--device none runs no GPU, so an echoed pin misreports /status and reloads on clear."""
     scope = {
         "self": types.SimpleNamespace(_gpu_ids = None, _requested_gpu_ids = None),
         "_paravirtual_cpu_forced": True,
@@ -1219,8 +1148,6 @@ def test_a_forced_cpu_launch_records_no_effective_gpu_pin():
 
 
 def test_a_forced_cpu_diffusion_runner_records_no_effective_gpu_pin():
-    """A zero-layer split on virtualised Metal masks devices, so recording the pick misreports
-    /status and reloads the CPU runner on clear; the pick must still round-trip."""
     src = inspect.getsource(llama_cpp.LlamaCppBackend._start_diffusion_server)
     assert "_pv_diffusion_cpu = manual_ngl == 0 and _metal_device_is_paravirtual()" in src
     assert "self._gpu_ids = _pinned if not _pv_diffusion_cpu else None" in src
@@ -1228,23 +1155,21 @@ def test_a_forced_cpu_diffusion_runner_records_no_effective_gpu_pin():
     backend = llama_cpp.LlamaCppBackend.__new__(llama_cpp.LlamaCppBackend)
     backend._is_diffusion = True
     backend._gpu_ids, backend._requested_gpu_ids = None, [1]
-    assert backend.matches_gpu_ids([1]) is True  # re-sending the pick must not reload
+    assert backend.matches_gpu_ids([1]) is True
     assert backend.matches_gpu_ids(None) is True
     backend._gpu_ids = backend._requested_gpu_ids = [1]
     assert backend.matches_gpu_ids([0]) is False
 
 
 def test_a_real_mac_still_records_the_gpu_it_pinned(monkeypatch):
-    """The negative: on physical Apple Silicon the pick is effective and must be echoed."""
     monkeypatch.setattr(llama_cpp, "_metal_device_is_paravirtual", lambda: False)
     backend = llama_cpp.LlamaCppBackend.__new__(llama_cpp.LlamaCppBackend)
     backend._is_diffusion = False
     backend._requested_gpu_ids = backend._gpu_ids = [0]
-    assert backend.matches_gpu_ids(None) is False  # dropping a real pin must reload
+    assert backend.matches_gpu_ids(None) is False
 
 
 def test_a_suppressed_drafter_does_not_reload_the_server_it_left_healthy(monkeypatch, tmp_path):
-    """Caller keeps sending the drafter after a drop; comparing with stored None respawns on each Apply."""
     backend, gguf, drafter = _loaded_cpu_backend(monkeypatch, tmp_path)
     backend._mtp_draft_path = None
     backend._mtp_draft_suppressed_path = str(drafter)
@@ -1252,7 +1177,6 @@ def test_a_suppressed_drafter_does_not_reload_the_server_it_left_healthy(monkeyp
     def _never(*args, **kwargs):  # pragma: no cover - must never run
         raise AssertionError("tore down a healthy server on a duplicate /load")
 
-    # Binary lookup is on the fast path (revision check); fixed path keeps it unchanged.
     monkeypatch.setattr(
         backend, "_find_llama_server_binary", lambda *a, **k: "/nonexistent/llama-server"
     )
@@ -1275,7 +1199,6 @@ def test_a_suppressed_drafter_does_not_reload_the_server_it_left_healthy(monkeyp
 
 
 def test_the_route_dedupe_reads_the_suppressed_drafter_too(monkeypatch, tmp_path):
-    """Route re-detects the sibling; backend-only handling would still reload on every Apply."""
     from models.inference import LoadRequest
     from routes.inference import _active_gguf_intent
 
@@ -1316,7 +1239,6 @@ def test_the_route_dedupe_reads_the_suppressed_drafter_too(monkeypatch, tmp_path
 
 
 def test_a_drafter_that_genuinely_appeared_still_reloads(monkeypatch, tmp_path):
-    """No suppression on record: a drafter dropped beside the weights still forces reload."""
     backend, gguf, drafter = _loaded_cpu_backend(monkeypatch, tmp_path)
     backend._mtp_draft_path = None
     backend._mtp_draft_suppressed_path = None
@@ -1324,7 +1246,6 @@ def test_a_drafter_that_genuinely_appeared_still_reloads(monkeypatch, tmp_path):
 
 
 def test_only_the_drafter_that_was_suppressed_dedupes(monkeypatch, tmp_path):
-    """Another drafter, or the suppressed one vanishing, is a real change; the match is exact."""
     backend, gguf, drafter = _loaded_cpu_backend(monkeypatch, tmp_path)
     backend._mtp_draft_path = None
     backend._mtp_draft_suppressed_path = str(drafter)
@@ -1336,7 +1257,6 @@ def test_only_the_drafter_that_was_suppressed_dedupes(monkeypatch, tmp_path):
 
 
 def test_the_suppression_does_not_outlive_the_server(monkeypatch, tmp_path):
-    """Unload clears the suppression beside the launched path; an update unloads first to lift it."""
     backend, _gguf, drafter = _loaded_cpu_backend(monkeypatch, tmp_path)
     backend._mtp_draft_suppressed_path = str(drafter)
     backend.unload_model()
@@ -1344,7 +1264,6 @@ def test_the_suppression_does_not_outlive_the_server(monkeypatch, tmp_path):
 
 
 def test_a_launched_drafter_records_no_suppression(monkeypatch, tmp_path):
-    """A build that can pin the drafter launches it, so nothing is suppressed."""
     backend, _gguf, _drafter = _loaded_cpu_backend(monkeypatch, tmp_path)
     assert backend.mtp_draft_suppressed_path is None
     src = _load_model_source()
@@ -1355,7 +1274,6 @@ def test_a_launched_drafter_records_no_suppression(monkeypatch, tmp_path):
 
 
 def test_every_successful_return_records_the_drafter_it_launched():
-    """The auto-Vulkan CPU replay must record its drafter too, or it keeps the previous load's pair."""
     src = _load_model_source()
     assert (
         src.count("self._mtp_draft_suppressed_path = _suppressed_draft_path") == 2
@@ -1368,7 +1286,6 @@ def test_every_successful_return_records_the_drafter_it_launched():
 
 
 def _mmproj_env_scrub(*, paravirtual: bool) -> dict:
-    """Run load_model's real inherited-projector env scrub and report the child's env."""
     block = _if_block(
         lambda test: isinstance(test, ast.Name) and test.id == "_paravirtual_cpu_forced",
         _mmproj_env_tree(),
@@ -1386,7 +1303,6 @@ def _mmproj_env_scrub(*, paravirtual: bool) -> dict:
 
 
 def _mmproj_env_tree() -> ast.AST:
-    """load_model's statements, narrowed to the ones mentioning _pv_mmproj_var."""
     keep = [
         node
         for node in ast.walk(_load_model_tree())
@@ -1397,7 +1313,7 @@ def _mmproj_env_tree() -> ast.AST:
 
 
 def test_an_inherited_projector_is_dropped_from_the_child_env():
-    """argv cannot un-set LLAMA_ARG_MMPROJ; llama.cpp reads the env itself, so the child env is scrubbed."""
+    """llama.cpp reads LLAMA_ARG_MMPROJ itself, and argv cannot un-set it."""
     env = _mmproj_env_scrub(paravirtual = True)
     assert "LLAMA_ARG_MMPROJ" not in env
     assert "LLAMA_ARG_MMPROJ_URL" not in env
@@ -1405,26 +1321,18 @@ def test_an_inherited_projector_is_dropped_from_the_child_env():
 
 
 def test_a_real_mac_keeps_its_inherited_projector():
-    """The scrub is scoped to the virtualised device: on physical Apple Silicon (or any
-    non-Mac) the projector runs correctly on the GPU, so a deliberate LLAMA_ARG_MMPROJ
-    must reach llama-server untouched."""
     env = _mmproj_env_scrub(paravirtual = False)
     assert env["LLAMA_ARG_MMPROJ"] == "/inherited/proj.gguf"
     assert env["LLAMA_ARG_MMPROJ_URL"] == "https://example.invalid/proj.gguf"
 
 
 def test_the_env_scrub_lands_before_the_spawn():
-    """Env is built once and given to Popen; a scrub after spawn leaves the projector loaded."""
     src = _load_model_source()
     scrub = 'for _pv_mmproj_var in ("LLAMA_ARG_MMPROJ", "LLAMA_ARG_MMPROJ_URL")'
     assert src.index(scrub) < src.index("_spawn_and_wait(")
 
 
-# Launch and both duplicate-load comparators share one normalization.
-
-
 def _routes():
-    """routes/inference.py is imported lazily so cheap AST tests do not pay for FastAPI."""
     from routes import inference as routes_inference
     return routes_inference
 
@@ -1445,7 +1353,6 @@ def _normalized(**kwargs):
 
 
 def test_the_normalizer_pins_every_placement_knob_to_cpu():
-    """The one definition of the rewrite: whatever came in, this is what launches."""
     out = _normalized(
         gpu_memory_mode = "auto",
         gpu_layers = -1,
@@ -1463,7 +1370,6 @@ def test_the_normalizer_pins_every_placement_knob_to_cpu():
 
 
 def test_the_normalizer_is_idempotent():
-    """load_model and the comparator both normalize; a second pass must change nothing."""
     once = _normalized(
         gpu_memory_mode = "auto", gpu_layers = -1, extra_args = ["-ot", ".*=Metal", "--top-k", "40"]
     )
@@ -1479,7 +1385,6 @@ def test_the_normalizer_is_idempotent():
 
 
 def test_the_normalizer_still_runs_for_a_request_that_already_asks_for_cpu():
-    """Manual + 0 layers must be normalized too, or an -ot in extras lands weights on the corrupt device."""
     out = _normalized(
         gpu_memory_mode = "manual",
         gpu_layers = 0,
@@ -1489,8 +1394,6 @@ def test_the_normalizer_still_runs_for_a_request_that_already_asks_for_cpu():
 
 
 def test_the_normalizer_keeps_extras_it_has_no_business_touching():
-    """A -ot exps=CPU override and --split-mode are left as-is (the latter is neutralised at launch,
-    as comparators compare stored extras verbatim); None stays None, not []."""
     out = _normalized(extra_args = ["-ot", "exps=CPU", "-sm", "row", "--temp", "0.7"])
     assert out.extra_args == ["-ot", "exps=CPU", "-sm", "row", "--temp", "0.7"]
     assert _normalized(extra_args = None).extra_args is None
@@ -1498,7 +1401,6 @@ def test_the_normalizer_keeps_extras_it_has_no_business_touching():
 
 
 def test_the_launch_normalizes_a_manual_cpu_request_too(monkeypatch):
-    """Duplicate-load check sees the flags that launch, even for a Manual + 0 request."""
     _paravirtual(monkeypatch)
     backend = llama_cpp.LlamaCppBackend()
     seen = {}
@@ -1533,7 +1435,6 @@ def test_the_launch_normalizes_a_manual_cpu_request_too(monkeypatch):
 
 
 def test_a_real_mac_keeps_its_tensor_override_on_a_manual_cpu_load(monkeypatch):
-    """Physical Apple Silicon is exempt: a deliberate -ot must reach llama-server as written."""
     monkeypatch.setattr(llama_cpp, "_metal_device_is_paravirtual", lambda: False)
     backend = llama_cpp.LlamaCppBackend()
     seen = {}
@@ -1571,7 +1472,6 @@ def _cpu_server(
     launched_extras,
     requested_extras = None,
 ):
-    """A healthy paravirtual CPU server that recorded a normalized placement."""
     monkeypatch.setattr(
         llama_cpp.LlamaCppBackend, "_kill_orphaned_servers", staticmethod(lambda: 0)
     )
@@ -1600,7 +1500,6 @@ def _cpu_server(
 
 
 def _route_matches(request, backend):
-    """The route rebuilds intent from the request; the single backend comparator judges it."""
     intent = _routes()._active_gguf_intent(
         request,
         backend,
@@ -1627,7 +1526,6 @@ def _load_request(gguf, **overrides):
 
 
 def test_a_repeat_auto_request_with_extras_matches_the_cpu_server_it_left(monkeypatch, tmp_path):
-    """API clients keep sending Auto, and the browser echo never covers the extras box."""
     _paravirtual_everywhere(monkeypatch)
     backend, gguf = _cpu_server(monkeypatch, tmp_path, launched_extras = ["--top-k", "40"])
     request = _load_request(
@@ -1650,7 +1548,6 @@ def test_a_repeat_auto_request_with_extras_matches_the_cpu_server_it_left(monkey
 
 
 def test_the_same_pair_still_mismatches_on_a_real_mac(monkeypatch, tmp_path):
-    """On a real Mac an Auto request against Manual/0 is a genuine change and must reload."""
     _real_mac_everywhere(monkeypatch)
     backend, gguf = _cpu_server(monkeypatch, tmp_path, launched_extras = ["--top-k", "40"])
     request = _load_request(gguf, llama_extra_args = ["--top-k", "40"])
@@ -1659,7 +1556,6 @@ def test_the_same_pair_still_mismatches_on_a_real_mac(monkeypatch, tmp_path):
 
 
 def test_a_genuinely_different_extras_box_still_reloads(monkeypatch, tmp_path):
-    """Only offload and GPU-bound tensor overrides are rewritten, so other edits still count."""
     _paravirtual_everywhere(monkeypatch)
     backend, gguf = _cpu_server(monkeypatch, tmp_path, launched_extras = ["--top-k", "40"])
     request = _load_request(gguf, llama_extra_args = ["--top-k", "20"])
@@ -1668,7 +1564,6 @@ def test_a_genuinely_different_extras_box_still_reloads(monkeypatch, tmp_path):
 
 
 def test_a_tensor_split_mode_in_extras_does_not_reload_a_cpu_server(monkeypatch, tmp_path):
-    """Pin overrides --split-mode at launch; the stored tensor extras must not force a reload."""
     _paravirtual_everywhere(monkeypatch)
     backend, gguf = _cpu_server(monkeypatch, tmp_path, launched_extras = ["-sm", "tensor"])
     request = _load_request(gguf, llama_extra_args = ["-sm", "tensor"], tensor_parallel = True)
@@ -1680,7 +1575,6 @@ def test_a_tensor_split_mode_in_extras_does_not_reload_a_cpu_server(monkeypatch,
 
 
 def test_a_dropped_drafter_does_not_reload_over_the_extras_it_rewrote(monkeypatch, tmp_path):
-    """A caller resending its own list would reload on every Apply after a dropped drafter."""
     _paravirtual_everywhere(monkeypatch)
     asked = ["--draft-max", "8", "--top-k", "40"]
     backend, gguf = _cpu_server(
@@ -1694,7 +1588,6 @@ def test_a_dropped_drafter_does_not_reload_over_the_extras_it_rewrote(monkeypatc
 def test_an_apply_that_inherits_the_extras_does_not_reload_the_rewritten_server(
     monkeypatch, tmp_path
 ):
-    """Browser omits llama_extra_args, so the route inherits the launched list and tears down on Apply."""
     _paravirtual_everywhere(monkeypatch)
     backend, gguf = _cpu_server(
         monkeypatch,
@@ -1709,7 +1602,6 @@ def test_an_apply_that_inherits_the_extras_does_not_reload_the_rewritten_server(
 
 
 def test_an_edited_spec_flag_still_reloads_after_a_dropped_drafter(monkeypatch, tmp_path):
-    """Requested-vs-requested must still catch a real change to the flags the drop removed."""
     _paravirtual_everywhere(monkeypatch)
     backend, gguf = _cpu_server(
         monkeypatch,
@@ -1725,8 +1617,6 @@ def test_an_edited_spec_flag_still_reloads_after_a_dropped_drafter(monkeypatch, 
 
 
 def test_the_requested_extras_default_to_the_launched_ones():
-    """Nothing rewritten means the two records are the same list, so a load that never hits
-    the drop keeps comparing exactly what it compared before."""
     backend = llama_cpp.LlamaCppBackend()
     assert backend.requested_extra_args is None
     backend._extra_args = ["--top-k", "40"]
@@ -1738,7 +1628,6 @@ def test_the_requested_extras_default_to_the_launched_ones():
 
 
 def test_the_drop_records_the_requested_extras_before_rewriting_them():
-    """The recording contract, mirroring _suppressed_draft_path: capture, then strip."""
     src = _load_model_source()
     assert src.index("_pv_suppressed_spec_extra_args = list(extra_args)") < src.index(
         "                            strip_spec = True,"
@@ -1754,12 +1643,11 @@ def _restore_requested_spec_mode(
     spec_canon = "auto",
     backend = None,
 ):
-    """Runs load_model's real spec-mode restore; the backend already judged the stripped list."""
     block = _if_block(
         lambda test: "_pv_suppressed_spec_extra_args" in _names(test),
     )
     backend = backend or llama_cpp.LlamaCppBackend()
-    # The gemma drop builds its flags as "off", so the restore must be what brings Auto back.
+    # The gemma drop builds its flags as "off", so the restore must bring Auto back.
     backend._requested_spec_mode = "off" if gemma_mtp_dropped or disk_spill_dropped else "auto"
     scope = {
         "self": backend,
@@ -1770,7 +1658,7 @@ def _restore_requested_spec_mode(
         "_spec_canon": spec_canon,
         "spec_draft_n_max": 8,
     }
-    # Every load_model local the block reads must be supplied here, or only the branch that reaches it fails.
+    # Supply every load_model local the block reads, or only the branch reaching it fails.
     assigned = {
         n.id for n in ast.walk(block) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
     }
@@ -1783,9 +1671,6 @@ def _restore_requested_spec_mode(
 
 
 def test_a_user_owned_spec_type_survives_the_drafter_drop():
-    """The drop removed --spec-type before _build_speculative_flags saw the list, so the
-    backend recorded "auto" while the caller's extras still mean "the user owns it"
-    (None), and the spec-mode compare mismatched forever."""
     assert (
         _restore_requested_spec_mode(
             requested_extras = ["--spec-type", "draft-simple", "--model-draft", "/m/d.gguf"]
@@ -1795,13 +1680,11 @@ def test_a_user_owned_spec_type_survives_the_drafter_drop():
 
 
 def test_the_restore_is_scoped_to_a_drop_that_owned_spec_type():
-    """No drop, or a drop whose extras never set --spec-type, must leave the mode as resolved."""
     assert _restore_requested_spec_mode(requested_extras = None) == "auto"
     assert _restore_requested_spec_mode(requested_extras = ["--draft-max", "8"]) == "auto"
 
 
 def test_a_gemma_mtp_cache_drop_keeps_the_auto_ask():
-    """The cache-driven gemma-4 MTP drop restores Auto and records why, so an Auto /load does not relaunch."""
     backend = llama_cpp.LlamaCppBackend()
     assert (
         _restore_requested_spec_mode(requested_extras = None, gemma_mtp_dropped = True, backend = backend)
@@ -1829,7 +1712,6 @@ def test_a_disk_spill_drop_keeps_the_auto_ask():
 
 
 def test_the_route_really_can_deliver_a_manual_cpu_request_carrying_an_override():
-    """The -ot survives the route's --gpu-layers strip, so Manual + 0 can reach the normalizer with it."""
     extras = ["-ot", ".*=Metal", "--top-k", "40"]
     assert llama_server_args.parse_gpu_layers_override(extras) is None
     assert (
@@ -1848,7 +1730,6 @@ def test_the_route_really_can_deliver_a_manual_cpu_request_carrying_an_override(
 
 
 def test_the_drop_records_only_the_drafter_it_removed():
-    """Extras can trigger it with none launched; recording None would erase an earlier record."""
     earlier = "/cache/snapshots/abc/mtp-model.gguf"
     scope, _warnings = _drafter_gate_scope(
         paravirtual = True,

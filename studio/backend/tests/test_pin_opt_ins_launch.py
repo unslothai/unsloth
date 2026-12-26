@@ -39,6 +39,7 @@ CELLS = {
     "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
     "q38_16": "cuda-linux|qwen38_27b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q35_8": "cuda-linux|qwen35_9b_q4kxl|v08|g4|r64|pin_oi_lib",
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
     "q4": "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g12_stock": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
@@ -58,11 +59,19 @@ CELLS = {
     "nc24_off": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib_off",
     "g12_no_keep": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_no_keep",
     "g12_nomark": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_nomark",
+    "g_strix": "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_torch_pin_oi",
+    "g_strix_chat": "rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_hip_pin_oi",
+    "ink_strix": "vulkan-linux|inkling2_mini_q4kxl_dspark|v100|g4|r64|gfx1151_vk_pin_oi",
+    "ink_strix_win": "vulkan-win|inkling2_mini_q4kxl_dspark|v100|g4|r64|gfx1151_vk_pin_oi",
 }
 FP4 = "GGML_CPU_FP4_ROWS4"
 NUCLEUS = "LLAMA_DEV_TOPK_NUCLEUS"
 ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
+ALLOC_PLANS = "GGML_ALLOC_PLANS"
+CHAIN = "LLAMA_MOE_PROMPT_CHAIN"
+EXPERTS_AT = "LLAMA_MOE_EXPERTS_AT"
+GRAPH_RESERVE = "GGML_CUDA_GRAPH_RESERVE_MIB"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 LOGITS_PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
@@ -186,7 +195,7 @@ def test_build_without_the_switches_is_left_alone(plans):
     # Same plan apart from the added env and the larger --fit-target.
     argv = list(plans["g12"]["argv"])
     at = argv.index("--fit-target") + 1
-    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("832", "512")
+    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("896", "512")
     argv[at] = "512"
     plain = {**plans["g12"], "argv": argv, "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g12_stock"], "env_added": {}})
@@ -229,11 +238,28 @@ def test_nucleus_reaches_single_gpu_cuda_launches_only(plans):
         assert _env(plans[key], NUCLEUS) is None, key
 
 
+def test_kept_buffer_plans_reach_qwen35_9b_only(plans):
+    assert _env(plans["q35_8"], ALLOC_PLANS) == "1"
+    for key in set(plans) - {"q35_8"}:
+        assert _env(plans[key], ALLOC_PLANS) is None, key
+
+
 def test_route4_reaches_gemma_q4k_experts_on_the_cpu_only(plans):
     for key in ("g_cpu", "g12_ot"):
         assert _env(plans[key], ROUTE4) == "1", key
     for key in ("g12", "g24", "g16_rocm", "q4", "ink_cpu", "ink12_ot", "g12_stock"):
         assert _env(plans[key], ROUTE4) is None, key
+
+
+def test_prompt_switches_reach_measured_launches_that_keep_256_mib_free(plans):
+    assert H.flag(plans["q4"]["argv"], "--ubatch-size") == "2048"
+    assert H.flag(plans["q4"]["argv"], "--load-mode") == "none"
+    for key in CELLS:
+        floor, graphs = (int(_env(plans[key], name) or 0) for name in (FREE_FLOOR, GRAPH_RESERVE))
+        roomy = floor >= 288 and graphs >= 224
+        measured = key == "q4" or (key in ("q4_16", "q4_16_nomark") and roomy)
+        want = "1" if measured else None
+        assert _env(plans[key], CHAIN) == _env(plans[key], EXPERTS_AT) == want, key
 
 
 def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
@@ -355,6 +381,14 @@ def test_cpu_q8_three_reaches_cpu_only_qwen4_launches_only(plans):
         assert _env(plans[key], "GGML_CPU_Q8_THREE") is None, key
 
 
+def test_text_only_retry_carries_the_logits_guard_too(tmp_path):
+    retry = {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    row = H.plan_variants(tmp_path, [([CELLS["g12"]], {}, retry)])[0][CELLS["g12"]][0]
+    assert row["retry_via_start"]
+    for env in (row["env_added"], row["retry_env_added"]):
+        assert (env[f"{KV_LEND}_KEEP"], env[LOGITS_PRESERVE]) == ("2", "0")
+
+
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
     lending = ("g12", "g12_no_keep", "g16", "ink16", "nc24", "q4_rocm16", "q4_rdna4")
     for key in lending:
@@ -412,3 +446,18 @@ def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(plans):
     assert opted == stock
     plain = {**plans["g16_rocm_hip"], "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g16_rocm_hip_stock"], "env_added": {}})
+
+
+def test_strix_halo_prompt_switches_reach_the_launch(plans):
+    f16, situ = "GGML_HIP_MMQ_F16_WMMA", "GGML_VK_SITU"
+    got = {}
+    for name, row in plans.items():
+        assert row.get("argv"), row.get("error")
+        env = row.get("env_added") or {}
+        got[name] = {k for k in (f16, situ) if env.get(k) == "1"}
+    assert {k: v for k, v in got.items() if v} == {
+        "g_strix": {f16},
+        "g_strix_chat": {f16},
+        "ink_strix": {situ},
+        "ink_strix_win": {situ},
+    }

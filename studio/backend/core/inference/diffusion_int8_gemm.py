@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""int8 GEMM with torchao dequant epilogue in Triton, bf16 out; sm80/sm89/sm120 measured (sm8x on Triton >= 3.8
-only behind diffusion_triton_prefetch, without which its int8 dot spills), other sm80+ behind a bit-exact probe and a latency check
-(UNSLOTH_DIFFUSION_INT8_GEMM_UNLISTED=0 keeps them stock), sm100 / sm103 stock (ROCm and CPU never reach it);
-Linear output bit-identical, compiled block not end to end; sm120 loads its operands through TMA descriptors (UNSLOTH_DIFFUSION_INT8_GEMM_TMA=0 keeps pointer loads);
-an uncompiled denoiser gets the bit-identical subset (``install_eager``: dense rotation kernel, no SwiGLU fusion;
-UNSLOTH_DIFFUSION_INT8_GEMM_EAGER=0 keeps torchao's eager path), also when the pinned prefetcher streams it
-(``install_streamed_eager``, call-time device check; UNSLOTH_DIFFUSION_INT8_GEMM_STREAMED_EAGER=0 keeps torchao's
-path there); UNSLOTH_DIFFUSION_INT8_GEMM=0 disables."""
+"""int8 GEMM with torchao dequant epilogue in Triton, bf16 out."""
 
 from __future__ import annotations
 
@@ -22,6 +15,7 @@ from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from . import diffusion_int8_lora_columns as _lora_columns
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_GEMM"
@@ -43,8 +37,7 @@ _OP_NAMESPACE = "unsloth_studio"
 _OP_NAME = "int8_mm_dequant"
 _REC = "_unsloth_i8_gemm"
 _MARK = "_unsloth_i8_gemm_prev"
-# The bound ``_linear_forward`` the swap installed: a traced forward checks the instance ``forward`` by identity with
-# it (dynamo resolves ``forward.__func__ is _linear_forward`` to False, so the shared paths never engaged compiled).
+# Bound forward for identity checks: dynamo resolves ``forward.__func__ is _linear_forward`` to False.
 _FWD = "_unsloth_i8_gemm_fwd"
 # Set by install_eager: dense bit-identical rotation kernel only.
 _EXACT = "_unsloth_i8_gemm_exact"
@@ -65,7 +58,7 @@ _OP_HANDLE: Any = None
 _CALLS = [0]
 _TMA_CALLS = [0]
 
-# (BLOCK_M, BLOCK_N, BLOCK_K, GROUP_M, num_warps, num_stages) per (major, minor), tuned on DiT shapes. Absent = off.
+# (BLOCK_M, BLOCK_N, BLOCK_K, GROUP_M, num_warps, num_stages) per (major, minor) compute capability
 _ARCH_CONFIG = {
     (8, 0): (
         128,
@@ -78,18 +71,17 @@ _ARCH_CONFIG = {
     (8, 9): (256, 128, 128, 8, 8, 3),  # L4
     (12, 0): (128, 128, 64, 8, 4, 4),  # RTX PRO 6000
 }
-# When the arch tile does not fit this part's shared memory, and the unlisted archs' tile (64 KB of stages: fits 99 KB).
+# For parts whose shared memory the arch tile overflows, and for unlisted archs.
 _FALLBACK_CONFIG = (128, 128, 64, 8, 4, 4)
 # Measured slower than cuBLAS: not probed unless forced.
 _UNLISTED_SKIP = ((10, 0), (10, 3))
-# Raced against the fallback on unlisted archs; a tile overflowing shared memory fails the probe and drops out.
+# A tile overflowing shared memory fails the probe and drops out.
 _UNLISTED_RACE_TILES = (
     (128, 128, 128, 8, 4, 3),
     (256, 128, 128, 8, 8, 3),
 )
 
-# First match wins, bounds inclusive. No L4 rule on purpose: power-capped clocks lose end to end.
-# (major, minor) -> ((N_lo, N_hi, K_lo, K_hi, tile), ...), M >= _SHAPE_MIN_M only.
+# (N_lo, N_hi, K_lo, K_hi, tile) rules for M >= _SHAPE_MIN_M only; first match wins, bounds inclusive.
 _SHAPE_TILES: dict = {
     (12, 0): (
         # MiniMax-H3 fused QKV / FFN in
@@ -100,13 +92,14 @@ _SHAPE_TILES: dict = {
 }
 _SHAPE_MIN_M = 1024
 
-# Same kernel and epilogue with host TMA descriptors for A / W, one tile for M >= _SHAPE_MIN_M (replaces
-# _SHAPE_TILES there); below that the pointer-load kernel is faster.
+# TMA tile for M >= _SHAPE_MIN_M, replacing _SHAPE_TILES there; below that pointer loads are faster.
 _TMA_CONFIG = {(12, 0): (128, 128, 64, 8, 4, 4)}
 
 
+_LORA_WIDE_K = _lora_columns.WIDE_K
+
+
 def int8_gemm_mode() -> str:
-    """'off', 'force' or 'auto' from the environment."""
     raw = (os.environ.get(INT8_GEMM_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return "off"
@@ -193,7 +186,7 @@ def _triton38_sm8x(cap: tuple) -> bool:
 
 
 def unlisted_mode() -> str:
-    """'off', 'force' (no latency check) or 'auto' for the sm80+ archs without an ``_ARCH_CONFIG`` tile."""
+    """'force' skips the latency check."""
     gemm = int8_gemm_mode()
     if gemm != "auto":
         return gemm
@@ -323,7 +316,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         xs = tl.load(xs_ptr + rm).to(tl.float32)
         ws = tl.load(ws_ptr + rn).to(tl.float32)
         if NATIVE:
-            # ``_int_mm_rows``: torch.mul(acc, x_scale), .mul_(w_scale) or addcmul(bias.float(), out, w_scale), -> bf16
+            # ``_int_mm_rows`` order: acc * x_scale, then * w_scale or addcmul with bias, then bf16
             y = tl.extra.cuda.libdevice.mul_rn(
                 tl.extra.cuda.libdevice.int2float_rn(acc), xs[:, None]
             )
@@ -335,7 +328,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
             else:
                 y = tl.extra.cuda.libdevice.mul_rn(y, ws[None, :])
             if RES:
-                # the block's ``residual + out * gate`` as Inductor compiles it: bf16 Linear out, one FMA, one bf16 round
+                # residual + out * gate as Inductor compiles it: bf16 Linear out, one FMA, one bf16 round
                 gb = (rm // T) * stride_gb + (rm % T) * stride_gt
                 g = tl.load(g_ptr + gb[:, None] + rn[None, :]).to(tl.float32)
                 r = tl.load(r_ptr + rm[:, None] * stride_rm + rn[None, :]).to(tl.float32)
@@ -453,7 +446,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
 # device index -> probed tile (None = stock).
 _DEVICE_CFG: dict = {}
 _DEVICE_TMA: dict = {}
-# device index -> the per-shape rules whose tile passed the probe on that device.
+# device index -> per-shape rules whose tile passed the probe there
 _DEVICE_TILES: dict = {}
 
 
@@ -485,8 +478,7 @@ def _launch(
     tokens: int = 1,
     act: int = 0,
 ) -> Any:
-    """``residual`` [m, n] (unit last stride) and ``gate`` [B, T | 1, n] (unit last stride, B * tokens == m) add the
-    gated residual in the native epilogue; ``act`` 1 applies a tanh GELU to its output."""
+    """residual [m, n], gate [B, T | 1, n]: unit last stride, B * tokens == m; act 1 applies a tanh GELU."""
     import torch
 
     k = _kernels()
@@ -542,9 +534,7 @@ _PREFETCH_FIX_ON = None
 
 
 def _prefetch_fix_key() -> bool:
-    """True once the sm_8x prefetch fix is installed: keeps cubins compiled without it (an older Studio, or the fix
-    switched off) out of the Triton cache entries the fixed route reuses. Settled once: _kernels() already tried the
-    install, and a False answer re-asked on every launch costs microseconds per Linear."""
+    """Cache key: keeps cubins compiled with the prefetch fix switched off out of the fixed route."""
     global _PREFETCH_FIX_ON
     if _PREFETCH_FIX_ON is None:
         try:
@@ -577,7 +567,6 @@ def _launch_tma(
     tokens: int = 1,
     act: int = 0,
 ) -> Any:
-    """``_launch`` with host TMA descriptors for A / W; same epilogues and arguments."""
     import torch
     import triton
 
@@ -628,8 +617,7 @@ def _launch_tma(
 
 
 def _aligned(a: Any, w: Any) -> bool:
-    """K, N, both row strides and both int8 base pointers on 16 bytes. Triton specialises on these, and an off-16 variant
-    spills; the driver then reserves that local memory device-wide for the process, outside PyTorch's allocator."""
+    """Triton's variant for operands off 16 bytes spills; the driver then reserves that memory device-wide."""
     return (
         a.shape[1] % 16 == 0
         and w.shape[0] % 16 == 0
@@ -641,7 +629,6 @@ def _aligned(a: Any, w: Any) -> bool:
 
 
 def tile_for(index: Any, m: int, n: int, k: int) -> Optional[tuple]:
-    """The probed tile this device runs an ``[m, k] x [n, k]`` GEMM with: a per-shape rule, else the arch default."""
     cfg = _DEVICE_CFG.get(index)
     if cfg is None or m < _SHAPE_MIN_M:
         return cfg
@@ -675,7 +662,7 @@ def _sm100_route(
     transformer: Any,
     logger: Any = None,
 ) -> bool:
-    """Arm or disarm card ``index`` for sm_100; runs the probes, so call outside any trace."""
+    """Runs the probes, so call outside any trace."""
     from . import diffusion_convrot_quant as cq
     from . import diffusion_int8_sm100 as sm100
 
@@ -704,7 +691,7 @@ _IDLE_RACING: list = []
 
 
 def _idle_batch_racing() -> bool:
-    """Idle-race renders queue no CUTLASS row race: a request arriving would wait on it, then re-record CUDA graphs."""
+    """No row race in idle-race renders: an arriving request would wait on it, then re-record CUDA graphs."""
     if not _IDLE_RACING:
         try:
             from .diffusion_batch_idle_race import racing
@@ -715,7 +702,6 @@ def _idle_batch_racing() -> bool:
 
 
 def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
-    """Op body: race-won CUTLASS tile, else probed Triton tile, else the stock epilogue."""
     _CALLS[0] += 1
     a = a if a.stride(-1) == 1 else a.contiguous()
     index = a.device.index
@@ -723,24 +709,27 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         out = _sm100_gemm(a, w, xs, ws, bias)
         if out is not None:
             return out
+    # A GEMM widened by LoRA columns runs the tile its layer's own K won with.
+    own = _LORA_WIDE_K.get(a.shape[1])
+    ka, kw = (a, w) if own is None else (a[:, :own], w[:, :own])
     notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
     if notes and _CUT_DEFER_KEYS.get(index):
-        _defer_note_rows(index, a, w, xs, ws, bias)
+        _defer_note_rows(index, ka, kw, xs, ws, bias)
     if _CUT_HUGE_UNSEEN.get(index) and a.shape[0] >= _CUT_HUGE_M and not _idle_batch_racing():
-        _huge_later(index, w, xs, ws, bias)
+        _huge_later(index, kw, xs, ws, bias)
     if index in _CUT_SETTLED:
-        _settle_call(index, w, xs, ws, bias)
+        _settle_call(index, kw, xs, ws, bias)
     elif notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
-                index, a, w, xs, ws, bias
+                index, ka, kw, xs, ws, bias
             )  # an image load: never a race inside the render
         else:
-            _live_row_race(index, a, w, xs, ws, bias)
+            _live_row_race(index, ka, kw, xs, ws, bias)
     mix = _CUT_MIX.get(index)
     if mix is not None:
-        _count_step_call(mix, a, w, xs, ws, bias)
-    tile = _cutlass_tile(index, a, w, xs, ws, bias)
+        _count_step_call(mix, ka, kw, xs, ws, bias)
+    tile = _cutlass_tile(index, ka, kw, xs, ws, bias)
     if tile is not None:
         import torch
         from . import diffusion_int8_cutlass as cut
@@ -750,7 +739,7 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
             if _is_oom(exc):
                 raise  # the fallbacks need as much memory or ~4x: keep the kernel
             _CUT_PLAN.pop(index, None)
-    cfg = tile_for(index, a.shape[0], w.shape[0], a.shape[1])
+    cfg = tile_for(index, a.shape[0], w.shape[0], ka.shape[1])
     if cfg is not None and w.stride(-1) == 1 and w.device == a.device and _aligned(a, w):
         tma = tma_tile_for(index, a.shape[0])
         if tma is not None:
@@ -768,7 +757,7 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
             if _is_oom(exc):
                 raise
             if cfg != _DEVICE_CFG.get(index) and _DEVICE_TILES.get(index):
-                _DEVICE_TILES[index] = ()  # drop the shape tiles, keep the probed default
+                _DEVICE_TILES[index] = ()
                 return _run(a, w, xs, ws, bias)
             _DEVICE_CFG[index] = None
             if index in _UNLISTED_CARDS:
@@ -776,11 +765,11 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     return reference(a, w, xs, ws, bias)
 
 
-# index -> {(N, K, xs dtype, ws dtype, bias): {race M: tile or None}}; a large-M tile runs ``_cutlass_fused``
+# index -> {(N, K, xs dtype, ws dtype, bias): {race M: tile or None}}
 _CUT_PLAN: dict = {}
 _CUT_FAMILY: dict = {}
 _CUT_RACES: dict = {}
-# index -> every shape key already planned (winners and losers), so a later load races only new shapes
+# index -> shape keys already planned, winners and losers, so a later load races only new shapes
 _CUT_DONE: dict = {}
 _CUT_LARGE_M = 1024
 _CUT_CACHE_NAME = "diffusion_int8_cutlass_race.json"
@@ -788,9 +777,7 @@ _CUT_CACHE_MAX = 512
 
 
 def _cut_forget_card(index: Any) -> None:
-    """Drop card ``index``'s in-process plan, races and row records: the paired-rows switch changed, so verdicts
-    raced under the other setting must not be reused (the disk cache key splits the same way). Already swapped
-    Linears fall back to today's path until this load's plan publishes, as after a failed launch."""
+    """For a changed paired-rows switch: verdicts raced under the other setting must not be reused."""
     for d in (
         _CUT_PLAN,
         _CUT_DONE,
@@ -853,10 +840,10 @@ def _cutlass_tile(
     return tile if cut.eligible(a, w, xs, ws, bias, out_dtype or torch.bfloat16) else None
 
 
-# index -> {shape key: [row buckets of its large calls, first seen first]}; recorded for the next load's plan
+# index -> {shape key: [row buckets of its large calls]}, recorded for the next load's plan
 _CUT_ROWS: dict = {}
 _CUT_ROWS_PENDING: dict = {}
-# index -> the race cache key its plan used (hashing the sources per call would cost a file read)
+# index -> race cache key its plan used; hashing the sources per call would cost a file read
 _CUT_CKEY: dict = {}
 _CUT_ROWS_MAX = 4
 
@@ -907,7 +894,7 @@ def _forget_inherited(table: dict, ckey: str, skey: str, buckets: Any) -> None:
 
 
 def _note_rows(index: int, key: tuple, m: int) -> None:
-    """Record a large call's row bucket for the next load's race; writes the cache only outside capture."""
+    """Records a large call's row bucket for the next load's race; writes the cache only outside capture."""
     from . import diffusion_int8_cutlass as cut
 
     if cut._LARGE_M <= m:
@@ -957,22 +944,16 @@ def _keep_rows(rows: list) -> None:
     rows[:] = rest + ([cut._RACE_M_HUGE] if huge else [])
 
 
-# index -> {(shape key, row bucket)} raced live this process (or found unsafe to race): each is tried once
+# index -> {(shape key, row bucket)} raced live in this process or found unsafe to race: each is tried once
 _CUT_LIVE: dict = {}
-# index -> {(shape key, serving point): buckets ``_persist_inherited`` wrote this load}; a step veto undoes them
+# index -> {(shape key, serving point): buckets ``_persist_inherited`` wrote this load}; step vetoes undo them
 _CUT_INHERITED: dict = {}
-# index -> whether the load's plan raced today's Triton path (True) or cuBLAS / the stock epilogue
+# index -> whether the plan raced the Triton path (True) or cuBLAS / the stock epilogue
 _CUT_TRITON_ON: dict = {}
 
 
 def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
-    """Race a large call's row bucket the first time this load sees it, before it runs, so the first launch already
-    takes the tile its real row count wants (``row_bucket``; a 4176-row FLUX.3 call on the 4096-row winner's 256-row
-    tile leaves a 17th row tile 31% full). Same race and verdict as a later load's plan at that bucket (``cut.race``),
-    stored in the same cache entry, so that load races nothing. Only outside capture / compile, with room for the
-    race's operands; anything else leaves the call on the 4096-row winner, as before. The real weight is timed (a
-    random draw of it would cost a weight-sized allocation). ``UNSLOTH_DIFFUSION_INT8_CUTLASS_LIVE_RACE=0`` keeps the
-    next-load race only."""
+    """Times the real weight: a random draw of it would cost a weight-sized allocation."""
     from . import diffusion_int8_cutlass as cut
 
     m = int(a.shape[0])
@@ -999,7 +980,7 @@ def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> N
                 return
     except Exception:  # noqa: BLE001 - no CUDA runtime: nothing to race
         return
-    # a call the prebuilt kernel cannot take (bias dtype, alignment, strides) must not decide its shape's bucket
+    # A call the prebuilt kernel cannot take must not decide its shape's bucket.
     if not cut.eligible(a, w, xs, ws, bias, torch.bfloat16):
         return
     from .diffusion_cuda_graph import hold_off_capture
@@ -1021,7 +1002,7 @@ def _live_row_race(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> N
         except Exception:  # noqa: BLE001 - a failed race keeps the call on the plan's slot
             return
         if not r.get("us"):
-            return  # nothing was timed: no verdict to keep
+            return
         if cut.mode() == "force":
             best = min((t for t in r["us"] if t.isdigit()), key = lambda t: r["us"][t], default = None)
             r["tile"] = int(best) if best is not None else None
@@ -1050,7 +1031,6 @@ def _cutlass_fused(index: Any, n: int, k: int, xs_dtype: Any, ws_dtype: Any, bia
 
 
 def cutlass_wanted(capability: Optional[tuple]) -> bool:
-    """The prebuilt kernel could serve this arch (switch, family, library loads); before any probe."""
     try:
         from . import diffusion_int8_cutlass as cut
         return (
@@ -1063,9 +1043,7 @@ def cutlass_wanted(capability: Optional[tuple]) -> bool:
         return False
 
 
-# What decides a CUTLASS race verdict, by module: today's path it races (Triton kernel, launch, tile pick, eager
-# epilogue), the race itself (points, timing, margin, candidates, how a cached entry is read back) and the prebuilt
-# kernels' launch. Hashed as parsed code: a comment, a docstring or an edit anywhere else keeps the cached verdicts.
+# Code that decides a CUTLASS race verdict, hashed as parsed code: comment edits keep cached verdicts.
 _RACE_SOURCES = {
     "diffusion_int8_gemm": (
         "_kernels",
@@ -1077,7 +1055,6 @@ _RACE_SOURCES = {
         "_aligned",
         "_cutlass_tile",
         "_cutlass_plan",
-        # the live race of a new row bucket writes its verdict into the same cache entry _cutlass_plan reads back
         "_live_row_race",
         "_huge_race_fits",
         "_HUGE_RACE_HEADROOM",
@@ -1085,9 +1062,7 @@ _RACE_SOURCES = {
         "_CUT_SKIPPED",
         "_SHAPE_MIN_M",
         "_MIN_ROWS",
-        # the probe input that admits a tile to the race
         "tie_operands",
-        # what the race is handed: the weight payload, the activation-scale dtype and the act quant it is read off
         "_payload",
         "_xs_dtype",
         "_act_quant_v1",
@@ -1095,7 +1070,6 @@ _RACE_SOURCES = {
         "_cut_key",
         "cutlass_wanted",
         "int8_gemm_mode",
-        # which row buckets the next load races, and how a cached entry is written and read back
         "_note_rows",
         "_rows_cache_key",
         "_cut_cache_path",
@@ -1137,7 +1111,6 @@ _RACE_SOURCES = {
         "sustained_for",
         "_CLOCK_DRIFT",
         "sustained_decides",
-        # a deferred image race's short-timing winner by a wide margin skips the sustained timings
         "_QUICK_WIN",
         "quick_race_enabled",
         "quick_on",
@@ -1149,13 +1122,11 @@ _RACE_SOURCES = {
         "time_sustained_us",
         "time_us",
         "race",
-        # sustained winners re-timed in pairs with today's path (the clock a denoise step shares)
         "paired_enabled",
         "paired_for",
         "PAIRED_ROW_FAMILIES",
         "paired_rows",
         "paired_cost_us",
-        # how a race picks among its near-tied winners
         "_FILL_TIE",
         "last_tile_fill",
         "pick",
@@ -1170,10 +1141,9 @@ _RACE_SOURCES = {
         "_PROBE_SHAPES",
         "_scale_dtypes",
         "_probe_tile",
-        # the probe's out-of-memory check
         "_is_oom",
         "probed_tiles",
-        # the switches the race and the pick read (their env values are keyed by _cut_cache_key / race_points)
+        # the env values of these switches are keyed by _cut_cache_key / race_points
         "mode",
         "fill_ties_enabled",
         "huge_race_enabled",
@@ -1183,12 +1153,10 @@ _RACE_SOURCES = {
         "_native_cache_get",
         "_native_cache_put",
     ),
-    # the sm_8x prefetch fix's version: bumped with any change to what it does to the Triton kernel's codegen
+    # Bump the salt with any change to what the prefetch fix does to the Triton kernel's codegen.
     "diffusion_triton_prefetch": ("_TRITON_PREFETCH_SALT",),
 }
-# Called by keyed code but deliberately unkeyed (call-closure test fails on any other): key builders, the library
-# loader (file hashed by bytes), tile-probe persistence (keyed by diffusion_probe_cache's file fingerprint) and the hooks
-# that stop a race early (a stopped point stores nothing).
+# Called by keyed code but deliberately unkeyed; the call-closure test fails on any other.
 _RACE_UNKEYED = {
     "diffusion_int8_gemm": (
         "_code",
@@ -1222,8 +1190,7 @@ _RACE_FORMAT = 1
 
 
 def _code(path: str, names: tuple) -> str:
-    """``names``' top-level definitions in ``path``, docstrings dropped, as ``ast.unparse`` prints them: formatting and
-    comments do not reach the key, and a name no longer defined there reads ``<missing>``."""
+    """Docstrings and comments are dropped so that they do not reach the cache key."""
     import ast
 
     tree = ast.parse(open(path, "rb").read())
@@ -1252,8 +1219,6 @@ def _code(path: str, names: tuple) -> str:
 
 @lru_cache(maxsize = 4)
 def _sources_digest(lib: Optional[str]) -> str:
-    """The race code (``_RACE_SOURCES``) and the loaded library, hashed once per process: the plan asks once per weight
-    shape."""
     import hashlib
     import sys
 
@@ -1269,8 +1234,7 @@ def _sources_digest(lib: Optional[str]) -> str:
 
 
 def _today_tiles(index: int) -> str:
-    """The Triton tiles today's path runs on this card (settled by ``device_config`` before any plan): an arch table,
-    shape rule or unlisted-card race edit re-races only the cards whose tile it moves."""
+    """Keyed so that a tile table or rule edit re-races only the cards whose tile it moves."""
     cfg = _DEVICE_CFG.get(index)
     if cfg is None:
         return "today=stock"
@@ -1368,9 +1332,7 @@ def _cut_cache_key(index: int) -> Optional[str]:
                 f"paired={cut.paired_enabled()}",
                 # force keeps the fastest tile even when it loses to today's path
                 f"cutlass={cut.mode()}",
-                # deferred image races decided on wide short-timing wins (QUICK_RACE_ENV=0: sustained as before)
                 f"quick={cut.quick_race_enabled()}",
-                # near-ties broken by the last row tile's fill (FILL_TIE_ENV=0: the fastest winner)
                 f"fill_ties={cut.fill_ties_enabled()}",
                 _today_tiles(index),
                 digest,
@@ -1435,7 +1397,6 @@ def _xs_dtype(
     device: Any,
     dtype: Any = None,
 ) -> Any:
-    """Activation-scale dtype of this Linear's act quant, read off a one-row quant."""
     import torch
 
     dtype = dtype or torch.bfloat16
@@ -1453,7 +1414,7 @@ def _cutlass_plan(
     triton_on: bool,
     logger: Any = None,
 ) -> dict:
-    """Race each int8 weight shape vs today's path, publish winners to ``_CUT_PLAN``; outside any capture."""
+    """Race each int8 weight shape against today's path and publish the winners to _CUT_PLAN."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1547,7 +1508,7 @@ def _cutlass_plan(
                 continue
             # random operands: a streamed weight need not be resident
             if cut.quick_on() and dev.type == "cuda" and torch.cuda.is_available():
-                # a deferred unit's render waits on it: a CPU draw of an 18432 x 3072 weight took ~0.3 s
+                # A deferred unit's render waits on this, and a CPU draw of a large weight is slow.
                 gd = torch.Generator(device = dev).manual_seed(11)
                 w = torch.randint(-127, 128, (n, k), generator = gd, dtype = torch.int8, device = dev)
                 wsr = (torch.rand(n, generator = gd, device = dev) * 1e-3 + 1e-5).to(ws.dtype)
@@ -1605,7 +1566,7 @@ def _cutlass_plan(
                 races.setdefault(skey, {})[m] = r
                 raced.setdefault(skey, set()).add(m)
                 if m == cut._RACE_M_HUGE:
-                    # hand the race's ~1-2 GB of operands / outputs back before the next shape or the first forward
+                    # Free the race's operands and outputs before the next shape or the first forward.
                     torch.cuda.synchronize(dev)
                     torch.cuda.empty_cache()
             _CUT_PARTIAL.pop((_CUT_CKEY.get(index), index, key), None)
@@ -1640,7 +1601,7 @@ def _cutlass_plan(
 
 # (race cache key, card, shape key) -> {race M: race result} of a quick unit that gave way to a render
 _CUT_PARTIAL: dict = {}
-# disk-cache value for a race point skipped for lack of free memory: a later load races that point again
+# disk-cache value for a point skipped for lack of free memory: a later load races it again
 _CUT_SKIPPED = "skipped"
 _CUT_UNSEEN = "unseen"
 _CUT_HUGE_M = 8192
@@ -1648,7 +1609,7 @@ _CUT_HUGE_UNSEEN: dict = {}
 _CUT_HUGE_SEEN: dict = {}
 # index -> owner whose render check sent the winners back: its 16384-row races publish nothing
 _CUT_HUGE_VETO: dict = {}
-# index -> shape keys whose 16384-row race paces: those main's eager race takes (``_huge_main_races``)
+# index -> shape keys whose 16384-row race paces: those main's eager race takes
 _CUT_HUGE_PACE: dict = {}
 
 
@@ -1657,7 +1618,6 @@ def _huge_main_races(
     key: tuple,
     rows: Any = None,
 ) -> bool:
-    """Whether main's eager race would race ``key``'s 16384-row point: a call already needed it (this load or a recorded one)."""
     from . import diffusion_int8_cutlass as cut
 
     if key in (_CUT_HUGE_SEEN.get(index) or ()):
@@ -1709,19 +1669,14 @@ def _launch_or_ref(index: int, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> A
     return reference(a, w, xs, ws, bias)
 
 
-# index -> shape keys whose CUTLASS race waits for the first image to end (diffusion_int8_cutlass_defer)
+# index -> shape keys whose CUTLASS race waits for the first image to end
 _CUT_DEFER_KEYS: dict = {}
-# index -> the race cache key a shipped pre-raced table was offered to this process (``diffusion_int8_cutlass_preraced``)
+# index -> the race cache key a shipped pre-raced table was offered to in this process
 _CUT_PRERACED: dict = {}
 
 
 def _cut_misses(index: int, recs: list) -> tuple:
-    """(recs whose every race point ``_cutlass_plan`` would read back from the race cache, [(module, rec, shape key)]
-    of the ones it would race). Reads the cache as ``_cutlass_plan`` does, without probing a tile or racing. With no
-    stored tile verdict (a fresh card, or one whose tile key moved with an upgrade) a complete race entry still counts
-    as ready: the load probes the tiles, as before this deferral, and serves the stored winners from the first image.
-    Advisory only: a shape called ready that the plan still races (a stored winner failed the probe) is raced at
-    load, as before."""
+    """Reads the race cache as _cutlass_plan does, without probing a tile or racing; advisory only."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1746,7 +1701,7 @@ def _cut_misses(index: int, recs: list) -> tuple:
     def known(tile: Any) -> bool:
         if stored is not None:
             return tile in stored
-        # no tile verdict to check against: the load's probe decides (a stored winner it rejects is raced at load)
+        # No stored tile verdict to check against: the load's probe decides.
         return type(tile) is int and tile >= 0
 
     planned = _CUT_PLAN.get(index) or {}
@@ -1803,15 +1758,12 @@ def _cut_misses(index: int, recs: list) -> tuple:
     return ready, missed
 
 
-# index -> True while this load's shapes wait for a lost card's held race (``_lost_defer``): they take the op meanwhile
+# index -> True while this load's shapes wait for a lost card's held race; they take the op meanwhile
 _CUT_LOST: dict = {}
 
 
 def _lost_defer(index: Any) -> bool:
-    """An unlisted card (sm_86: RTX 30) whose fused-dequant Triton tile passed its probe and lost only the latency check
-    to cuBLAS (by 0.3-3.7% on an RTX 3060, 13 of 16 loads): its image load holds the CUTLASS race until the load
-    returns (``defer.hold``) instead of racing inside it. Not inside a render (a merged Q/K/V shape planned by the first
-    forward races there, as before); ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_LOST=0`` races at load."""
+    """An unlisted card that lost only the latency check holds its CUTLASS race until the load returns."""
     from . import diffusion_int8_cutlass_defer as defer
     return bool(
         defer.lost_enabled()
@@ -1822,7 +1774,7 @@ def _lost_defer(index: Any) -> bool:
 
 
 def _won_defer(index: Any) -> bool:
-    """sm_86 card whose Triton GEMM won its latency check: CUTLASS races after the load, not after the first image."""
+    """For an sm_86 card whose Triton GEMM won its latency check, CUTLASS races right after the load."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1844,13 +1796,12 @@ def _won_defer(index: Any) -> bool:
 
 
 def _lost_after(index: int, owner: Any, logger: Any, missed: tuple) -> int:
-    """The held race's finalizer: drop its keys (``_defer_after``); a shape no large-row tile won goes back to the
-    stock forward it ran on main (cuBLAS with its epilogue fused by the compiler), not the op's eager epilogue."""
+    """A shape no large-row tile won goes back to its stock forward, not the op's eager epilogue."""
     won = _defer_after(index, owner)
     back = 0
     for module, rec, key in missed:
         if not _cutlass_fused(index, *key) and key in (_CUT_HUGE_UNSEEN.get(index) or {}):
-            # main raced the 16384-row point at load; the stock forward never asks for it (``_huge_later``)
+            # Main raced the 16384-row point at load; the stock forward never asks for it.
             try:
                 won += int(_huge_unit_run(index, key, int(key[0]), int(key[1])) or 0)
             except Exception:  # noqa: BLE001 - the shape keeps cuBLAS
@@ -1878,8 +1829,7 @@ _CUT_REFUSED: dict = {}
 
 
 def _settle_call(index: int, w: Any, xs: Any, ws: Any, bias: Any) -> None:
-    """Plan a shape no load planned (the MiniMax-H3 VAE, grouped Linears): the Triton tile a settled card keeps was
-    never raced against cuBLAS. Runs inside a render: no timing, no probe."""
+    """Runs inside a render: no timing, no probe."""
     plan = _CUT_PLAN.get(index)
     if plan is None:
         return  # a CUTLASS launch failed
@@ -1896,8 +1846,7 @@ def _settle_call(index: int, w: Any, xs: Any, ws: Any, bias: Any) -> None:
 
 
 def _settle(index: int, recs: list) -> bool:
-    """Plan every shape the settled CUTLASS tiles take, ahead of ``_cutlass_plan``, which then races none of them and
-    reads no stored verdict. True when the card has settled tiles. Outside ``_RACE_SOURCES``: other cards keep theirs."""
+    """Runs ahead of ``_cutlass_plan``, which then races none of these shapes. True when the card has settled tiles."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1934,11 +1883,7 @@ def _plan_or_defer(
     f16_card: bool,
     logger: Any = None,
 ) -> dict:
-    """``_cutlass_plan``, except on an image load (``diffusion_int8_cutlass_defer.allow``) whose shapes lack a stored
-    verdict: the stored ones are planned now and the rest race after the first image. Until then those shapes run the
-    probed Triton kernel, bit for bit the same output (both pass ``_probe``'s check against the same eager epilogue).
-    Only where the Triton path serves (the race's incumbent) and the race picks (``cutlass`` auto); the sm75 family
-    and ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` race at load, as before."""
+    """``_cutlass_plan``, except an image load may race shapes without a stored verdict after the first image."""
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
     from .diffusion_int8_cutlass_preraced import confirm as _preraced_confirm
@@ -1966,7 +1911,7 @@ def _plan_or_defer(
         )
         from .diffusion_int8_cutlass_preraced import in_video_load
 
-        # a video backend load races at load (it arms no deferred race); same gates as an image load otherwise
+        # a video backend load arms no deferred race, so it races at load
         video_load = bool(
             recs
             and not image_load
@@ -1982,8 +1927,7 @@ def _plan_or_defer(
         )
         settled = bool(recs) and not f16_card and _settle(index, recs)
         if recs and not settled:
-            # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
-            # image and video loads are seeded, any load honours the kill switch
+            # any load honours the kill switch, so this is called for loads that are not seeded too
             _preraced_seed(index, logger, image_load, video_load = video_load)
             if video_load:
                 _preraced_confirm(index, recs, logger)
@@ -2000,7 +1944,7 @@ def _plan_or_defer(
             "owner": defer.current_owner() or 0,
         }
         if cut.step_check_enabled() and not lost:
-            # a lost card's race keeps the load-time race's verdicts unchecked, as before (no Triton side to step)
+            # a lost card has no Triton side to step, so its race verdicts stay unchecked
             _CUT_MIX.setdefault(index, {})
     gate = _HUGE_GATE.set(bool(ready or missed))
     try:
@@ -2076,8 +2020,7 @@ def _plan_or_defer(
             after = partial(_defer_after_then_step, index, owner, logger),
             owner = owner,
         )
-        # quick, resumable races between renders: no render waits on them (``defer.eager``); their winners stay
-        # only if the renders run faster on them (``defer.verify``)
+        # no render waits on eager races; their winners stay only if renders run faster on them (``defer.verify``)
         if defer.eager(index, owner):
             defer.verify(partial(_render_verdict, index, logger))
         if logger is not None:
@@ -2091,30 +2034,24 @@ def _plan_or_defer(
     return _CUT_PLAN.get(index) or {}
 
 
-# Sustained whole-step check of CUTLASS winners (image loads, deferred); why: ``cut.time_round_us``.
 # index -> {shape key: [large-row calls since load, last row bucket]}, model order
 _CUT_MIX: dict = {}
 _CUT_STEP: dict = {}
 _CUT_STEP_QUEUED: dict = {}
-# a merged Q/K/V plan comes back through ``_step_after_plan``
 _CUT_STEP_HOOK: dict = {}
 # index -> step checks skipped for low driver-free memory this load
 _CUT_STEP_LOWMEM: dict = {}
-# index -> this load's placement (diffusion.py's offload policy, ``note_placement``); None until the load notes it
+# index -> this load's placement (``note_placement``); None until the load notes it
 _CUT_PLACE: dict = {}
-# "place" -> the placement the current load noted, so a first-forward ``_swap_on`` (deferred install, after the load
-# noted it) keeps it; an unload (``cancel_deferred_race``) clears it
+# "place" -> the current load's placement, kept for a first-forward ``_swap_on`` that runs after it was noted
 _NOTED_PLACE: dict = {}
-# "owner" -> the defer owner of the load that noted ``_NOTED_PLACE``: that load's own cancel (a failed or cancelled
-# load, no unload) forgets it too
+# "owner" -> the defer owner of the load that noted ``_NOTED_PLACE``: that load's own cancel forgets it too
 _NOTED_OWNER: dict = {}
-# index -> the defer owner (one per armed load / render, ``defer.current_owner``) whose swap last reset the card: a
-# swap under another owner (or none) is a new load's first, so a failed load's leftovers never count as this load's
+# index -> defer owner whose swap last reset the card: a swap under another owner is a new load's first
 _CUT_LOAD_OWNER: dict = {}
-# index -> True once that owner's swap runs an image step session on the card (``_plan_or_defer``)
+# index -> True once that owner's swap runs an image step session on the card
 _CUT_STEP_SESSION: dict = {}
-# index -> shape keys a step / render veto sent back; the next load plans them from the race cache again, as a new
-# process would, so only its own placement's vetoes apply
+# index -> shape keys a step / render veto sent back; the next load plans them from the race cache again
 _CUT_VETOED: dict = {}
 _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
@@ -2176,9 +2113,7 @@ def _render_digest() -> str:
 
 
 def _verdict_holds(verdict: dict, index: Any = None) -> bool:
-    """A sustained whole-step veto times the GEMMs alone and holds anywhere. A render check's veto times whole
-    renders, so it holds only for loads placed as the one it ran on (``note_placement``): renders of a streamed
-    denoiser (block-streamed CUDA graphs, encoder groups paged in per prompt) are no verdict on a resident one."""
+    """A render check's veto times whole renders, so it holds only for loads with the placement it ran on."""
     if "render_s" not in verdict:
         return True
     from . import diffusion_int8_cutlass_defer as defer
@@ -2193,7 +2128,6 @@ def _verdict_holds(verdict: dict, index: Any = None) -> bool:
 
 
 def _step_reset(index: int) -> None:
-    """A new load on card ``index``: drop step check state."""
     for d in (
         _CUT_MIX,
         _CUT_STEP,
@@ -2208,13 +2142,12 @@ def _step_reset(index: int) -> None:
 
 
 def _swap_reset(index: int) -> None:
-    """The INT8 swap on card ``index``: a new load's step state, keeping the placement this load already noted."""
+    """A new load's step state, keeping the placement this load already noted."""
     from . import diffusion_int8_cutlass_defer as defer
 
     owner = defer.current_owner()
     if owner is None or _CUT_LOAD_OWNER.get(index) != owner:
-        # first swap on the card this load: shapes an earlier load vetoed plan from the race cache again (a second
-        # denoiser on the card keeps this load's vetoes)
+        # only the load's first swap on the card: a second denoiser on it keeps this load's vetoes
         _CUT_STEP_SESSION.pop(index, None)
         _CUT_LOST.pop(index, None)
         vetoed = _CUT_VETOED.pop(index, None) or ()
@@ -2250,8 +2183,7 @@ def _count_step_call(mix: dict, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> 
 
 
 def _step_mix(index: int) -> list:
-    """[(shape key, row bucket, CUTLASS tile its calls take or None, calls)] of this load's large-row int8 calls, in
-    model order; [] when none of them runs a CUTLASS tile (nothing to check)."""
+    """[(shape key, row bucket, CUTLASS tile or None, calls)] in model order; [] when no call runs a CUTLASS tile."""
     from . import diffusion_int8_cutlass as cut
 
     calls = _CUT_MIX.get(index)
@@ -2289,7 +2221,7 @@ def _step_table(index: int) -> dict:
 
 
 def _render_sig(sig: str, place: Any) -> str:
-    """Where a render check's verdict is stored: per placement, never over the placement-free sustained verdict."""
+    """Keyed per placement, so a render verdict never overwrites the placement-free sustained verdict."""
     return f"{sig}|place={place}"
 
 
@@ -2328,7 +2260,6 @@ def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
 
 
 def _step_back(index: int, losers: list) -> None:
-    """Send [(shape key, row bucket)] back to today's path on card ``index``."""
     plan = _CUT_PLAN.get(index) or {}
     inherited = _CUT_INHERITED.get(index) or {}
     dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
@@ -2350,7 +2281,7 @@ def _step_back(index: int, losers: list) -> None:
 
 
 def _step_publish(index: int, mix: list, sig: str, verdict: dict, logger: Any, how: str) -> int:
-    """Apply ``verdict`` to card ``index``'s plan; returns how many calls of the step went back to today's path."""
+    """Apply ``verdict`` to the plan; returns how many calls of the step left their CUTLASS tile."""
     from . import diffusion_int8_cutlass as cut
 
     _CUT_STEP[index] = dict(verdict, sig = sig, how = how)
@@ -2453,9 +2384,7 @@ def note_placement(
     logger: Any = None,
     indices: Any = None,
 ) -> int:
-    """The load placed its denoiser (diffusion.py's offload policy: ``none``, ``group``, ``streaming`` ...): render
-    check vetoes measured under the same placement go back to the Triton kernel now, before the first image; those of
-    another placement do not (``_verdict_holds``). Returns the plan entries moved."""
+    """Call once the denoiser is placed, before the first image: applies vetoes measured under that placement."""
     moved = 0
     place = (str(placement).strip() or None) if placement is not None else None
     from . import diffusion_int8_cutlass_defer as defer
@@ -2464,8 +2393,7 @@ def note_placement(
     _NOTED_PLACE["place"] = place
     _NOTED_OWNER["owner"] = owner
     if indices is None:
-        # cards this load (its defer owner) swapped and runs an image step session on: never one an earlier or a
-        # failed load left
+        # only cards this load swapped with an image step session: never one an earlier or a failed load left
         indices = [
             i for i in _CUT_STEP_SESSION if owner is not None and _CUT_LOAD_OWNER.get(i) == owner
         ]
@@ -2479,7 +2407,7 @@ def note_placement(
 
 
 def _step_operands(index: int, mix: list) -> Optional[list]:
-    """Random operands on card ``index`` for one round of ``mix`` (as the race draws them), or None without room."""
+    """Random operands for one round of ``mix``, or None without room."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -2519,8 +2447,7 @@ def _step_pair(
     cutlass_first: bool,
     yields: bool = True,
 ) -> Optional[dict]:
-    """One interleaved pair: {"cutlass": ..., "triton": ...} (``cut.time_round_us``) of one round of the step's int8
-    GEMMs in model order, every shape at its recorded rows, on its CUTLASS tile or all on today's path."""
+    """One interleaved pair of rounds, CUTLASS tiles vs today's path, in model order at the recorded rows."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -2595,7 +2522,7 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
                     index,
                     mix,
                     cutlass_first = len(state["pairs"]) % 2 == 0,
-                    # ``defer.race_idle``: an idle-spell pair always gives way; else it ignores renders after a few tries
+                    # an idle-spell pair always gives way; any other ignores renders after ``_STEP_YIELDS`` tries
                     yields = defer.race_idle() or state.get("yields", 0) < cut._STEP_YIELDS,
                 )
         if got == {}:
@@ -2662,7 +2589,7 @@ def _queue_step(
         return False
     retry = _CUT_STEP_LOWMEM.get(index, 0)
     if retry >= _STEP_LOWMEM_TRIES:
-        return False  # never had room this load: the race verdicts stand, checked again next load
+        return False
     mix = _step_mix(index)
     if not mix:
         return False
@@ -2677,11 +2604,11 @@ def _queue_step(
     defer.schedule(
         index,
         [partial(_step_unit, index, state, logger) for _ in range(cut._STEP_PAIRS)],
-        None,  # its own log lines (``_step_publish``), not the race's shape tally
+        None,  # ``_step_publish`` logs this check, not the race's shape tally
         before = partial(_defer_before, index),
         after = partial(_step_done, index, state),
         owner = owner if owner is not None else (defer.current_owner() or 0),
-        # idle only: drained into a back-to-back render, its pairs held that render ~12 s (tester R11)
+        # idle only: drained into a back-to-back render, its pairs would hold that render up
         drain = False,
     )
     if logger is not None and not retry:
@@ -2695,8 +2622,7 @@ def _queue_step(
 
 
 def _step_after_plan(index: int, logger: Any) -> None:
-    """A load whose plan came whole from the race cache: the stored whole-step vetoes now (before the first image),
-    and the check of what the first image ran once it ends (``_queue_step``)."""
+    """Applies stored whole-step vetoes before the first image, then arms the check that runs after it."""
     from functools import partial
 
     from . import diffusion_int8_cutlass_defer as defer
@@ -2709,8 +2635,7 @@ def _step_after_plan(index: int, logger: Any) -> None:
 
 
 def _arm_step_watch(index: int, logger: Any, owner: Any) -> None:
-    """Once per load: after every render, a step that now runs a signature with no verdict this load (another
-    resolution's cached buckets, a live race's tiles) gets its own check (``_queue_step``)."""
+    """Once per load: after every render, a step signature with no verdict this load gets its own check."""
     from functools import partial
 
     from . import diffusion_int8_cutlass_defer as defer
@@ -2817,7 +2742,7 @@ def _persist_inherited(index: int, items: list) -> None:
 
 
 def _unpersist_inherited(index: int, items: list) -> None:
-    """Undo ``_persist_inherited`` for a step veto: the next load races those buckets rather than the vetoed tile."""
+    """Undo ``_persist_inherited`` for a step veto: the next load races those buckets again."""
     ckey = _CUT_CKEY.get(index)
     if not ckey:
         return
@@ -2836,7 +2761,6 @@ def _unpersist_inherited(index: int, items: list) -> None:
 
 
 def _live_units(index: int) -> None:
-    """Render end: persist the inherited verdicts, then queue one deferred race per new (shape, bucket)."""
     from functools import partial
 
     from . import diffusion_int8_cutlass_defer as defer
@@ -2889,8 +2813,7 @@ def _live_units(index: int) -> None:
 
 
 def _live_unit(index: int, key: tuple, b: int) -> Any:
-    """One deferred live race: ``_live_row_race`` on random operands of ``key`` at ``b`` rows (as the load's race
-    draws them), outside capture. False = a capture held it off (retried); 1 = a tile won (graphs re-record)."""
+    """One deferred live race on random operands. False = held off, retried; 1 = a tile won, graphs re-record."""
     from . import diffusion_int8_cutlass as cut
     from .diffusion_cuda_graph import hold_device_off_capture
 
@@ -2966,7 +2889,7 @@ def _stored_rows(index: Any, key: tuple) -> Any:
 
 
 def _huge_ask(index: Any, key: tuple) -> None:
-    """Queue the idle-spell 16384-row race of ``key`` (its point unseen this load) after the next render, once."""
+    """Queue the idle-spell 16384-row race of ``key`` after the next render, once per load."""
     from . import diffusion_int8_cutlass as cut
 
     if key not in (_CUT_HUGE_UNSEEN.get(index) or {}):
@@ -2992,7 +2915,7 @@ def _huge_ask(index: Any, key: tuple) -> None:
 
 
 def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
-    """The deferred 16384-row race: 1 if a tile won (graphs re-record), else 0 (today's path keeps 8192+ rows)."""
+    """1 if a tile won (graphs re-record), 0 if none did, False if it yielded to a render."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -3009,7 +2932,7 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
         return 0
     fam = _CUT_FAMILY.get(index) or cut.family(torch.cuda.get_device_capability(index))
     act = cut.out_dtype_for(fam)
-    # drawn on the card: a CPU draw of an 18432 x 3072 weight took ~0.3 s, before the race's first stop check
+    # Drawn on the card: a CPU draw this large is slow and delays the race's first stop check.
     on = dev if torch.cuda.is_available() else torch.device("cpu")
     g = torch.Generator(device = on).manual_seed(11)
     w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8, device = on).to(dev)
@@ -3072,7 +2995,6 @@ def _huge_unit_run(index: int, key: tuple, n: int, k: int) -> Any:
 
 
 def _live_after(index: int, owner: Any, logger: Any) -> int:
-    """After the deferred live races: the stored whole-step vetoes, then the step check of what they published."""
     try:
         _step_apply(index, logger)
         _queue_step(index, logger, owner)
@@ -3082,7 +3004,6 @@ def _live_after(index: int, owner: Any, logger: Any) -> int:
 
 
 def _defer_after_then_step(index: int, owner: Any, logger: Any) -> int:
-    """The deferred race's finalizer (``_defer_after``), then the whole-step check of what it published."""
     won = _defer_after(index, owner)
     try:
         _step_apply(index, logger)
@@ -3093,7 +3014,7 @@ def _defer_after_then_step(index: int, owner: Any, logger: Any) -> int:
 
 
 def _defer_note_rows(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
-    """Record a deferred shape's large-call rows, so the race times the real count (4176 for a 1024^2 FLUX.3 joint call)."""
+    """Record a deferred shape's large-call rows, so the race times the real row count."""
     from . import diffusion_int8_cutlass as cut
 
     m = int(a.shape[0])
@@ -3107,7 +3028,7 @@ def _defer_note_rows(index: Any, a: Any, w: Any, xs: Any, ws: Any, bias: Any) ->
 
 
 def _defer_before(index: int) -> bool:
-    """Ahead of the deferred race: write the row buckets the first image recorded (a capture held them back)."""
+    """Before the deferred race: write the row buckets that a capture held back."""
     if _CUT_ROWS.get(index):
         _CUT_ROWS_PENDING[index] = True
         _note_rows(index, None, 0)
@@ -3115,12 +3036,7 @@ def _defer_before(index: int) -> bool:
 
 
 def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> Any:
-    """1 = a tile won (graphs re-record), 0 = lost, False = a capture held it off or it gave way to a render (retried).
-
-    Under ``defer.race_idle`` the race stops at its next timing check once a render begins (``defer.unit_stop``):
-    ``_cutlass_plan`` then publishes and stores nothing for the shape, and the shape is put back as it was queued. A
-    race point that would start its sustained timings when no render may wait for them (``defer.unit_stop().price``)
-    stops the same way, keeping the points it finished."""
+    """1 = a tile won (graphs re-record), 0 = lost, False = held off by a capture or yielded to a render (retried)."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -3165,14 +3081,14 @@ def _defer_unit(index: int, module: Any, rec: tuple, key: Any, logger: Any) -> A
     if key in (_CUT_HUGE_UNSEEN.get(index) or {}) and _huge_main_races(
         index, key, _stored_rows(index, key)
     ):
-        # later renders may replay CUDA graphs and never call ``_huge_later``: ask now; main's eager race would take it, so it paces
+        # Later renders may replay CUDA graphs and never call ``_huge_later``, so ask here.
         _CUT_HUGE_PACE.setdefault(index, set()).add(key)
         _huge_ask(index, key)
     return 1 if key in plan else 0
 
 
 class _QuietOnYield:
-    """``_cutlass_plan``'s logger for a deferred unit: a race that gave way to a render is not a failed race."""
+    """Mutes ``_cutlass_plan``'s logger once the race yields to a render: that is not a failed race."""
 
     def __init__(self, logger: Any, stop: Any) -> None:
         self._logger, self._stop = logger, stop
@@ -3187,7 +3103,7 @@ class _QuietOnYield:
 
 @contextlib.contextmanager
 def _empty_cache_outside_capture():
-    """``empty_cache`` runs only when no graph records anywhere; editing ``_cutlass_plan`` invalidates stored verdicts."""
+    """Runs ``empty_cache`` only while no graph records; an edit to ``_cutlass_plan`` would void stored verdicts."""
     import torch
 
     from .diffusion_cuda_graph import device_held_here, run_if_capture_idle
@@ -3211,10 +3127,7 @@ def _empty_cache_outside_capture():
 
 
 def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlass_s: float) -> None:
-    """``defer.verify``'s verdict: renders on the eager race's winners ran ``cutlass_s`` against ``triton_s`` on the
-    Triton kernel (fastest render of each side). Not slower: kept, and the CUDA graphs record once more on them. Slower:
-    every CUTLASS entry of the plan goes back to the Triton kernel, the large-row ones stored as a step veto
-    (``_step_apply`` re-applies it to a later load that serves those tiles)."""
+    """Apply ``defer.verify``'s verdict: keep the CUTLASS winners, or return their entries to the Triton kernel."""
     from . import diffusion_int8_cutlass_defer as defer
 
     if keep:
@@ -3226,8 +3139,7 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
                 cutlass_s,
                 triton_s,
             )
-        # record them once more: graphs recorded at the render that switched to them ran 0.550 s per render on an
-        # A100 (FLUX.2 klein 4B INT8), recorded again after the check 0.535 s, as main's (which switch later)
+        # Record once more: graphs recorded at the render that switched to the winners replayed slower on an A100.
         defer.request_refresh()
         return
     # slower on the winners: no 16384-row race of this load publishes more (one in flight included)
@@ -3276,7 +3188,7 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
 
 
 def _defer_after(index: int, owner: Any = None) -> int:
-    """Once the owner's deferred shapes are done: drop their keys (not another load's), return how many won."""
+    """Drop the owner's finished deferred keys (not another load's); return how many won."""
     keys = _CUT_DEFER_KEYS.get(index) or {}
     mine = [k_ for k_, o in list(keys.items()) if owner is None or o == owner]
     for k_ in mine:
@@ -3287,15 +3199,8 @@ def _defer_after(index: int, owner: Any = None) -> int:
     return sum(1 for k_ in mine if k_ in plan)
 
 
-def deferred_race_status() -> dict:
-    """The deferred CUTLASS race: state none / pending / running / done / cancelled, wall times, shape counts."""
-    from . import diffusion_int8_cutlass_defer as defer
-    return defer.status()
-
-
 def cancel_deferred_race(owner: Any = None) -> None:
-    """Unload / a new load (``owner`` None): drop every queued shape; a failed load: only the shapes its own arm queued.
-    They race again on the next load that needs them. Returns once a unit or finalizer of theirs in flight ended."""
+    """``owner`` None drops every queued shape, else only that owner's; waits for its units in flight."""
     from . import diffusion_int8_cutlass_defer as defer
 
     defer.cancel(owner = owner)
@@ -3315,11 +3220,6 @@ def cancel_deferred_race(owner: Any = None) -> None:
         _NOTED_OWNER.clear()
     for index in list(_CUT_DEFER_KEYS):
         _defer_after(index, owner)
-
-
-def cutlass_call_count() -> int:
-    from . import diffusion_int8_cutlass as cut
-    return cut._CALLS[0]
 
 
 def _run16(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
@@ -3344,7 +3244,6 @@ def _run16(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
 
 @lru_cache(maxsize = 1)
 def _op16() -> Any:
-    """``unsloth_studio::int8_mm_dequant_f16`` (opaque to Inductor), or None."""
     try:
         import torch
     except Exception:  # noqa: BLE001
@@ -3431,14 +3330,13 @@ def _op() -> Any:
 
 
 def shape_tiles(capability: Optional[tuple]) -> tuple:
-    """This arch's per-shape rules, or () (``UNSLOTH_DIFFUSION_INT8_GEMM_TILES=0``, unmeasured arch)."""
     if capability is None or not tiles_enabled():
         return ()
     return tuple(_SHAPE_TILES.get((int(capability[0]), int(capability[1])), ()))
 
 
 def _tma_probe(index: int, capability: tuple) -> Optional[tuple]:
-    """This arch's TMA tile when its kernel matches the eager epilogue bit for bit (``_probe``), else None."""
+    """This arch's TMA tile when its kernel matches the eager epilogue bit for bit, else None."""
     tma = tma_config(capability)
     try:
         ok = (
@@ -3452,9 +3350,7 @@ def _tma_probe(index: int, capability: tuple) -> Optional[tuple]:
 
 
 def device_config(index: int) -> Optional[tuple]:
-    """Probed once per device (arch gate, Triton, op registration, bit-exact match with the eager
-    torchao epilogue); None keeps the stock path, a failing per-shape tile falls back to the
-    default, and unlisted archs re-read unlisted_config per call."""
+    """Probed once per device; None keeps the stock path. Unlisted archs re-read unlisted_config per call."""
     if index in _UNLISTED_CARDS:
         return unlisted_config(index)
     if index in _DEVICE_CFG:
@@ -3513,15 +3409,13 @@ _UNLISTED_KEY: dict = {}  # index -> the key of the latest unlisted_config decis
 _UNLISTED_TIMING: dict = {}
 # (M, N, K): Qwen-Image-2.1 attention projection, MLP in, MLP down
 _UNLISTED_LATENCY_SHAPES = ((2048, 4096, 4096), (2048, 12288, 4096), (2048, 4096, 12288))
-# Hold per tile (then as long timed): long enough for a power-capped part (L4: 72 W) to settle its clock.
+# Held long enough per tile for a power-capped part (L4: 72 W) to settle its clock.
 _UNLISTED_RACE_SHAPES = tuple((4096, n, k) for _m, n, k in _UNLISTED_LATENCY_SHAPES)
 _RACE_HOLD_S = 0.3
 
 
 def _unlisted_latency(index: int, cfg: tuple) -> dict:
-    """{"fused": us, "stock": us} summed over ``_UNLISTED_LATENCY_SHAPES``, each arm captured in a CUDA graph and
-    replayed, best of seven interleaved rounds. Stock = cuBLAS ``_int_mm``; its epilogue fuses into the consumer, so
-    each arm ends in one read of its output (int32 for stock, bf16 here) standing in for that consumer."""
+    """Stock's epilogue fuses into its consumer, so each arm ends in one read of its output (amax) as a stand-in."""
     return _graph_latency(
         index,
         {
@@ -3537,8 +3431,7 @@ def _int_mm_stock(a: Any, w: Any) -> Any:
 
 
 def _unlisted_race(index: int, cfgs: tuple) -> dict:
-    """{tile: us}, each held under load: a power-capped part clocks down under a tile that draws more, so a short
-    burst would rank tiles by boost-clock speed, not render speed."""
+    """Held under load: a short burst would rank tiles by boost clock on a power-capped part, not render speed."""
     fns = {}
     for cfg in cfgs:
         fns[cfg] = lambda a, w, xs, ws, cfg = cfg: _launch(a, w, xs, ws, None, cfg).amax()
@@ -3661,8 +3554,7 @@ def _cutlass_settled(index: int, probe: bool = True) -> Optional[tuple]:
 
 
 def native_config(index: int) -> Optional[tuple]:
-    """``device_config`` for a kernel that never reaches the CUTLASS plan (``diffusion_native_w8a8_cuda``): a settled
-    card's Triton tile still has to win its race and its latency check there."""
+    """For kernels that never reach the CUTLASS plan: a settled card's Triton tile must still win its race there."""
     cfg = device_config(index)
     if cfg is None or index not in _CUT_SETTLED:
         return cfg
@@ -3670,9 +3562,7 @@ def native_config(index: int) -> Optional[tuple]:
 
 
 def unlisted_config(index: int, settled: bool = True) -> Optional[tuple]:
-    """Unlisted sm80+ card: the race winner if the fallback passed the probe and the winner the latency check, else
-    None. Force skips race and check and runs the fallback. Outside any trace / capture. ``settled`` False: the raced
-    decision of a settled card, leaving the card's own tile as it is."""
+    """Call outside any trace or capture. ``settled`` False: the raced decision, leaving a settled card's tile as is."""
     import torch
 
     mode = unlisted_mode()
@@ -3815,8 +3705,7 @@ def _race_cache_store(key: Optional[str], tile: tuple) -> None:
 
 
 def _unlisted_tile(index: int) -> tuple:
-    """Once per device: fastest probe-passing tile vs the fallback (ties keep the fallback), persisted per card and
-    toolchain. Any failure, or UNSLOTH_DIFFUSION_INT8_GEMM_RACE=0, keeps the fallback."""
+    """Fastest probe-passing tile per device; ties, errors or UNSLOTH_DIFFUSION_INT8_GEMM_RACE=0 keep the fallback."""
     if (
         not race_enabled()
     ):  # read per load, ahead of the kept winner, so the switch acts between loads
@@ -3852,7 +3741,7 @@ def _unlisted_tile(index: int) -> tuple:
     return _UNLISTED_TILE[index]
 
 
-# (M, N, K, bias, fp32 scales). Ragged N / K stay on 16: an off-16 probe compiles the spilling variant (see ``_aligned``).
+# (M, N, K, bias, fp32 scales). N / K stay multiples of 16: others compile the spilling variant (``_aligned``).
 _PROBE_SHAPES = (
     (257, 384, 512, False, False),
     (33, 208, 144, True, True),
@@ -3910,9 +3799,7 @@ def _probe(
 
 
 def _settled_probe(index: int, cfg: tuple) -> bool:
-    """``_probe``, retried once when it raised (a compile or launch error) rather than ran and mismatched: device_config
-    persists its verdicts, so a one-off error must not pin the fallback tile (or drop a shape tile) across restarts.
-    A rejection is then stable: a bit-exact mismatch, or the same error twice (a tile past the card's shared memory)."""
+    """Retried once after an exception: verdicts persist, so a one-off error must not pin the fallback tile."""
     errors = _PROBE_ERRORS[0]
     passed = _probe(index, cfg)
     if passed or _PROBE_ERRORS[0] == errors:
@@ -3930,15 +3817,11 @@ def _is_oom(exc: BaseException) -> bool:
     return "out of memory" in str(exc).lower()
 
 
-# ``_probe``'s own out-of-memory failures (torch's num_ooms stays 0 under cudaMallocAsync): a verdict decided beside one
-# is never persisted.
+# torch's num_ooms stays 0 under cudaMallocAsync; a verdict decided beside a probe OOM is never persisted.
 _PROBE_OOMS: list = [0]
-# ``_probe``'s other exceptions (compile / launch errors), told apart from a bit-exact mismatch by ``_settled_probe``.
+# ``_probe``'s non-OOM exceptions, which ``_settled_probe`` tells apart from a bit-exact mismatch.
 _PROBE_ERRORS: list = [0]
-# device_config's bit-exact verdict (tile, per-shape tiles) persists per card like the CUTLASS tile probe: card uuid,
-# driver, torch / CUDA / Triton / torchao and the env switches (diffusion_probe_cache.fingerprint), these sources (the
-# kernel, its probe, the arch tables, the sm_8x prefetch fix) and the toolchain the kernel compiles with (_cfg_extra).
-# A returning process then skips the probe launches and their compiles. UNSLOTH_DIFFUSION_PROBE_CACHE=0 turns it off.
+# Sources whose change invalidates device_config's persisted bit-exact verdict.
 CFG_PERSIST_SOURCES = (
     "diffusion_int8_gemm.py",
     "diffusion_triton_prefetch.py",
@@ -3947,7 +3830,7 @@ CFG_PERSIST_SOURCES = (
 
 
 def _ptxas_version(arch: int) -> str:
-    """The ptxas Triton assembles for ``arch`` with (3.3+ picks one per arch, Blackwell has its own; 3.2 takes no arch)."""
+    """Triton 3.3+ picks a ptxas per arch (Blackwell has its own); 3.2 takes no arch."""
     import inspect
 
     from triton.backends.nvidia.compiler import get_ptxas_version
@@ -3961,8 +3844,7 @@ def _ptxas_version(arch: int) -> str:
 
 
 def _libdevice_path() -> str:
-    """The libdevice Triton links: ``knobs.nvidia.libdevice_path`` (3.4+); before knobs (3.2 / 3.3, torch 2.6 / 2.7)
-    CUDAOptions reads TRITON_LIBDEVICE_PATH, else the bundled lib/libdevice.10.bc, which is what this mirrors."""
+    """Mirrors Triton: knobs in 3.4+, before that TRITON_LIBDEVICE_PATH or the bundled libdevice."""
     try:
         from triton import knobs
         lib = knobs.nvidia.libdevice_path
@@ -3977,9 +3859,7 @@ def _libdevice_path() -> str:
 
 
 def _cfg_extra(index: int) -> dict:
-    """What the probed cubin depends on beyond the fingerprint: libdevice (torch / Studio repoint it at the CUDA
-    toolkit's under emulate_precision_casts), ptxas for card ``index`` (not the thread's current card), Triton's own
-    version (the triton-windows distribution has no ``triton`` metadata) and the prefetch fix's state."""
+    """What the probed cubin depends on beyond the fingerprint; ptxas is for card ``index``, not the current card."""
     import hashlib
 
     import triton
@@ -3989,7 +3869,6 @@ def _cfg_extra(index: int) -> dict:
     lib = _libdevice_path()
     with open(lib, "rb") as f:
         lib_sha = hashlib.sha256(f.read()).hexdigest()[:16]
-    # the probed card's ptxas (Blackwell has its own); the fingerprint already keys the card itself
     major, minor = torch.cuda.get_device_capability(int(index))
     return {
         "libdevice": lib_sha,
@@ -4000,8 +3879,7 @@ def _cfg_extra(index: int) -> dict:
 
 
 def _cfg_store(index: int) -> Any:
-    """A fresh view per call: Namespace caches a card's slot with the extra key it saw first, and the early prewarm
-    thread asks before the libdevice pin while device_config asks after it."""
+    """Fresh view per call: Namespace caches the first extra key, and the prewarm asks before the libdevice pin."""
     from .diffusion_probe_cache import Namespace
     return Namespace("int8_gemm_cfg", CFG_PERSIST_SOURCES, extra = lambda: _cfg_extra(index))
 
@@ -4011,7 +3889,7 @@ def _cfg_slot(cap: tuple, want: tuple) -> str:
 
 
 def _stored_cfg(index: int, cap: tuple, want: tuple) -> Optional[tuple]:
-    """(tile, {shape tile: passed}) persisted for this card, or None (missing, stale, malformed). Never raises."""
+    """(tile, {shape tile: passed}) persisted for this card, or None. Never raises."""
     try:
         got = _cfg_store(index).get(f"cuda:{int(index)}", _cfg_slot(cap, want))
         if not isinstance(got, dict) or not isinstance(got.get("cfg"), list):
@@ -4103,7 +3981,7 @@ def tie_operands(
     rows: int = 32,
     k: int = 4096,
 ) -> tuple:
-    """int8 (a, w) whose int32 products sit one or two units off a bf16 midpoint in [2^24, 2^26), both signs."""
+    """int8 (a, w) whose int32 products sit 1 or 2 units off a bf16 midpoint in [2^24, 2^26), both signs."""
     import torch
 
     k2 = 128
@@ -4129,8 +4007,7 @@ def tie_operands(
 
 
 def _v1_parts(w: Any) -> Optional[tuple]:
-    """(int8 [N, K], scale [N]) of a torchao v1 ``LinearActivationQuantizedTensor`` over a plain-layout symmetric
-    per-channel ``AffineQuantizedTensor`` with the per-token reduced-range activation quant, else None."""
+    """(int8 [N, K], scale [N]) of a plain symmetric per-channel torchao v1 weight, else None."""
     try:
         if type(w).__name__ != "LinearActivationQuantizedTensor":
             return None
@@ -4163,8 +4040,7 @@ def _v1_parts(w: Any) -> Optional[tuple]:
 
 
 def _v2_parts(w: Any, check_zero_point: bool = True) -> Optional[tuple]:
-    """(int8 [N, K], scale [N]) of a plain dynamic symmetric per-row torchao ``Int8Tensor``, else None.
-    ``check_zero_point=False`` inside a traced forward: the check is a host sync and a graph break."""
+    """(int8 [N, K], scale [N]) or None; the zero-point check is a host sync and graph break, so skip it in traces."""
     try:
         from .diffusion_int8_fused import _plain_int8_weight
 
@@ -4193,7 +4069,7 @@ def _act_quant_v2(x2d: Any, weight: Any) -> tuple:
 
 @lru_cache(maxsize = 4)
 def _v1_act_quant_matches(index: int) -> bool:
-    """The subclass-free v1 activation quant must equal torchao's own, bit for bit, on this torchao."""
+    """The subclass-free v1 activation quant must equal torchao's own bit for bit."""
     try:
         import torch
         from torchao.quantization.quant_api import _int8_symm_per_token_reduced_range_quant
@@ -4214,9 +4090,7 @@ def _v1_act_quant_matches(index: int) -> bool:
 
 
 def stock_gemm(xq: Any, wq: Any, xs: Any, ws: Any, bias: Any) -> Any:
-    """torchao's int8 Linear after its act quant, op for op: cuBLAS ``_int_mm``, ``* x_scale`` in the scale's dtype,
-    bf16, ``* w_scale``, ``+ bias``, bf16 (``reference`` minus the small-M padding; callers keep M >= 17). torchao 0.17's
-    zero-point pass subtracts an exact zero for this symmetric quant and is skipped."""
+    """torchao's int8 Linear after its act quant, op for op; callers keep M >= 17."""
     import torch
 
     y = (torch._int_mm(xq, wq.t()) * xs.reshape(-1, 1)).to(torch.bfloat16)
@@ -4227,7 +4101,7 @@ def stock_gemm(xq: Any, wq: Any, xs: Any, ws: Any, bias: Any) -> Any:
 
 
 def _payload(kind: str, weight: Any) -> tuple:
-    """(int8 [N, K], scale [N]) off the live parameter, never a cached alias (a moved weight must not go stale)."""
+    """Reads the live parameter, never a cached alias: a moved weight must not go stale."""
     if kind == "v1":
         impl = weight.original_weight_tensor.tensor_impl
         return impl.int_data, impl.scale.reshape(-1)
@@ -4235,8 +4109,6 @@ def _payload(kind: str, weight: Any) -> tuple:
 
 
 def _linear_forward(self: Any, x: Any) -> Any:
-    """``nn.Linear.forward`` for a torchao int8 dynamic weight: torchao's activation quant (fused with the ConvRot
-    rotation where that kernel is on), then the fused-dequant GEMM, or cuBLAS + torchao's epilogue where it is not."""
     import torch
 
     rec = self.__dict__.get(_REC)
@@ -4266,7 +4138,6 @@ def _linear_forward(self: Any, x: Any) -> Any:
     if q is not None:
         xq, xs = q
     elif not fused:
-        # rotation kernel not covering this call and no fused GEMM: the module's own stock forward
         return type(self).forward(self, x)
     else:
         if group is not None:
@@ -4287,7 +4158,7 @@ def _linear_forward(self: Any, x: Any) -> Any:
 
 
 def _hooked(module: Any) -> bool:
-    """A forward (pre-)hook, own or global, or an instance ``forward``: a fused path skipping ``module`` would bypass it."""
+    """True for an own or global forward (pre-)hook or an instance ``forward``: a fused path would bypass it."""
     import torch
 
     d = module.__dict__
@@ -4298,8 +4169,7 @@ def _hooked(module: Any) -> bool:
 
 
 def _swapped_rec(module: Any) -> Optional[tuple]:
-    """Record of a Linear we swapped with its install-time weight and no offload / forward hook or override, else None:
-    the shared paths run the GEMM without calling the module, so any of those would be bypassed."""
+    """None on a hook, override or replaced weight: the shared paths never call the module and would bypass it."""
     import torch
 
     d = module.__dict__
@@ -4322,18 +4192,17 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
     return rec
 
 
-# PEFT's lora.Linear.forward, resolved eagerly (resolve_peft_forward): an import under the trace is a graph break
+# PEFT's lora.Linear.forward, resolved eagerly: an import under the trace is a graph break.
 _PEFT_FWD: list = [None, False]
 
 
 def _peft_original(forward: Any) -> Any:
-    """PEFT's own forward under Studio's addmm patch (``_unsloth_original``)."""
+    """PEFT's own forward under Studio's addmm patch."""
     return getattr(forward, "_unsloth_original", None) or forward
 
 
 def resolve_peft_forward() -> Any:
-    """PEFT's unwrapped forward: the addmm patch installs with the first adapter, so a cache taken before it would
-    make every later LoRA layer read as unsupported."""
+    """PEFT's unwrapped forward, so the addmm patch installed with the first adapter cannot make the cache mismatch."""
     if not _PEFT_FWD[1]:
         try:
             from peft.tuners.lora.layer import Linear
@@ -4345,10 +4214,7 @@ def resolve_peft_forward() -> Any:
 
 
 def lora_split(module: Any) -> Optional[tuple]:
-    """``(base_layer, adapters)`` for a PEFT LoRA Linear on PEFT's own forward: ``adapters`` are the active ones whose
-    ``lora_B(lora_A(dropout(x))) * scaling`` it adds to ``base_layer(x)`` (empty while its adapters are off).
-    ``(module, ())`` for a layer that is not a LoRA wrapper; None for one this cannot reproduce op for op (merged, a
-    variant such as DoRA, a hook or an override on the wrapper)."""
+    """(base, active adapters); (module, ()) if not a LoRA wrapper; None if not reproducible op for op."""
 
     d = module.__dict__
     base = d.get("_modules", {}).get("base_layer")
@@ -4369,11 +4235,21 @@ def lora_split(module: Any) -> Optional[tuple]:
     return base, names
 
 
+def lora_base(module: Any, off: bool = False) -> Any:
+    """Base Linear, or None when ``lora_split`` refuses or, with ``off``, when an adapter is active."""
+    split = lora_split(module)
+    return None if split is None or (off and split[1]) else split[0]
+
+
 def lora_output(module: Any, adapters: tuple, x: Any, result: Any) -> Any:
-    """PEFT's ``lora.Linear.forward`` after its ``base_layer(x)`` call, op for op: the shared paths run the base GEMM
-    themselves and then add the adapters exactly as the wrapper would."""
+    """Must match ``lora.Linear.forward`` after its ``base_layer(x)`` call, op for op."""
     if not adapters:
         return result
+    if getattr(type(module).forward, "_unsloth_original", None) is not None:
+        from .diffusion_lora_addmm import add_adapters
+        y = add_adapters(module, x, result)
+        if y is not None:
+            return y
     torch_result_dtype = result.dtype
     for name in adapters:
         lora_A = module.lora_A[name]
@@ -4462,7 +4338,7 @@ def _cuda_native_shared(x: Any, linears: tuple) -> Optional[list]:
 
 
 def rdna_native_rotated(module: Any) -> bool:
-    """Native int8 Linear on the RDNA W8A8 kernels with ConvRot group 256. Traced: plain attribute reads only."""
+    """Native int8 Linear on RDNA W8A8 with ConvRot group 256; runs under tracing, so plain attribute reads only."""
     return (
         type(module).__name__ == "NativeWeightOnlyLinear"
         and bool(getattr(module, "act_int8", False))
@@ -4472,8 +4348,7 @@ def rdna_native_rotated(module: Any) -> bool:
 
 
 def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
-    """``[m(x) for m in linears]`` for native RDNA W8A8 Linears with one rotation + act quant: each Linear's own
-    forward (``_forward_rdna``) on the same codes, so bit-identical. None when any is not on that path for ``x``."""
+    """``[m(x) for m in linears]`` with one rotation + act quant, bit-identical; None when any is not covered."""
     import torch
 
     if not all(rdna_native_rotated(m) and not _hooked(m) for m in linears):
@@ -4492,12 +4367,32 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
             return None
     from . import diffusion_native_w8a8_rdna as rdna
 
-    # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
+    # No reshape around the ops: a compiled reshape fed them an unbound size symbol.
     xq, xs = rdna.rotq(x, d0.rot_group)
     return [
         rdna.w8a8_mm(xq, xs, m.weight_q, m.weight_scale.view(torch.float32), m.bias, x.dtype)
         for m in linears
     ]
+
+
+def _rdna_lora_sums(x: Any, linears: tuple, splits: list) -> Optional[list]:
+    """Outputs with the adapters added inside the RDNA GEMMs, or None."""
+    if not all(rdna_native_rotated(sp[0]) for sp in splits):
+        return None
+    if any(
+        sp[1] and not hasattr(type(m).forward, "_unsloth_original")
+        for m, sp in zip(linears, splits)
+    ):
+        return None
+    from . import diffusion_lora_addmm, diffusion_rdna_lora
+
+    actives = []
+    for m, sp in zip(linears, splits):
+        active = diffusion_lora_addmm._active(m, x) if sp[1] else []
+        if active is None:
+            return None
+        actives.append(active)
+    return diffusion_rdna_lora.sums(x, tuple(sp[0] for sp in splits), linears, actives)
 
 
 class _MergedWeight:
@@ -4511,8 +4406,7 @@ class _MergedWeight:
 
 
 def merge_payloads(linears: tuple, logger: Any = None) -> Optional[tuple]:
-    """Concatenate same-input int8 rows into one buffer and repoint each weight to its slice (one copy; LoRA merges
-    write through). Undone if another holder keeps an old payload. Returns ``(wq, ws, n, path)`` or None. Eager only."""
+    """Eager only. Repoints each weight to its slice of one buffer, so LoRA merges write through."""
     import sys
 
     import torch
@@ -4600,19 +4494,22 @@ def shared_rotq_linears(
     linears: tuple,
     merged: Any = None,
 ) -> Optional[list]:
-    """``[m(x) for m in linears]`` with one shared rotation + act quant; None when any is not covered. ``merged``
-    (``merge_payloads`` of the first ``merged[2]`` Linears): those run as one GEMM, their outputs column views of
-    it, bit for bit what their own GEMMs give (int32 accumulation, per-row x per-column dequant). A PEFT LoRA layer
-    shares its base Linear's quant and adds its adapters after the GEMM, as its own forward does (``lora_split``)."""
+    """``merged`` is ``merge_payloads`` of the first ``merged[2]`` Linears; None when any Linear is not covered."""
     import torch
 
     splits = [lora_split(m) for m in linears]
     if any(sp is None for sp in splits):
         return None
     if any(sp[0] is not m for sp, m in zip(splits, linears)):
-        if merged is not None:
-            return None
-        outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits))
+        columns = _lora_columns.active_group(linears)
+        if columns is not None:
+            outs = _shared_with_columns(x, linears, splits, merged, columns)
+            if outs is not None:
+                return outs
+        outs = _rdna_lora_sums(x, linears, splits)
+        if outs is not None:
+            return outs
+        outs = shared_rotq_linears(x, tuple(sp[0] for sp in splits), merged)
         if outs is None:
             return None
         return [lora_output(m, sp[1], x, y) for m, sp, y in zip(linears, splits, outs)]
@@ -4620,7 +4517,7 @@ def shared_rotq_linears(
         return _rdna_shared(x, linears)
     if linears and cuda_native_rotated(linears[0]):
         return _cuda_native_shared(x, linears)
-    # records first: an unswapped Linear must bail before the row-count guard or the trace specializes on rows
+    # An unswapped Linear must bail before the row-count guard or the trace specializes on rows.
     recs = [_swapped_rec(m) for m in linears]
     if any(r is None or not r[2] for r in recs):
         return None
@@ -4643,6 +4540,51 @@ def shared_rotq_linears(
     return _shared_gemms(xq, xs, x.shape[:-1], x.device, linears, recs, parts, merged)
 
 
+def _shared_with_columns(
+    x: Any, linears: tuple, splits: list, merged: Any, columns: Any
+) -> Optional[list]:
+    import torch
+
+    bases = tuple(sp[0] for sp in splits)
+    recs = [_swapped_rec(m) for m in bases]
+    if any(r is None for r in recs) or x.dtype != torch.bfloat16 or not _lora_columns.on_card(x):
+        return None
+    if x.numel() < _MIN_ROWS * x.shape[-1]:
+        return None
+    from .diffusion_convrot_quant import convrot_act_quant
+
+    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), recs[0][1], True, columns = columns)
+    if q is None:
+        return None
+    parts = [
+        (_lora_columns.weight_of(columns, m), _payload("v2", r[3])[1])
+        for m, r in zip(linears, recs)
+    ]
+    if merged is not None:
+        merged = None if columns.merged is None else (columns.merged, *merged[1:])
+    return _shared_gemms(q[0], q[1], x.shape[:-1], x.device, bases, recs, parts, merged)
+
+
+def _down_parts(down: Any) -> Optional[tuple]:
+    """(base, swap record, column group or None); None for a LoRA layer that needs the input a fused kernel builds."""
+    base, columns = lora_base(down, off = True), None
+    if _lora_columns.REC in down.__dict__:
+        columns = _lora_columns.active_group((down,))
+        if columns is not None:
+            base = lora_base(down)
+    rec = None if base is None else _swapped_rec(base)
+    return None if rec is None else (base, rec, columns)
+
+
+def _down_gemm(down: Any, base: Any, rec: tuple, columns: Any, xq: Any, xs: Any) -> Any:
+    wq, ws = _payload(rec[0], rec[3])
+    if columns is not None:
+        wq = _lora_columns.weight_of(columns, down)
+    if rec[4]:
+        return _OP_HANDLE(xq, wq, xs.reshape(-1), ws, base.bias)
+    return stock_gemm(xq, wq, xs, ws, base.bias)
+
+
 def _shared_gemms(
     xq: Any,
     xs: Any,
@@ -4653,7 +4595,6 @@ def _shared_gemms(
     parts: list,
     merged: Any = None,
 ) -> list:
-    """The GEMMs of ``shared_rotq_linears`` on its codes ``xq`` / scales ``xs``."""
     outs = []
     first = 0
     if merged is not None:
@@ -4682,56 +4623,49 @@ def _shared_gemms(
 
 
 def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
-    """``down(silu(gate) * value)`` via the fused SwiGLU rotation + quant, else None (also for a LoRA layer with an
-    adapter on: its input product is needed; one with its adapters off runs its base Linear)."""
+    """``down(silu(gate) * value)`` fused, else None (also when an active adapter needs the product)."""
     import torch
 
-    split = lora_split(down)
-    if split is None or split[1]:
+    found = _down_parts(down)
+    if found is None:
         return None
-    down = split[0]
-    rec = _swapped_rec(down)
-    if rec is None:
-        return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     if (
         not rotq
         or gate.dtype != torch.bfloat16
         or value.dtype != torch.bfloat16
         or not gate.is_cuda
         or gate.shape != value.shape
-        or gate.shape[-1] != down.in_features
+        or gate.shape[-1] != base.in_features
         or gate.numel() < _MIN_ROWS * gate.shape[-1]
     ):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_swiglu_act_quant
 
     k = gate.shape[-1]
-    q = convrot_swiglu_act_quant(gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2")
+    q = convrot_swiglu_act_quant(
+        gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2", columns
+    )
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*gate.shape[:-1], y.shape[-1])
 
 
 def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[Any]:
-    """``down(cat([prefix.flatten(-2), silu(gate) * value], -1))`` (no prefix: ``down(silu(gate) * value)``) with the
-    product, concat, rotation and act quant in one kernel reading the producers' buffers, else None (caller: stock).
-    ``gate`` / ``value``: ``[..., F]`` halves of one projection output; ``prefix``: the attention output
-    ``[B, S, H, D]`` as the attention backend returned it."""
+    """``down(cat([prefix.flatten(-2), silu(gate) * value], -1))`` in one kernel, or None; prefix is [B, S, H, D]."""
     import torch
 
-    rec = _swapped_rec(down)
-    if rec is None:
+    found = _down_parts(down)
+    if found is None:
         return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     lead = gate.shape[:-1]
     f = gate.shape[-1]
     width = f if prefix is None else f + prefix.shape[-2] * prefix.shape[-1]
@@ -4741,40 +4675,36 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
         or gate.dtype != torch.bfloat16
         or not gate.is_cuda
         or gate.shape != value.shape
-        or width != down.in_features
+        or width != base.in_features
         or gate.numel() < _MIN_ROWS * f
     ):
         return None
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_producer_act_quant
 
     q = convrot_producer_act_quant(
-        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2"
+        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2", columns
     )
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*lead, y.shape[-1])
 
 
 def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
-    """``down(cat([prefix.flatten(-2), gelu_tanh(gate)], -1))`` (no prefix: ``down(gelu_tanh(gate))``) for FLUX.1's
-    MLPs, with the activation, concat, rotation and act quant in one kernel reading the producers' buffers, else None
-    (caller: stock). ``gate``: ``[..., F]`` projection output; ``prefix``: the attention output ``[B, S, H, D]``."""
+    """``down(cat([prefix.flatten(-2), gelu_tanh(gate)], -1))`` in one kernel, or None; prefix is [B, S, H, D]."""
     import torch
 
-    rec = _swapped_rec(down)
-    if rec is None:
+    found = _down_parts(down)
+    if found is None:
         return None
-    kind, group, rotq, weight, fused = rec
+    base, rec, columns = found
+    kind, group, rotq, weight, _fused = rec
     lead = gate.shape[:-1]
     f = gate.shape[-1]
     width = f if prefix is None else f + prefix.shape[-2] * prefix.shape[-1]
@@ -4783,31 +4713,27 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
         or group != 256
         or gate.dtype != torch.bfloat16
         or not gate.is_cuda
-        or width != down.in_features
+        or width != base.in_features
         or gate.numel() < _MIN_ROWS * f
     ):
         return None
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
-    wq, ws = _payload(kind, weight)
+    wq, _ws = _payload(kind, weight)
     if wq.device != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_gelu_act_quant
 
-    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2")
+    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2", columns)
     if q is None:
         return None
     xq, xs = q
-    if fused:
-        y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
-    else:
-        y = stock_gemm(xq, wq, xs, ws, down.bias)
+    y = _down_gemm(down, base, rec, columns, xq, xs)
     return y.reshape(*lead, y.shape[-1])
 
 
 def situ_linear(down: Any, gate: Any, value: Any) -> Optional[Any]:
-    """``down(situ(value, gate))`` for MOSS-Image's SiTU-GLU MLP, with the product, rotation and act quant in one kernel
-    reading the projection's two halves (``[..., F]`` views of one output), else None (caller: stock)."""
+    """``down(situ(value, gate))`` for MOSS-Image's SiTU-GLU MLP, or None (the caller runs stock)."""
     import torch
 
     rec = _swapped_rec(down)
@@ -4842,13 +4768,12 @@ def situ_linear(down: Any, gate: Any, value: Any) -> Optional[Any]:
 
 
 def _plain_silu(act: Any) -> bool:
-    """``act`` is an exact, unhooked ``nn.SiLU`` (the fused prologue hard-codes SiLU); ``type() is`` avoids a graph break."""
+    """The fused prologue hard-codes SiLU; ``type() is`` avoids a graph break."""
     from torch import nn
     return type(act) is nn.SiLU and not _hooked(act)
 
 
 def _swiglu_ff_forward(self: Any, hidden_states: Any) -> Any:
-    """``QwenImage21SwiGLUFeedForward.forward`` on the shared and SwiGLU-fused quants."""
     pair = shared_rotq_linears(hidden_states, (self.gate_layer, self.proj))
     if pair is None:
         gate, value = self.gate_layer(hidden_states), self.proj(hidden_states)
@@ -4893,8 +4818,7 @@ def _swiglu_ff_eligible(module: Any) -> bool:
     parts = [getattr(module, n, None) for n in names]
     if any(p is None for p in parts):
         return False
-    # a baked LoRA's PEFT layers by their swapped base Linears: the forward adds the adapters (shared_rotq_linears) and
-    # an active adapter on the down projection takes the wrapper (_swiglu_down declines it)
+    # LoRA layers count by their base Linears: the forward adds the adapters.
     splits = [lora_split(p) for p in parts]
     if any(sp is None for sp in splits):
         return False
@@ -4905,7 +4829,7 @@ def _swiglu_ff_eligible(module: Any) -> bool:
         act = getattr(module, "activation_fn", None)
         if type(act) is not nn.SiLU or "forward" in act.__dict__:
             return False
-    # only a rotated down projection on the fused rotation kernel gains (its input is the product)
+    # Only a rotated down projection on the fused rotation kernel gains.
     return bool(bases[2].__dict__[_REC][2])
 
 
@@ -4914,7 +4838,7 @@ def _install_swiglu_ff(
     index: int,
     streamed: bool = False,
 ) -> int:
-    """Patch the eligible SwiGLU MLPs on card ``index`` (``streamed``: also host-resident ones)."""
+    """``streamed`` also patches host-resident MLPs."""
     count = 0
     for module in transformer.modules():
         if _FF_MARK in module.__dict__:
@@ -4934,12 +4858,12 @@ def _install_swiglu_ff(
 
 
 def linear_from_q(q: Any, xs: Any, weight: Any, bias: Any) -> Optional[Any]:
-    """For ``diffusion_int8_fused``: the down projection on an already-quantized activation, or None (stock)."""
+    """The down projection on an already-quantized activation, or None (the caller runs stock)."""
     import torch
 
     if _OP_HANDLE is None or int8_gemm_mode() == "off" or q.device.index is None:
         return None
-    # The fused MLP already admitted this weight (symmetric, and its stock epilogue ignores the zero point too).
+    # The fused MLP already admitted this weight as symmetric.
     parts = _v2_parts(weight, check_zero_point = False)
     if _DEVICE_CFG.get(q.device.index) is None and not (
         parts is not None
@@ -5044,10 +4968,9 @@ def _gates(capability: Optional[tuple]) -> tuple:
 
 ROTQ_WITHOUT_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQ_WITHOUT_GEMM"
 ROTQ_WITHOUT_GEMM_ATTR = "_unsloth_rotq_without_gemm"
-# Only sm86 is measured (RTX 3060 / 3090); sm87/sm90/sm121 also race the Triton GEMM but keep today's route.
+# Only sm86 is measured; sm87/sm90/sm121 also race the Triton GEMM but keep the default route.
 ROTQ_WITHOUT_GEMM_ARCHS = frozenset({(8, 6)})
-# Generic speed layer denoisers opt in by class: each measured faster on sm86 with the passing-check route's bytes.
-# Z-Image-Turbo is out: its images differ from both routes.
+# Z-Image-Turbo is left out on purpose: its images differ from both routes.
 ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
     {
         "Flux3Transformer2DModel",
@@ -5078,8 +5001,7 @@ def _lost_check(ok: bool, timing: Any) -> bool:
 
 
 def gemm_lost_latency(index: int) -> bool:
-    """True only when the latest decision for this card was a completed or stored latency loss to cuBLAS (not a failed
-    probe, a raised timer, or force mode); never another tile's stale timing."""
+    """True only when this card's latest decision was a latency loss to cuBLAS, not a failed probe or force mode."""
     key = _UNLISTED_KEY.get(index)
     return bool(key is not None and _UNLISTED_PROBE.get(index) and _UNLISTED_LOST.get(key))
 
@@ -5098,8 +5020,7 @@ def fused_gemm_state(module: Any) -> Optional[bool]:
 
 
 def _unlisted_rotated(index: int) -> bool:
-    """Unlisted card: ``rotq_h16`` armed for it (probe + its own latency check). Takes no ``diffusion_int8_fused``
-    lock: its SwiGLU fusion reaches this through ``rotated_ff`` while holding it."""
+    """Takes no diffusion_int8_fused lock: its SwiGLU fusion calls this through rotated_ff while holding it."""
     if not convrot_enabled():
         return False
     try:
@@ -5115,9 +5036,7 @@ def _unlisted_rotated(index: int) -> bool:
 
 
 def rotated_swapped(index: int) -> Optional[bool]:
-    """On an unlisted card (outside any trace): True when rotated Linears go through this swap (fused GEMM and the
-    ``rotq_h16`` rotation + act quant both on), so the Qwen-Image-2.1 / Z-Image stock fusions stand down. False keeps
-    them, exactly as on main. None on a listed arch (``_gates`` decides)."""
+    """Unlisted card: True when rotated Linears use this swap, so stock fusions stand down; None on a listed arch."""
     import torch
 
     cap = torch.cuda.get_device_capability(index)
@@ -5133,8 +5052,7 @@ def install(
     device: Any = None,
     exact: bool = False,
 ) -> int:
-    """Idempotent, returns the candidate count; must run before the first compiled forward; block-streamed denoisers need device or keep stock path.
-    ``exact``: only the routes bit-identical to torchao's eager Linear (``install_eager``)."""
+    """Call before the first compiled forward; block-streamed needs device; exact: only torchao-identical routes."""
     if int8_gemm_mode() == "off" or transformer is None:
         return 0
     if device is not None:
@@ -5147,7 +5065,7 @@ def install(
 
     if resident_cuda_device(transformer) is not None:
         return _finalize(transformer, logger, exact = exact)
-    # Weights not on the GPU yet: arch gate now (status never claims a stock arch), probe + swap at the first forward.
+    # Weights not on the GPU yet: gate on the arch here, probe and swap at the first forward.
     try:
         import torch
 
@@ -5182,8 +5100,7 @@ def install_eager(
     logger: Any = None,
     offload_active: bool = False,
 ) -> int:
-    """Uncompiled denoiser: only the routes bit-identical to torchao's eager int8 Linear (~3x a bf16 Linear on sm_120):
-    fused-dequant GEMM + dense rotation kernel, never ``rotq_h16``, no SwiGLU fusion."""
+    """Uncompiled denoiser: only routes bit-identical to torchao's eager int8 Linear, never rotq_h16 or SwiGLU fusion."""
     if not eager_enabled():
         return 0
     return install(transformer, logger, offload_active = offload_active, exact = True)
@@ -5194,8 +5111,7 @@ def install_streamed_eager(
     device: Any,
     logger: Any = None,
 ) -> int:
-    """``install_eager``'s routes, taken only while a Linear's weight is on the activation's card. Needs a streamer
-    that copies into the same parameters; one that swaps them would always fall back."""
+    """Needs a streamer that copies into the same parameters; one that swaps them would always fall back."""
     if not (eager_enabled() and streamed_eager_enabled()) or device is None:
         return 0
     return install(transformer, logger, device = device, exact = True)
@@ -5270,9 +5186,7 @@ def _weight_card(module: Any) -> Optional[int]:
 
 
 def _gemm_probe_jobs(index: int) -> list:
-    """``device_config``'s cold-card compiles as warm-up jobs: the arch tile's and the per-shape tiles' ``_probe``, the
-    TMA probe, and on an unlisted arch ``unlisted_config``'s (``_unlisted_probe_jobs``). The fallback tile, probed only
-    when the arch tile fails, compiles then. Only the serial probes decide; a job just fills the kernel cache."""
+    """Warm-up jobs only fill the kernel cache; the serial probes decide."""
     from functools import partial
 
     import torch
@@ -5288,7 +5202,7 @@ def _gemm_probe_jobs(index: int) -> list:
     if want is None:
         return []
     jobs: list = []
-    if _stored_cfg(index, cap, want) is None:  # stored: a later process reads the verdict back
+    if _stored_cfg(index, cap, want) is None:
         cfgs: list = []
         for cfg in (want, *(rule[4] for rule in shape_tiles(cap))):
             if cfg is not None and cfg not in cfgs:
@@ -5305,7 +5219,6 @@ def _gemm_probe_jobs(index: int) -> list:
 
 
 def _stored_verdict(index: int, slot: str) -> Any:
-    """The persisted verdict in ``slot`` for card ``index``, or None. Never raises."""
     try:
         return _cfg_store(index).get(f"cuda:{int(index)}", slot)
     except Exception:  # noqa: BLE001
@@ -5317,11 +5230,7 @@ def _unlisted_probe_jobs(
     cap: tuple,
     settled: bool = True,
 ) -> list:
-    """``unlisted_config``'s cold-card compiles as warm-up jobs: the fallback's probe and each race tile's probe (or the
-    stored winner's). Without these an unlisted card (RTX 3090 / 3060 / A10 ...) compiled each one serially on the load
-    thread. The race and the latency check launch the variant ``_PROBE_SHAPES[0]`` compiles (M is not specialized; N, K
-    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own.
-    ``settled`` False: ``native_config``'s race, which also runs where a settled CUTLASS tile is taken."""
+    """The race and latency check reuse the variant _PROBE_SHAPES[0] compiles, so they need no job of their own."""
     from functools import partial
 
     mode = unlisted_mode()
@@ -5349,6 +5258,8 @@ def _unlisted_probe_jobs(
 _EARLY_PREWARM: dict = {}
 _EARLY_DONE: dict = {}
 _EARLY_STOP: dict = {}  # card -> Event a Stop sets: the ROCm builds not started yet are skipped
+# cards an open page warmed for no model: the next load adds its attention builds
+_EARLY_AHEAD: set = set()
 _EARLY_LOCK = threading.Lock()
 
 
@@ -5397,9 +5308,7 @@ def start_early_probe_prewarm(
     gelu: bool = False,
     attention: Optional[tuple] = None,
 ) -> bool:
-    """Run ``_prewarm_probes``' compiles in a thread during the disk-bound load (saved 10-14 s on a new L4).
-
-    Joined once the pipeline is built, before any timed probe, so no timing runs beside it. Never raises."""
+    """Must be joined before any timed probe, so no timing runs beside these compiles."""
     try:
         from .diffusion_convrot_quant import probe_prewarm_enabled
 
@@ -5414,9 +5323,9 @@ def start_early_probe_prewarm(
         from .diffusion_convrot_quant import verdict_file_present
 
         if verdict_file_present():
-            # Pending checks are unreliable this early (verdict keys not settled yet); the swap loads them.
+            # Pending checks are unreliable this early: verdict keys are not settled yet.
             return False
-        # Imported here, not first on the worker: the load may start early, beside the pipeline's own imports.
+        # Imported here, not first on the worker: the load may run beside the pipeline's own imports.
         from . import diffusion_cuda_graph, diffusion_probe_cache  # noqa: F401
 
         if not torch.cuda.is_available():
@@ -5430,8 +5339,7 @@ def start_early_probe_prewarm(
                 name = "unsloth-probe-prewarm-early",
                 daemon = True,
             )
-            # Start before releasing the lock: a joiner that sees the entry must find a started thread
-            # (``join()`` on an unstarted one raises and would return before the warm-up ran).
+            # Start before releasing the lock: join() on an unstarted thread raises.
             try:
                 thread.start()
             except Exception:  # noqa: BLE001
@@ -5451,8 +5359,9 @@ def _rdna_parity_run(
     try:
         import torch
 
-        from .diffusion_native_w8a8_rdna import first_start, prepare
+        from .diffusion_native_w8a8_rdna import first_start, load_card_libraries, prepare
 
+        load_card_libraries()  # this thread and its builds launch beside the pipeline's imports
         device = torch.device("cuda", int(index))
         if attention is not None and first_start(device):
             from .diffusion_int8_attention import prebuild_check_kernels
@@ -5474,22 +5383,34 @@ def _rdna_parity_run(
             builds.join()
 
 
+def _rdna_attention_run(index: int, attention: tuple, stop: Any, earlier: Any) -> None:
+    from .diffusion_int8_attention import prebuild_check_kernels
+    prebuild_check_kernels(index, *attention, stop)
+    if earlier is not None:
+        earlier.join()
+
+
 def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) -> bool:
-    """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
-    makes the load's own call wait for it. ``attention`` = (heads, head dim) of a DiT whose INT8 attention check
-    follows: its kernels are built beside it on a first start. Never raises."""
+    """attention = (heads, head dim) of a DiT whose INT8 attention check follows."""
     try:
         from .diffusion_native_w8a8_rdna import rdna_triton_disabled
 
         if rdna_triton_disabled():
             return False
         with _EARLY_LOCK:
-            if index in _EARLY_PREWARM or index in _EARLY_DONE:
-                return False
             stop = threading.Event()
+            target, args = _rdna_parity_run, (index, attention, stop)
+            ahead = index in _EARLY_AHEAD
+            _EARLY_AHEAD.discard(index)
+            if index in _EARLY_PREWARM or index in _EARLY_DONE:
+                if attention is None or not ahead:
+                    return False
+                stop = _EARLY_STOP.get(index, stop)
+                target = _rdna_attention_run
+                args = (index, attention, stop, _EARLY_PREWARM.get(index))
             thread = threading.Thread(
-                target = _rdna_parity_run,
-                args = (index, attention, stop),
+                target = target,
+                args = args,
                 name = "unsloth-rdna-parity-early",
                 daemon = True,
             )
@@ -5504,8 +5425,14 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
         return False
 
 
+def early_builds_running(index: int) -> bool:
+    with _EARLY_LOCK:
+        thread = _EARLY_PREWARM.get(index)
+    return thread is not None and thread.is_alive()
+
+
 def stop_early_probe_prewarm() -> None:
-    """A Stop: skip the ROCm builds that have not started, then join. A later load builds what is missing."""
+    """Skips the ROCm builds that have not started, then joins; a later load builds what is missing."""
     with _EARLY_LOCK:
         for stop in _EARLY_STOP.values():
             stop.set()
@@ -5513,7 +5440,7 @@ def stop_early_probe_prewarm() -> None:
 
 
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
-    """Wait for card ``index``'s early warm-up (all when None). No-op under tracing / graph capture. Never raises."""
+    """Wait for card index's early warm-up (all when None); no-op under tracing or graph capture."""
     native = sys.modules.get(f"{__package__}.diffusion_native_w8a8_cuda")
     if native is not None:
         native.join_prebuild(index)
@@ -5598,8 +5525,7 @@ def _swap_on(
     streamed: bool = False,
     exact: bool = False,
 ) -> int:
-    """Swap the eligible int8 Linears of ``transformer`` against card ``index``'s probed kernels. On a layer split
-    (several cards) only the Linears whose weight sits on ``index``. ``exact``: see ``install_eager``."""
+    """On a layer split, swaps only the Linears whose weight sits on card index."""
     global _OP_HANDLE
     import torch
 
@@ -5613,8 +5539,7 @@ def _swap_on(
     recs = [(m, _eligible(m)) for m in transformer.modules()]
     recs = [(m, r) for m, r in recs if r is not None and (not multi or _weight_card(m) == index)]
     if streamed:
-        # a Linear carrying its own offload hook (a Linear directly in a top-level ModuleList / Sequential): the
-        # swapped forward would replace the hooked one and skip its onload
+        # The swapped forward would replace a Linear's own offload hook and skip its onload.
         recs = [
             (m, r)
             for m, r in recs
@@ -5654,10 +5579,10 @@ def _swap_on(
         and gemm_lost_latency(index)
         and rotq_without_gemm_wanted(transformer)
     ):
-        # Triton GEMM lost the sm86 check by 2% (RTX 3060); the rotation + act quant kernel has its own probe and check.
+        # The rotation + act quant kernel has its own probe and latency check, so a lost GEMM does not rule it out.
         rotq = _unlisted_rotated(index)
     elif gemm and rotated and not rotq and index in _UNLISTED_CARDS:
-        # unlisted card: rotated Linears only with rotq_h16; else the stock fusions keep them, as on main
+        # Unlisted card: rotated Linears swap only with rotq_h16; otherwise the stock fusions keep them.
         rotq = _unlisted_rotated(index)
         if not rotq:
             recs = [(m, r) for m, r in recs if r[1] is None]
@@ -5682,7 +5607,7 @@ def _swap_on(
     _swap_reset(index)
     plan = _plan_or_defer(index, cut_recs, triton_gemm, f16_card, logger) if cut_recs else {}
     cut_fused: dict = {}
-    # a lost card's held race (``_lost_defer``): its shapes take the op now (cuBLAS until the race, then the winners)
+    # Shapes of a lost card's held race take the op now: cuBLAS until the race, then the winners.
     waiting = (
         set((_CUT_DEFER_KEYS.get(index) or {}).keys())
         if not triton_gemm and not f16_card and _CUT_LOST.get(index)
@@ -5832,10 +5757,7 @@ def _swap_on(
 
 
 def after_layer_split(transformer: Any, logger: Any = None) -> dict:
-    """Run once a layer split placed ``transformer``'s blocks, before its first forward: re-home the fused int8 / QKV
-    records built while it sat on one card (``diffusion_int8_fused.relocate_after_layer_split``), and probe each card's
-    GEMM tiles so the int8 Linears swapped before the split run their own card's kernel; each RoPE patch's probe map
-    covers every card. Idempotent; a no-op on a denoiser that is not split."""
+    """Run once a layer split placed the blocks, before the first forward; idempotent, no-op when not split."""
     out: dict = {"cards": (), "gemm": 0}
     cards = _split_cards(transformer)
     if len(cards) < 2:

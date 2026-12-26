@@ -264,6 +264,10 @@ def _mapping(folder: dict) -> dict | None:
     return _row("SELECT * FROM linked_folder_files WHERE folder_id=?", (folder["id"],))
 
 
+def _rowids(folder: dict):
+    return folder_sync._ScopeRowids(folder["scope"], 1)
+
+
 def _identity_mismatch(loaded: tuple, expected: tuple, stored: tuple) -> str:
     """Name the half that diverged: a bare tuple comparison hides which id is wrong."""
     parts = [
@@ -372,7 +376,9 @@ def test_failed_replacement_commit_keeps_the_prior_snapshot_readable(
             folder_sync.rag_db, "get_connection", lambda: _CommitFails(real_connection())
         )
         with pytest.raises(sqlite3.OperationalError):
-            folder_sync._install_mapping(folder, "notes.txt", metadata, replacement, "second")
+            folder_sync._install_mapping(
+                folder, "notes.txt", metadata, replacement, "second", _rowids(folder)
+            )
 
     assert _mapping(folder)["document_id"] == before["document_id"]
     assert os.path.isfile(stored_path)
@@ -397,7 +403,7 @@ def test_failed_deletion_commit_keeps_the_snapshot_readable(rag_home, stub_embed
             folder_sync.rag_db, "get_connection", lambda: _CommitFails(real_connection())
         )
         with pytest.raises(sqlite3.OperationalError):
-            folder_sync._delete_mapping(folder["id"], "notes.txt")
+            folder_sync._delete_mapping(folder["id"], "notes.txt", _rowids(folder))
 
     assert _mapping(folder)["document_id"] == before["document_id"]
     assert os.path.isfile(stored_path)
@@ -1219,8 +1225,7 @@ def test_identities_round_trip_across_the_sqlite_integer_boundary(value):
 def test_reauthorizing_encodes_a_root_identity_above_the_sqlite_maximum(
     rag_home, stub_embeddings, monkeypatch
 ):
-    """A Windows volume serial fills all 64 bits, so half the values overflow SQLite INTEGER;
-    reauthorize writes root_device with its own UPDATE too."""
+    """Windows volume serials use all 64 bits, which can overflow SQLite INTEGER."""
     source, folder = _folder(rag_home)
     (source / "notes.txt").write_text("kept across the remount", encoding = "utf-8")
     assert _run(folder["id"])["status"] == "completed"
@@ -1821,7 +1826,7 @@ def test_start_auto_sync_launches_worker_after_transient_database_error(monkeypa
     original_thread_stop = folder_sync._thread_stop
     original_stop = folder_sync._stop.is_set()
     monkeypatch.setattr(folder_sync.rag_db, "rag_available", unavailable_while_locked)
-    monkeypatch.setattr(folder_sync.threading, "Thread", FakeThread)
+    monkeypatch.setattr(folder_sync, "account_thread", FakeThread)
     folder_sync._thread = None
     folder_sync._thread_stop = None
     folder_sync._stop.clear()
@@ -1951,7 +1956,6 @@ def test_project_delete_runs_before_best_effort_rag_cleanup(monkeypatch):
     calls = []
     monkeypatch.setattr(chat_history, "get_chat_project", lambda project_id: project)
     monkeypatch.setattr(chat_history, "list_chat_threads", lambda **kwargs: [])
-    monkeypatch.setattr(chat_history, "_cancel_active_research", lambda request, ids: None)
 
     def delete(*args, **kwargs):
         calls.append(("delete", threading.get_ident()))
@@ -1996,7 +2000,6 @@ def test_project_post_commit_file_failure_still_retires_rag(monkeypatch):
 
     monkeypatch.setattr(chat_history, "get_chat_project", get_project)
     monkeypatch.setattr(chat_history, "list_chat_threads", lambda **kwargs: [])
-    monkeypatch.setattr(chat_history, "_cancel_active_research", lambda request, ids: None)
     monkeypatch.setattr(chat_history, "delete_chat_project", delete)
     monkeypatch.setattr(chat_history, "_delete_project_rag_sources", cleanup)
 
@@ -2667,8 +2670,6 @@ def test_a_project_recreated_during_delete_keeps_its_rag_scope(rag_home, monkeyp
 def test_the_purge_is_skipped_for_a_project_recreated_after_the_ownership_check(
     rag_home, monkeypatch
 ):
-    """Delete must recheck ownership before purging; only the tombstone may be written before that
-    recheck, since an abort must undo everything the pass did."""
     from routes import chat_history
 
     scope = store.project_scope("p1")
@@ -2965,8 +2966,7 @@ def test_retirement_leaves_a_folder_linked_after_the_ownership_check(rag_home):
 
 @requires_sqlite_vec
 def test_the_ownership_bound_survives_a_clock_that_cannot_separate_the_two(rag_home, monkeypatch):
-    """Windows clocks tick about 15.6 ms, so two links can share a timestamp; a clock bound must
-    guess, and a wrong guess retires the folders of a recreated project for good."""
+    """Windows clocks tick about 15.6 ms, so two links can share a timestamp."""
     scope = store.project_scope("p1")
     monkeypatch.setattr(folder_sync, "_now", lambda: "2026-01-01T00:00:00+00:00")
     for name in ("before-check", "after-check"):
@@ -3630,3 +3630,155 @@ def test_large_files_stay_within_the_parse_workers(rag_home, stub_embeddings, mo
             ).fetchone()["count"]
             == 8
         )
+
+
+def _index_rows(folder: dict) -> dict:
+    with _connection() as conn:
+        names = {r["id"]: r["filename"] for r in conn.execute("SELECT id, filename FROM documents")}
+
+        def rows(sql):
+            return sorted(
+                (names[chunk_id.rpartition(":")[0]], chunk_id.rpartition(":")[2], *rest)
+                for chunk_id, *rest in conn.execute(sql)
+            )
+
+        return {
+            "documents": sorted(names.values()),
+            "chunks": rows("SELECT id, text, scope FROM chunks"),
+            "fts": rows("SELECT chunk_id, text, scope FROM chunks_fts"),
+            "vec": rows("SELECT chunk_id, scope, embedding FROM chunks_vec"),
+            "found": sorted(
+                names[hit[0].rpartition(":")[0]]
+                for hit in store.search_lexical(conn, folder["scope"], "shared", 50)
+            ),
+            "snapshots": sorted(
+                names[r["id"]]
+                for r in conn.execute("SELECT id, stored_path FROM documents")
+                if os.path.isfile(r["stored_path"])
+            ),
+        }
+
+
+def _count_document_scans(monkeypatch) -> list:
+    scans = []
+    real = rag_db._delete_documents_chunks
+
+    def counted(conn, document_ids, **kwargs):
+        ids = list(document_ids)
+        left = [
+            i
+            for i in ids
+            if conn.execute("SELECT 1 FROM chunks WHERE document_id=?", (i,)).fetchone()
+        ]
+        if left:
+            scans.append(left)
+        return real(conn, ids, **kwargs)
+
+    monkeypatch.setattr(rag_db, "_delete_documents_chunks", counted)
+    return scans
+
+
+@requires_sqlite_vec
+@pytest.mark.parametrize("hints", ["current", "wrong", "none"])
+def test_a_sync_scans_the_index_once_for_all_its_replaced_and_removed_files(
+    rag_home, stub_embeddings, monkeypatch, hints
+):
+    source, folder = _folder(rag_home)
+    for n in range(12):
+        (source / f"{n:02}.txt").write_text(f"shared text number{n}", encoding = "utf-8")
+    assert _run(folder["id"])["added"] == 12
+    for n in range(5):
+        (source / f"{n:02}.txt").write_text(f"shared words, edited{n}", encoding = "utf-8")
+    for n in range(5, 10):
+        (source / f"{n:02}.txt").unlink()
+    if hints != "current":
+
+        def stale(conn, scope):
+            return {
+                r["id"]: [1] if hints == "wrong" else []
+                for r in conn.execute("SELECT id FROM documents")
+            }
+
+        monkeypatch.setattr(store, "fts_rowids_by_document", stale)
+        monkeypatch.setattr(store, "vec_rowids_by_document", stale)
+    scans = _count_document_scans(monkeypatch)
+    job = _run(folder["id"])
+    assert (job["status"], job["changed"], job["deleted"]) == ("completed", 5, 5)
+    # The first delete scans; "wrong" is right for the one document that owns row 1.
+    assert len(scans) == 1 if hints == "current" else len(scans) >= 9
+    left = [f"{n:02}.txt" for n in (*range(5), 10, 11)]
+    rows = _index_rows(folder)
+    assert rows["documents"] == rows["found"] == rows["snapshots"] == left
+    for table in ("chunks", "fts", "vec"):
+        assert [row[0] for row in rows[table]] == left
+    assert [row[2] for row in rows["chunks"]] == [
+        *(f"shared words, edited{n}" for n in range(5)),
+        "shared text number10",
+        "shared text number11",
+    ]
+    assert len(os.listdir(os.path.dirname(_stored_path(folder, "10.txt")))) == len(left)
+
+
+@requires_sqlite_vec
+@pytest.mark.parametrize(("files", "reads"), [(2, 0), (3, 1)])
+def test_a_sync_reads_the_rowids_only_where_that_is_cheaper(
+    rag_home, stub_embeddings, monkeypatch, files, reads
+):
+    source, folder = _folder(rag_home)
+    for n in range(4):
+        (source / f"{n}.txt").write_text(f"shared text number{n}", encoding = "utf-8")
+    assert _run(folder["id"])["added"] == 4
+    (source / "0.txt").write_text("shared words, edited", encoding = "utf-8")
+    for n in range(1, files):
+        (source / f"{n}.txt").unlink()
+    read = []
+    real = store.vec_rowids_by_document
+    monkeypatch.setattr(
+        store, "vec_rowids_by_document", lambda *args: read.append(1) or real(*args)
+    )
+    scans = _count_document_scans(monkeypatch)
+    job = _run(folder["id"])
+    assert (job["status"], job["changed"], job["deleted"]) == ("completed", 1, files - 1)
+    assert (len(read), len(scans)) == (reads, files if not reads else 1)
+    assert _index_rows(folder)["documents"] == ["0.txt", *(f"{n}.txt" for n in range(files, 4))]
+
+
+def _stored_path(folder: dict, rel: str) -> str:
+    return _row(
+        "SELECT d.stored_path FROM documents d JOIN linked_folder_files ff ON ff.document_id=d.id "
+        "WHERE ff.folder_id=? AND ff.relative_path=?",
+        (folder["id"], rel),
+    )["stored_path"]
+
+
+@requires_sqlite_vec
+def test_a_sync_stopped_between_removals_keeps_the_rest_searchable(
+    rag_home, stub_embeddings, monkeypatch
+):
+    source, folder = _folder(rag_home)
+    names = [f"{n}.txt" for n in range(6)]
+    for name in names:
+        (source / name).write_text(f"shared text {name}", encoding = "utf-8")
+    assert _run(folder["id"])["added"] == 6
+    for name in names[:5]:
+        (source / name).unlink()
+    real = folder_sync._delete_mapping
+    removed = []
+
+    def cancel_after_three(folder_id, rel, *args):
+        real(folder_id, rel, *args)
+        removed.append(rel)
+        if len(removed) == 3:
+            folder_sync.request_cancel(folder_id)
+
+    monkeypatch.setattr(folder_sync, "_delete_mapping", cancel_after_three)
+    try:
+        assert _run(folder["id"])["status"] == "cancelled"
+    finally:
+        folder_sync.clear_cancel(folder["id"])
+    rows = _index_rows(folder)
+    assert removed == names[:3]
+    assert rows["documents"] == rows["found"] == rows["snapshots"] == names[3:]
+    assert [r[0] for r in rows["vec"]] == [r[0] for r in rows["fts"]] == names[3:]
+    assert _run(folder["id"])["deleted"] == 2
+    assert _index_rows(folder)["documents"] == names[5:]

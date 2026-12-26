@@ -3,7 +3,6 @@
 
 import type { DiffusionTrainableFamily } from "../api";
 
-/** Schedules the Train panel offers; others the backend accepts are dropped, not seeded. */
 export type LrScheduler = "constant" | "constant_with_warmup" | "cosine" | "linear";
 
 export const LR_SCHEDULERS: readonly LrScheduler[] = [
@@ -13,7 +12,7 @@ export const LR_SCHEDULERS: readonly LrScheduler[] = [
   "linear",
 ];
 
-/** Scheduler and warmup travel as a pair: diffusers ignores warmup under "constant". */
+/** Scheduler and warmup are set as a pair: diffusers ignores warmup under "constant". */
 export function lrSchedulePreset(
   defaults: DiffusionTrainableFamily["defaults"],
 ): { lrScheduler: LrScheduler; lrWarmupSteps: number } | Record<string, never> {

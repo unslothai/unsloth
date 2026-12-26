@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep a text encoder's input embedding table on the checkpoint's file mapping and gather the prompt's rows on the
-host, instead of owning (or pinning) a private copy of the whole table and uploading it to the card per encode.
-
-The rows are the same bytes either way (a gather is a copy), so outputs are bit-identical; only the rows a prompt
-names are paged in, and the clean file pages stay reclaimable. Linux only: the check that the table really is a
-file view reads ``/proc/self/maps``, and a mapping elsewhere (Windows in particular) would also hold the Hub blob
-open for the life of the process. UNSLOTH_DIFFUSION_TE_EMBED_HOST=0 turns it off."""
+"""Linux: embed from the checkpoint mapping, no table copy; UNSLOTH_DIFFUSION_TE_EMBED_HOST=0 disables."""
 
 from __future__ import annotations
 
@@ -17,9 +11,8 @@ from typing import Any, Optional
 
 EMBED_HOST_ENV = "UNSLOTH_DIFFUSION_TE_EMBED_HOST"
 ATTR = "_unsloth_te_embed_host"
-# The compute device the gathered rows go to, set by the caller per encode.
 TARGET_ATTR = "_unsloth_te_embed_target"
-# Holds the compute dtype when a table stays narrow and only its gathered rows widen (``widen_rows``).
+# Holds the compute dtype when only the gathered rows widen.
 WIDEN_ATTR = "_unsloth_te_embed_widen"
 
 
@@ -28,7 +21,7 @@ def enabled() -> bool:
 
 
 def merge_tied_token_tables(model: Any) -> int:
-    """Point T5/UMT5's duplicate embedding modules at the table owner ``get_input_embeddings`` returns. Call before hooks go on; never raises."""
+    """Shares T5/UMT5's duplicate embedding tables; call before hooks go on."""
     if not enabled():
         return 0
     try:
@@ -77,7 +70,6 @@ def merge_tied_token_tables(model: Any) -> int:
 
 
 def file_mapped(tensor: Any) -> bool:
-    """Whether a contiguous CPU tensor's bytes lie inside one file-backed mapping (Linux ``/proc/self/maps``)."""
     if not sys.platform.startswith("linux"):
         return False
     try:
@@ -117,14 +109,7 @@ def plain_host_table(tensor: Any) -> bool:
 
 
 def keep_on_host(model: Any, mapped_only: bool = True) -> int:
-    """Pin ``model``'s input embedding to its file mapping; returns the table's bytes, 0 when not applicable.
-
-    ``mapped_only=False`` also keeps a plain host table (any table off Linux), for callers making no host copy.
-
-    The ids go to wherever the table is at call time and the rows to the encode device the caller last named with
-    ``set_device``. That device is never inferred from another parameter: a layer-streamed encode leaves every decoder
-    layer on the host until its own forward starts. Callers that copy or move the encoder's host tensors skip modules
-    for which ``is_host_embedding`` holds."""
+    """Callers that copy or move the encoder's host tensors must skip ``is_host_embedding`` modules."""
     if not enabled() or model is None:
         return 0
     try:
@@ -164,7 +149,7 @@ def widens_rows(module: Any) -> bool:
 
 
 def widen_rows(emb: Any, compute_dtype: Any) -> bool:
-    """Keep ``emb``'s bf16 / fp16 table and widen only its gathered rows to float32; False: the caller widens it."""
+    """Returns False when the caller must widen the table."""
     try:
         import torch
         import torch.nn.functional as F
@@ -221,7 +206,7 @@ def unwiden_rows(emb: Any, dtype: Any) -> None:
 
 
 def set_device(model: Any, device: Any) -> bool:
-    """Name the device the next encode computes on (rows are sent there); whether the host table is engaged."""
+    """Call per encode; the device is never inferred, as layer streaming leaves layers on the host."""
     try:
         import torch
 
@@ -235,7 +220,6 @@ def set_device(model: Any, device: Any) -> bool:
 
 
 def release(model: Any) -> bool:
-    """Undo ``keep_on_host`` (the table stays where it is); whether it was on."""
     try:
         emb = model.get_input_embeddings()
     except Exception:  # noqa: BLE001

@@ -8,7 +8,7 @@ import type { LoadedModelEntry } from "@/features/loaded-models";
 import type { ScheduledTask } from "@/features/scheduled-tasks/api";
 import { create } from "zustand";
 
-/** Excludes "full" so the palette never bypasses the Full Access confirmation dialog. */
+/** No "full": it skips the Full Access confirmation. */
 export const PALETTE_PERMISSION_MODES = ["ask", "auto", "off"] as const;
 
 export type DirectPermissionMode = (typeof PALETTE_PERMISSION_MODES)[number];
@@ -39,12 +39,10 @@ function isEjectFreed(outcome: EjectOutcomeLike): boolean {
   return outcome.status === "ejected" || outcome.status === "alreadyFree";
 }
 
-/** Module state: the palette unmounts on close while an unload runs on. */
 export const usePaletteUnloadStore = create<{ running: boolean }>(() => ({
   running: false,
 }));
 
-/** One palette unload at a time: a second stop-chats prompt declines the first. */
 export async function runPaletteUnload<T>(
   action: () => Promise<T>,
 ): Promise<T | undefined> {
@@ -57,7 +55,7 @@ export async function runPaletteUnload<T>(
   }
 }
 
-/** Ejects sequentially so stop-chat prompts can't cancel each other. */
+/** Sequential, or stop-chat prompts cancel each other. */
 export async function unloadAllLoadedModels(
   entries: readonly LoadedModelEntry[],
   eject: (entry: LoadedModelEntry) => Promise<EjectOutcomeLike>,
@@ -154,7 +152,7 @@ export function scheduledTaskKeywords(
   return keywords;
 }
 
-/** Wall-clock deadline so 120-240 Hz displays don't expire before the 180 ms exit animation. */
+/** Wall-clock deadline, so 120-240 Hz displays don't expire before the exit animation ends. */
 export function scheduleAfterModalClose(
   action: () => void,
   isModalStillOpen: () => boolean,
@@ -175,7 +173,6 @@ export function scheduleAfterModalClose(
   scheduleFrame(step);
 }
 
-/** Retries across animation frames because lazy routes (e.g. ChatPageSlot) register shortcuts after navigation. */
 export function retryShortcutUntilHandled(
   attempt: () => boolean,
   shouldContinue: () => boolean = () => true,

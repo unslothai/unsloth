@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spilled Qwen4 behind a weak PCIe link on a many-core host keeps the --fit split's CPU experts."""
-
 from __future__ import annotations
 
 import functools
@@ -21,11 +19,8 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 @pytest.mark.parametrize(
     "share, link_gbps, threads, expected",
     [
-        # RTX 5060 8 GB, PCIe 3 x8, 64 threads, UD-Q4_K_XL: CPU experts won.
         (0.114, 7.88, 64, True),
-        # Same box, UD-IQ3_XXS: the cache won.
         (0.184, 7.88, 64, False),
-        # RTX 5060 Ti 8 GB on PCIe 4 x8: the cache won.
         (0.118, 15.75, 64, False),
         (0.120, 7.88, 42, False),
         # Unpriceable inputs keep today's plan.
@@ -187,15 +182,14 @@ def test_inkling_cpu_ngram_keeps_the_verify_batch_under_32_rows(caps, flags, env
 @pytest.mark.parametrize(
     "links, gpu_ids, expected",
     [
-        # RTX 3090 on PCIe 3 x4 beside an RTX 6000 Ada on PCIe 4 x16: only the 3090's own link counts.
+        # Only a selected GPU's own link counts.
         ({0: 31.5, 1: 3.94}, [1], lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK),
         ({0: 31.5, 1: 3.94}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
         ({0: 31.5, 1: 3.94}, [0, 1], lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK),
-        # PCIe 4 x2 has the measured bandwidth; PCIe 3 x8 and 4 x4 are unmeasured and keep the default.
+        # PCIe 3 x8 and 4 x4 are unmeasured and keep the default share.
         ({0: 3.938}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK),
         ({0: 7.88}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
         ({0: 7.876}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
-        # An unreadable link on any selected GPU keeps the default share.
         ({}, [0], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
         ({0: 3.94}, [2], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
         ({0: 3.94}, [0, 2], lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA),
@@ -211,7 +205,7 @@ def test_a_weak_link_on_a_selected_gpu_keeps_a_larger_expert_cache(
 
 @pytest.mark.parametrize("pci_indices", [False, None])
 def test_cuda_ordinals_keep_the_default_share(monkeypatch, pci_indices):
-    # MIG listings and the torch / HIP fallbacks report ordinals, which nvidia-smi's index does not name.
+    # MIG and torch / HIP fallbacks report ordinals, which nvidia-smi's index does not name.
     monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", pci_indices)
     monkeypatch.setattr(
         LlamaCppBackend, "_nvidia_host_links", staticmethod(lambda: {0: 3.94, 1: 3.94})
@@ -261,7 +255,7 @@ def test_a_reachable_weak_link_share_keeps_its_context():
 
 
 def test_an_unreachable_weak_link_share_keeps_the_default_share():
-    # Regression: 0.875 fails even at the 64K floor; Auto used to drop there and step KV to q8_0.
+    # Regression: an unreachable share must not make Auto drop to the 64K floor and q8_0 KV.
     cap_of, calls = _fake_cap(_linear_share(0.854))
     got, share = lc._weak_link_cache_cap(cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872)
     assert calls == [

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Absolute viewport coordinates, not a transform, so the position survives reloads and can be clamped.
-
 import {
   isDegenerateBox,
   nudgeDelta,
@@ -13,7 +11,6 @@ export type DragPosition = { left: number; top: number };
 
 const MARGIN = 8;
 
-// Below this a press is a click, so the pill can be both drag handle and expand button.
 const DRAG_THRESHOLD_PX = 4;
 
 function clamp(value: number, min: number, max: number): number {
@@ -46,7 +43,7 @@ export function passedDragThreshold(dx: number, dy: number): boolean {
   return Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX;
 }
 
-/** Non-button handles get no click, so they must clear the sentinel here or the pill's next click is swallowed. */
+/** Non-button handles get no click, so clear the sentinel. */
 export function sentinelAfterSettle(moved: boolean, clickFollows: boolean): boolean {
   return moved && clickFollows;
 }
@@ -82,11 +79,9 @@ function store(key: string, position: DragPosition | null): void {
 
 export type UseDragPosition = {
   position: DragPosition | null;
-  /** Callback ref: the reclamp effect must re-run when the node appears. */
   panelRef: (node: HTMLDivElement | null) => void;
   startDrag: (event: React.PointerEvent<HTMLElement>) => void;
   dragging: boolean;
-  /** True once, for the click ending a drag; reading clears it so keyboard activation still works. */
   justDragged: () => boolean;
   element: HTMLDivElement | null;
   nudge: (event: React.KeyboardEvent<HTMLElement>) => boolean;
@@ -96,11 +91,10 @@ export type UseDragPosition = {
 type Fit = { width: number; height: number; viewport: Viewport };
 
 export function useDragPosition(storageKey: string): UseDragPosition {
-  // User's spot; clamps never write back, so a shrink or 0x0 minimize cannot lose it.
+  // Clamps never write back, so shrinking keeps the chosen spot.
   const [chosen, setPosition] = useState<DragPosition | null>(() =>
     typeof window === "undefined" ? null : readStored(storageKey),
   );
-  // Zero size until measured keeps a wider-screen spot's top-left corner in view before first paint.
   const [fit, setFit] = useState<Fit>(() => ({
     width: 0,
     height: 0,
@@ -113,12 +107,10 @@ export function useDragPosition(storageKey: string): UseDragPosition {
         : null,
     [chosen, fit],
   );
-  // Held from pointerdown to pointerup; dragging only once past the threshold.
   const [pressing, setPressing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const movedRef = useRef(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // The card renders nothing until the first poll, so the effect's first run sees a null ref.
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
   const attachPanel = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
@@ -136,11 +128,10 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     lastTop: number;
     clickFollows: boolean;
   } | null>(null);
-  // Drag paints via the DOM, not state, so a frame costs no render.
   const frameRef = useRef(0);
   const pendingRef = useRef<{ dx: number; dy: number } | null>(null);
 
-  // Return the same object when unchanged: this runs from a ResizeObserver and would loop forever.
+  // Return the same object when unchanged, or the ResizeObserver loops forever.
   const reclamp = useCallback((width: number, height: number) => {
     const view = viewport();
     if (isDegenerateBox(view)) return;
@@ -154,9 +145,6 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     );
   }, []);
 
-  // A shrunk window or a grown panel would strand it off screen; deliberately not keyed on
-  // position, since keying on it tore down and rebuilt the observer every drag frame; reclamp
-  // returns the same object when unchanged.
   useEffect(() => {
     if (!panelEl) return;
     const measure = () => {
@@ -180,7 +168,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     (event: React.PointerEvent<HTMLElement>) => {
       const panel = panelRef.current;
       if (event.button !== 0 || !panel) return;
-      // Without capture a pointerup over another window is never delivered.
+      // Without capture, pointerup over another window is lost.
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
@@ -232,13 +220,12 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     applyPending();
   }, [applyPending]);
 
-  // Written to the node as well as state so dropping cannot flash at the old spot.
   const settle = useCallback(() => {
     if (frameRef.current) {
       cancelAnimationFrame(frameRef.current);
       frameRef.current = 0;
     }
-    // Fold in an owed frame, or a mid-flick release lands behind the pointer.
+    // Apply an owed frame, or a mid-flick release lands behind the pointer.
     applyPending();
     const session = sessionRef.current;
     const panel = panelRef.current;
@@ -253,7 +240,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     if (moved && session) {
       const landed = { left: session.lastLeft, top: session.lastTop };
       setPosition(landed);
-      // Persist only user-chosen positions; persisting a reclamp let a small window overwrite a large one's.
+      // Persist only user-chosen spots: persisting a reclamp would overwrite a large window's spot.
       store(storageKey, landed);
     }
     movedRef.current = sentinelAfterSettle(
@@ -265,7 +252,6 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     setDragging(false);
   }, [applyPending, storageKey]);
 
-  // Pin the panel where it sits so the first move does not jump.
   const beginDrag = useCallback((left: number, top: number) => {
     movedRef.current = true;
     setDragging(true);
@@ -276,7 +262,6 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     (event: PointerEvent) => {
       const session = sessionRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
-      // Released somewhere unseen: end the drag.
       if (event.buttons === 0) {
         settle();
         return;

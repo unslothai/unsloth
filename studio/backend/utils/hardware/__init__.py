@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hardware detection and GPU utilities."""
-
 from typing import Optional
 
 from . import hardware as _hardware
@@ -23,7 +21,11 @@ from .hardware import (
     cpu_frequency_mhz,
     npu_load_percent,
     get_visible_gpu_utilization,
+    device_free_vram_gb,
+    rocm_windows_apu_card_bytes,
     rocm_windows_apu_free_bytes,
+    rocm_windows_apu_own_free_bytes,
+    rocm_windows_apu_own_memory,
     rocm_windows_free_is_untrusted,
     trusted_mem_get_info,
     get_backend_visible_gpu_info,
@@ -61,32 +63,27 @@ from .vram_estimation import (
 
 
 def ensure_hardware_detected(epoch: Optional[int] = None) -> DeviceType:
-    """Pass the epoch through: dropping it raises in the warm's _run_stage and leaves detection undone."""
+    """Pass the epoch through: dropping it raises in the warm's _run_stage, leaving detection undone."""
     return _hardware.ensure_hardware_detected(epoch)
 
 
 def start_background_detection() -> None:
-    """Put detection on a daemon thread if nothing is running it yet."""
     _hardware.start_background_detection()
 
 
 def export_capability() -> dict:
-    """Return live export capability from the hardware module."""
     return _hardware.export_capability()
 
 
 def video_capability() -> dict:
-    """Return live video-generation capability from the hardware module."""
     return _hardware.video_capability()
 
 
 def amd_driver_warning_report() -> dict:
-    """Return the AMD driver idle-eviction notice, if the startup check flagged one."""
     return _hardware.amd_driver_warning_report()
 
 
 def get_torch_device_str() -> str:
-    """Return the torch device string ("cuda", "xpu", "cpu") for the detected hardware."""
     return _hardware.get_torch_device_str()
 
 
@@ -113,7 +110,11 @@ __all__ = [
     "cpu_frequency_mhz",
     "npu_load_percent",
     "get_visible_gpu_utilization",
+    "device_free_vram_gb",
+    "rocm_windows_apu_card_bytes",
     "rocm_windows_apu_free_bytes",
+    "rocm_windows_apu_own_free_bytes",
+    "rocm_windows_apu_own_memory",
     "rocm_windows_free_is_untrusted",
     "trusted_mem_get_info",
     "get_backend_visible_gpu_info",
@@ -149,8 +150,7 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    """Resolve IS_ROCM lazily so callers see the live value detect_hardware()
-    sets in hardware.py."""
+    """Lazy so callers see the live value detect_hardware() sets."""
     if name == "IS_ROCM":
         return getattr(_hardware, "IS_ROCM")
     raise AttributeError(name)

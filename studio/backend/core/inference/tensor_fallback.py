@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tensor-parallel to layer-split fallback for GGUF loads; kept free of FastAPI/httpx for unit tests."""
-
 from __future__ import annotations
 
 import logging
@@ -44,7 +42,7 @@ async def load_with_tensor_fallback(
     cancelled: Optional[Callable[[], bool]] = None,
     on_fallback: Optional[Callable[[], None]] = None,
 ) -> bool:
-    """Retry failed tensor-split load as --split-mode layer; a hard crash counts as failure, a user cancel is not retried, LLAMA_ARG_SPLIT_MODE=tensor is covered."""
+    """Retries a failed or crashed tensor split (LLAMA_ARG_SPLIT_MODE too) as layer split, but not a user cancel."""
     tensor_requested = _effective_tensor_parallel(extra_args, requested_tensor)
     fallback = tensor_split_fallback_enabled()
     try:
@@ -58,7 +56,6 @@ async def load_with_tensor_fallback(
     if success or not tensor_requested:
         return success
 
-    # Cancelled, not unsupported: do not relaunch.
     if cancelled is not None and cancelled():
         return success
     if not fallback:

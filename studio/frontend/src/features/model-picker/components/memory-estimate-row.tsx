@@ -490,8 +490,7 @@ export function MemoryEstimateRow({
             value={formatMemoryGb(estimate.projectorRuntimeBytes)}
           />
         )}
-        {/* Streamed: outside Weights and Total, only the rows in use page in. Resident:
-            already inside Weights, so the note says so rather than adding it twice. */}
+        {/* Resident lookup tables are already inside Weights. */}
         {(estimate.lookupTableBytes ?? 0) > 0 && (
           <MemoryBreakdownLine
             label={t("modelConfigPage.memoryEstimate.lookupTables")}

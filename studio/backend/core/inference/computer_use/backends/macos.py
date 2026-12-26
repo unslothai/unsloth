@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Any, Optional
 
+from ..keys import chord_char, is_shortcut, layout_chord
 from .base import Backend, BackendError, Display, FrontWindow
 
 _EVENT_TAP_HID = 0
@@ -43,9 +46,12 @@ _KEYCODES = {
     "f16": 106, "f17": 64, "f18": 79, "f19": 80, "f20": 90,
 }  # fmt: skip
 
+_LAYOUT_TTL_S = 3.0
+
 _WINDOW_LIST_ON_SCREEN = 1
 _WINDOW_LIST_NO_DESKTOP = 16
 _DOCK_LEVEL = 20
+_SYSTEM_LAYERS = ("Dock", "Window Server")
 _CF_NUMBER_SINT64 = 4
 _CF_UTF8 = 0x08000100
 # Events posted back to back can arrive out of order.
@@ -124,6 +130,7 @@ class MacBackend(Backend):
     name = "macos"
     shortcut_modifier = "cmd"
     os_name = "macOS"
+    _layout: Optional[tuple[float, dict]] = None
 
     def __init__(self) -> None:
         self._lib, self._cf = _load()
@@ -297,21 +304,56 @@ class MacBackend(Backend):
             self._lib.CGEventSetFlags(event, flags)
         self._post(event)
 
+    def _key_layout(self) -> dict[str, dict[str, list]]:
+        """The input source API needs the main thread, so a helper process asks."""
+        cached = self._layout
+        if cached is not None and time.monotonic() - cached[0] < _LAYOUT_TTL_S:
+            return cached[1]
+        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_keylayout.py")
+        try:
+            done = subprocess.run(
+                [sys.executable, "-I", helper],
+                stdin = subprocess.DEVNULL,
+                stdout = subprocess.PIPE,
+                stderr = subprocess.DEVNULL,
+                timeout = 5,
+            )
+            found = json.loads(done.stdout) if done.returncode == 0 else {}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            found = {}
+        self._layout = (time.monotonic(), found)
+        return found
+
     def key(self, mods: tuple[str, ...], key: Optional[str]) -> None:
         self._need("input")
         if key is not None and key not in _KEYCODES:
             raise BackendError(f"the {key} key isn't available on macOS.")
+        code = _KEYCODES[key] if key is not None else None
+        layout = self._key_layout() if key is not None and len(key) == 1 else {}
+        if layout:
+            # Some layouts give other characters while Command is held (Dvorak - QWERTY, Russian).
+            plain, held = layout["plain"], layout["command"] if "cmd" in mods else {}
+            chord = layout_chord(mods, key, lambda char: held.get(char) or plain.get(char))
+            if chord is not None:
+                code, mods = chord
+            elif not is_shortcut(mods):
+                self.type_text(chord_char(mods, key))
+                return
         flags = 0
-        for mod in mods:
-            flags |= _FLAGS[mod]
-            self._key_event(_MODIFIER_KEYS[mod], True, flags)
-        if key is not None:
-            # Explicit flags: a created event otherwise carries whatever the user is holding.
-            self._key_event(_KEYCODES[key], True, flags)
-            self._key_event(_KEYCODES[key], False, flags)
-        for mod in reversed(mods):
-            flags &= ~_FLAGS[mod]
-            self._key_event(_MODIFIER_KEYS[mod], False, flags)
+        pressed: list[str] = []
+        try:
+            for mod in mods:
+                flags |= _FLAGS[mod]
+                pressed.append(mod)
+                self._key_event(_MODIFIER_KEYS[mod], True, flags)
+            if code is not None:
+                # Explicit flags: a created event otherwise carries whatever the user is holding.
+                self._key_event(code, True, flags)
+                self._key_event(code, False, flags)
+        finally:
+            for mod in reversed(pressed):
+                flags &= ~_FLAGS[mod]
+                self._key_event(_MODIFIER_KEYS[mod], False, flags)
 
     def type_text(self, text: str) -> None:
         self._need("input")
@@ -467,11 +509,25 @@ class MacBackend(Backend):
             self._cf.CFRelease(system)
         return pid.value
 
+    def _named(self, window: FrontWindow, title: str) -> FrontWindow:
+        """With the front app's shown name and bundle when the window is its."""
+        app, bundle, pid = self._front_app()
+        front = pid and window.pid == pid
+        return FrontWindow(
+            app if front and app else window.app,
+            bundle if front else window.app_id,
+            title,
+            window.pid,
+            window.bounds,
+        )
+
     def window_at(self, x: float, y: float) -> Optional[FrontWindow]:
         from ..policy import is_own_window, is_security_prompt
 
         dock = 0
-        for layer, _number, window in self._windows():
+        above: Optional[int] = None
+        windows = self._windows()
+        for layer, _number, window in windows:
             if window.bounds is None or not window.contains(x, y):
                 continue
             # A password prompt floats above normal windows, so it is found at any level.
@@ -479,12 +535,22 @@ class MacBackend(Backend):
                 return window
             if layer == _DOCK_LEVEL and window.app == "Dock":
                 dock = window.pid
+            elif layer > 0 and window.app not in _SYSTEM_LAYERS:
+                # Menus and click-through overlays look alike in the list, so the hit test must name the app too.
+                if above is None:
+                    above = self._pid_at(x, y)
+                if window.pid != above:
+                    continue
+                own = [w for at, _n, w in windows if at == 0 and w.pid == above]
+                under = next((w for w in own if w.bounds and w.contains(x, y)), None)
+                if under is not None:
+                    beneath = self._named(under, under.title)
+                    if is_own_window(beneath):
+                        return beneath
+                title = (under or own[0]).title if own else ""
+                return self._named(window, window.title or title)
             if layer == 0:
-                app, bundle, pid = self._front_app()
-                if pid and window.pid == pid:
-                    window = FrontWindow(
-                        app or window.app, bundle, window.title, pid, window.bounds
-                    )
+                window = self._named(window, window.title)
                 # The Dock's window spans the screen; only a hit test tells its icons from Unsloth.
                 if dock and is_own_window(window) and self._pid_at(x, y) == dock:
                     return FrontWindow()

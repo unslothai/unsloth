@@ -13,8 +13,7 @@ type FireworksOpts = {
   zIndex?: number;
 };
 
-// CSP blocks canvas-confetti's blob: worker, so reuse one canvas with useWorker: false; stacking
-// comes from its style.zIndex.
+// CSP blocks canvas-confetti's blob: worker, hence useWorker: false.
 const DEFAULT_FIREWORKS_Z_INDEX = 99999;
 let _sharedCanvas: HTMLCanvasElement | null = null;
 let _sharedFire: ConfettiInstance | null = null;
@@ -48,7 +47,6 @@ export async function fireConfettiFireworks(opts: FireworksOpts = {}) {
   try {
     if (typeof window === "undefined") return;
 
-    // Honor Appearance > Reduce motion first, then the OS preference.
     if (prefersReducedMotion()) return;
 
     const fire = await getSharedFire();
@@ -63,7 +61,7 @@ export async function fireConfettiFireworks(opts: FireworksOpts = {}) {
       startVelocity: 28,
       spread: 360,
       ticks: 58,
-      // Enforced above (incl. the in-app "off" override), so the library must not re-suppress.
+      // Reduced motion is checked above, with the in-app "off" override.
       disableForReducedMotion: false,
     } as const;
 

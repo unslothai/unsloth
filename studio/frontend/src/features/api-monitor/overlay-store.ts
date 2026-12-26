@@ -4,7 +4,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-/** localStorage that cannot throw (private browsing, blocked cookies, opaque origins). */
 const safeStorage = {
   getItem: (name: string): string | null => {
     try {
@@ -31,9 +30,7 @@ const safeStorage = {
 
 interface ApiMonitorOverlayState {
   isOpen: boolean;
-  /** Set on close so the panel does not pop back in the same burst. */
   suppressed: boolean;
-  /** Persisted opt out: when false the panel never opens itself. */
   autoOpen: boolean;
   focusRequestId: string | null;
   open: () => void;
@@ -59,9 +56,9 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
       version: 1,
       storage: createJSONStorage(() => safeStorage),
       partialize: (state) => ({ autoOpen: state.autoOpen }),
-      // Without this a version bump discards the payload and revives a disabled popup.
+      // Else a version bump revives a disabled popup.
       migrate: (persisted) => persisted,
-      // Explicit merge so an older stored payload cannot resurrect `isOpen`.
+      // Old payloads must not set `isOpen`.
       merge: (persisted, current) => ({
         ...current,
         autoOpen:

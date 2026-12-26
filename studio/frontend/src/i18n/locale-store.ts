@@ -15,7 +15,6 @@ export const DEFAULT_LOCALE: Locale = "en";
 export const AUTO_LOCALE = "auto";
 export const LOCALE_STORAGE_KEY = "unsloth_locale";
 export const LOCALE_INITIALIZATION_TIMEOUT_MS = 2_000;
-/** Without a bound, a request that never completes leaves the menu spinning for the session. */
 export const LOCALE_SELECTION_TIMEOUT_MS = 10_000;
 
 export type LocalePreference = Locale | typeof AUTO_LOCALE;
@@ -29,10 +28,9 @@ export type LocaleChangeResult =
 export type SetLocaleOptions = {
   loadMessages?: (locale: Locale) => Promise<void> | undefined;
   signal?: AbortSignal;
-  /** For hydration only: the server already holds this preference, so refusing it would let the
-   * next save push the stale local value back. */
+  /** Hydration only: refusing the server's preference lets a save push back the stale one. */
   adoptOnFailure?: boolean;
-  /** A stalled request rejects nothing, so bound the wait; a late catalog still commits. */
+  /** A late catalog still commits after the timeout. */
   timeoutMs?: number;
 };
 
@@ -45,8 +43,7 @@ let currentLocale: Locale = DEFAULT_LOCALE;
 let pendingPreference: LocalePreference | null = null;
 let pendingPreferenceShouldPersist = false;
 let areListenersActive = false;
-/** Needed because a failed `auto` looks like a successful English one, and a controlled Select
- * cannot re-pick the value it shows. */
+/** A failed `auto` looks like English, and a Select cannot re-pick its shown value. */
 let currentCatalogFailed = false;
 
 export function isLocalePreference(value: unknown): value is LocalePreference {
@@ -73,7 +70,6 @@ function detectLocale(): Locale {
 
 function normalizePreference(value: unknown): LocalePreference {
   if (value === AUTO_LOCALE) return AUTO_LOCALE;
-  // Re-derived from our own table so only known codes are ever persisted.
   const locales = Object.keys(LOCALES) as Locale[];
   return (
     locales.find((locale) => locale === value) ?? DEFAULT_LOCALE_PREFERENCE
@@ -164,8 +160,7 @@ function failPreference(
   if (revision !== preferenceRevision || pendingPreference === null) return;
   pendingPreference = null;
   pendingPreferenceShouldPersist = false;
-  // A rejected pick leaves the flag alone; a refresh of the preference in effect onto a failing
-  // catalog must set it.
+  // A same-preference refresh onto a failing catalog must flag it.
   if (preference === currentPreference && locale !== currentLocale) {
     currentCatalogFailed = true;
   }
@@ -202,7 +197,7 @@ function applyPreference(
       commitFallbackLocale(preference, revision);
       return "failed";
     }
-    // Must not clear the marker an earlier in-flight request relies on.
+    // Keep the marker an earlier in-flight request relies on.
     pendingPreference = previousPending;
     pendingPreferenceShouldPersist = previousPendingPersist;
     return "failed";
@@ -235,7 +230,7 @@ function applyPreference(
   const bounded = new Promise<LocaleChangeResult>((resolve) => {
     const timeout = globalThis.setTimeout(
       () => {
-        // A late load still commits, but drop its map entry or every later pick reuses the dead promise.
+        // Drop the dead promise, or later picks reuse it.
         forgetLocaleLoad(locale, pending);
         if (signal?.aborted) {
           resolve("cancelled");
@@ -263,7 +258,6 @@ function applyPreference(
 function isLocaleStorageEvent(event: StorageEvent): boolean {
   if (event.key !== LOCALE_STORAGE_KEY && event.key !== null) return false;
   if (!event.storageArea || typeof window === "undefined") return true;
-  // Storage access can throw in privacy-restricted contexts.
   try {
     return event.storageArea === window.localStorage;
   } catch {
@@ -277,7 +271,7 @@ function handleStorageEvent(event: StorageEvent): void {
     event.key === null
       ? DEFAULT_LOCALE_PREFERENCE
       : normalizePreference(event.newValue);
-  // Adopted on failure, like hydration: storage already holds this choice. Nothing is written back.
+  // Storage already holds this choice, so adopt it on failure.
   void applyPreference(
     nextPreference,
     false,
@@ -288,7 +282,7 @@ function handleStorageEvent(event: StorageEvent): void {
 }
 
 function handleLanguageChange(): void {
-  // Browser changes may refresh a pending auto request but not supersede an explicit choice.
+  // A browser language change must not supersede an explicit choice.
   const effectivePreference = pendingPreference ?? currentPreference;
   if (effectivePreference !== AUTO_LOCALE) return;
   void applyPreference(effectivePreference, pendingPreferenceShouldPersist);
@@ -386,7 +380,7 @@ export function initializeLocale({
     };
     const timeout = globalThis.setTimeout(
       () => {
-        // As in selection: a late catalog still commits, but drop the dead promise from the map.
+        // Drop the dead promise so a retry reloads.
         forgetLocaleLoad(locale, pending);
         commitFallbackLocale(preference, revision);
         finish();
@@ -435,7 +429,7 @@ export function setLocale(
   }: SetLocaleOptions = {},
 ): LocaleChangeResult | Promise<LocaleChangeResult> {
   const requestedPreference = normalizePreference(preference);
-  // persist stays true: commitFallbackLocale never writes storage, so a failed catalog is not recorded.
+  // persist stays true: a failed catalog never writes storage.
   return applyPreference(
     requestedPreference,
     true,

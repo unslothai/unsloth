@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** "cuda_device": R570+ MIG, ids name GPU instances, not cards. */
 export type GpuIndexKind = "physical" | "vulkan" | "cuda_device";
 
 export interface SystemGpuDevice {
@@ -10,19 +9,15 @@ export interface SystemGpuDevice {
   name: string;
   memoryTotalGb: number;
   memoryFreeGb: number;
-  /** Whether free memory was reported, including a real zero. */
   memoryFreeKnown?: boolean;
   pcieLinkWidth?: number;
   pcieLinkGen?: number;
-  /** A Vulkan iGPU: memoryTotalGb is a capped view of system RAM. Per device, since a mixed
-   * inventory pairs it with a discrete card. */
   sharedMemory: boolean;
   sharedMemoryHostBackedGb?: number | null;
-  /** Device and host are ONE pool (Apple Silicon, ROCm APU). Per device, like sharedMemory. */
+  dedicatedMemoryReported?: boolean;
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;
-  /** ROCm: the llama.cpp prebuilt cannot run it; only GGUF picks drop it. */
   noLlamaKernels?: boolean;
 }
 
@@ -78,7 +73,6 @@ export function pinnableGpuContext(
   };
 }
 
-/** A known namespace still rules out physical IDs even before Vulkan membership is known. */
 export function resolveGpuSelectionContext(
   devices: SystemGpuDevice[] | null,
   forDiffusion = false,
@@ -130,8 +124,7 @@ export function reconcileGpuSelection(
     : { ids: null, indexKind: null };
 }
 
-/** Visible ordinal 0, not the minimum physical `index`: a reordering CUDA_VISIBLE_DEVICES like
- * "3,1" maps ordinal 0 to GPU 3. Older backends without visible_ordinal fall back to `index`. */
+/** Pick visible ordinal 0, as CUDA_VISIBLE_DEVICES may reorder. */
 export function pickLoadDevice<
   T extends { index?: number; visible_ordinal?: number },
 >(devices: T[]): T | undefined {

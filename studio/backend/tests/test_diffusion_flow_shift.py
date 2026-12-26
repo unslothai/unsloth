@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Families sample at ComfyUI's static sigma shift: the loader rebuilds the shipped scheduler."""
-
 from __future__ import annotations
 
 import types
@@ -79,7 +77,7 @@ def test_family_shifts_match_comfy_defaults():
 
 
 def test_qwen_image_edit_2509_keeps_its_template_shift():
-    # Comfy-Org image_qwen_image_edit_2509 uses ModelSamplingAuraFlow 3, the 2511 template 3.1.
+    # Comfy-Org's 2509 edit template uses shift 3, the 2511 template 3.1.
     fam = detect_family("Qwen/Qwen-Image-Edit-2509")
     assert fam.name == "qwen-image-edit"
     assert comfy_flow_shift_for(fam, None, "Qwen/Qwen-Image-Edit-2509", None) == 3.0
@@ -110,10 +108,9 @@ def test_sample_sigmas_follow_the_checkpoint_grid():
     assert install_sample_sigmas(pipe, list(grid)) == grid
     assert pipe_sample_sigmas(pipe) == grid and pipe.config == {}
     assert install_sample_sigmas(_pipe(), None) is None
-    # A malformed grid is refused rather than handed to the scheduler, and the pipe stays untouched.
     for bad in ([0.5, 0.8], [1.5, 0.5], [1.0, "x"], [], 0.5):
         pipe = _pipe()
         assert install_sample_sigmas(pipe, bad) is None
         assert pipe_sample_sigmas(pipe) is None
-    # A pipeline that already carries one (diffusers with #14950) keeps it without reading the file.
+    # diffusers with #14950 already puts sample_sigmas on the pipeline.
     assert install_sample_sigmas(_pipe({"sample_sigmas": [1.0, 0.5]}), None) == (1.0, 0.5)

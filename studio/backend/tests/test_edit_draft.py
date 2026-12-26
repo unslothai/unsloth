@@ -285,6 +285,19 @@ def test_many_similar_lines_keep_their_draft(monkeypatch, tmp_path, row):
     assert f"resumes at replacement line {line}." in payloads[1]["messages"][-2]["content"]
 
 
+def test_a_short_example_shown_twice_keeps_its_draft(monkeypatch, tmp_path):
+    functions = "".join(f"def {n}(x):\n    return %s\n\n" for n in ("load", "store", "parse"))
+    text = "".join(
+        f"## {when}\n\n```python\n{functions.replace('%s', how)}```\n\n"
+        for when, how in (("Before", "x + 1"), ("After", "1 + x"))
+    )
+    payloads = []
+    streams = [_stream("edit_file", _cut(text + "The sec"), "length"), _ANSWER]
+    list(_run(monkeypatch, tmp_path, streams, payloads))
+    note = payloads[1]["messages"][-2]["content"]
+    assert f"resumes at replacement line {text.count(chr(10)) + 1}." in note
+
+
 def test_remaining_lines_that_go_round_leave_the_draft_as_it_was(monkeypatch, tmp_path):
     lines = json.dumps(dict(lines = (_METHODS * 60).split("\n")))[:-9]
     streams = [

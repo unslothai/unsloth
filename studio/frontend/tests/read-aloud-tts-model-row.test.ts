@@ -12,7 +12,7 @@ const en = readSrc("i18n/locales/en.ts");
 const audioSource = readAudioWorkspaceSource();
 
 test("the studio TTS row offers the Audio page it tells the user to use", () => {
-  // Settings is a modal, so it must close or Audio opens behind it.
+  // Settings is a modal; close it or Audio opens behind.
   assert.match(
     source,
     /label=\{t\("settings\.voice\.readAloud\.modelLabel"\)\}[\s\S]*?useSettingsDialogStore\.getState\(\)\.closeDialog\(\);[\s\S]{0,200}?void navigate\(\{\s*to: "\/audio",/,
@@ -22,17 +22,15 @@ test("the studio TTS row offers the Audio page it tells the user to use", () => 
 });
 
 test("the row lands on the TTS selector, not the mode Audio was left in", () => {
-  // AudioPage stays mounted and keeps its `mode`, so plain /audio can show the wrong selector.
+  // AudioPage stays mounted, so plain /audio may show the wrong mode.
   assert.match(
     source,
     /to: "\/audio",\s*search: \{ task: "text-to-speech" \},/,
   );
-  // Audio ignored a task without a model, so the task names the page via the busy gate.
   assert.match(
     audioSource,
     /const urlWorkflow = audioRouteIntent\(routeSearch\);[\s\S]*?audioWorkflowUrlAction\(\{\s*urlWorkflow,/,
   );
-  // Refused switch keeps the parameter so the retry rides busy dep; a success drops the task.
   assert.match(
     audioSource,
     /if \(!transitionWorkflow\(action\.workflow\)\) return;\s*lastSyncedWorkflow\.current = action\.workflow;[\s\S]{0,120}?void navigateSelf\(\{\s*to: "\/audio",\s*search: \{ workflow: action\.workflow \},\s*replace: true,\s*\}\);/,
@@ -57,12 +55,10 @@ test("a studio preview shows the generate wait instead of an idle button", () =>
     source,
     /if \(controller\.signal\.aborted\) \{\s*releaseTtsAudioUrl\(url\);\s*return;\s*\}\s*setPreparingPreview\(false\);/,
   );
-  // Every other exit goes through markPreviewing, so clearing there covers them all.
   assert.match(
     source,
     /previewingRef\.current = value;\s*setPreviewing\(value\);[\s\S]*?if \(!value\) setPreparingPreview\(false\);/,
   );
-  // Preparing outranks previewing: both are true during the wait.
   assert.match(
     source,
     /\{preparingPreview \? \([\s\S]*?<Spinner[\s\S]*?preparingAction"\)\}[\s\S]*?\) : previewing \? \(/,

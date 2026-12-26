@@ -48,10 +48,6 @@ def sha256_of(path: str, chunk: int = 64 << 20) -> str:
 
 
 def _record_v1_facts(facts: list):
-    """Wrap the legacy decoder so each v1 weight's facts are recorded before it is rebuilt (torchao >= 0.18).
-
-    Patches a module global for the duration of one read, so conversions must not run concurrently in one
-    process (this is a single-threaded CLI)."""
     from core.inference import prequant_legacy_int8 as legacy
 
     original = legacy._rebuild_weight
@@ -65,7 +61,6 @@ def _record_v1_facts(facts: list):
 
 
 def _v1_facts_of(w, standins = None) -> dict:
-    """The INT8_V1_FACTS view of one v1 weight (a real torchao object or the decoder's stand-in)."""
     from core.inference.prequant_legacy_int8 import _ACT_QUANT, _LAYOUT
 
     state = getattr(w, "__dict__", {})
@@ -77,7 +72,6 @@ def _v1_facts_of(w, standins = None) -> dict:
     domain = getattr(aqt, "zero_point_domain", None)
     layout = getattr(impl, "_layout", None)
     if standins is not None:
-        # torchao >= 0.18 read the pickle into stand-ins registered under the v1 names: report those names.
         if act is standins.get(_ACT_QUANT):
             act = _ACT_QUANT
         if isinstance(layout, standins.get(_LAYOUT, ())):
@@ -97,7 +91,6 @@ def _v1_facts_of(w, standins = None) -> dict:
 
 
 def _to_int8_tensor_dict(state_dict: dict, facts: list) -> dict:
-    """torchao <= 0.17 hands back v1 objects: record their facts and rebuild them as Int8Tensor to flatten."""
     from core.inference.prequant_legacy_int8 import (
         LEGACY_INT8_CLASS_NAMES,
         _ACT_QUANT,
@@ -122,7 +115,6 @@ def _to_int8_tensor_dict(state_dict: dict, facts: list) -> dict:
 
 
 def _canonical(value):
-    """``(class name, {attr: tensor or value})`` of a weight, recursing into torchao subclasses."""
     import torch
 
     if type(value) is torch.Tensor:
@@ -140,7 +132,6 @@ def _same(a, b) -> bool:
     if isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor):
         if a.dtype != b.dtype or tuple(a.shape) != tuple(b.shape):
             return False
-        # Raw bytes, not torch.equal (-0.0 == 0.0, NaN != NaN); flatten 0-dim tensors first.
         return a.numel() == 0 or torch.equal(
             a.detach().contiguous().cpu().reshape(-1).view(torch.uint8),
             b.detach().contiguous().cpu().reshape(-1).view(torch.uint8),
@@ -153,7 +144,6 @@ def _same(a, b) -> bool:
 
 
 def compare_state_dicts(reference: dict, candidate: dict) -> list:
-    """Keys whose class, attributes or tensor bytes differ (empty = bit-identical)."""
     bad = sorted(set(reference) ^ set(candidate))
     for key in reference:
         if key in candidate and not _same(_canonical(reference[key]), _canonical(candidate[key])):
@@ -162,10 +152,6 @@ def compare_state_dicts(reference: dict, candidate: dict) -> list:
 
 
 def _untie(flat: dict) -> dict:
-    """safetensors refuses tensors that share storage (tied embeddings): write each one as its own copy.
-
-    Studio's text-encoder loader re-ties after ``load_state_dict`` (``tie_weights``), exactly as it does for the
-    published safetensors encoders, so the copy costs disk only."""
     seen: set = set()
     out = {}
     for key, value in flat.items():
@@ -180,7 +166,6 @@ def _untie(flat: dict) -> dict:
 
 
 def tied_copies(state_dict: dict) -> dict:
-    """``{alias: source}`` for keys that share storage, shape and stride with an earlier key (a tied embedding)."""
     seen: dict = {}
     aliases = {}
     for key, value in state_dict.items():
@@ -203,7 +188,6 @@ def tied_copies(state_dict: dict) -> dict:
 def write_plain_safetensors(
     path: str, *, fmt: str, state_dict: dict, metadata: dict, extra: dict
 ) -> None:
-    """The torchao-free plain layout ``load_plain_prequant_safetensors`` reads (text encoders)."""
     import torch
     from safetensors.torch import save_file
 
@@ -274,14 +258,13 @@ def convert(
         pass
     source["converter_torch"] = torch.__version__
 
-    # Read as Studio does (allowlisted weights_only); on torchao >= 0.18 v1 int8 loads as Int8Tensor.
     facts: list = []
     restore = _record_v1_facts(facts)
     try:
         if str(src).lower().endswith(".safetensors"):
             ckpt = dp._load_prequant_checkpoint(src, map_location = "cpu", mmap = True)
         else:
-            # Bypasses Studio's nvfp4 pickle refusal: the only way a local nvfp4 .pt becomes .safetensors.
+            # Deliberately bypasses the nvfp4 pickle refusal.
             ckpt = dp._torch_load_prequant(src, map_location = "cpu", mmap = True)
     finally:
         restore()
@@ -294,10 +277,7 @@ def convert(
     if is_te:
         written = state_dict
         if drop_tied:
-            # Store a tied embedding once (UMT5's encoder.embed_tokens.weight is shared.weight): the TE loader fills
-            # the alias from the model's own tie (diffusion_te_prequant._fill_tied_aliases). Older readers refuse such
-            # a file and load the dense encoder, so only use it for an encoder no older release was pointed at.
-            # A tied lm_head stays: the loader never fills a head alias (whether a head is tied is per config).
+            # Older readers refuse deduped files (use only for new encoders). TE's loader never refills lm_head: keep it.
             dropped = {
                 alias: key
                 for alias, key in tied_copies(state_dict).items()
@@ -351,7 +331,6 @@ def convert(
             header[ps.UNSLOTH_ROOT_KEYS_KEY] = json.dumps([str(k) for k in roots])
         save_file(_untie(dict(flat)), dst, metadata = header)
         back = ps.load_prequant_safetensors(dst, mmap = True)
-    # Bit-identity against the .pt as this install reads it.
     bad = compare_state_dicts(state_dict, back["state_dict"])
     if bad:
         raise AssertionError(f"{dst}: {len(bad)} tensors differ from {src}, e.g. {bad[:3]}")

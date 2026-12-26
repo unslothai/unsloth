@@ -30,13 +30,13 @@ import type { KnowledgeBase } from "../types/rag";
 import { EmbeddingModelMenuChip, EmbeddingModelMenuList } from "./embedding-model-menu-picker";
 import { KnowledgeBaseDialog } from "./knowledge-base-dialog";
 
-// Dims but stays interactive (so retrieval can be turned off) while the model cannot run it.
+// Dims while the model cannot run retrieval, but stays interactive so it can still be turned off.
 export function KnowledgeBaseComposerButton({
   side = "bottom",
   hasFilesPanel = true,
 }: {
   side?: "top" | "bottom";
-  /** False in Compare, which renders no files panel to show. */
+  /** False in Compare, which has no files panel. */
   hasFilesPanel?: boolean;
 } = {}) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
@@ -47,18 +47,15 @@ export function KnowledgeBaseComposerButton({
   const ragPanelHidden = useChatRuntimeStore((s) => s.ragPanelHidden);
   const setRagPanelHidden = useChatRuntimeStore((s) => s.setRagPanelHidden);
   const ragPanelFileCount = useChatRuntimeStore((s) => s.ragPanelFileCount);
-  // The embedding model is a server setting only the owner can change.
   const isOwner = useIsAccountOwner();
 
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
   const [kbsLoaded, setKbsLoaded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  // The embedding list replaces the source list in the same menu.
   const [view, setView] = useState<"source" | "embedding">("source");
   const contentRef = useRef<HTMLDivElement>(null);
   const shownViewRef = useRef(view);
-  // A swap unmounts the focused item while the menu stays open, which strands focus outside it and
-  // kills arrow keys. Focus the new view's first item, as Radix does on open.
+  // A view swap strands focus outside the menu and kills arrow keys, so refocus.
   useLayoutEffect(() => {
     if (shownViewRef.current === view) return;
     shownViewRef.current = view;
@@ -87,8 +84,7 @@ export function KnowledgeBaseComposerButton({
     return subscribeKnowledgeBasesChanged(() => void refresh());
   }, [refresh]);
 
-  // Gate on kbsLoaded, not kbs.length: deleting the last KB empties the list and would leave a
-  // ghost kb_id selected.
+  // Not kbs.length: deleting the last KB would leave a ghost kb_id selected.
   useEffect(() => {
     if (
       kbsLoaded &&
@@ -161,7 +157,6 @@ export function KnowledgeBaseComposerButton({
             <EmbeddingModelMenuList onBack={() => setView("source")} />
           ) : (
             <>
-            {/* The way back to a panel its X hid, while retrieval carries on. */}
             {ragPanelHidden && hasFilesPanel ? (
               <>
                 <DropdownMenuItem onSelect={() => setRagPanelHidden(false)} className="gap-2.5">

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The roster's cleaned document names are cached, with the same text as a fresh cleanup."""
+"""Cached cleaned roster names must match a fresh cleanup."""
 
 import asyncio
 

@@ -5,13 +5,12 @@ export const IMAGE_SLOT_DRAG_TYPE = "application/x-unsloth-image-slot";
 
 const NATIVE_IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif"];
 
-// The desktop shell reports the drop natively, after dragend.
 const NATIVE_DROP_GRACE_MS = 1000;
 
 let draggedSlotImage: string | null = null;
 let endedAt: number | null = null;
 
-// Capture runs before the slot's own onDragStart re-arms it.
+// Capture phase: clears drag state before the slot's onDragStart sets it again.
 if (typeof document !== "undefined") {
   document.addEventListener(
     "dragstart",
@@ -46,7 +45,6 @@ export function classifyNativeImageDrop(
   path: string | undefined,
 ): NativeImageDrop {
   if (!path) return "none";
-  // An image dragged out of the page reaches the native handler as its URL, not a file.
   if (/^(data|blob|https?):/i.test(path)) return "in-app";
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return NATIVE_IMAGE_EXTS.includes(ext) ? "image" : "unsupported";

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Refuse, from config.json alone, an architecture neither installed mlx-vlm nor mlx-lm can build."""
-
 from __future__ import annotations
 
 import re
@@ -13,7 +11,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# mlx-vlm appends "No module named 'mlx_vlm.speculative.drafters.<type>'": a registry search, not a drafter load (#18972).
+# mlx-vlm's appended "No module named ...drafters.<type>" is a registry search, not a drafter load (#18972).
 _UPSTREAM_UNSUPPORTED = re.compile(r"Model type ([A-Za-z0-9_.\-]+) not supported")
 
 _FAMILY_HINTS = {
@@ -22,7 +20,7 @@ _FAMILY_HINTS = {
         "Use the GGUF build instead: unsloth/Inkling-2-Mini-GGUF."
     ),
 }
-# Kept clear of routes.inference._NOT_SUPPORTED_HINTS, which would wrap this message in a generic one.
+# Must avoid routes.inference._NOT_SUPPORTED_HINTS, which would rewrap it.
 _GENERIC_HINT = (
     "Update Unsloth once a newer mlx-vlm or mlx-lm adds it, or use a GGUF build of this model."
 )
@@ -76,7 +74,6 @@ def install_mlx_model_aliases() -> None:
 
 
 def unsupported_model_type(config) -> Optional[str]:
-    """The ``model_type`` neither installed mlx-vlm nor mlx-lm has a module for, else None (also if inconclusive)."""
     if not isinstance(config, dict) or config.get("model_file"):
         return None
     install_mlx_model_aliases()

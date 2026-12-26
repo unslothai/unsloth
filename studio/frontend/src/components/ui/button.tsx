@@ -17,19 +17,17 @@ export const buttonVariants = cva(
         default: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
         dark: "bg-action text-background hover:bg-action/85",
         primary: "bg-primary text-primary-foreground hover:bg-primary/80",
-        // Filled, not bordered: a border is reserved for fields and value pickers (`picker`).
+        // A border is reserved for fields and `picker`.
         outline:
           "btn-fill hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
-        // A menu trigger that shows the current value, dressed as a select trigger.
         picker:
           "border-border bg-background hover:bg-accent/50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] hover:text-foreground aria-expanded:text-foreground",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:
           "hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 aria-expanded:bg-muted aria-expanded:text-foreground",
-        // Neutral grey at rest, unlike `secondary`, whose token carries a hue in some themes.
         muted: "bg-muted text-foreground hover:bg-muted/80",
-        // Rebinds --destructive on the button so callers' destructive classes share its shade.
+        // Rebinds --destructive so callers' destructive classes share the button's shade.
         destructive:
           "[--destructive:var(--destructive-button)] bg-destructive/10 hover:bg-destructive/15 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 text-destructive focus-visible:border-destructive/40",
         link: "text-foreground underline-offset-4 hover:underline",
@@ -44,12 +42,9 @@ export const buttonVariants = cva(
         "icon-xs": "size-6 [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-8",
         "icon-lg": "size-10",
-        // Screen actions (startup, update): taller than `lg`; height comes from the label.
         hero: "h-auto rounded-full px-5 py-2.5",
       },
     },
-    // Filled: 12px sides, 8px around the label's line at every size; icons add no height. A trailing
-    // icon (a dropdown chevron) gets 15px on the label side and 14px on its own, as its glyph sits inset.
     compoundVariants: [
       {
         variant: [
@@ -92,7 +87,7 @@ export function Button({
       data-variant={variant}
       data-size={size}
       className={cn(buttonVariants({ variant, size, className }))}
-      // After Radix's capture handlers, so a wrapping trigger (which skips cancelled events) stays shut.
+      // After Radix's capture handlers, so a wrapping trigger stays shut.
       onPointerDown={
         props.disabled
           ? (event: React.PointerEvent<HTMLButtonElement>) => {

@@ -13,9 +13,7 @@ test("a knowledge base reports embedding progress only while documents are embed
   assert.equal(embeddedSummary({ indexedCount: 2, indexingCount: 1 }), " · 2 of 3 embedded (66%)");
   // Dividing first gives 56.99... for 57 / 100.
   assert.equal(embeddedSummary({ indexedCount: 57, indexingCount: 43 }), " · 57 of 100 embedded (57%)");
-  // Nothing left to embed, even with failed rows: no summary that never reaches 100%.
   assert.equal(embeddedSummary({ indexedCount: 4, indexingCount: 0 }), "");
-  // An older server sends neither count: the row reads as it always did.
   assert.equal(embeddedSummary({}), "");
 });
 
@@ -36,6 +34,5 @@ test("Settings and the chat dialog render the same manager", () => {
 test("the chat bar's retrieval menu opens Knowledge in Settings", () => {
   const menu = readSrc("features/rag/components/knowledge-base-composer-button.tsx");
   assert.match(menu, /openDialog\("knowledge"\);\s*\}\}\s*>\s*Open Knowledge in Settings/);
-  // The existing dialog entry stays, so the chat bar flow is unchanged.
   assert.match(menu, /Manage knowledge bases…/);
 });

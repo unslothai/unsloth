@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export const STT_VOCABULARY_HEADER = "X-Unsloth-Vocabulary";
-// Proxies cap the whole header block at about 8 KB.
+// Proxies cap headers at ~8 KB
 const MAX_ENCODED_VOCABULARY = 3000;
 
 export function sttVocabularyHeader(

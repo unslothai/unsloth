@@ -19,7 +19,6 @@ function publishLevel(level: number): void {
   }
 }
 
-/** Returns an idempotent cleanup function. */
 export function startDictationLevelMeter(
   source: MediaStream,
   onFrame?: FrameListener,
@@ -73,13 +72,12 @@ export function startDictationLevelMeter(
       }
       const rms = Math.sqrt(sum / data.length);
       onFrame?.(rms, performance.now());
-      // Perceptual boost so normal speech remains clearly visible.
+      // Perceptual boost so normal speech is visible.
       publishLevel(Math.min(1, rms * 3.2));
       levelRaf = requestAnimationFrame(tick);
     };
     levelRaf = requestAnimationFrame(tick);
   } catch {
-    // The waveform is cosmetic; recording can continue without Web Audio.
     stop();
   }
 

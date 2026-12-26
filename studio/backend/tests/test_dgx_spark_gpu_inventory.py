@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""nvidia-smi reports memory.total as [N/A] on integrated SoCs, so the card reads as zero capacity."""
-
 from __future__ import annotations
 
 import sys
 import types
 
 import psutil
+import pytest
 import utils.hardware.hardware as hw
 from utils.hardware import nvidia
 
@@ -16,6 +15,11 @@ GIB = 1 << 30
 MIB = 1 << 20
 SPARK_TOTAL_BYTES = 124609 * MIB
 SPARK_TOTAL_GB = round(SPARK_TOTAL_BYTES / GIB, 2)
+
+
+@pytest.fixture(autouse = True)
+def _linux(monkeypatch):
+    monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
 
 
 def test_spark_npu_is_not_a_cuda_gpu_even_when_smi_lists_it(monkeypatch):
@@ -49,8 +53,6 @@ def test_npu_exclusion_keeps_real_gpus_with_unknown_memory_and_physical_ids(monk
 
 
 class _SparkProps:
-    """cudaDeviceProp as torch surfaces it for a GB10."""
-
     name = "NVIDIA GB10"
     total_memory = SPARK_TOTAL_BYTES
     is_integrated = 1
@@ -69,7 +71,7 @@ def _torch_module(props) -> types.SimpleNamespace:
 
 
 def _not_hip(monkeypatch) -> None:
-    """Stub torch as non-HIP: on a ROCm host the real torch would invert every integrated-CUDA assertion."""
+    """Stub non-HIP: real torch on a ROCm host inverts every integrated-CUDA check."""
     monkeypatch.setitem(
         sys.modules, "torch", types.SimpleNamespace(version = types.SimpleNamespace(hip = None))
     )
@@ -89,7 +91,6 @@ def _cuda_host(monkeypatch, props) -> None:
 
 
 def _smi_rows(monkeypatch, memory_total_gb) -> None:
-    """Stand in for nvidia.py's parsed inventory, whose [N/A] total is already a None."""
     monkeypatch.setattr(
         nvidia,
         "_query_gpu_inventory",
@@ -110,7 +111,6 @@ def test_spark_recovers_the_capacity_nvidia_smi_will_not_report(monkeypatch):
 
 
 def test_spark_is_reported_as_one_pool_not_two(monkeypatch):
-    """The recovered total IS system memory, so it must not be added to it."""
     _cuda_host(monkeypatch, _SparkProps())
     _smi_rows(monkeypatch, None)
 
@@ -121,7 +121,6 @@ def test_spark_is_reported_as_one_pool_not_two(monkeypatch):
 
 
 def test_readable_smi_capacity_is_kept_as_is(monkeypatch):
-    """A discrete card answers memory.total, and nothing here may second-guess it."""
     _cuda_host(monkeypatch, _DiscreteProps())
     _smi_rows(monkeypatch, 23.99)
 
@@ -132,7 +131,6 @@ def test_readable_smi_capacity_is_kept_as_is(monkeypatch):
 
 
 def test_torch_fallback_also_flags_the_integrated_pool(monkeypatch):
-    """With nvidia-smi missing entirely the inventory comes from torch; same verdict."""
     _cuda_host(monkeypatch, _SparkProps())
     monkeypatch.setattr(nvidia, "_query_gpu_inventory", lambda caller: None)
 
@@ -152,7 +150,6 @@ def test_rocm_is_not_classified_by_the_cuda_integrated_flag(monkeypatch):
 
 
 def test_a_readable_smi_host_is_classified_but_never_rewritten(monkeypatch):
-    """Readable capacity is classified but never rewritten; a poll must never create a CUDA context."""
     _cuda_host(monkeypatch, _DiscreteProps())
     _smi_rows(monkeypatch, 23.99)
 
@@ -168,7 +165,6 @@ def test_a_readable_smi_host_is_classified_but_never_rewritten(monkeypatch):
 
 
 def test_multi_gpu_smi_host_is_untouched(monkeypatch):
-    """Two discrete cards, both readable: same rows out as in."""
     _cuda_host(monkeypatch, _DiscreteProps())
     monkeypatch.setattr(
         hw,
@@ -192,7 +188,6 @@ def test_multi_gpu_smi_host_is_untouched(monkeypatch):
 
 
 def test_xpu_is_not_classified_by_the_cuda_integrated_flag(monkeypatch):
-    """A same-named field on a future Intel wheel must not rewrite an iGPU's capacity."""
     _not_hip(monkeypatch)
     monkeypatch.setattr(hw, "IS_ROCM", False)
     assert hw._cuda_props_are_integrated(_SparkProps(), "xpu") is False
@@ -201,7 +196,6 @@ def test_xpu_is_not_classified_by_the_cuda_integrated_flag(monkeypatch):
 
 
 def test_an_unsizeable_card_is_still_reported_when_torch_cannot_answer(monkeypatch):
-    """Both sources blank: keep the row nvidia-smi found rather than claim no GPU."""
     _cuda_host(monkeypatch, _SparkProps())
     _smi_rows(monkeypatch, None)
     monkeypatch.setattr(hw, "_torch_get_device_module", lambda: (None, None))
@@ -218,7 +212,6 @@ def _smi_utilization(
     vram_total_gb,
     vram_used_gb = None,
 ) -> dict:
-    """nvidia-smi's utilization rows, whose [N/A] memory columns are already None."""
     payload = {
         "available": True,
         "devices": [
@@ -266,7 +259,6 @@ def test_monitor_sizes_the_spark_instead_of_showing_unknown(monkeypatch):
 
 
 def test_monitor_leaves_a_readable_card_alone(monkeypatch):
-    """A discrete card answers both memory columns, so nothing here may run."""
     _cuda_host(monkeypatch, _DiscreteProps())
     _smi_utilization(monkeypatch, vram_total_gb = 79.65, vram_used_gb = 12.0)
 
@@ -292,7 +284,7 @@ def test_monitor_does_not_size_a_discrete_card_smi_could_not_read(monkeypatch):
 
 
 def test_monitor_reconciliation_creates_no_driver_context(monkeypatch):
-    """The poll runs every 3-5s; mem_get_info would pin ~612 MiB for the process life."""
+    """mem_get_info on a 3-5s poll would pin a CUDA context for the process life."""
     _cuda_host(monkeypatch, _SparkProps())
     _smi_utilization(monkeypatch, vram_total_gb = None)
 
@@ -305,7 +297,7 @@ def test_monitor_reconciliation_creates_no_driver_context(monkeypatch):
 
 
 def test_a_hip_torch_is_never_read_with_the_cuda_rule(monkeypatch):
-    """Ask torch for version.hip directly; IS_ROCM is published only once detection has settled."""
+    """Read version.hip directly; IS_ROCM is published only after detection settles."""
     monkeypatch.setattr(hw, "IS_ROCM", False)
     monkeypatch.setitem(
         sys.modules, "torch", types.SimpleNamespace(version = types.SimpleNamespace(hip = "6.2.0"))
@@ -347,7 +339,6 @@ def _unsized_row(
 
 
 def test_the_system_poll_function_is_the_one_that_gets_repaired(monkeypatch):
-    """/api/system polls get_visible_gpu_utilization, so that is the function the repair must fix."""
     _cuda_host(monkeypatch, _SparkProps())
     _smi_visible_utilization(monkeypatch, [_unsized_row()])
     monkeypatch.setattr(
@@ -363,7 +354,7 @@ def test_the_system_poll_function_is_the_one_that_gets_repaired(monkeypatch):
 
 
 def test_a_uuid_mask_still_reaches_the_reconciliation(monkeypatch):
-    """A UUID or MIG mask gives numeric_ids=None; the join must use visible_ordinal, not a physical id."""
+    """A UUID or MIG mask gives numeric_ids=None: join on visible_ordinal."""
     _cuda_host(monkeypatch, _SparkProps())
     monkeypatch.setattr(
         hw,
@@ -379,14 +370,14 @@ def test_a_uuid_mask_still_reaches_the_reconciliation(monkeypatch):
 
 
 def test_a_mismatched_device_order_refuses_the_join(monkeypatch):
-    """FASTEST_FIRST makes torch ordinals differ from nvidia-smi rows; a mismatched order must refuse."""
+    """FASTEST_FIRST makes torch ordinals differ from nvidia-smi rows."""
     _cuda_host(monkeypatch, _DiscreteProps())
     monkeypatch.setattr(hw, "_cuda_order_matches_smi", lambda: False)
     _smi_rows(monkeypatch, None)
 
     assert hw._integrated_cuda_inventory([0]) == ({}, "index")
 
-    # Keep the SMI rows: the torch fallback labels rows by mask ids, the same wrong join.
+    # Keep the SMI rows: the torch fallback labels rows by mask ids, a wrong join.
     device = hw.get_backend_visible_gpu_info()["devices"][0]
     assert device["name"] == "NVIDIA GB10"
     assert device["memory_total_gb"] is None
@@ -394,9 +385,7 @@ def test_a_mismatched_device_order_refuses_the_join(monkeypatch):
 
 
 def test_a_partial_torch_inventory_never_drops_an_smi_card(monkeypatch):
-    """_torch_get_device_inventory skips a device whose probe failed, so its list can
-    be SHORT rather than empty. A short list must not replace the cards nvidia-smi saw.
-    """
+    """Torch omits a failed device, so a short list must not drop the SMI cards."""
     _cuda_host(monkeypatch, _SparkProps())
     monkeypatch.setattr(
         hw,
@@ -438,7 +427,7 @@ def test_a_partial_torch_inventory_never_drops_an_smi_card(monkeypatch):
 
 
 def test_a_repaired_spark_row_is_marked_shared(monkeypatch):
-    """Set shared_memory on repaired rows: gpu-vram.ts splits pools on that flag alone."""
+    """gpu-vram.ts splits pools on shared_memory alone."""
     _cuda_host(monkeypatch, _SparkProps())
     _smi_rows(monkeypatch, None)
 
@@ -450,7 +439,6 @@ def test_a_repaired_spark_row_is_marked_shared(monkeypatch):
 
 
 def test_a_discrete_card_is_never_marked_shared(monkeypatch):
-    """The flag follows the integrated property, not the repair."""
     _cuda_host(monkeypatch, _DiscreteProps())
     _smi_rows(monkeypatch, None)
 
@@ -461,7 +449,6 @@ def test_a_discrete_card_is_never_marked_shared(monkeypatch):
 
 
 def test_a_known_usage_still_gets_its_percentage(monkeypatch):
-    """A row with known memory.used still needs its total filled, or the percentage stays unknown."""
     _cuda_host(monkeypatch, _SparkProps())
     monkeypatch.setattr(
         psutil,

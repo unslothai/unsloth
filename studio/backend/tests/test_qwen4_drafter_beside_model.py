@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Qwen4 that just fits one NVIDIA card keeps its context, its slots and its DFlash drafter: the 4-bit drafter file goes into the
-memory that Auto keeps free."""
+"""The 4-bit DFlash drafter goes into the memory Auto keeps free."""
 
 from __future__ import annotations
 
@@ -209,7 +208,7 @@ def test_a_small_file_linked_from_elsewhere_is_not_taken(tmp_path):
 
 @pytest.mark.parametrize("swapped, reused", [(True, True), (False, False)])
 def test_a_repeat_load_keeps_the_server_with_the_small_file(tmp_path, swapped, reused):
-    """The request still names the 8-bit file, so without the record every Apply would load the model again."""
+    """The request still names the 8-bit file, so the swap must be recorded."""
     from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 
     model, large, small = (tmp_path / name for name in ("m.gguf", LARGE, SMALL))

@@ -41,6 +41,48 @@ def test_projection_dispatch_and_asymmetric_fallback():
     assert torch.equal(h._int8_project_fp32(*args), out)
 
 
+def test_a_symmetric_activation_never_sums_the_weight():
+    seen = []
+
+    class Codes(torch.Tensor):
+        @classmethod
+        def __torch_function__(
+            cls,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            seen.append(getattr(func, "__name__", ""))
+            return super().__torch_function__(func, types, args, kwargs or {})
+
+    def project(mapping):
+        w = SimpleNamespace(
+            qdata = torch.tensor([[1, -2, 3], [-4, 5, 127]], dtype = torch.int8).as_subclass(Codes),
+            scale = torch.tensor([[0.125], [0.5]]),
+            act_quant_kwargs = SimpleNamespace(mapping_type = SimpleNamespace(name = mapping)),
+        )
+        q = SimpleNamespace(
+            qdata = torch.tensor([[7, -8, 9], [0, 1, -1]], dtype = torch.int8),
+            scale = torch.tensor([[0.5], [3.0]]),
+            zero_point = torch.zeros(2, 1, dtype = torch.int8),
+        )
+        seen.clear()
+        out = h._int8_project_fp32(
+            SimpleNamespace(weight = w, bias = None),
+            (2, 3),
+            torch.float16,
+            q,
+            lambda a, b, xs: (a.int() @ b.as_subclass(torch.Tensor).int()) * xs,
+        )
+        return out.as_subclass(torch.Tensor), "sum" in seen
+
+    want, summed = project("ASYMMETRIC")
+    assert summed
+    got, summed = project("SYMMETRIC")
+    assert torch.equal(got, want) and not summed
+
+
 def test_probe_does_not_cache_oom(monkeypatch):
     error = torch.OutOfMemoryError("test")
 

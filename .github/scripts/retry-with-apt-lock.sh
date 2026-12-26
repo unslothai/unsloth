@@ -1,22 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# Run an apt-using command with a per-attempt timeout, retries and apt fail-fast settings.
-# Waits for and clears all four apt locks an orphaned attempt may hold.
-# Usage:
-#   bash .github/scripts/retry-with-apt-lock.sh apt-get update
-#   bash .github/scripts/retry-with-apt-lock.sh python -m playwright install --with-deps chromium
-# Environment:
-#   RETRY_ATTEMPTS         attempts before giving up   (default 3)
-#   RETRY_ATTEMPT_TIMEOUT  seconds per attempt         (default 480)
-#   APT_ACQUIRE_TIMEOUT    seconds apt waits on a stalled transfer (default 20)
-#   APT_ACQUIRE_RETRIES    apt's own internal retries  (default 3)
-# No `set -e`: this script reads exit codes itself.
+# Retries apt commands and playwright install --with-deps, with per-attempt timeouts.
 set -uo pipefail
 
 ATTEMPTS="${RETRY_ATTEMPTS:-3}"
 ATTEMPT_TIMEOUT="${RETRY_ATTEMPT_TIMEOUT:-480}"
-# dpkg's two locks cover install, lists covers update, archives covers the download cache.
 APT_LOCKS="/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock"
 APT_TIMEOUT="${APT_ACQUIRE_TIMEOUT:-20}"
 APT_RETRIES="${APT_ACQUIRE_RETRIES:-3}"
@@ -29,7 +18,7 @@ fi
 
 have_fuser() { command -v fuser > /dev/null 2>&1; }
 
-# Applied globally so `playwright install --with-deps`, which calls apt indirectly, fails fast too.
+# Global, so apt run by `playwright install --with-deps` fails fast too.
 configure_apt_fail_fast() {
   [ -d /etc/apt/apt.conf.d ] || return 0
   conf="Acquire::Retries \"${APT_RETRIES}\";
@@ -43,7 +32,6 @@ Acquire::ftp::Timeout \"${APT_TIMEOUT}\";"
   echo "apt configured to fail fast: ${APT_TIMEOUT}s transfer timeout, ${APT_RETRIES} internal retries"
 }
 
-# `fuser` on an absent file is an error, so missing lock files are skipped.
 held_apt_locks() {
   held=""
   for lock in $APT_LOCKS; do
@@ -75,8 +63,7 @@ release_apt_locks() {
   sleep 5
 }
 
-# apt fails over only on errors, so a trickling mirror (runner-images #14823) never trips
-# Acquire::*::Timeout; probe each mirror once, fastest first; a failed attempt demotes the leader.
+# apt fails over only on errors, not on a slow mirror (runner-images #14823).
 APT_MIRRORS="${APT_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}"
 MIRROR_PROBE_SECONDS="${APT_MIRROR_PROBE_SECONDS:-5}"
 
@@ -84,7 +71,6 @@ mirror_urls() {
   grep -vE '^[[:space:]]*(#|$)' "$APT_MIRRORS" 2> /dev/null | awk '{print $1}'
 }
 
-# Bytes/s in MIRROR_PROBE_SECONDS, 0 if unreachable; curl keeps the rate on a --max-time cut.
 probe_mirror() {
   speed="$(curl -sS -o /dev/null --max-time "$MIRROR_PROBE_SECONDS" -w '%{speed_download}' \
     "${1%/}/dists/${2}/main/binary-${3}/Packages.gz" 2> /dev/null)"
@@ -93,7 +79,6 @@ probe_mirror() {
   printf '%s' "$speed"
 }
 
-# Rewrites APT_MIRRORS with the given URLs in order, priority:1 first.
 write_mirrors() {
   body=""
   n=0
@@ -108,7 +93,6 @@ write_mirrors() {
   fi
 }
 
-# Once per job: later helper calls in the same job reuse the order (and any demotion).
 MIRROR_MARKER="${RUNNER_TEMP:-/tmp}/unsloth-apt-mirror-ranked"
 
 prefer_fast_apt_mirror() {
@@ -121,8 +105,7 @@ prefer_fast_apt_mirror() {
   codename="$(. /etc/os-release 2> /dev/null && printf '%s' "${VERSION_CODENAME:-}")"
   arch="$(dpkg --print-architecture 2> /dev/null || echo amd64)"
   [ -n "$codename" ] || return 0
-  # Global archive has all amd64 pockets, a fallback; ports.ubuntu.com (arm64) has no twin.
-  # Here-strings: under pipefail, `printf | grep -q` can SIGPIPE printf and read a match as a miss.
+  # Here-strings: under pipefail, `printf | grep -q` can read a match as a miss.
   if grep -q 'archive\.ubuntu\.com/ubuntu' <<< "$urls" \
     && ! grep -qE '^https?://archive\.ubuntu\.com/ubuntu/?$' <<< "$urls"; then
     urls="$(printf '%s\nhttp://archive.ubuntu.com/ubuntu/' "$urls")"
@@ -139,7 +122,6 @@ prefer_fast_apt_mirror() {
     && echo "apt mirror order: $(mirror_urls | tr '\n' ' ')"
 }
 
-# After a failed attempt the leading mirror goes last, so the retry does not reuse it.
 demote_apt_mirror() {
   [ "${APT_PREFER_FAST_MIRROR:-1}" = "1" ] && [ -f "$APT_MIRRORS" ] || return 0
   urls="$(mirror_urls)"
@@ -150,14 +132,14 @@ demote_apt_mirror() {
     && echo "apt mirror ${first} moved last for the retry"
 }
 
-# timeout signals only sudo, so an orphaned apt-get keeps the dpkg lock and its download.
+# timeout signals only sudo, so an orphaned apt-get keeps the dpkg lock.
 stop_orphaned_apt() {
   sudo pkill -TERM -x apt-get > /dev/null 2>&1 || true
   sudo pkill -TERM -x apt > /dev/null 2>&1 || true
   sleep 2
 }
 
-# Image sets amd64v3 apt variant; mirrors publish v3 builds after baseline, so installs 404 (runner-images #15409).
+# Mirrors publish amd64v3 late, so installs can 404 (runner-images #15409).
 APT_VARIANT_CONF="${APT_VARIANT_CONF:-/etc/apt/apt.conf.d/zz-unsloth-ci-baseline-arch}"
 
 use_baseline_apt_arch() {
@@ -166,26 +148,24 @@ use_baseline_apt_arch() {
   variants="$(apt-config dump 2> /dev/null \
     | sed -n 's/^APT::Architecture-Variants[: ]*"\([^"]\{1,\}\)";$/\1/p' | paste -sd' ')"
   [ -n "$variants" ] || return 0
-  # zz- sorts after the image's file, so this #clear drops the variant it sets.
+  # zz- sorts after the image's file, so #clear wins.
   if ! printf '#clear APT::Architecture-Variants;\n' | sudo tee "$APT_VARIANT_CONF" > /dev/null 2>&1; then
     echo "::warning::could not write ${APT_VARIANT_CONF}; apt keeps the ${variants} variant"
     return 0
   fi
   echo "apt architecture variant ${variants} cleared; each attempt refreshes the indexes first until one succeeds"
-  # Cached indexes carry the variant name, so apt finds none until a refresh succeeds; restored below if none does.
   BASELINE_REFRESHED="${RUNNER_TEMP:-/tmp}/unsloth-apt-baseline-refreshed.$$"
   rm -f "$BASELINE_REFRESHED"
 }
 
-# Plain `apt-get update` exits 0 on fetch failures, hence --error-on=any. Runs inside the
-# attempt's timeout so callers' step budgets still cover the helper.
+# Inside the attempt's timeout so callers' budgets hold; plain update exits 0 on fetch failures.
 REFRESH_THEN_RUN='if [ ! -e "$0" ]; then
   if sudo apt-get update -qq --error-on=any; then : > "$0"
   else echo "::warning::apt-get update after clearing the apt architecture variant failed"; fi
 fi
 exec "$@"'
 
-# A killed attempt can leave dpkg interrupted; repair only after release_apt_locks (the orphan holds the lock until then).
+# A killed attempt can interrupt dpkg; repair only after release_apt_locks.
 REPAIR_THEN_RUN='if ! sudo dpkg --configure -a; then
   echo "::warning::dpkg --configure -a failed; this attempt may stop at an interrupted dpkg"
 fi
@@ -197,7 +177,6 @@ use_baseline_apt_arch
 
 for attempt in $(seq 1 "$ATTEMPTS"); do
   rc=0
-  # `|| rc=$?` stays exempt from any caller -e.
   run=("$@")
   if [ -n "${BASELINE_REFRESHED:-}" ]; then
     run=(bash -c "$REFRESH_THEN_RUN" "$BASELINE_REFRESHED" "${run[@]}")
@@ -211,7 +190,6 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
     exit 0
   fi
 
-  # 124 is timeout's kill and 137 is SIGKILL after --kill-after; anything else is the command.
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     reason="did not finish within ${ATTEMPT_TIMEOUT}s"
   else

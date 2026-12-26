@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 launches with flash attention off on Metal: Metal refuses its FLASH_ATTN_EXT, so
---flash-attn on runs every attention layer on the CPU. The launch and the estimate share the answer."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -42,8 +39,7 @@ KILL_SWITCH = "UNSLOTH_METAL_INKLING_FA"
 
 @pytest.fixture
 def host(monkeypatch):
-    """Point the backend probes at one host. Patched on the module and the class, both of which the
-    base tree already has, so the base arm fails on its answer rather than on an import."""
+    """Patch only existing base-tree names, so the base arm fails on its answer, not import."""
     monkeypatch.delenv(KILL_SWITCH, raising = False)
     monkeypatch.delenv("LLAMA_ARG_FLASH_ATTN", raising = False)
     monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", raising = False)
@@ -73,7 +69,6 @@ class TestTheResolver:
         assert _planned_flash_attn_state(architecture = architecture) is True
 
     def test_cuda_rocm_and_vulkan_hosts_keep_it_on(self, host):
-        """Linux / Windows hosts (CUDA, HIP, Vulkan) run Inkling's bias in the FA kernel."""
         host(apple_silicon = False, metal_build = False)
         assert _planned_flash_attn_state(architecture = "inkling2") is True
 
@@ -120,7 +115,7 @@ class TestTheResolver:
         assert _planned_flash_attn_state(architecture = "inkling2", env = {KILL_SWITCH: "off"}) is False
 
     def test_the_inherited_flash_attn_env_loses_to_the_managed_off(self, host):
-        """The managed flag is on the argv, which llama.cpp reads after LLAMA_ARG_FLASH_ATTN."""
+        """llama.cpp reads argv after LLAMA_ARG_FLASH_ATTN."""
         host(apple_silicon = True, metal_build = True)
         assert (
             _planned_flash_attn_state(architecture = "inkling2", env = {"LLAMA_ARG_FLASH_ATTN": "on"})
@@ -140,7 +135,6 @@ def _launch(
     architecture: str = "inkling2",
     **load_kwargs,
 ):
-    """Launch through load_model and record every flash_attn the KV estimate was priced with."""
     backend, gguf = _inkling2_backend(tmp_path, architecture)
     seen: list[object] = []
     real = backend._estimate_kv_cache_bytes
@@ -224,7 +218,6 @@ class TestTheLaunch:
         assert _flash_attn_values(cmd) == ["off"], cmd
 
     def test_the_off_price_is_the_costlier_one(self, tmp_path):
-        """Reachability: without flash attention V is padded, so the two states price apart."""
         backend, _ = _inkling2_backend(tmp_path, "qwen3")
         on = backend._estimate_kv_cache_bytes(NATIVE, "f16", flash_attn = True)
         off = backend._estimate_kv_cache_bytes(NATIVE, "f16", flash_attn = False)

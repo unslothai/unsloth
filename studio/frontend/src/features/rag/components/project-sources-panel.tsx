@@ -54,9 +54,7 @@ export function ProjectSourcesPanel({ projectId }: { projectId: string }) {
     canRetry,
   } = useRagDocuments({ type: "project", projectId }, lister);
 
-  // Invalidate the sources probe before each mutation so a mid-upload chat cannot cache no sources
-  // for its TTL; announce after, since other tabs listen and a refetch before would resurrect a
-  // dropped row.
+  // Invalidate before mutating, announce after.
   const uploadNow = useCallback(
     (items: RagUploadItem[]) => {
       if (items.length === 0) return;

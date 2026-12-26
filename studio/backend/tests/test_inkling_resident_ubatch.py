@@ -1,4 +1,4 @@
-"""Inkling 2 with every expert on the GPU launches with -ub 1024 when the larger compute buffer fits."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 import core.inference.llama_cpp as llama_cpp_module  # noqa: E402
 
 _MIB = 1024 * 1024
-# Compute buffer at the default micro-batch and the extra cost per micro-batch step.
 _CB_DEFAULT = 512 * _MIB
 _QWEN4_ID = "unsloth/Qwen4-35B-A3B-GGUF"
 
@@ -42,7 +41,6 @@ def _inkling_launch(
     record = None,
     **load_kwargs,
 ):
-    """One MoE launch whose compute buffer grows by ``raise_cost_mib`` per micro-batch doubling."""
     backend, gguf = _moe_backend(tmp_path, size_gib = size_gib, memory = list(memory))
     backend._architecture = arch
     backend._can_estimate_kv = lambda: True
@@ -94,7 +92,7 @@ def _inkling_host(monkeypatch, _moe_cache_host):
 
 @pytest.fixture
 def _inkling_log(monkeypatch):
-    """The Inkling raise lines Studio logs (its logger is structlog, not stdlib)."""
+    """Studio's logger is structlog, not stdlib."""
     lines: list[str] = []
     real = llama_cpp_module.logger.info
 
@@ -176,7 +174,7 @@ def test_other_moe_archs_keep_the_default_micro_batch(tmp_path, _inkling_host, a
     assert backend._moe_spill_batch_restore is None
 
 
-# 16 GB card, 12,000 MiB free, 8 GiB weights: default fits 97%; +4 GiB at -ub 1024 does not.
+# At 12,000 MiB free the default fits, but +4 GiB of compute buffer at -ub 1024 does not.
 _TIGHT = dict(size_gib = 8, memory = [(0, 12_000, 16_000)], raise_cost_mib = 4096)
 
 
@@ -222,7 +220,7 @@ def test_the_helper_only_raises():
     assert resident_raise(None, None, **on) == (None, 1024)
     assert resident_raise(None, 1120, **on) == (None, 1120)
     assert resident_raise(None, 2048, **on) == (None, 2048)
-    # An unnamed batch below the target grows with it (llama.cpp caps ubatch at batch).
+    # llama.cpp caps ubatch at batch, so an unnamed batch below the target grows too.
     assert resident_raise(512, None, **on) == (1024, 1024)
     assert resident_raise(None, None, **{**on, "architecture": "inkling2_loop"}) == (None, 1024)
     for off in (
@@ -365,7 +363,6 @@ def test_the_layer_count_gate():
     assert not gate(["-ngl", "12"], {"LLAMA_ARG_N_GPU_LAYERS": "all"}, 40)
 
 
-# 22 GiB of Qwen4 on two cards; -ub 2048 adds 2 GiB to each card's compute buffer.
 _TWO_CARDS = dict(
     arch = "qwen4exp",
     model_identifier = _QWEN4_ID,
@@ -375,7 +372,7 @@ _TWO_CARDS = dict(
 
 
 def test_a_split_raise_prices_the_compute_buffer_on_every_card(tmp_path, _inkling_host):
-    """Priced once, the pooled sum fits on 20,000 + 8,000 MiB free; priced per card, it does not."""
+    """Priced once, the pooled free memory fits; priced per card, it does not."""
     _backend, cmd = _inkling_launch(
         tmp_path, memory = [(0, 20_000, 24_000), (1, 8_000, 16_000)], **_TWO_CARDS
     )
@@ -384,7 +381,7 @@ def test_a_split_raise_prices_the_compute_buffer_on_every_card(tmp_path, _inklin
 
 
 def test_a_split_raise_that_overflows_the_smaller_cards_share_keeps_512(tmp_path, _inkling_host):
-    """llama.cpp splits by free memory: card 1 takes a third of 22 GiB plus its 2.5 GiB buffer."""
+    """llama.cpp splits by free memory: card 1 takes a third of the weights plus its buffer."""
     _backend, cmd = _inkling_launch(
         tmp_path, memory = [(0, 20_000, 24_000), (1, 10_000, 16_000)], **_TWO_CARDS
     )
@@ -413,7 +410,6 @@ def test_a_split_raise_with_room_on_both_cards_is_kept(tmp_path, _inkling_host):
     ids = ["free_split", "tensor_split", "device", "split_mode", "gpu_override", "main_gpu"],
 )
 def test_a_user_placement_on_two_cards_keeps_512(tmp_path, _inkling_host, extra_args, ubatch):
-    """Studio prices the free-memory split only; a user placement it cannot price keeps 512."""
     _backend, cmd = _inkling_launch(
         tmp_path,
         memory = [(0, 18_000, 24_000), (1, 18_000, 24_000)],
@@ -447,7 +443,7 @@ def test_a_single_card_gpu_override_keeps_the_raise(tmp_path, _inkling_host):
 
 
 def test_context_scratch_is_priced_whole_on_every_card(tmp_path, _inkling_host, monkeypatch):
-    """Each card holds a full copy of the context scratch, whatever its share of the layers."""
+    """Each card holds a full copy of the context scratch."""
     monkeypatch.setattr(
         LlamaCppBackend,
         "_compute_buffer_ctx_bytes",
@@ -475,7 +471,7 @@ def _proven_cards(monkeypatch, ids):
 
 @pytest.fixture
 def _cuda_rows(monkeypatch):
-    """A CUDA build with ggml-org/llama.cpp#33007 on sm_75+ cards 0 and 1, listed by physical index."""
+    """A CUDA build with llama.cpp#33007 on sm_75+ cards, listed by physical index."""
     monkeypatch.setattr(llama_cpp_module, "_llama_lib_has_qsa_kv_rows", lambda *a, **k: True)
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -525,12 +521,10 @@ def test_an_auto_qwen4_context_gives_up_a_little_for_the_raise(
     assert _ubatch_values(cmd) == ["2048"], cmd
     assert backend._n_ubatch == 2048
     assert lc_floor() <= _ctx(cmd) < _ctx(kept), (_ctx(cmd), _ctx(kept))
-    # Searched above the 75% bound, not pinned to it.
     assert _ctx(cmd) > -(-int(0.75 * _ctx(kept)) // 256) * 256 + 256, (_ctx(cmd), _ctx(kept))
     assert any("so --ubatch-size 2048 fits" in line for line in _inkling_log), _inkling_log
     raised = [line for line in _inkling_log if "raising --ubatch-size" in line]
     assert len(raised) == 1, _inkling_log
-    # Priced at the shrunk context: the 4096 MiB compute step plus the QSA scorer's context-linear growth.
     cost = int(re.search(r"\(\+(\d+) MiB compute buffer\)", raised[0]).group(1))
     assert cost > 4096, raised
 
@@ -538,7 +532,6 @@ def test_an_auto_qwen4_context_gives_up_a_little_for_the_raise(
 def test_an_auto_context_keeps_three_quarters_of_itself(
     tmp_path, _inkling_host, _inkling_log, _cuda_rows
 ):
-    # The raise would need far more than a quarter of the Auto context: keep the context and 512.
     _backend, cmd = _auto_qwen4(tmp_path, raise_cost_mib = 8192)
     assert _ubatch_values(cmd) == [], cmd
     assert not any("so --ubatch-size 2048 fits" in line for line in _inkling_log), _inkling_log

@@ -15,15 +15,11 @@ import {
 
 const STATUS_POLL_INTERVAL_MS = 5000;
 const LOADING_STATUS_POLL_INTERVAL_MS = 1000;
-// Idle: only catches a run started in another tab, so slow and skipped while hidden.
+// Idle polling only catches a run started in another tab.
 const IDLE_STATUS_POLL_INTERVAL_MS = 30_000;
 const STREAM_RECONNECT_DELAY_MS = 600;
 const LOG_POLL_INTERVAL_MS = 750;
 
-/**
- * Global export driver mounted at the app root: hydrates status, streams logs, and keeps
- * the stream alive across the load -> export boundary. The sequence itself runs on the server.
- */
 export function useExportRuntimeLifecycle(): void {
   useEffect(() => {
     let disposed = false;
@@ -37,7 +33,6 @@ export function useExportRuntimeLifecycle(): void {
 
     const store = useExportRuntimeStore;
 
-    // Batch a chunk's SSE events into one store update per microtask.
     let pendingLogs: ExportLogStreamItem[] = [];
     const flushLogs = () => {
       const items = pendingLogs;
@@ -66,9 +61,7 @@ export function useExportRuntimeLifecycle(): void {
       store.getState().setConnected(false);
     };
 
-    // ── JSON log polling (tunnel-safe fallback) ────────────────────────── Runs for the whole
-    // Polling runs alongside SSE; over a Cloudflare tunnel the SSE is buffered, so polls fill
-    // the log. A successful poll marks the stream connected.
+    // Polls alongside SSE, which a Cloudflare tunnel buffers.
     const pollLogsOnce = async () => {
       if (disposed || !store.getState().isExporting) return;
       try {
@@ -139,7 +132,7 @@ export function useExportRuntimeLifecycle(): void {
         if (streamController === controller) {
           streamController = null;
         }
-        // Do not clear `connected`: tunnel SSE reconnects would flap it. The poll owns the flag.
+        // Keep `connected`: the poll owns it, and SSE reconnects would flap it.
 
         if (
           !disposed &&
@@ -180,7 +173,7 @@ export function useExportRuntimeLifecycle(): void {
       }
       statusPolling = true;
       try {
-        // Ask for the followed run by id: a newer run may already be the latest.
+        // Ask for the followed run by id: a newer run may be the latest.
         const { isExporting, opId } = store.getState();
         const status = await getExportStatus(
           isExporting && opId ? opId : undefined,
@@ -206,8 +199,6 @@ export function useExportRuntimeLifecycle(): void {
       void pollStatus();
     };
 
-    // React to isExporting flipping (run start / terminal) without needing the
-    // subscribeWithSelector middleware: the base subscribe fires on every change.
     let prevExporting = store.getState().isExporting;
     const unsubscribe = store.subscribe((state) => {
       if (state.isExporting === prevExporting) return;

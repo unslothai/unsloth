@@ -10,8 +10,6 @@ import {
 } from "@/lib/native-notifications";
 import { useChatPreferencesStore } from "../stores/chat-preferences-store.ts";
 
-// A reply cut at Max Tokens resumes as a new run (auto-continue), and a queued prompt starts the
-// next one; any run starting cancels this wait, so one notification fires once replies settle.
 export const REPLY_SETTLE_MS = 3_000;
 
 let sequence = 0;
@@ -46,7 +44,6 @@ export function notifyReplyFinished(): void {
     return;
   }
   cancelReplyFinishedNotification();
-  // A reply that finished in view was seen, even if the user looks away before the timer.
   if (!windowIsInBackground()) {
     return;
   }
@@ -80,7 +77,7 @@ function sendReplyFinished(): void {
     return;
   }
   try {
-    // No tag: a same-tag replacement alerts only with renotify, so a later reply would be silent.
+    // No tag: a same-tag replacement alerts only with renotify.
     const notification = new api(title, { body });
     notification.onclick = () => {
       window.focus();
@@ -91,7 +88,7 @@ function sendReplyFinished(): void {
   }
 }
 
-// Called from the settings switch (a user gesture, so the prompt can show); false reverts it.
+// Needs a user gesture; false reverts the switch.
 export async function requestReplyFinishedPermission(): Promise<boolean> {
   if (isTauri) {
     return primeNativeNotificationPermission();

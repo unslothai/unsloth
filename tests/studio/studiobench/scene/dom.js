@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-// Selector adapter for the real Unsloth chat UI, exposing the smoke fixture's method names.
-// Compare mode renders the composer twice, so everything scopes to the first thread root; Stop
-// is replaced by Queue when the composer has text; Radix keeps collapsed content mounted, so
-// "open" is read from data-state on the root.
 
 (() => {
   if (window.__sb && window.__sb.dom) return;
@@ -12,7 +8,6 @@
   const q = (sel, root) => (root || document).querySelector(sel);
   const qa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
-  // TooltipIconButton renders its label in a visually hidden span, not an aria-label.
   const nameOf = (el) => {
     if (!el) return "";
     const aria = el.getAttribute("aria-label");
@@ -22,7 +17,6 @@
     return (el.textContent || "").trim();
   };
 
-  // Every control ComposerRightControls can put in the run-state slot.
   const RUN_STATE_CONTROLS = [
     "Stop generating",
     "Stop queued message",
@@ -32,7 +26,6 @@
     "Send message",
   ];
 
-  // Progress hooks named once so the streaming scan and its control cannot drift apart.
   const STATUS_HOOK = '[data-status], [data-slot="reasoning-content"][aria-busy]';
 
   const byName = (sel, name, root) =>
@@ -61,38 +54,33 @@
     queueButton() {
       return q('button[aria-label="Queue message"]');
     },
-    // Under isQueueRunning with an idle thread, stop and queue both miss; not a settled Send.
     stopQueuedButton() {
       return q('button[aria-label="Stop queued message"]');
     },
     isRunning() {
       return Boolean(D.stopButton() || D.queueButton());
     },
-    // One run-state control renders at a time, each a different subtree, so scaffolds differ.
     runStateControl() {
       for (const name of RUN_STATE_CONTROLS) {
         if (byName("button", name)) return name;
       }
       return "";
     },
-    // Scoped to the thread root so another thread's queue is not read as this one's.
     promptQueue() {
       return q('[aria-label^="Prompt queue,"]', D.threadRoot());
     },
-    // Narrower than isRunning: idle queued prompts show Queue; research runs are never seeded.
+    // Narrower than isRunning: idle queued prompts also show Queue.
     generating() {
       if (D.stopButton()) return true;
       if (!D.queueButton()) return false;
       return !D.promptQueue();
     },
-    // Read from the app's own published state (data-status, aria-busy), never from timers or
-    // "the last assistant message", which attributes a stream to the wrong message.
+    // "Last assistant message" can be the wrong one.
     streamingMessages() {
       return qa("[data-role]").filter(
         (m) => m.querySelector('[data-status="running"], [aria-busy="true"]') !== null,
       );
     },
-    // Tells a renamed hook from unmounted or empty rows; data-status marks complete parts too.
     statusHookPresent() {
       return D.assistantMessages().some((m) => m.querySelector(STATUS_HOOK) !== null);
     },
@@ -106,9 +94,9 @@
     messageCount() {
       return qa("[data-role]").length;
     },
-    // Thread length, not mounted count: a windowed list must publish it as aria-setsize.
+    // A windowed list must publish thread length as aria-setsize.
     threadTotal() {
-      // The ordinal may sit on the message or on the virtualizer's row wrapper (same walk as readiness.py).
+      // Same walk as readiness.py.
       const first = q("[data-role]");
       const owner = first ? first.closest("[aria-setsize]") : q("[aria-setsize]");
       if (owner) {
@@ -128,13 +116,12 @@
       return all.length ? all[all.length - 1] : null;
     },
 
-    // Hidden (`invisible`) when the app is at bottom, so harness and app agree on pinning.
     jumpToBottomButton() {
       return q(".aui-thread-scroll-to-bottom");
     },
     appSaysAtBottom() {
       const jump = D.jumpToBottomButton();
-      // null, not false, when absent: a build without the control has told us nothing.
+      // null, not false: a build without the control has told us nothing.
       return jump ? jump.classList.contains("invisible") : null;
     },
     distanceFromBottom() {
@@ -152,7 +139,6 @@
     reasoningOpenCount() {
       return qa('[data-slot="reasoning-root"][data-state="open"]').length;
     },
-    // Collapsed content stays mounted until its transition ends, so a collapse settles late.
     reasoningContentMounted() {
       return qa('[data-slot="reasoning-content"]').filter((el) => !el.hasAttribute("hidden"))
         .length;
@@ -172,7 +158,6 @@
       const m = message || D.lastAssistantMessage();
       return m ? byName("button", name, m) : null;
     },
-    // The action bar uses autohide and unmounts on every message that is not hovered.
     hoverLastAssistantMessage() {
       const m = D.lastAssistantMessage();
       if (m) {
@@ -183,8 +168,6 @@
       return m;
     },
 
-    // Polls instead of sampling once: hideWhenRunning removes the bar while generating, and at large
-    // rungs the reply settles later than the nominal drain arithmetic predicts.
     async waitForActionButton(name, waitMs, everyMs) {
       const started = performance.now();
       const budget = Math.max(0, Number(waitMs) || 0);
@@ -196,14 +179,13 @@
       let el = D.actionButton(name);
       while (!el && performance.now() - started < budget) {
         await nextPaint();
-        // The bar unmounts whenever the message re-renders, which is every chunk during a stream.
+        // The bar unmounts on every re-render, so hover again.
         D.hoverLastAssistantMessage();
         el = D.actionButton(name);
       }
       return {
         el,
         waitedMs: Math.round((performance.now() - started) * 10) / 10,
-        // A miss while running is an unsettled reply; a miss while idle is a genuinely absent control.
         running: D.isRunning(),
       };
     },
@@ -214,12 +196,11 @@
       const menu = D.openMenu();
       return menu ? qa(".aui-action-bar-more-item", menu).length : 0;
     },
-    // Delete lives only in the More menu, not on the reply's action bar.
     menuItem(name) {
       const menu = D.openMenu();
       return menu ? byName(".aui-action-bar-more-item", name, menu) : null;
     },
-    // Radix opens on pointerdown, not click; the portal is searched only on body changes.
+    // Radix opens on pointerdown, not click.
     async openMenuAndFind(trigger, name, waitMs) {
       const pointer = { bubbles: true, cancelable: true, composed: true, button: 0,
                         pointerId: 1, pointerType: "mouse", isPrimary: true };
@@ -274,7 +255,6 @@
       return q('[data-testid="settings-tab-' + id + '"]');
     },
 
-    // Chat's picker is the composer chip; Images and the other pages keep the header picker.
     modelTrigger() {
       return q('button[data-tour="chat-model-selector"]') || q("button.unsloth-model-selector-trigger");
     },
@@ -324,9 +304,7 @@
         reasoning_panes: qa('[data-slot="reasoning-root"]').length,
         reasoning_open: qa('[data-slot="reasoning-root"][data-state="open"]').length,
         code_blocks: qa("pre").length,
-        // Field capture density was ~5.6 characters per Shiki span; the fixture must reproduce it.
         highlight_spans: qa("pre span").length,
-        // Tools have two renderers, count both; collapsed reasoning panes unmount children.
         tool_groups: qa('[data-slot="tool-group-root"]').length
                    + qa('[data-slot="tool-fallback-root"]').length,
         tool_groups_open: qa('[data-slot="tool-group-content"]').length
@@ -336,12 +314,9 @@
         content_spans:
           qa("pre span").length - qa('[data-slot="reasoning-root"] pre span').length,
         content_code_blocks: qa("pre").length - qa('[data-slot="reasoning-root"] pre').length,
-        // Read in the same census so occupancy and character count come from one reading.
         assistant_chars: D.assistantChars(),
         viewport_scroll_height: (D.viewport() || {}).scrollHeight || null,
         viewport_client_height: (D.viewport() || {}).clientHeight || null,
-        // If the thread stops following, a windowed list unmounts the streamed message and the cost
-        // collapses; app_at_bottom is the app's own state, distance_from_bottom tolerates estimates.
         viewport_scroll_top: (D.viewport() || {}).scrollTop || null,
         distance_from_bottom: D.distanceFromBottom(),
         app_at_bottom: D.appSaysAtBottom(),
@@ -359,8 +334,7 @@
 
   window.__sb.dom = D;
 
-  // Sampled in-page and read once per cell, outside every window, to keep CDP round trips out of
-  // gap windows. Counters persist in sessionStorage because thread_reopen may navigate.
+  // Counters persist in sessionStorage because thread_reopen may navigate.
   const FOLLOW_KEY = "__sb_follow_v1";
   const restore = () => {
     try {
@@ -381,29 +355,26 @@
     yanked_back_samples: 0,
     stream_samples: 0,
     reattachments: 0,
-    // Never cleared: a thread that drifts away and is later pulled back has still failed.
     ever_fell_behind: false,
   }, restore() || {});
   window.addEventListener("pagehide", () => {
     try {
       window.sessionStorage.setItem(FOLLOW_KEY, JSON.stringify(F));
     } catch (e) {
-      // A full sessionStorage degrades to "not measured" instead of failing the page.
+      // Full sessionStorage must not fail the page.
     }
   });
   const FOLLOW_TICK_MS = 250;
-  // Generous because a virtualizer with estimated heights can sit short of the bottom; under two lines.
+  // px; estimated row heights can leave a virtualizer short of bottom.
   const FOLLOW_TOLERANCE_PX = 64;
-  // Attached (gated follow) and detached after scroll (must not be yanked) are scored apart.
   let detached = false;
   let suspended = 0;
-  // Re-attach only if a run started after the gesture is at bottom; gestures never end there.
   let runSeq = 0;
   let wasRunning = false;
   let detachedAtRun = 0;
   setInterval(() => {
     F.samples += 1;
-    // Read before the suspended early-return, or a run inside a gesture is never counted.
+    // Before the suspended return, so a run inside a gesture is counted.
     const running = D.isRunning();
     if (!running) wasRunning = false;
     else if (!wasRunning) { wasRunning = true; runSeq += 1; }
@@ -411,7 +382,6 @@
     if (!running) return;
     const app = D.appSaysAtBottom();
     const distance = D.distanceFromBottom();
-    // The app's own answer wins; geometry is used only when no jump control renders.
     const atBottom =
       app === true || (app === null && distance !== null && distance <= FOLLOW_TOLERANCE_PX);
     if (detached) {
@@ -443,20 +413,18 @@
   }, FOLLOW_TICK_MS);
 
   window.__sb.follow = {
-    // Nested-safe. Every suspend latches detached and stamps the current run.
     suspend() { suspended += 1; detached = true; detachedAtRun = runSeq; },
     resume() {
       suspended = Math.max(0, suspended - 1);
-      // Re-attach on exit if the gesture ended at bottom; app-driven scrolls count as yanks.
       if (suspended === 0 && detached) {
         const app = D.appSaysAtBottom();
         const distance = D.distanceFromBottom();
-        // Either answer suffices: the invisible class updates from an async scroll listener and can be stale.
+        // Either suffices: the invisible class updates asynchronously.
         if (app === true || (distance !== null && distance <= FOLLOW_TOLERANCE_PX)) {
           detached = false;
           F.reattachments += 1;
         } else {
-          // Re-stamp against the current run so a gesture spanning a run boundary is not re-attached early.
+          // Re-stamp so a gesture spanning runs is not re-attached early.
           detachedAtRun = runSeq;
         }
       }
@@ -473,11 +441,10 @@
         detached_samples: F.detached_samples,
         yanked_back_samples: F.yanked_back_samples,
         yanked_after_scroll: F.yanked_back_samples > 0,
-        // null, not 1.0, when nothing was sampled mid-run, so it cannot read as a pass.
+        // null, not 1.0, without mid-run samples: not a pass.
         pinned_fraction: measured > 0 ? F.running_pinned / measured : null,
         pinned_fraction_reason:
           measured > 0 ? null : "no sample was taken while a reply was streaming",
-        // pinned_fraction covers attached phases only; this says how much of the stream that was.
         stream_samples: F.stream_samples,
         attached_fraction_of_stream:
           F.stream_samples > 0 ? F.running_samples / F.stream_samples : null,

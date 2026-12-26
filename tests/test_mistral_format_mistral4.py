@@ -354,8 +354,7 @@ def test_bf16_checkpoint_loads_exactly(tmp_path, hub_cache):
     view = mf.prepare_mistral_format_checkpoint(str(source))
     assert view is not None and mf.is_mistral_format_view(view)
     assert str(hub_cache.parent) in view
-    # No weight copies: shards are links to the source (transformers >= 5.27 refuses absolute
-    # shard paths in an index, so the view links them under their relative names).
+    # transformers >= 5.27 refuses absolute shard paths.
     shards = [n for n in os.listdir(view) if n.endswith(".safetensors")]
     assert shards and all(os.path.samefile(os.path.join(view, n), source / n) for n in shards)
     assert mf.prepare_mistral_format_checkpoint(str(source)) == view

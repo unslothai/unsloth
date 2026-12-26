@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// React side of sidebar drag-and-drop; drop semantics live in lib/sidebar-drag.ts.
-// Pointer events, not HTML5 drag: the desktop webview never forwards OS drags to the page.
+// Pointer events: the desktop webview never forwards OS drags to the page.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -28,13 +27,10 @@ import {
 
 export const SPRING_OPEN_DELAY_MS = 450;
 
-/** Travel before a press becomes a drag, so clicks and double-click rename still work. */
 export const DRAG_THRESHOLD_PX = 5;
 
-/** Marks a drop zone; the hit test reads the zone back off the element under the pointer. */
 export const DROP_ZONE_ATTR = "data-sidebar-drop";
 
-/** Set on the drag box, never the body: restyling the body caused a visible hitch. */
 export const DRAGGING_CLASS = "pointer-dragging";
 
 function refuseSelection(event: Event) {
@@ -54,7 +50,7 @@ export function markDragging(box: Element | null, on: boolean) {
   }
 }
 
-/** Persistent drag overlay layer: removing body children restyles the whole page. */
+/** Persistent: removing body children restyles the whole page. */
 export function dragLayer(): HTMLElement {
   let layer = document.getElementById(DRAG_LAYER_ID);
   if (!layer) {
@@ -142,7 +138,7 @@ function rowNextTo(key: string, side: "below" | "above"): ZoneHit | null {
   const self = document.querySelector(`[${ROW_KEY_ATTR}="${CSS.escape(key)}"]`);
   if (!self) return null;
   const from = self.getBoundingClientRect();
-  // Rows overlap by a pixel (DROP_ROW_HIT), so step two in to land inside the neighbour.
+  // Rows overlap by a pixel (DROP_ROW_HIT), so step two in to reach the neighbour.
   const y = side === "below" ? from.bottom + 1 : from.top - 2;
   for (const element of document.elementsFromPoint(from.left + from.width / 2, y)) {
     if (element === self || !element.hasAttribute(ROW_KEY_ATTR)) continue;
@@ -210,7 +206,6 @@ export function liftCopy(
   element.inert = true;
   element.className = className;
   element.append(copy);
-  // Lifted where the row is, so a frame before the first transform is not at the top.
   Object.assign(element.style, {
     top: `${rect.top}px`,
     left: `${rect.left}px`,
@@ -224,7 +219,7 @@ export function liftCopy(
   return { element, grab: pressY - rect.top, view, top: rect.top, cues: [] };
 }
 
-/** Redraw cue borders over the copy (border only, or the tint doubles). */
+/** Redraw cue borders over the drag copy; border only, or the tint doubles. */
 export function placeCue(ghost: RowGhost) {
   const view = ghost.view.getBoundingClientRect();
   let shown = 0;
@@ -279,7 +274,7 @@ function zoneOf(element: Element): SidebarDropZone | null {
 }
 
 function settleRow(item: SidebarDragItem, from: number) {
-  // Two frames: the drop re-renders the sidebar before the row can be measured.
+  // Two frames: the drop re-renders before the row can be measured.
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       let row: HTMLElement | null = null;
@@ -310,7 +305,7 @@ function settleRow(item: SidebarDragItem, from: number) {
       const to = (row.querySelector(ROW_FACE_SELECTOR) ?? row).getBoundingClientRect().top;
       const delta = from - to;
       if (Math.abs(delta) < 2) return;
-      // Only the outermost of nested spots move, or a spot would move twice.
+      // Move only the outermost spots, or a nested spot would move twice.
       const all = [row, ...moving.filter((element) => element !== row)];
       const slide = all.filter(
         (element) => !all.some((other) => other !== element && other.contains(element)),
@@ -432,7 +427,6 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           context,
         );
         if (!outcome) continue;
-        // One line per gap when both neighbours land the drop identically.
         if (outcome !== STAY && "line" in outcome.cue) {
           const { rowKey: key, edge } = outcome.cue.line;
           const tail = key.startsWith(`${SIDEBAR_TAIL_SCOPE}:`);
@@ -460,7 +454,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
     [],
   );
 
-  /** Edge-scroll step from the frame loop: a resting pointer sends no moves. */
+  /** Edge-scroll from the frame loop: a resting pointer sends no moves. */
   const edgeScroll = useCallback((y: number) => {
     const list = scroller.current;
     if (!list) return;
@@ -509,7 +503,7 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
         if ((event.target as Element | null)?.closest?.(NO_DRAG_SELECTOR)) {
           return;
         }
-        // Abandon, not refuse: a release the window never saw would block every later drag.
+        // Abandon, not refuse: an unseen release would block later drags.
         press.current?.end();
 
         const startX = event.clientX;
@@ -534,9 +528,8 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
             document.body.releasePointerCapture(pointerId);
           }
         };
-        // Re-aim every frame: rows move under a resting pointer (edge scroll, spring open).
         const onFrame = () => {
-          // Self-terminating, so an unmount mid-drag cannot leave the loop running.
+          // Self-terminating: an unmount mid-drag can't leave the loop running.
           if (!sidebarDragSource()) {
             frame = 0;
             return;
@@ -566,7 +559,6 @@ export function useSidebarDrag(options: UseSidebarDragOptions): SidebarDragApi {
           }, 0);
         };
 
-        // Answer only the starting pointer; a second finger is not this drag.
         function onMove(moved: PointerEvent) {
           if (moved.pointerId !== pointerId || escaped) return;
           at.x = moved.clientX;

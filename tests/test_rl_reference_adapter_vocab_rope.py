@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Implicit references of the preference / RL trainers.
-
-- TRL copies the policy's "default" adapter into a new "ref" adapter by matching ".default." in parameter names,
-  which misses PEFT ParameterDict entries ending in ".default" (embedding LoRA, trainable token rows).
-- A dense policy grown by resize_model_vocab / add_new_tokens gets a reference reloaded at the checkpoint's vocab
-  size, which then indexes out of range on the new token ids.
-- The precomputed DPO / KTO reference score cache is keyed on a hash of the reference's state dict, which misses
-  the RoPE settings (inv_freq is a non-persistent buffer).
-"""
-
 import ast
 import os
 import pathlib
@@ -53,11 +43,10 @@ _complete = _NS.get("preference_trainer_complete_reference_adapter", lambda name
 
 
 def hook(name, source):
-    # Both rewrites the DPO / KTO __init__ gets.
     return _complete(name, _snapshot(name, source))
 
 
-# TRL 1.x DPOTrainer / KTOTrainer.__init__ around the "ref" adapter, with Unsloth's tensor parallel guard.
+# TRL 1.x DPO/KTO "ref" adapter code, with Unsloth's tensor parallel guard.
 TRL_ADAPTER_INIT = '''
     def __init__(self, model, ref_model = None, args = None):
         """Docstring."""
@@ -77,7 +66,7 @@ TRL_ADAPTER_INIT = '''
         self.ref_model = ref_model
 '''
 
-# TRL >= 0.29 DPOTrainer.__init__ around the default dense reference.
+# TRL >= 0.29 default dense reference.
 TRL_DENSE_INIT = '''
     def __init__(self, model, ref_model = None, args = None):
         """Docstring."""
@@ -129,7 +118,6 @@ def test_ref_adapter_copies_parameter_dict_entries(kind):
             r = 4, lora_alpha = 8, target_modules = ["q_proj"], trainable_token_indices = [3, 5, 7]
         )
     model = peft.get_peft_model(LlamaForCausalLM(_config()), lora)
-    # The adapter an SFT run hands to DPO / KTO: every "default" tensor has moved off its init.
     with torch.no_grad():
         for name, param in model.named_parameters():
             if name.endswith(".default") or ".default." in name:
@@ -164,7 +152,7 @@ def test_resized_dense_reference_follows_the_policy():
     policy.resize_token_embeddings(72, mean_resizing = False)
     with torch.no_grad():
         for p in policy.parameters():
-            p.add_(0.01)  # trained in memory
+            p.add_(0.01)
     checkpoint = _dense(64, seed = 1)
     state = torch.random.get_rng_state()
     trainer = _run_init(
@@ -178,9 +166,9 @@ def test_resized_dense_reference_follows_the_policy():
     assert ref is not policy and ref.get_input_embeddings().weight.shape[0] == 72
     for name, value in policy.state_dict().items():
         assert torch.equal(ref.state_dict()[name], value), name
-    ids = torch.tensor([[1, 70, 71, 2]])  # new token ids
+    ids = torch.tensor([[1, 70, 71, 2]])
     with torch.no_grad():
-        # Separately built models may round apart in the last bits; the weights above are compared exactly.
+        # Separately built models may round apart in the last bits.
         torch.testing.assert_close(
             ref(input_ids = ids).logits, policy(input_ids = ids).logits, rtol = 0, atol = 1e-4
         )
@@ -190,9 +178,7 @@ def test_resize_leaves_other_mismatches_alone():
     policy = _dense(64, seed = 1)
     policy.resize_token_embeddings(72, mean_resizing = False)
     ref = _dense(64, seed = 1)
-    ref.model.layers[0].mlp.gate_proj = torch.nn.Linear(
-        32, 32, bias = False
-    )  # not a vocabulary table
+    ref.model.layers[0].mlp.gate_proj = torch.nn.Linear(32, 32, bias = False)
     resize = _NS["_unsloth_resize_reference_vocab"]
     assert not resize(
         policy, ref, torch.nn.Module.state_dict(policy), torch.nn.Module.state_dict(ref)
@@ -201,8 +187,6 @@ def test_resize_leaves_other_mismatches_alone():
     same = _dense(64, seed = 1)
     assert not resize(same, _dense(64, seed = 2), torch.nn.Module.state_dict(same), same.state_dict())
 
-
-# RoPE in the precomputed reference score cache key.
 
 datasets = pytest.importorskip("datasets")
 from datasets import Dataset  # noqa: E402
@@ -215,7 +199,7 @@ def _rl():
 
 
 class _ScoreCacheTrainer:
-    # TRL >= 0.29 DPOTrainer / KTOTrainer._precompute_ref_logps: one cache file per (fingerprint, weights hash).
+    # TRL >= 0.29 caches ref logps in one file per (fingerprint, weights hash).
     def __init__(self, factor):
         rope = None if factor is None else {"rope_type": "linear", "factor": factor}
         self.ref_model = None

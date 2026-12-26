@@ -18,17 +18,13 @@ STATE_KEY = "unsloth_mcp"
 class Caller:
     token: str = field(repr = False)
     account_id: str
-    # The outer /mcp request was a direct loopback connection, so host file paths are the caller's own.
     direct_local: bool
-    # scheme://host[:port] of the outer request, for URLs handed back to the agent.
     public_base: str
-    # The outer Studio app, so forwarded calls never need to import main.
     studio_app: Any = field(repr = False)
     hf_token: Optional[str] = field(default = None, repr = False)
-    # Who the call answers to: an agent on /mcp, or a chat turn through the bridge.
     profile: CallerProfile = AGENT
-    # False for a chat on an inference only key, whose routes refuse every load.
     may_load: bool = True
+    temporary_chat: Optional[str] = None
 
     @property
     def call_scoped(self) -> bool:
@@ -63,7 +59,6 @@ def current_caller() -> Caller:
     except RuntimeError:
         caller = _bound.get()
     else:
-        # An HTTP request always answers for itself, so /mcp never sees a bound caller.
         caller = caller_from_scope(request.scope)
     if caller is None:
         raise RuntimeError("Unsloth Studio MCP tools need a caller admitted by the /mcp gate.")

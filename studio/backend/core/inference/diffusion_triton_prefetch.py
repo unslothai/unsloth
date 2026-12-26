@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Skip Triton >= 3.8's sm_8x prefetch pass for 8-bit tt.dot modules (triton-lang/triton#12486: spills, ~7x slower).
-
-Triton and Inductor cache keys ignore a compiler-stage patch, so a cubin compiled without the skip (an older Studio,
-or the kill switch) would be reused under it, and the reverse. Salting the sm_8x backend hash and the FX graph cache
-tag keeps one cache entry per fix state: other cards, and the kill switch, keep their stock keys.
-"""
+"""Skips Triton >= 3.8's sm_8x prefetch pass for 8-bit tt.dot modules (triton-lang/triton#12486)."""
 
 from __future__ import annotations
 

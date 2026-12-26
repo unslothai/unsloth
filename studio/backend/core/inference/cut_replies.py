@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLX and transformers: a reply that filled the window goes on where it stopped.
-
-A call or an answer goes on in one more request whose prompt ends in that text, a thought from the
-model's own notes of it. The tool loop reads all parts as the one reply they are.
-"""
-
 from __future__ import annotations
 
 import json
@@ -40,14 +34,14 @@ _VALUE = re.compile(r'"\w+"\s*:\s*\[?\s*"')
 _JSON = re.compile(r"\[\s*\{|\{|(?<=\w)\(")
 _SIGNS = re.compile(r"\\.|[\"'()\[\]{}]", re.DOTALL)
 _ENDS = {"(": ")", "[": "]", "{": "}"}
-# How a format can spell a text: as it is, or as in a JSON string, which some leave their quotes bare in.
+# Ways a format can spell text: raw, or as in a JSON string, some with bare quotes.
 _SPELLED = (
     lambda text: text,
     lambda text: json.dumps(text, ensure_ascii = False)[1:-1],
     lambda text: json.dumps(text)[1:-1],
     lambda text: json.dumps(text, ensure_ascii = False)[1:-1].replace('\\"', '"'),
 )
-# More cuts only while the parts are together no longer than this, as on llama-server.
+# Beyond _CUTS, cuts go on only while the parts total under _TOKENS.
 _CUTS = 2
 _TOKENS = 32_768
 _STOPPED = 6
@@ -59,7 +53,7 @@ def _last_call(said: str) -> Optional[int]:
 
 
 def _closed(said: str) -> str:
-    """``said`` with its last call ended: the parser reads an open value in one format only."""
+    """Closes the last call, because the parser reads an open value in one format only."""
     from core.inference.tool_loop_controller import _repair_json_value
 
     begins = _last_call(said)
@@ -94,7 +88,7 @@ def _closed(said: str) -> str:
 
 
 def _half_written(said: str, calls_in: Callable[[str], list[dict]]) -> bool:
-    """The parser reads a call with an open value in a tagged format, and leaves it out in others."""
+    """The parser reads a call with an open value in tagged formats and drops it in others."""
     calls = calls_in(said)
     if calls:
         open_ended = calls_in(said + _CUT_HERE)[-1:]
@@ -104,15 +98,13 @@ def _half_written(said: str, calls_in: Callable[[str], list[dict]]) -> bool:
 
 
 def _own_words(text: str, shown: int) -> str:
-    """A reply taken up again after ``shown`` characters, up to where it copies the outline it saw."""
     raw = json.dumps(text, ensure_ascii = False)
     own = before_the_outline(raw, len(json.dumps(text[:shown], ensure_ascii = False)) - 1)
     return text if own == raw else json.loads(own + '"')
 
 
 def _texts_begin(said: str, begins: int, calls: list[dict]) -> list[int]:
-    """Where the texts of the last call begin: read from the call, so that no format has to be known.
-    JSON with bare quotes is no call until it is whole."""
+    """Read from the parsed call, to be format-independent; bare-quote JSON is no call until whole."""
     found = [value.end() for value in _VALUE.finditer(said, begins)]
     for text in _strings(_parsed(calls[-1]["function"]["arguments"])) if calls else ():
         if text.strip():
@@ -122,8 +114,6 @@ def _texts_begin(said: str, begins: int, calls: list[dict]) -> list[int]:
 
 
 def _written_once(said: str, call: dict, schema: dict) -> Optional[tuple[str, dict, bool]]:
-    """``said`` up to where the text of its last ``call`` begins again from the top, with the call
-    ended there or open in the value it lacks; its arguments, and whether it is whole."""
     function = call["function"]
     # The parser closed the value that was being written.
     arguments = function["arguments"].rstrip("]} ").removesuffix('"')
@@ -140,7 +130,7 @@ def _written_once(said: str, call: dict, schema: dict) -> Optional[tuple[str, di
             break
     else:
         return None
-    # What follows the text in JSON, `"}], "path": "` or `"}]}`, spelled as this format has it.
+    # Re-spell what follows the text in JSON in this call's format.
     rest = arguments.rpartition(json.dumps(text, ensure_ascii = False)[:-1])[2]
     lists, _, key = rest[1:].partition(', "')
     key, opening = key.partition('"')[0], said[begins:at]
@@ -165,9 +155,7 @@ class CutReplies:
         self._max_tokens = None if max_tokens == window else max_tokens
         self._prefilled = prefilled
         self.was_cut = False
-        # How many replies in a row were cut inside a call that does not go on.
         self.stopped = 0
-        # A reply that does not go on, with its cut call ended as the parser reads it.
         self.closed: Optional[str] = None
         self._per_token = 0.0
         self._refused = False
@@ -179,19 +167,17 @@ class CutReplies:
         self.message: Optional[dict] = None
         self.thought: Optional[CutThought] = None
         self._notes: list[dict] = []
-        # How much of the text the newest notes stand for.
         self._noted = self._cuts = self._tokens = 0
         # Not where the model has just copied the outline it saw.
         self._outlined = True
 
     @property
     def takes_up_thoughts(self) -> bool:
-        """Whether a thought the window cuts now goes on, so nothing has to close it before."""
         return bool(self._window) and self._more(self._cuts + 1)
 
     @property
     def left(self) -> Optional[int]:
-        """What is left of the caller's output cap, which the parts of a reply share."""
+        """The parts of a reply share the caller's output cap."""
         return None if self._max_tokens is None else self._max_tokens - self._tokens
 
     def cap(self, asked: Optional[int]) -> Optional[int]:
@@ -217,14 +203,12 @@ class CutReplies:
         except ContextBudgetExceeded:
             if not self.text:
                 raise
-            # What is there already is the reply, not an error.
             self._refused = True
             yield self.text
 
     def _after_the_rest(self, part: str) -> str:
         if self.message is not None:
             return self.text + part
-        # A new reply that goes on with the thought.
         part = part.lstrip()
         if part != _OPEN and _OPEN.startswith(part):
             return self.text
@@ -241,7 +225,6 @@ class CutReplies:
         cut: bool = False,
     ) -> bool:
         self.room.replied(tokens, cut = cut)
-        # The part of the reply the notes stood for.
         self._told = self.text[: self._noted].replace(_OPEN, "").replace(_CLOSE, "").strip()
         self._begin()
         return False
@@ -255,9 +238,7 @@ class CutReplies:
         schemas: dict,
         ends: Container[str] = (),
     ) -> bool:
-        """Whether the next request takes up the reply ``text``, with ``thought`` set only after its
-        notes. A call of a tool in ``ends`` may run ended where its text begins again. ``stats`` say
-        afterwards whether the reply counts as cut."""
+        """True if the next request resumes text (with thought: only after notes); tools in ends may run ended at a restart."""
         if self._refused:
             stats["finish_reason"], self._refused, self._per_token = "length", False, 0.0
             return self._ended(0)
@@ -267,12 +248,12 @@ class CutReplies:
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         written = text[len(self.text) :]
         cut = stats.get("truncated") or stats.get("finish_reason") == "length"
-        # The model writes the white space at the end again.
+        # The model writes the trailing white space again.
         text, copied_alone, unfinished = text.rstrip(), False, False
         if self.message and _last_call(self.message["content"]) is not None:
             own = _own_words(text, len(self.text))
             if own != text:
-                # It goes on from before the copy, once without an outline to copy.
+                # Resume before the copy, once without an outline to copy.
                 cut, stats["finish_reason"], self.closed = True, "length", own
                 copied_alone = not (self._outlined or own[len(self.text) :].strip())
                 self._outlined, text = copied_alone, own.rstrip()
@@ -350,7 +331,7 @@ class CutReplies:
         return True
 
     def _parts(self, text: str) -> tuple[str, str]:
-        """The thought a reply is still in, and what it says after its thoughts: one is empty."""
+        """Returns (open thought, text after thoughts); one of them is empty."""
         own = text[self._noted :]
         goes_on = self._noted and not text[: self._noted].endswith(_CLOSE)
         if goes_on or self._prefilled and not own.lstrip().startswith(_OPEN):
@@ -365,7 +346,6 @@ class CutReplies:
         return "", rest
 
     def _typed(self, calls: list[dict]) -> list[dict]:
-        """A tagged call has a list as text."""
         from core.inference.tool_loop_controller import coerce_arguments_by_schema
 
         typed = []
@@ -380,8 +360,7 @@ class CutReplies:
         return typed
 
     def stands_for(self, calls: list[dict], *, save: Callable) -> Optional[CutTurn]:
-        """What later prompts hold for the ``calls`` of a cut reply that does not go on; None where
-        the turn ends there. ``save`` keeps what the last one wrote."""
+        """None means the turn ends; save keeps what the last call wrote."""
         if not self._per_token or self.stopped >= _STOPPED:
             return None
         self.stopped += 1
@@ -390,7 +369,6 @@ class CutReplies:
         return cut_turn(self._typed(calls), save = save, room_chars = room)
 
     def noted(self, conversation: list[dict], notes: str, spent: int) -> list[dict]:
-        """``conversation`` with the ``notes`` of the cut thought in place of the ones before."""
         if self._notes and conversation[-2:] == self._notes:
             conversation = conversation[:-2]
         self._notes = [
@@ -403,8 +381,6 @@ class CutReplies:
         return [*conversation, *self._notes]
 
     def shortened(self, message: dict) -> dict:
-        """``message`` for later prompts, which a cut thought would fill: what the notes stand for
-        goes, and of a long rest only the end stays."""
         if not self.was_cut:
             return message
 
@@ -421,8 +397,6 @@ class CutReplies:
         return {**message, "content": opener + thought + close + said}
 
     def _ending(self, said: str, limit: int, calls: list[dict]) -> Optional[dict]:
-        """The message the next prompt ends in: the last part of ``said`` that fits ``limit``
-        characters, and of a tool call also how it begins; None where the model cannot go on."""
         if len(said) > limit:
             begins = _last_call(said)
             ahead = start = 0

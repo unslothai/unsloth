@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The unsloth_zoo floor in pyproject.toml must name a release that exports grpo_vision_chunks."""
-
 from __future__ import annotations
 
 import re
@@ -80,7 +78,6 @@ def test_the_declared_zoo_floor_carries_the_chunker_the_vision_paths_require() -
 
 
 def test_the_upgrade_message_names_the_release_the_floor_names() -> None:
-    """A message that says only "upgrade unsloth_zoo" leaves the user guessing which one."""
     source = RL_REPLACEMENTS.read_text(encoding = "utf-8")
     lines = source.splitlines()
     raised = [

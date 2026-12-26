@@ -19,7 +19,6 @@ def render(text: Any, tools: Collection[str]) -> Any:
         lambda match: match.group(2) if match.group(1) in tools else (match.group(3) or ""),
         text,
     )
-    # A dropped segment may leave a doubled or trailing space before punctuation.
     return re.sub(r" {2,}", " ", re.sub(r" +([.,;:)])(?=\s|$)", r"\1", rendered)).strip()
 
 
@@ -84,7 +83,7 @@ def compact_schema(
     return out
 
 
-# Dataset rows as Unsloth Studio wrote them: a null there is data, and an all-null column is still a column.
+# data_rows stay as written: a null there is data, and an all-null column is still a column.
 _VERBATIM = frozenset({"data_rows"})
 
 
