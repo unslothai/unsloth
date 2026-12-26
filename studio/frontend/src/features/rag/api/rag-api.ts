@@ -488,7 +488,7 @@ function publishProjectWorkChanged(projectId: string): void {
   );
 }
 
-/** Another tab may close before reporting the end, so its work expires. */
+/** Another tab may close before reporting the end. */
 const REMOTE_WORK_TTL_MS = 120_000;
 const remoteProjectWork = new Map<
   string,
@@ -564,7 +564,7 @@ function noteRemoteProjectWork(
   delta: number,
 ): void {
   const current = remoteSenderCount(projectId, from);
-  // A zero delta is a heartbeat: it only renews this sender's deadline.
+  // A zero delta only renews this sender's deadline.
   if (delta === 0 && current === 0) return;
   setRemoteProjectWork(projectId, from, Math.max(0, current + delta));
 }
@@ -602,12 +602,12 @@ const watchedFolderJobs = new Map<string, WatchedFolderJob>();
 function holdSends(projectId: string, watched: WatchedFolderJob, hold: boolean): void {
   if (watched.holding === hold) return;
   watched.holding = hold;
-  // Announce before releasing the gate, or a released send reads the cached "no sources".
+  // Announce before release, or a send reads the cached "no sources".
   if (!hold) announceProjectSourcesUpdated(projectId);
   noteProjectWork(projectId, hold ? 1 : -1);
 }
 
-/** A `background` (timed) pass holds sends only while files are left; `holdUntilRead` also holds until the first read. */
+/** `background` holds sends only while files are left; `holdUntilRead` also until the first read. */
 export function watchProjectFolderJob(
   projectId: string,
   jobId: string,
@@ -632,7 +632,7 @@ export function watchProjectFolderJob(
   watchedFolderJobs.set(jobId, watched);
   if (watched.awaited || holdUntilRead) holdSends(projectId, watched, true);
   void (async () => {
-    // A failed read is not a finished job: the backend may be restarting.
+    // A failed read may be a backend restart.
     let consecutiveFailures = 0;
     let announced = false;
     try {
@@ -667,7 +667,7 @@ export function watchProjectFolderJob(
     } finally {
       watchedFolderJobs.delete(jobId);
       if (watched.holding) holdSends(projectId, watched, false);
-      // Each announcement reloads the list, which holds sends: not for a rescan that changed nothing.
+      // Announcing reloads the list, which holds sends.
       else if (!announced) announceProjectSourcesUpdated(projectId);
     }
   })();
@@ -697,7 +697,7 @@ async function joinFolderLookup(projectId: string): Promise<void> {
   noteProjectWork(projectId, -1);
 }
 
-/** A `quiet` repeat does not hold sends, or a slow backend would hold them most of the time. */
+/** `quiet` repeats hold no sends, else a slow backend mostly blocks them. */
 export async function reconcileProjectFolderJobs(
   projectId: string,
   { quiet = false }: { quiet?: boolean } = {},

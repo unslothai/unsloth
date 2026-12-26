@@ -124,7 +124,7 @@ export function createSoleQuantReader<T>({
   };
 }
 
-/** Compare fingerprints, not keys: dropped listings bump keys. */
+/** Not keys: dropped listings bump them. */
 export function takeDriftedRepos(
   targets: readonly SoleQuantTarget[],
   seen: Map<string, string>,

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``slow_media_rows`` of ``/api/system``: the model lists' "(Slow)" follows the kernels a card really gets."""
+"""``slow_media_rows``: the model lists' "(Slow)" follows the kernels a card really gets."""
 
 import ast
 import re
@@ -47,7 +47,7 @@ def _ampere(monkeypatch):
     for name in (gi8.GGUF_INT8_ENV, w8a8.GGUF_W8A8_ENV):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a: (8, 6))
-    # The card is what these tests vary, not whether this machine has Triton and a compiler.
+    # Vary only the card, not this machine's Triton and compiler.
     monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
 
 
@@ -118,7 +118,7 @@ def test_a_pc_without_a_compiler_keeps_the_old_labels(monkeypatch, backend):
     assert speed.slow_media_rows(_target(backend)) == {}
 
 
-# In INT8 too, but not timed against the model's 16-bit row on an NVIDIA card: they keep the list's "(Slow)".
+# INT8 too, but not timed against the 16-bit row on an NVIDIA card: they stay "(Slow)".
 _INT8_BUT_NOT_TIMED = {
     "unsloth/Qwen-Image-GGUF",
     "unsloth/FLUX.1-dev-GGUF",
@@ -127,7 +127,7 @@ _INT8_BUT_NOT_TIMED = {
 
 
 def test_every_listed_gguf_with_int8_kernels_is_asked_about():
-    """A model that joins the INT8 route, or a new row of one that is on it, must not stay "(Slow)"."""
+    """A new model or row on the INT8 route must not stay "(Slow)"."""
     rows = [g for g in _groups("IMAGE_CATALOG", "export const VIDEO_CATALOG") if len(g) > 1]
     listed = {repo for group in rows for kind, repo in group if kind == "gguf"}
     assert len(listed) > 10

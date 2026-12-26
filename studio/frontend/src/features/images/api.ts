@@ -597,7 +597,7 @@ export async function generateDiffusionImage(
   }
   if (!response.ok && RESPONSE_LOST_STATUSES.has(response.status)) {
     const detail = await readFastApiError(response);
-    // A JSON error throws; a non-JSON proxy reply may mean the run continues.
+    // Non-JSON proxy reply: the run may continue.
     if ((response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
       throw new Error(detail);
     }
@@ -992,7 +992,7 @@ export interface DiffusionTrainableFamily {
   recommended_precision?: string;
   supports_compile?: boolean;
   supports_block_swap?: boolean;
-  // Undefined (older backend) reads as true.
+  // Undefined (older backend): true.
   supports_checkpoints?: boolean;
   supports_samples?: boolean;
   is_video?: boolean;

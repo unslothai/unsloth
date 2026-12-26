@@ -2208,12 +2208,27 @@ def transformer_variant_differs_from_base(
     return base_row is not None and _first_variant(rows, identifiers) not in (None, base_row)
 
 
+# Speed-LoRA files run at guidance 1.0. "v2-step2500" is a training step, not a recipe. Mirrored by the UI's namedSteps.
+_FEW_STEP_ROWS = frozenset(
+    {"qwen-image", "qwen-image-edit", "qwen-image-edit-2509", "qwen-image-2512"}
+)
+_NAMED_STEPS = re.compile(
+    r"(?<![0-9.])([1-9]|1[0-6])[-_ ]?step(?:s(?![a-z0-9])|(?![a-z0-9]|[-_ ]?[0-9]))"
+)
+
+
+def _named_steps(key: str, needle: str) -> Optional[int]:
+    named = _NAMED_STEPS.search(needle) if key in _FEW_STEP_ROWS else None
+    return int(named.group(1)) if named else None
+
+
 def _generation_defaults_row(*identifiers: Optional[str]) -> Optional[tuple[str, int, float]]:
     for identifier in identifiers:
         needle = model_identity(identifier).lower()
         for row in _GENERATION_DEFAULTS:
             if name_key_in(row[0], needle):
-                return row
+                steps = _named_steps(row[0], needle)
+                return (row[0], steps, 1.0) if steps else row
     return None
 
 

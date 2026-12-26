@@ -54,7 +54,7 @@ function stepLocked(now: number): void {
     }
   }
   for (const [a, offset] of locked) {
-    // A style change cancelled this animation; setting its time revives it.
+    // Cancelled: setting its time revives it.
     if (a.playState !== "paused") {
       locked.delete(a);
       continue;
@@ -79,7 +79,7 @@ const subscribers = new Set<Frame>();
 let raf = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let last = 0;
-// A rAF stamped before the last timer wake wasn't vsync-held; draw from timer.
+// A rAF stamped before the last timer wake wasn't vsync-held: use timer.
 let timerAt = Number.NEGATIVE_INFINITY;
 let stale = false;
 // Timer pre-stepped: rAF stepping costs Blink a frame.
