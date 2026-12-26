@@ -202,6 +202,26 @@ def test_numeric_match_reads_scientific_notation_answers():
     assert _score({**spec, "extract": "last_number"}, latex, correct) == [1] * len(cases)
 
 
+@pytest.mark.parametrize(
+    "notation, equivalent, exponent",
+    [
+        (".5e2", "50", "2"),
+        ("-.5e-2", "-0.005", "-2"),
+        ("+.125E+3", "125", "3"),
+        ("−.25E−2", "-0.0025", "-2"),
+    ],
+)
+def test_numeric_match_leading_decimal_exponents(notation, equivalent, exponent):
+    spec = {"type": "numeric_match", "tolerance": 0}
+    assert _score(spec, [equivalent, exponent], [notation, notation]) == [1, 0]
+    assert _score({**spec, "extract": "last_number"}, [notation], [equivalent]) == [1]
+
+
+def test_numeric_match_leading_decimal_exponents_keep_last_number_and_float_limits():
+    spec = {"type": "numeric_match", "tolerance": 0, "extract": "last_number"}
+    assert _score(spec, ["Earlier .5e2, final answer 7", ".5e400"], ["7", "400"]) == [1, 0]
+
+
 def test_numeric_match_scientific_notation_keeps_last_number_and_float_limits():
     spec = {"type": "numeric_match", "tolerance": 0}
     completions = [

@@ -2429,7 +2429,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ) or _lazyrd_reads(d, g, name, *a, **k)
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
-        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {L._LM_GROW_FLOOR_ENV}
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {
+            L._LM_GROW_FLOOR_ENV,
+            L._CUDA_GRAPH_RESERVE_ENV,
+        }
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )

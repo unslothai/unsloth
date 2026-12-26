@@ -428,7 +428,7 @@ from .diffusion_speed import (
     settle_compile_fallback,
     snapshot_backend_flags,
 )
-from .diffusion_load_stop import stops_between_layers
+from .diffusion_load_stop import raise_if_load_stopped, stops_between_layers
 from .diffusion_offload_prefetch import cross_forward_render, cross_forward_step
 from .diffusion_vae_fp16 import enable_fp16_vae_decode
 from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
@@ -17528,6 +17528,7 @@ class DiffusionBackend:
                     f"transformer_quant='{transformer_quant}' could not finish loading its cached build ({exc}); "
                     "reload to quantize it fresh"
                 ) from exc
+            raise_if_load_stopped()
             logger.warning("diffusion.prequant_cache: read skipped (%s)", exc)
             return None
 

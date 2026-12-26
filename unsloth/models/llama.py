@@ -157,6 +157,7 @@ except ImportError:
     # Older unsloth_zoo: fall back to reading the config fields directly.
     detect_logit_transforms = None
 from .._gc_passes import collect_garbage
+from ._gc_load_scope import gc_freeze_during_peft
 from ..device_type import (
     xpu_keeps_explicit_bf16,
     xpu_vllm_refuses_bf16,
@@ -5420,6 +5421,7 @@ class FastLlamaModel:
         return patch_loaded_model(model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype)
 
     @staticmethod
+    @gc_freeze_during_peft
     @seed_default_lora_init
     def get_peft_model(
         model,

@@ -6321,6 +6321,12 @@ def _unsloth_trl_vllm_init_error(error):
     )
 
 
+def _unsloth_bind_adapter_request(model):
+    if getattr(model, "peft_config", None) and not hasattr(model, "load_lora"):
+        from ._utils import patch_peft_fast_inference
+        patch_peft_fast_inference(model)
+
+
 def _unsloth_trl_vllm_engine_check(generation, model):
     """TRL >= 1.19 sends dequantized weights, which a pre-quantized bitsandbytes engine cannot load: record it."""
     llm = getattr(generation, "llm", None)
@@ -10583,8 +10589,10 @@ def vllm_generation_init_patch():
                 f"{indent}    # Unsloth already inits vLLM in fast inference mode. Do not redo :)\n"
                 f"{indent}    self.llm = model.vllm_engine\n"
                 f"{indent}    self.unsloth_fast_inference_lora = getattr(self.llm, 'shared_weights', False)\n"
-                f"{indent}    if getattr(self.llm, 'shared_weights', False) and hasattr(model, 'load_lora'):\n"
-                f"{indent}        self._unsloth_load_lora = model.load_lora\n"
+                f"{indent}    if getattr(self.llm, 'shared_weights', False):\n"
+                f"{indent}        _unsloth_bind_adapter_request(model)\n"
+                f"{indent}        if hasattr(model, 'load_lora'):\n"
+                f"{indent}            self._unsloth_load_lora = model.load_lora\n"
                 f"{indent}    # TRL >= 1.18 reads output.sampling_mask when it asked for it; this engine was built\n"
                 f"{indent}    # before the trainer existed, so only keep the request if the engine returns masks.\n"
                 f"{indent}    if getattr(self, 'return_sampling_mask', False) and not _unsloth_engine_returns_sampling_mask(self.llm):\n"
@@ -10610,6 +10618,7 @@ def vllm_generation_init_patch():
             _unsloth_engine_returns_sampling_mask
         )
         vllm_generation._unsloth_trl_vllm_engine_check = _unsloth_trl_vllm_engine_check
+        vllm_generation._unsloth_bind_adapter_request = _unsloth_bind_adapter_request
         vllm_generation._unsloth_trl_vllm_init_error = _unsloth_trl_vllm_init_error
         return patched_src
 

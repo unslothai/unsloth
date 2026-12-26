@@ -213,6 +213,28 @@ def test_pp2_x_ddp2_dpo_replicas_match_the_mean_of_two_batches(tmp_path):
         _same_logs(pair, ddp[0])
 
 
+@pytest.mark.parametrize(
+    "trainer,family",
+    [
+        ("dpo", "llama"),
+        ("dpo", "qwen3"),
+        ("kto", "gemma3_text"),
+        ("grpo", "llama"),
+        ("grpo", "gemma3_text"),
+    ],
+)
+def test_pp2_x_tp2_matches_one_process(trainer, family, tmp_path):
+    pytest.importorskip("trl")
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = GRPO if trainer == "grpo" else dict(gradient_accumulation_steps = 2)
+    [one] = train(str(tmp_path), "one", path, trainer = trainer, args = args)
+    four = train(str(tmp_path), "four", path, "pp=2,tp=2", 4, trainer = trainer, args = args)
+    assert trainer != "grpo" or four[-1]["driver"]["decode_steps"] > 0, four[-1]["driver"]
+    same_training(four, one, limit = 2e-4 if trainer == "grpo" else 3e-5, loss = 1e-4)
+    _same_logs(four, one)
+
+
 def test_pp2_dpo_resumes_a_checkpoint_and_saves_the_one_process_adapter(tmp_path):
     pytest.importorskip("trl")
     from safetensors.torch import load_file
