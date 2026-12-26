@@ -7,14 +7,17 @@ import asyncio
 import functools
 import errno
 import ipaddress
+import os
 import platform
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import uvicorn
 
@@ -31,6 +34,11 @@ _DRAIN_TIMEOUT = 300.0
 
 _WSL_MODE_CACHE_TTL = 60.0
 
+# The macOS firewall holds a connection while it asks the user, and closes it once denied.
+_REACH_TIMEOUT = 3.0
+_REACH_TTL = 60.0
+_REACH_SILENT_TTL = 3.0
+
 _LISTEN_BACKLOG = 2048
 
 _lock = threading.RLock()
@@ -44,6 +52,8 @@ _error: Optional[str] = None
 _pending_drains = 0
 # Rebound whole, never mutated: request_on_lan_listener reads it without _lock.
 _bound_addresses: tuple[str, ...] = ()
+_reach_checking = False
+_reach_result: Optional[tuple[tuple, float, tuple[str, ...]]] = None
 
 
 def detect_lan_addresses(ip_version: int = 4) -> list[str]:
@@ -460,6 +470,97 @@ def lan_listener_status() -> dict:
             "port": _port,
             "error": _error,
         }
+
+
+def _url_is_silent(url: str) -> bool:
+    parts = urlsplit(url)
+    try:
+        probe = socket.create_connection((parts.hostname, parts.port), timeout = _REACH_TIMEOUT)
+    except OSError:
+        return False
+    with probe:
+        try:
+            if parts.scheme == "https":
+                context = ssl.create_default_context()
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
+                context.wrap_socket(probe).close()
+                return False
+            probe.sendall(
+                f"GET /api/liveness HTTP/1.1\r\nHost: {parts.netloc}\r\nConnection: close\r\n\r\n".encode()
+            )
+            return not probe.recv(1)
+        except ssl.SSLEOFError:
+            return True
+        except ssl.SSLError:
+            return False  # a failed handshake is still a reply
+        except OSError:
+            return True
+
+
+def _loop_is_responsive(loop) -> bool:
+    """A busy server is silent too, so silence only counts while its loop still turns."""
+    turned = threading.Event()
+    try:
+        loop.call_soon_threadsafe(turned.set)
+    except RuntimeError:
+        return False
+    return turned.wait(0.5)
+
+
+def _find_silent(urls: tuple[str, ...], loop) -> Optional[tuple[str, ...]]:
+    # Twice, so one event-loop stall is not mistaken for a firewall.
+    for _ in range(2):
+        if urls and not _loop_is_responsive(loop):
+            return None
+        urls = tuple(url for url in urls if _url_is_silent(url))
+    return urls if not urls or _loop_is_responsive(loop) else None
+
+
+def _check_reach(server, loop, urls: tuple[str, ...]) -> None:
+    global _reach_checking, _reach_result
+
+    silent = None
+    try:
+        silent = _find_silent(urls, loop)
+    finally:
+        with _lock:
+            _reach_checking = False
+    with _lock:
+        if silent is None or _server is not server or (server and not _bound_addresses):
+            return
+        changed = silent != (_reach_result[2] if _reach_result else ())
+        _reach_result = ((server, urls), time.monotonic(), silent)
+    if silent and changed:
+        logger.warning(
+            "LAN access gets no reply from its own address %s; the macOS firewall may be blocking %s",
+            ", ".join(silent),
+            os.path.realpath(sys.executable),
+        )
+
+
+def silent_lan_urls(urls: list[str], loop) -> list[str]:
+    """Served URLs that accept connections but never reply. Returns the last off-thread finding."""
+    global _reach_checking, _reach_result
+
+    if sys.platform != "darwin" or not urls or loop is None:
+        return []
+    with _lock:
+        key = (_server, tuple(urls))
+        if _reach_result is not None and _reach_result[0] != key:
+            _reach_result = None
+        silent = _reach_result[2] if _reach_result else ()
+        ttl = _REACH_SILENT_TTL if silent else _REACH_TTL
+        due = _reach_result is None or time.monotonic() - _reach_result[1] >= ttl
+        if due and not _reach_checking:
+            _reach_checking = True
+            threading.Thread(
+                target = _check_reach,
+                args = (_server, loop, key[1]),
+                name = "lan-access-reach",
+                daemon = True,
+            ).start()
+        return list(silent)
 
 
 def clear_lan_listener_error() -> None:

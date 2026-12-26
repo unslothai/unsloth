@@ -26,6 +26,7 @@ from utils.process_lifetime import (
     forget_pid,
     is_process_shutting_down,
 )
+from utils.windows_power import full_speed_without_window
 
 from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
 from core.inference.stt_sidecar import (
@@ -916,6 +917,7 @@ class MtmdSttSidecar:
             # Published before the wait so training can preempt a startup that is already allocating.
             with self._lock:
                 self._starting_process = process
+            full_speed_without_window(process)
             adopt_pid(process.pid)
             if is_process_shutting_down():
                 _reap(process)

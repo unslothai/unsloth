@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Mac counterpart to studio-ui-smoke.yml, plus the API, inference and update phases on
-# one install to save macOS slots. The update phase runs LAST: it uninstalls.
+# The update phase runs last because it uninstalls; phases share one install to save macOS slots.
 
 name: Mac Unsloth UI + API + Update + Inference CI
 
 on:
   pull_request:
-    # ready_for_review: Windows/macOS jobs below skip draft pull requests, so marking
-    # one ready has to start the run that tests it.
+    # The jobs skip draft pull requests, so marking one ready must start the run.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       # Not studio/** or unsloth/**: the install is --no-torch and src-tauri is never built.
@@ -25,7 +23,6 @@ on:
       - 'unsloth_cli/**'
       - 'install.sh'
       - 'pyproject.toml'
-      # Only the tests/studio files the jobs execute.
       - 'tests/studio/playwright_*.py'
       - 'tests/studio/_playwright_robust.py'
       - 'tests/studio/studio_api_smoke.py'
@@ -36,7 +33,6 @@ on:
       - 'scripts/lockfile_supply_chain_audit.py'
       - '.github/scripts/boot-studio-api-only.sh'
       - '.github/scripts/wait-for-health.sh'
-      # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
@@ -51,7 +47,6 @@ on:
     # Same list as the PR filter, to spare the account-wide macOS slots.
     paths:
       - 'studio/backend/**'
-      # Backend unit tests are not part of the running Studio this smoke drives.
       - '!studio/backend/tests/**'
       - 'studio/frontend/**'
       - 'studio/setup.sh'
@@ -72,7 +67,6 @@ on:
       - 'scripts/lockfile_supply_chain_audit.py'
       - '.github/scripts/boot-studio-api-only.sh'
       - '.github/scripts/wait-for-health.sh'
-      # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
@@ -86,9 +80,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
+  # On main a running run is never killed; a newer push replaces only the pending one.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -99,7 +91,6 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Chat UI, API, Update and GGUF inference
     runs-on: macos-15
-    # Phases share one install; the cap still bounds a hang holding a macOS slot.
     timeout-minutes: 100
     env:
       # A release published mid-run puts an update card over the controls the scripts click.
@@ -111,9 +102,7 @@ jobs:
       # Dump thread stacks on a backend stall (#9712).
       UNSLOTH_STUDIO_STALL_WATCHDOG: '1'
       HF_HOME: ${{ github.workspace }}/hf-cache
-      # Hosted macOS exposes only a paravirtual Metal device, so phases run fully on CPU and
-      # the #8883 host-offload RAM guard would decline the load. Allowed knowingly for the whole
-      # job; the guard is tested in studio/backend/tests.
+      # Hosted macOS has only paravirtual Metal, so the #8883 host-offload RAM guard would decline CPU loads.
       UNSLOTH_ALLOW_HOST_OFFLOAD: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -141,8 +130,7 @@ jobs:
       - name: Prime HF_HOME with the GGUF
         id: prime-hf
         if: steps.cache-hf.outputs.cache-hit != 'true' || steps.cache-hf.outcome != 'success'
-        # hf-download-with-retry.sh retries forever; a step timeout fails the step, so later
-        # phases still run.
+        # hf-download-with-retry.sh retries forever, so this timeout is its real bound.
         timeout-minutes: 25
         env:
           # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
@@ -154,8 +142,7 @@ jobs:
           bash .github/scripts/hf-download-with-retry.sh ggml-org/models tinyllamas/stories260K.gguf
 
       - name: Save HF_HOME for ${{ env.GGUF_REPO }}
-        # Save on main only: PR-scoped caches only serve that PR and evict main's shared copies
-        # from the near-full repo cache budget.
+        # Save only on main: PR-scoped caches only serve that PR and evict main's shared copies.
         if: always() && github.ref == 'refs/heads/main' && steps.prime-hf.outcome == 'success' && hashFiles('hf-cache/**/*.gguf') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -164,24 +151,10 @@ jobs:
           enableCrossOsArchive: true
 
       - name: Install Playwright browsers
-        # Background step like the two cache restores after it: all three only fetch into their own
-        # directories, so they overlap Install Unsloth; wait-all after the llama.cpp check settles
-        # them before any step reads their outputs.
+        # Runs alongside Install Unsloth; the wait-all step settles it before any step reads its output.
         id: pw_install
         background: true
-        # No --with-deps on Mac: that flag installs Linux apt packages.
-        # GitHub-hosted macos-15 ships the system frameworks Chromium
-        # needs already.
-        # Pinned <1.58 because all 1.55-1.58 drivers ship Node 24 on
-        # macOS and intermittently hit 'SyntaxError: Unexpected end
-        # of JSON input' in pipeTransport.js. Run 25491698868 showed
-        # the crash hitting 100% of three retry attempts -- not a
-        # rare race but a hard reproduction. Belt-and-suspenders fix:
-        # the test scripts pass --single-process to Chromium (see
-        # tests/studio/playwright_chat_ui.py) AND we patch
-        # pipeTransport.js below to swallow JSON parse errors instead
-        # of crashing the driver Node process. Both together let the
-        # in-script retry recover from any residual flakes.
+        # Pinned <1.58: the macOS drivers crash in pipeTransport.js, patched below. No --with-deps: it installs Linux apt packages.
         run: |
           pip install 'playwright>=1.55,<1.58'
           python -m playwright install chromium webkit
@@ -194,6 +167,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         with:
+          # Path and key must match studio-inference-smoke.yml, which shares this entry.
           path: gguf-cache-tools
           key: gguf-unsloth/Qwen3.5-2B-GGUF-Qwen3.5-2B-UD-Q4_K_XL.gguf-v3
           enableCrossOsArchive: true
@@ -220,8 +194,6 @@ jobs:
 
       - name: Assert llama.cpp loads on this macOS
         id: assert_llama
-        # Second half of the bootstrap, and it needs no GGUF: it runs
-        # llama-server --version plus a static vtool minimum-OS check.
         if: ${{ !cancelled() && steps.install_unsloth.outcome == 'success' }}
         run: bash .github/scripts/assert-llama-loads.sh
 
@@ -289,8 +261,7 @@ jobs:
           STUDIO_UI_STRICT: '1'
           # Slow macOS runner without Metal: triple the 180s default turn timeout.
           STUDIO_UI_TURN_TIMEOUT_MS: '540000'
-        # Retry known macOS runner flakes (pipeTransport crash, ERR_NO_BUFFER_SPACE, navigation
-        # interrupted) after a full reset; real assertion failures match no pattern and surface.
+        # Retry only known macOS runner flakes after a full reset; real assertion failures must surface.
         run: |
           mkdir -p logs/playwright
           attempt=1
@@ -342,7 +313,7 @@ jobs:
           kill "${STUDIO_PID}" 2>/dev/null || true
           sleep 2
 
-      # Own ports and home, since the scripts wipe auth/ per boot; starts after the chat UI.
+      # Uses its own ports and home because the scripts wipe auth/ on each boot.
       - name: Cross-browser permission controls + loaded-models indicator (WebKit)
         id: webkit_lane
         background: true
@@ -389,7 +360,6 @@ jobs:
           STUDIO_UI_TURN_TIMEOUT_MS: '540000'
           GGUF_REPO: ${{ env.GGUF_REPO }}
           GGUF_VARIANT: ${{ env.GGUF_VARIANT }}
-        # Same flake-retry shape as the chat UI step.
         run: |
           mkdir -p logs/playwright_extra
           attempt=1
@@ -456,10 +426,7 @@ jobs:
       - name: Wait for the permission controls + loaded-models indicator
         wait: webkit_lane
 
-      # ---------------------------------------------------------------
-      # Own cold-port boot with no health wait: a settled backend is the wrong start state.
-      # The script pins /api/health at hardware_detecting=true itself, so no timing is assumed.
-      # ---------------------------------------------------------------
+      # No health wait here: a settled backend is the wrong start state for this smoke.
       - name: Reset auth + boot Unsloth for the tab-capability smoke (port 18893)
         run: |
           bash .github/scripts/boot-studio-api-only.sh \
@@ -493,15 +460,11 @@ jobs:
           kill "${STUDIO_TABS_PID}" 2>/dev/null || true
           sleep 2
 
-      # ---------------------------------------------------------------
-      # API + auth phase on its own port (18894).
-      # ---------------------------------------------------------------
       - name: Install pyjwt for the JWT-expiry forge test
         run: pip install 'pyjwt>=2.6'
 
       - name: Reset auth + boot Unsloth (API-only, port 18894)
         run: |
-          # Wipe (not reset-password): the boot below must re-seed a fresh .bootstrap_password.
           bash .github/scripts/boot-studio-api-only.sh \
             --port 18894 --log logs/studio_api.log --pid-var STUDIO_API_PID
 
@@ -534,11 +497,7 @@ jobs:
           kill "${STUDIO_API_PID}" 2>/dev/null || true
           sleep 2
 
-      # ---------------------------------------------------------------
-      # GGUF inference phases, folded in to save a macOS slot. They write GGUF_* and STUDIO_PORT
-      # to $GITHUB_ENV (which outranks job env), so they must run AFTER the UI/API phases and
-      # BEFORE the update phase. Phase 1 reuses this job's primed hf-cache.
-      # ---------------------------------------------------------------
+      # These phases overwrite GGUF_* and STUDIO_PORT, so run them after UI/API and before the update phase.
       - name: Phase 1 environment
         if: ${{ !cancelled() && steps.assert_llama.outcome == 'success' }}
         run: |
@@ -558,7 +517,6 @@ jobs:
         if: ${{ !cancelled() && steps.assert_llama.outcome == 'success' }}
         timeout-minutes: 2
         run: |
-          # Wipe (not reset-password): the boot below must re-seed a fresh .bootstrap_password.
           bash .github/scripts/boot-studio-api-only.sh --port "$STUDIO_PORT" \
             --log logs/studio_chat_api.log --pid-var STUDIO_CHAT_PID
 
@@ -605,8 +563,7 @@ jobs:
         if: ${{ !cancelled() && steps.assert_llama.outcome == 'success' && steps.rotate-chat.outcome == 'success' }}
         timeout-minutes: 12
         run: |
-          # speculative_type=off and n_parallel=1 make the determinism check valid: n-gram drafting
-          # and --kv-unified change batch shapes between runs. Other phases keep the defaults.
+          # speculative_type=off and n_parallel=1 keep it deterministic: n-gram drafting and --kv-unified vary batch shapes.
           curl -fs -X POST "http://127.0.0.1:${STUDIO_PORT}/api/inference/load" \
             -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
             --max-time 600 \
@@ -640,10 +597,7 @@ jobs:
             logs/install.log
           retention-days: 7
 
-      # ==============================================================
-      # Phase 2: tool calling. Every step carries `!cancelled()` plus the assert-llama gate so a
-      # phase-1 failure does not skip later phases, but a broken preamble does.
-      # ==============================================================
+      # `!cancelled()` plus the assert-llama gate lets this phase run even when phase 1 fails.
       - name: Phase 2 environment
         if: ${{ !cancelled() && steps.assert_llama.outcome == 'success' }}
         run: |
@@ -651,21 +605,7 @@ jobs:
           echo "GGUF_FILE=Qwen3.5-2B-UD-Q4_K_XL.gguf" >> "$GITHUB_ENV"
           echo "STUDIO_PORT=18898" >> "$GITHUB_ENV"
 
-      # Cross-OS shared entry with the Linux tool-calling job in
-      # studio-inference-smoke.yml: same repo, same file, same flat
-      # --local-dir payload, byte-identical on all three runners. The key
-      # therefore carries no `runner.os`, and enableCrossOsArchive is what
-      # lets Windows -- which tars with --force-local -- join it.
-      #
-      # The suffix is bumped v2 -> v3 because the Linux side moves its
-      # directory to gguf-cache-tools in the same commit, and that is not
-      # cosmetic: actions/cache identifies an entry by key AND a version hash
-      # derived from the `path` input, while key uniqueness is global per ref.
-      # Move the path without bumping the key and the restore misses on
-      # version while the save is refused with "Unable to reserve cache with
-      # key ... another job may be creating this cache" -- measured on staging
-      # during the Mac consolidation: two consecutive runs both logged "Cache
-      # not found for input keys" and both failed to save.
+      # Bump the cache key whenever its `path` changes: actions/cache also hashes the path into the entry version.
 
       - name: Download GGUF if cache miss
         id: download-gguf-tools
@@ -694,8 +634,7 @@ jobs:
         # `!= 'failure'`, not `== 'success'`: a cache hit skips the download.
         if: ${{ !cancelled() && steps.assert_llama.outcome == 'success' && steps.download-gguf-tools.outcome != 'failure' }}
         timeout-minutes: 2
-        # API-only mode leaves tool_policy=None so each request's `enable_tools` is honoured;
-        # `unsloth studio run` would force the agentic loop on loopback.
+        # `unsloth studio run` would force the agentic loop on loopback; API-only mode honours `enable_tools`.
         run: |
           bash .github/scripts/boot-studio-api-only.sh \
             --port "$STUDIO_PORT" --log logs/studio_tools.log
@@ -1064,9 +1003,6 @@ jobs:
             logs/install.log
           retention-days: 1
 
-      # ==============================================================
-      # Phase 3: JSON schema + image input; same `if:` shape as phase 2.
-      # ==============================================================
       - name: Phase 3 environment
         if: ${{ !cancelled() && steps.assert_llama.outcome == 'success' }}
         run: |
@@ -1090,8 +1026,7 @@ jobs:
       - name: Download GGUF + mmproj if cache miss or partial
         id: download-gguf-vision
         if: ${{ !cancelled() && steps.assert_llama.outcome == 'success' && (steps.cache-gguf-vision.outputs.cache-hit != 'true' || steps.verify-cache.outputs.ok != 'true') }}
-        # Authenticated: shared macOS NAT egress stalls anonymous multi-GB downloads.
-        # The retry script loops forever, so this cap is the real bound.
+        # Authenticated because shared macOS NAT egress stalls anonymous multi-GB downloads.
         timeout-minutes: 30
         env:
           # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
@@ -1128,7 +1063,6 @@ jobs:
         # Only this phase imports the SDKs, hence the extra clause.
         if: ${{ !cancelled() && steps.assert_llama.outcome == 'success' && steps.sdks-vision.outcome == 'success' && steps.download-gguf-vision.outcome != 'failure' }}
         timeout-minutes: 2
-        # API-only keeps tool_policy=None (see phase 2).
         run: |
           bash .github/scripts/boot-studio-api-only.sh \
             --port "$STUDIO_PORT" --log logs/studio_vision.log
@@ -1433,11 +1367,7 @@ jobs:
           retention-days: 1
 
 
-      # ---------------------------------------------------------------
-      # Update + uninstall phase. Runs LAST: it uninstalls and asserts a clean machine.
-      # `!cancelled()` overrides the implicit success() so earlier failures do not skip it;
-      # `${{ }}` is required because a bare leading `!` is a YAML tag.
-      # ---------------------------------------------------------------
+      # Runs last because it uninstalls; `${{ }}` is required because a bare leading `!` is a YAML tag.
       - name: First update should be a no-op (prebuilt already validated)
         id: update_first
         if: ${{ !cancelled() && steps.install_unsloth.outcome == 'success' && steps.assert_llama.outcome == 'success' }}
@@ -1505,7 +1435,6 @@ jobs:
       - name: Uninstall and verify clean
         # Gated on the install only, so a broken update cannot hide uninstall results.
         if: ${{ !cancelled() && steps.install_unsloth.outcome == 'success' }}
-        # Round-trip scripts/uninstall.sh on real macOS, including the .app / lsregister path.
         run: |
           set -o pipefail
           if [ ! -f scripts/uninstall.sh ]; then

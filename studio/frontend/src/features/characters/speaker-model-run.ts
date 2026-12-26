@@ -18,7 +18,7 @@ import { getLocale, translate } from "@/i18n";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { toast } from "@/lib/toast";
 import type { CharacterTurn } from "./chat-runtime";
-import { routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
+import { markSpeakerModelFailed, routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
 import type { CharacterModel, CharacterReplyMeta } from "./types";
 
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -152,7 +152,13 @@ function noticeFallback(turn: CharacterTurn, name: string, model: string): void 
   });
 }
 
-export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime, signal: AbortSignal): Promise<SpeakerModelRun> {
+// `chatThinking`: the chat's own choice, before its model's limits (Kimi K2 cannot search and think).
+export async function speakerModelRun(
+  turn: CharacterTurn,
+  runtime: ChatRuntime,
+  signal: AbortSignal,
+  chatThinking = runtime.reasoningEnabled,
+): Promise<SpeakerModelRun> {
   const restoreChat = () =>
     restoreDisplacedChatModel(
       runtime.params.checkpoint,
@@ -201,7 +207,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
   }
   if (route.kind === "external") {
     return {
-      runtime: { ...runtime, params: { ...runtime.params, checkpoint: route.checkpoint } },
+      runtime: { ...runtime, reasoningEnabled: chatThinking, params: { ...runtime.params, checkpoint: route.checkpoint } },
       meta: { model: speakerModelLabel(own, names) },
       chatModel,
     };
@@ -211,8 +217,9 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
     const status = await getInferenceStatus(signal, served).catch(() => null);
     signal.throwIfAborted();
     if (status && servesModel(status, route.checkpoint, route.variant)) {
+      markSpeakerModelFailed(own, false);
       return {
-        runtime: withSpeakerStatus(runtime, route.checkpoint, status),
+        runtime: withSpeakerStatus({ ...runtime, reasoningEnabled: chatThinking }, route.checkpoint, status),
         meta: { model: speakerModelLabel(own, names) },
         chatModel,
         served,
@@ -221,6 +228,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
   }
   await restoreChat();
   if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+  markSpeakerModelFailed(own, true);
   noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };
 }

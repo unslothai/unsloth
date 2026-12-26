@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Bake a pinned llama.cpp prebuilt into the Docker image, deterministically.
-
-Not studio/install_llama_prebuilt.py: that resolver selects a bundle for the CURRENT
-host, where an image build must produce byte-identical layers everywhere. Pins release
-and asset by build target only:
-
-    amd64 -> app-<tag>-linux-x64-cuda12-portable.tar.gz   (sm_70..sm_120)
-    arm64 -> app-<tag>-linux-arm64-cuda13-portable.tar.gz (sm_90..sm_121)
-
-The portable bundles dlopen the CUDA backend, so the same binaries also run CPU-only.
-Every download is sha256-verified, and the converter + gguf-py come from the SAME
-release's source tarball so the tensor mappings match the binaries. A "latest" tag is
-resolved at build time; pass a concrete tag for a reproducible build.
-
-Usage (in the Dockerfile):
-    python fetch_llama_prebuilt.py <tag|latest> <targetarch> <install_dir>
-"""
+"""Bake a pinned llama.cpp prebuilt; unlike studio/install_llama_prebuilt.py, the choice ignores the build host."""
 
 import hashlib
 import json
@@ -34,8 +18,7 @@ RELEASE_REPO = "unslothai/llama.cpp"
 
 
 def base_build_tag(tag: str) -> str:
-    """Normalized upstream build out of a release tag: b10715 from b10715-mix-86bd2d3.
-    Mirrors llama_cpp_freshness.parse_base_build; a tag that is not bNNNN is kept."""
+    """b10715 from b10715-mix-86bd2d3; mirrors llama_cpp_freshness.parse_base_build."""
     match = re.match(r"b(\d+)", tag.strip())
     return f"b{match.group(1)}" if match else tag.strip()
 
@@ -89,8 +72,7 @@ def extracted_root(extract_dir: str) -> str:
 
 def sanity_check_binaries(install_dir, build_bin):
     checks = (
-        # exit 0 too: a dynamic-loader failure prints "version `GLIBC_...' not found",
-        # which the substring alone accepts even though it never reached main
+        # Exit 0 too: a dynamic-loader failure prints "version `GLIBC_...' not found", which matches the substring.
         (os.path.join(install_dir, "llama-server"), "version", True),
         # no --version, and an unknown flag need not exit 0, so only the banner counts
         (os.path.join(install_dir, "llama-quantize"), "usage", False),
