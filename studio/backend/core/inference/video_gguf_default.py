@@ -86,9 +86,16 @@ def _h3_larger_file_fits() -> bool:
             return False
         if ram >= _H3_LARGER_RAM_GIB:
             return True
+        from .sd_cpp_args import vulkan_pageable_offload
+        from .sd_cpp_backend import _pin_moved
+        from .sd_cpp_engine import find_sd_cpp_binary
         from .video_minimax_h3 import _h3_gguf_maps_from_disk
 
-        return ram >= _H3_LARGER_MAPPED_RAM_GIB and _h3_gguf_maps_from_disk(int(ram * 1024**3))
+        if ram < _H3_LARGER_MAPPED_RAM_GIB or not _h3_gguf_maps_from_disk(int(ram * 1024**3)):
+            return False
+        # The loader maps files only with a build that has pageable offload; it replaces its own older one.
+        binary = find_sd_cpp_binary()
+        return not binary or vulkan_pageable_offload(binary) or _pin_moved(binary, "vulkan")
     except Exception as exc:  # noqa: BLE001 -- unreadable hardware keeps the smaller file
         logger.debug("video.gguf_default: hardware not read (%s)", type(exc).__name__)
         return False

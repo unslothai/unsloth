@@ -32,6 +32,9 @@ def pc(monkeypatch):
         card = 16.0,
         shares_ram = False,
         from_disk = False,
+        engine = None,
+        pageable = False,
+        replaced = False,
     ):
         import torch
 
@@ -48,6 +51,11 @@ def pc(monkeypatch):
         monkeypatch.setattr(
             "core.inference.video_minimax_h3._h3_gguf_maps_from_disk", lambda *a: from_disk
         )
+        monkeypatch.setattr("core.inference.sd_cpp_engine.find_sd_cpp_binary", lambda: engine)
+        monkeypatch.setattr(
+            "core.inference.sd_cpp_args.vulkan_pageable_offload", lambda _binary: pageable
+        )
+        monkeypatch.setattr("core.inference.sd_cpp_backend._pin_moved", lambda *_a: replaced)
         monkeypatch.setattr(
             torch.cuda,
             "get_device_properties",
@@ -78,6 +86,9 @@ def _listed(names, downloaded = ()):
         (dict(ram = 62, card = 8), Q3),
         (dict(ram = 31), Q3),
         (dict(ram = 31, from_disk = True), Q4),
+        (dict(ram = 31, from_disk = True, engine = "sd-cli"), Q3),
+        (dict(ram = 31, from_disk = True, engine = "sd-cli", pageable = True), Q4),
+        (dict(ram = 31, from_disk = True, engine = "sd-cli", replaced = True), Q4),
         (dict(ram = 15.5, from_disk = True), Q3),
         (dict(ram = 62, shares_ram = True), Q4),
         (dict(ram = 46.5, shares_ram = True), Q3),
