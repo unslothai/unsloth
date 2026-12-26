@@ -2733,6 +2733,13 @@ def refine_plan_for_multigpu(
                 rejected.append(PlacementCandidate("encoder_park", park_why))
             _record_decision(pipe, selection, "offload", summary, rejected)
             return single if out is plan else out
+        tight = _copy_tight_beside(
+            pipe, selection, int(secondary), sum(int(sizes[n][0]) for n in names)
+        )
+        if tight is not None:
+            rejected.append(PlacementCandidate("encoder_park", tight))
+            _record_decision(pipe, selection, "offload", summary, rejected)
+            return out  # not ``single``: only the group tier takes the copy
         summary = (
             f"{summary}; {', '.join(names)} resident on cuda:{secondary} beside it ({park_why})"
         )
@@ -2904,6 +2911,30 @@ def plan_encoder_park(
         encoders,
         f"{'+'.join(encoders)} {_gib(te_mib)} ({_gib(need)} of {_gib(encoders_limit_mib)})",
     )
+
+
+# Two RTX 3060: FLUX.3 Klein's copy, priced with 428 MiB to spare beside the encoder, left 263 MiB free.
+_COPY_BESIDE_ENCODER_SPARE_MIB = 1024
+
+
+def _copy_tight_beside(pipe: Any, selection: Any, card: int, parked_mib: int) -> Optional[str]:
+    """Why the encoder streams instead: a copy of the denoiser fits beside it, but nearly fills the card."""
+    denoiser = getattr(pipe, "transformer", None)
+    if type(denoiser).__name__ not in _DIT_BATCH_SPLIT_KWARGS:
+        return None
+    if cfg_parallel_mode() == "off" or _copy_partner(pipe, selection) != card:
+        return None
+    free, total = _free_total_mib(card)
+    if free is None:
+        return None
+    need = replica_need_mib(denoiser)
+    reserve = _replica_reserve_mib(free, total)
+    left = (
+        free - parked_mib - need - reserve - beside_encoder_extra_mib(pipe, denoiser, need, reserve)
+    )
+    if not 0 <= left < _COPY_BESIDE_ENCODER_SPARE_MIB:
+        return None
+    return f"a copy of the denoiser ({need} MiB) would leave cuda:{card} only {left} MiB beside the text encoder"
 
 
 def _park_card_busy(ordinal: int) -> Optional[str]:
