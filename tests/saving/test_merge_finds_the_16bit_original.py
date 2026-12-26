@@ -139,9 +139,10 @@ def test_a_merge_reads_the_original_of_an_unlisted_4bit_repo(hub, repo, original
     assert merge_base(repo) == original
 
 
+@pytest.mark.parametrize("name", ["bnb-4bit", "bnb-4bit-fp8ngram"])
 @pytest.mark.parametrize("changed", [False, True])
-def test_the_4bit_repo_of_the_qwen4_notebook_has_an_original(hub, changed):
-    repo = "danielhanchen/Qwen4-35B-A3B-unsloth-bnb-4bit-fp8ngram"
+def test_the_qwen4_4bit_repo_outside_the_organisation_has_an_original(hub, changed, name):
+    repo = f"danielhanchen/Qwen4-35B-A3B-unsloth-{name}"
     original = "unsloth/Qwen4-35B-A3B"
     hub.add(repo, dict(BNB))
     hub.add(original, weight = WEIGHT * 1.01 if changed else WEIGHT)
