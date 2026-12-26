@@ -915,7 +915,7 @@ export const sv = {
     title: "Skrivfält",
     draftPreview: "Formaterad förhandsvisning medan du skriver",
     draftPreviewDescription:
-      "Visar ditt utkast ovanför meddelanderutan med Markdown, kod och tabeller formaterade. Det du skickar ändras inte.",
+      "Visar ditt utkast ovanför meddelanderutan med Markdown, kod och tabeller formaterade. Det du skickar ändras inte. Skickade meddelanden visas också formaterade.",
     richPaste: "Klistra in formaterad text",
     richPasteDescription: "Klistrar in länkar, tabeller och formatering som Markdown. {shortcut} klistrar in oformaterad text. Fullständig redigerare för formaterad text kommer snart.",
     showContext: "Användning av kontextfönstret",

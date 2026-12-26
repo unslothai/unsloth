@@ -5206,6 +5206,11 @@ html[data-chat-font] .aui-root {
 		container-type: inline-size;
 	}
 
+	/* A sent message's bubble fits its content, and a size container reports no width to fit. */
+	.aui-user-message-content .aui-md-table:not(.aui-md-table-dialog) {
+		container-type: normal;
+	}
+
 	/* The second mask layer keeps the scrollbar opaque under the fade. */
 	.aui-md-table-scroll {
 		--md-table-fade-start: 0px;

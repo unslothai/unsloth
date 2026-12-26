@@ -16,4 +16,5 @@ def _bubble_classes() -> set[str]:
 
 def test_user_message_bubble_keeps_indentation():
     # assistant-ui sets `pre-line` inline on the text, so only an important rule can override it.
-    assert "[&_p]:whitespace-pre-wrap!" in _bubble_classes()
+    # Only the plain text is a direct child: rendered Markdown carries its own line breaks.
+    assert "[&>p]:whitespace-pre-wrap!" in _bubble_classes()

@@ -874,7 +874,7 @@ export const de = {
     title: "Nachrichteneingabe",
     draftPreview: "Formatierte Vorschau beim Tippen",
     draftPreviewDescription:
-      "Zeigt deinen Entwurf über dem Eingabefeld mit gerendertem Markdown, Code und Tabellen. Was du sendest, bleibt gleich.",
+      "Zeigt deinen Entwurf über dem Eingabefeld mit gerendertem Markdown, Code und Tabellen. Was du sendest, bleibt gleich. Gesendete Nachrichten werden ebenfalls formatiert angezeigt.",
     richPaste: "Formatiert einfügen",
     richPasteDescription: "Fügt Links, Tabellen und Formatierung als Markdown ein. {shortcut} fügt reinen Text ein. Vollständiger Rich-Text-Editor folgt bald.",
     showContext: "Auslastung des Kontextfensters anzeigen",

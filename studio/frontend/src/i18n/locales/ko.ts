@@ -871,7 +871,7 @@ export const ko = {
     title: "메시지 입력",
     draftPreview: "입력 중 서식 미리보기",
     draftPreviewDescription:
-      "메시지 입력란 위에 Markdown, 코드, 표가 렌더링된 초안을 보여줍니다. 보내는 내용은 바뀌지 않습니다.",
+      "메시지 입력란 위에 Markdown, 코드, 표가 렌더링된 초안을 보여줍니다. 보내는 내용은 바뀌지 않습니다. 보낸 메시지도 서식이 적용되어 표시됩니다.",
     richPaste: "서식 있는 텍스트 붙여넣기",
     richPasteDescription: "링크, 표, 서식을 Markdown으로 붙여넣습니다. {shortcut}는 일반 텍스트로 붙여넣습니다. 완전한 서식 입력창은 곧 제공됩니다.",
     showContext: "컨텍스트 창 사용량 표시",

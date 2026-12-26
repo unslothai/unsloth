@@ -873,7 +873,7 @@ export const ptBR = {
     title: "Composição de mensagens",
     draftPreview: "Prévia formatada ao digitar",
     draftPreviewDescription:
-      "Mostra seu rascunho acima da caixa de mensagem com Markdown, código e tabelas formatados. O que você envia não muda.",
+      "Mostra seu rascunho acima da caixa de mensagem com Markdown, código e tabelas formatados. O que você envia não muda. As mensagens enviadas também aparecem formatadas.",
     richPaste: "Colar texto formatado",
     richPasteDescription: "Cola links, tabelas e formatação como Markdown. {shortcut} cola texto simples. Editor de texto formatado completo em breve.",
     showContext: "Mostrar uso da janela de contexto",

@@ -953,7 +953,7 @@ export const tr = {
     title: "Yazma alanı",
     draftPreview: "Yazarken biçimli önizleme",
     draftPreviewDescription:
-      "Taslağınızı mesaj kutusunun üstünde Markdown, kod ve tablolar biçimlendirilmiş olarak gösterir. Gönderdiğiniz metin değişmez.",
+      "Taslağınızı mesaj kutusunun üstünde Markdown, kod ve tablolar biçimlendirilmiş olarak gösterir. Gönderdiğiniz metin değişmez. Gönderilen mesajlar da biçimlendirilmiş olarak gösterilir.",
     richPaste: "Biçimli metin yapıştırma",
     richPasteDescription: "Bağlantıları, tabloları ve biçimlendirmeyi Markdown olarak yapıştırır. {shortcut} düz metin yapıştırır. Tam zengin metin düzenleyicisi yakında.",
     showContext: "Bağlam penceresi kullanımı",
