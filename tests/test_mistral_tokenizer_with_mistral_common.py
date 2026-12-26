@@ -29,9 +29,11 @@ def repo(tmp_path, monkeypatch):
     import transformers.integrations.mistral.tokenizer as mistral
 
     monkeypatch.setattr(mistral, "is_mistral_common_available", lambda: True)
-    monkeypatch.setitem(
-        tokenization_auto.TOKENIZER_MAPPING_NAMES, "mistral", "MistralCommonBackend"
-    )
+    # What transformers registers when mistral-common is installed.
+    for model_type in ("mistral", "voxtral"):
+        monkeypatch.setitem(
+            tokenization_auto.TOKENIZER_MAPPING_NAMES, model_type, "MistralCommonBackend"
+        )
 
     class MistralCommonBackend:
         @classmethod

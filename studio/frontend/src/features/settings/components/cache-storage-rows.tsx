@@ -25,6 +25,7 @@ import {
   type CacheEntry,
   type CacheInventory,
   type CacheKey,
+  type CacheReadOptions,
   bulkPurgeKeys,
   loadCacheBreakdown,
   loadCacheInventory,
@@ -125,6 +126,7 @@ export function useCacheStorage() {
   // Only the newest measurement installs itself; overlapping ones finish in any order.
   const latestRequest = useRef(0);
   const followUp = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rechecking = useRef(false);
 
   const cancelFollowUp = useCallback(() => {
     if (followUp.current !== null) clearTimeout(followUp.current);
@@ -143,11 +145,14 @@ export function useCacheStorage() {
   );
 
   const refresh = useCallback(
-    async (options: { refresh?: boolean } = {}, firstAttempt = 0) => {
+    async (options: CacheReadOptions = {}, firstAttempt = 0) => {
       cancelFollowUp();
       // A follow-up only swaps in the newer sizes: no measuring state, and a failed one keeps the rows.
       const load = async (attempt: number) => {
         const request = ++latestRequest.current;
+        const full =
+          attempt === 0 && options.refresh === true && !options.group;
+        if (full) rechecking.current = true;
         if (attempt === 0) setLoading(true);
         try {
           const next = await loadCacheInventory(attempt === 0 ? options : {});
@@ -167,6 +172,7 @@ export function useCacheStorage() {
               : t("settings.resources.storage.caches.measureFailed"),
           );
         } finally {
+          if (full) rechecking.current = false;
           if (attempt === 0 && request === latestRequest.current) {
             setLoading(false);
           }
@@ -177,7 +183,7 @@ export function useCacheStorage() {
     [t, cancelFollowUp, scheduleFollowUp],
   );
 
-  // Saving Models Folder bumps the inventory version; re-measure so rows match the new folder.
+  // Saving Models Folder, a download or a delete bumps the inventory version; re-measure so rows match.
   const inventoryVersion = useInventoryVersion();
   const measuredVersion = useRef(inventoryVersion);
 
@@ -185,7 +191,11 @@ export function useCacheStorage() {
     // A move forces a re-measure; the first load does not, since a cold walk costs seconds.
     const moved = measuredVersion.current !== inventoryVersion;
     measuredVersion.current = inventoryVersion;
-    void refresh(moved ? { refresh: true } : {});
+    // Only the model caches can have changed, unless this replaces a Recheck still walking them all.
+    const changed: CacheReadOptions = rechecking.current
+      ? { refresh: true }
+      : { refresh: true, group: "models" };
+    void refresh(moved ? changed : {});
     // Leaving the page also drops a follow-up read still in flight.
     return () => {
       latestRequest.current += 1;

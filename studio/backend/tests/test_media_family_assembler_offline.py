@@ -300,6 +300,10 @@ def _drive_ltx23(monkeypatch, *, local_files_only):
     diffusers = pytest.importorskip("diffusers")
 
     from core.inference import video_ltx2
+    from core.inference.ltx2_import_compat import ensure_ltx2_pipelines_importable
+
+    # As in the assembler: with the pinned transformers, diffusers' LTX2Pipeline imports only after this.
+    assert ensure_ltx2_pipelines_importable()
 
     seen: dict = {}
 

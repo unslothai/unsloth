@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ImageSizing } from "./model";
 import { bakeScale, imageBox } from "./artwork-geometry";
+import type { BlurJob } from "./canvas-blur.worker";
 import { loadImage } from "./image";
 
 const BACKGROUND_SIZE: Record<ImageSizing, string> = {
@@ -20,6 +21,25 @@ const canvasFilter =
 	typeof CanvasRenderingContext2D !== "undefined" &&
 	"filter" in CanvasRenderingContext2D.prototype;
 
+/** The bake where the canvas has no filter (WebKit); null when cancelled or when the worker cannot make it. */
+function bakeInWorker(job: BlurJob, signal: AbortSignal): Promise<Blob | null> {
+	return new Promise<Blob | null>((resolve) => {
+		const worker = new Worker(new URL("./canvas-blur.worker.ts", import.meta.url), {
+			type: "module",
+		});
+		const finish = (blob: Blob | null) => {
+			worker.terminate();
+			signal.removeEventListener("abort", cancel);
+			resolve(blob);
+		};
+		const cancel = () => finish(null);
+		signal.addEventListener("abort", cancel);
+		worker.onerror = cancel;
+		worker.onmessage = ({ data }: MessageEvent<Blob | null>) => finish(data);
+		worker.postMessage(job, [job.image]);
+	});
+}
+
 /** The box exactly as CSS paints it (clipped to the box), then blurred the way `filter: blur()` blurs it. */
 async function bake(
 	url: string,
@@ -27,15 +47,24 @@ async function bake(
 	sizing: ImageSizing,
 	position: string,
 	blur: number,
-	cancelled: () => boolean,
+	signal: AbortSignal,
 ): Promise<Blob | null> {
 	const image = new Image();
 	await loadImage(image, url);
-	if (cancelled()) return null;
+	if (signal.aborted) return null;
 	const k = bakeScale(blur, window.devicePixelRatio || 1);
 	const cw = Math.max(1, Math.round(box.w * k)),
 		ch = Math.max(1, Math.round(box.h * k));
 	const at = imageBox(box.w, box.h, image.naturalWidth, image.naturalHeight, sizing, position);
+	if (!canvasFilter) {
+		const source = await createImageBitmap(image);
+		if (signal.aborted) {
+			source.close();
+			return null;
+		}
+		const to = [at.x * k, at.y * k, at.w * k, at.h * k] as const;
+		return bakeInWorker({ image: source, width: cw, height: ch, to, sigma: blur * k }, signal);
+	}
 	const plain = document.createElement("canvas");
 	plain.width = cw;
 	plain.height = ch;
@@ -49,22 +78,8 @@ async function bake(
 	const octx = out.getContext("2d");
 	if (!octx) return null;
 	octx.imageSmoothingQuality = "high";
-	if (canvasFilter) {
-		octx.filter = `blur(${blur * k}px)`;
-		octx.drawImage(plain, 0, 0);
-	} else {
-		// Engines without a canvas filter (older WebKit): a downscale and smooth upscale reads as the same blur.
-		const f = Math.min(1, 1.5 / (blur * k));
-		const small = document.createElement("canvas");
-		small.width = Math.max(1, Math.round(cw * f));
-		small.height = Math.max(1, Math.round(ch * f));
-		const sctx = small.getContext("2d");
-		if (!sctx) return null;
-		sctx.imageSmoothingQuality = "high";
-		sctx.drawImage(plain, 0, 0, small.width, small.height);
-		octx.drawImage(small, 0, 0, cw, ch);
-		small.width = 0;
-	}
+	octx.filter = `blur(${blur * k}px)`;
+	octx.drawImage(plain, 0, 0);
 	plain.width = 0;
 	return new Promise((resolve) => out.toBlob((blob) => {
 		out.width = 0;
@@ -121,11 +136,11 @@ export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }
 			: null;
 	useEffect(() => {
 		if (!key || !size) return;
-		let cancelled = false;
+		const cancel = new AbortController();
 		const timer = setTimeout(() => {
-			bake(url, size, sizing, position, blur, () => cancelled)
+			bake(url, size, sizing, position, blur, cancel.signal)
 				.then((blob) => {
-					if (cancelled || !blob) return;
+					if (cancel.signal.aborted || !blob) return;
 					const next = URL.createObjectURL(blob);
 					if (bakedUrl.current) URL.revokeObjectURL(bakedUrl.current);
 					bakedUrl.current = next;
@@ -134,7 +149,7 @@ export function WallpaperArtwork({ url, sizing, position, zoom, blur, bakeable }
 				.catch(() => undefined);
 		}, SETTLE_MS);
 		return () => {
-			cancelled = true;
+			cancel.abort();
 			clearTimeout(timer);
 		};
 	}, [key, size, url, sizing, position, blur]);
