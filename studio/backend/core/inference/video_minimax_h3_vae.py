@@ -25,6 +25,9 @@ H3_VAE_INT8_ENV = "UNSLOTH_H3_VAE_INT8"
 H3_VAE_TILE_BATCH_ENV = "UNSLOTH_H3_VAE_TILE_BATCH"
 H3_VAE_INT8_FUSED_ENV = "UNSLOTH_H3_VAE_INT8_FUSED"
 H3_VAE_INT8_SWIGLU_ENV = "UNSLOTH_H3_VAE_INT8_SWIGLU"
+# "0": the multiplies add their bias themselves; "0" for the next one: 16-bit attention in the decoder.
+H3_VAE_LATE_BIAS_ENV = "UNSLOTH_H3_VAE_LATE_BIAS"
+H3_VAE_INT8_ATTENTION_ENV = "UNSLOTH_H3_VAE_INT8_ATTENTION"
 # "0": a host-resident (offloaded / streamed) decoder is quantized on the host at load, not on the CUDA card.
 H3_VAE_INT8_QUANT_CARD_ENV = "UNSLOTH_H3_VAE_INT8_QUANT_ON_CARD"
 _QUANT_CARD_SLACK_BYTES = 1 << 30
@@ -43,6 +46,14 @@ LEVER_TILE_BATCH = "tile_batch"
 LEVER_CANVAS = "canvas"
 LEVER_INT8_DECODER = "int8_decoder"
 LEVER_FP16_ACCUM = "fp16_accum"
+# Strix Halo only (measured there, one tile = 1797 tokens): hipBLASLt multiplies one tile faster than several, and
+# writes its output twice to add a bias, so the fused kernel that reads the output adds it instead.
+_ONE_TILE_ARCHS = frozenset({"gfx1151"})
+LEVER_LATE_BIAS = "late_bias"
+_LATE_BIAS_ARCHS = frozenset({"gfx1151"})
+# INT8 attention (diffusion_int8_attention) in every decoder block, on the tiers that allow the INT8 decoder.
+LEVER_INT8_ATTENTION = "int8_attention"
+_INT8_ATTENTION_ARCHS = frozenset({"gfx1151"})
 # skipped on ROCm: no libdevice.rint; single-frame encoder instead; fp16 accum unmeasured on hipBLAS(Lt)
 _HIP_SKIPPED_LEVERS = frozenset(
     {LEVER_INT8_DECODER, LEVER_FUSED_ENCODER, LEVER_FP16_ENCODER, LEVER_FP16_ACCUM}
@@ -370,7 +381,9 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         n_ptr,
         N,
         eps,
+        b_ptr,
         HAS_RES: tl.constexpr,
+        HAS_B: tl.constexpr,  # the bias of the Linear that made o
         BLOCK_N: tl.constexpr,  # HAS_RES residual add present, BLOCK_N block size along the row
     ):
         row = tl.program_id(0).to(tl.int64)
@@ -379,6 +392,8 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         h = tl.load(h_ptr + row * N + cols, mask = mask, other = 0.0).to(tl.float32)
         if HAS_RES:
             o = tl.load(o_ptr + row * N + cols, mask = mask, other = 0.0).to(tl.float32)
+            if HAS_B:
+                o = o + tl.load(b_ptr + cols, mask = mask, other = 0.0).to(tl.float32)
             s = tl.load(s_ptr + cols, mask = mask, other = 0.0).to(tl.float32)
             # the reference's separate multiply and add, each rounded (no fma contraction)
             h = _add_rn(h, _mul_rn(o, s))
@@ -397,6 +412,8 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         heads,
         cs_stride,
         eps,
+        b_ptr,
+        HAS_B: tl.constexpr,  # the bias of the Linear that made x
         HEAD_D: tl.constexpr,  # hd
         ROT: tl.constexpr,  # rotary dim
         BLOCK: tl.constexpr,  # block size
@@ -409,6 +426,10 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         base = hr[:, None] * HEAD_D
         x = tl.load(x_ptr + base + d[None, :], mask = rmask[:, None], other = 0.0).to(tl.float32)
         xp = tl.load(x_ptr + base + partner[None, :], mask = rmask[:, None], other = 0.0).to(tl.float32)
+        if HAS_B:
+            b_base = (hr % heads)[:, None] * HEAD_D
+            x = x + tl.load(b_ptr + b_base + d[None, :]).to(tl.float32)
+            xp = xp + tl.load(b_ptr + b_base + partner[None, :]).to(tl.float32)
         rstd = 1.0 / tl.sqrt(tl.sum(x * x, axis = 1) / HEAD_D + eps)
         dt = x_ptr.dtype.element_ty
         xn = (x * rstd[:, None]).to(dt).to(tl.float32)
@@ -427,13 +448,23 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         tl.store(x_ptr + base + d[None, :], y.to(dt), mask = rmask[:, None])
 
     @triton.jit
-    def _swiglu(x_ptr, out_ptr, N, BLOCK_N: tl.constexpr):  # block size along the row
+    def _swiglu(
+        x_ptr,
+        out_ptr,
+        N,
+        b_ptr,
+        HAS_B: tl.constexpr,  # the bias of the Linear that made x
+        BLOCK_N: tl.constexpr,  # block size along the row
+    ):
         row = tl.program_id(0).to(tl.int64)
         pid_n = tl.program_id(1)
         cols = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
         mask = cols < N
         hid = tl.load(x_ptr + row * 2 * N + cols, mask = mask, other = 0.0).to(tl.float32)
         gate = tl.load(x_ptr + row * 2 * N + N + cols, mask = mask, other = 0.0).to(tl.float32)
+        if HAS_B:
+            hid = hid + tl.load(b_ptr + cols, mask = mask, other = 0.0).to(tl.float32)
+            gate = gate + tl.load(b_ptr + N + cols, mask = mask, other = 0.0).to(tl.float32)
         dt = out_ptr.dtype.element_ty
         act = (gate / (1.0 + tl.exp(-gate))).to(dt).to(tl.float32)
         tl.store(out_ptr + row * N + cols, (hid * act).to(dt), mask = mask)
@@ -504,6 +535,20 @@ def _on_rocm() -> bool:
     except Exception:  # noqa: BLE001
         return False
     return bool(is_rocm_torch(torch))
+
+
+def _rocm_arch(index: Optional[int] = None) -> str:
+    """gfx arch of a ROCm card (the current one by default), "" elsewhere. Never raises."""
+    try:
+        import torch
+
+        if not is_rocm_torch(torch) or not torch.cuda.is_available():
+            return ""
+        from .rocm_bf16 import _device_gfx_arch
+
+        return _device_gfx_arch(torch, index)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _no_fp_fusion() -> dict:
@@ -886,8 +931,15 @@ def _stock_encoder_forward(self: Any, hidden_states: Any) -> Any:
     return self._unsloth_stock_forward(hidden_states.to(torch.float16)).to(out_dtype)
 
 
-def _add_rmsnorm(h: Any, o: Any, scale: Any, norm: Any, out_dtype: Any) -> Any:
-    """``h += o * scale`` (skipped when ``o`` is None), then ``rmsnorm(h) * norm.weight`` in ``out_dtype``."""
+def _add_rmsnorm(
+    h: Any,
+    o: Any,
+    scale: Any,
+    norm: Any,
+    out_dtype: Any,
+    bias: Any = None,
+) -> Any:
+    """``h += (o + bias) * scale`` (skipped when ``o`` is None), then ``rmsnorm(h) * norm.weight`` in ``out_dtype``."""
     import torch
 
     k = _kernels()
@@ -895,7 +947,7 @@ def _add_rmsnorm(h: Any, o: Any, scale: Any, norm: Any, out_dtype: Any) -> Any:
     eps = norm.eps if norm.eps is not None else torch.finfo(torch.float32).eps
     if k is None or not h.is_cuda:
         if o is not None:
-            h.add_(o * scale)
+            h.add_((o if bias is None else o + bias) * scale)
         return torch.nn.functional.rms_norm(h.float(), (n_cols,), norm.weight.float(), eps).to(
             out_dtype
         )
@@ -909,7 +961,9 @@ def _add_rmsnorm(h: Any, o: Any, scale: Any, norm: Any, out_dtype: Any) -> Any:
         normed,
         n_cols,
         float(eps),
+        bias if bias is not None else norm.weight,
         HAS_RES = o is not None,
+        HAS_B = bias is not None,
         BLOCK_N = _next_pow2(n_cols),
         num_warps = 8,
         **_no_fp_fusion(),
@@ -933,9 +987,18 @@ def qk_norm_rope_reference(x: Any, cos: Any, sin: Any, heads: int, eps: float) -
     return torch.cat([q_rot * c + rotated * s, q_pass], dim = -1).reshape(shape)
 
 
-def _qk_norm_rope_(x: Any, cos: Any, sin: Any, heads: int, eps: float) -> None:
+def _qk_norm_rope_(
+    x: Any,
+    cos: Any,
+    sin: Any,
+    heads: int,
+    eps: float,
+    bias: Any = None,
+) -> None:
     k = _kernels()
     if k is None or not x.is_cuda or not x.is_contiguous():
+        if bias is not None:
+            x.add_(bias)
         x.copy_(qk_norm_rope_reference(x, cos, sin, heads, eps))
         return
     head_d = x.shape[-1] // heads
@@ -949,6 +1012,8 @@ def _qk_norm_rope_(x: Any, cos: Any, sin: Any, heads: int, eps: float) -> None:
         heads,
         cos.stride(-2),
         float(eps),
+        bias if bias is not None else x,
+        HAS_B = bias is not None,
         HEAD_D = head_d,
         ROT = cos.shape[-1],
         BLOCK = block,
@@ -957,18 +1022,26 @@ def _qk_norm_rope_(x: Any, cos: Any, sin: Any, heads: int, eps: float) -> None:
     )
 
 
-def _swiglu(x: Any) -> Any:
+def _swiglu(x: Any, bias: Any = None) -> Any:
     import torch
 
     k = _kernels()
     n = x.shape[-1] // 2
     if k is None or not x.is_cuda:
-        hidden, gate = x.chunk(2, dim = -1)
+        hidden, gate = (x if bias is None else x + bias).chunk(2, dim = -1)
         return hidden * torch.nn.functional.silu(gate)
     rows = x.numel() // x.shape[-1]
     out = torch.empty((*x.shape[:-1], n), dtype = x.dtype, device = x.device)
     block_n = 2048
-    k.swiglu[(rows, (n + block_n - 1) // block_n)](x, out, n, BLOCK_N = block_n, num_warps = 4)
+    k.swiglu[(rows, (n + block_n - 1) // block_n)](
+        x,
+        out,
+        n,
+        bias if bias is not None else x,
+        HAS_B = bias is not None,
+        BLOCK_N = block_n,
+        num_warps = 4,
+    )
     return out
 
 
@@ -984,6 +1057,22 @@ def _residual_dtype(hidden_states: Any, blocks: Any) -> Any:
     return dtype
 
 
+def _project(linear: Any, x: Any, late_bias: bool) -> tuple:
+    """``(output, bias still to add)``. A Linear that is hooked, wrapped or INT8 adds its own bias."""
+    import torch
+
+    if (
+        not late_bias
+        or type(linear) is not torch.nn.Linear
+        or linear.bias is None
+        or "forward" in linear.__dict__
+        or linear._forward_hooks
+        or linear._forward_pre_hooks
+    ):
+        return linear(x), None
+    return torch.nn.functional.linear(x, linear.weight), linear.bias
+
+
 def _fast_block_stack(decoder: Any, hidden_states: Any, cos: Any, sin: Any, gemm_dtype: Any) -> Any:
     """The transformer blocks; the kernels store normed activations in ``gemm_dtype``."""
     import torch.nn.functional as F
@@ -994,43 +1083,51 @@ def _fast_block_stack(decoder: Any, hidden_states: Any, cos: Any, sin: Any, gemm
     normed = _add_rmsnorm(h, None, None, blocks[0].norm1, gemm_dtype)
     cos2 = cos.reshape(-1, cos.shape[-1])
     sin2 = sin.reshape(-1, sin.shape[-1])
+    late_bias = getattr(decoder, "_unsloth_late_bias", False)
+    int8_attention = None
+    if getattr(decoder, "_unsloth_int8_attention", False):
+        from .diffusion_int8_attention import int8_attention_impl as int8_attention
     for i, block in enumerate(blocks):
         attn = block.attn
-        query = attn.to_q(normed)
-        key = attn.to_k(normed)
-        value = attn.to_v(normed)
+        query, q_bias = _project(attn.to_q, normed, late_bias)
+        key, k_bias = _project(attn.to_k, normed, late_bias)
+        value, bias = _project(attn.to_v, normed, late_bias)
         del normed
-        _qk_norm_rope_(query, cos2, sin2, attn.heads, attn.norm_q.eps)
-        _qk_norm_rope_(key, cos2, sin2, attn.heads, attn.norm_k.eps)
-        query, key, value = (
-            t.view(batch, seq, attn.heads, -1).permute(0, 2, 1, 3) for t in (query, key, value)
-        )
-        out = F.scaled_dot_product_attention(query, key, value)
+        _qk_norm_rope_(query, cos2, sin2, attn.heads, attn.norm_q.eps, q_bias)
+        _qk_norm_rope_(key, cos2, sin2, attn.heads, attn.norm_k.eps, k_bias)
+        if bias is not None:
+            value.add_(bias)
+        query, key, value = (t.view(batch, seq, attn.heads, -1) for t in (query, key, value))
+        if int8_attention is not None:
+            out = int8_attention(query, key, value)
+        else:
+            query, key, value = (t.permute(0, 2, 1, 3) for t in (query, key, value))
+            out = F.scaled_dot_product_attention(query, key, value).permute(0, 2, 1, 3)
         del query, key, value
-        out = out.permute(0, 2, 1, 3).flatten(2, 3)
-        out = attn.to_out[0](out)
-        normed = _add_rmsnorm(h, out, block.scale1, block.norm2, gemm_dtype)
+        out, bias = _project(attn.to_out[0], out.flatten(2, 3), late_bias)
+        normed = _add_rmsnorm(h, out, block.scale1, block.norm2, gemm_dtype, bias)
         del out
         ff = block.ff.net
-        proj = ff[0].proj(normed)
+        proj, proj_bias = _project(ff[0].proj, normed, late_bias)
         del normed
         out = (
             _fused_swiglu_int8_linear(ff[2], proj, gemm_dtype)
-            if _fused_swiglu_device_ok(proj)
+            if proj_bias is None and _fused_swiglu_device_ok(proj)
             else None
         )
+        bias = None
         if out is None:
-            activated = _swiglu(proj)
+            activated = _swiglu(proj) if proj_bias is None else _swiglu(proj, proj_bias)
             del proj
-            out = ff[2](activated)
+            out, bias = _project(ff[2], activated, late_bias)
             del activated
         else:
             del proj
         if i + 1 < len(blocks):
-            normed = _add_rmsnorm(h, out, block.scale2, blocks[i + 1].norm1, gemm_dtype)
+            normed = _add_rmsnorm(h, out, block.scale2, blocks[i + 1].norm1, gemm_dtype, bias)
         else:
             # not addcmul: stock rounds the product separately
-            h.add_(out * block.scale2)
+            h.add_((out if bias is None else out + bias) * block.scale2)
         del out
     return h
 
@@ -1242,6 +1339,8 @@ def _tile_batch_size(z: Any) -> int:
     env = _env(H3_VAE_TILE_BATCH_ENV)
     if env.isdigit() and int(env) > 0:
         return int(env)
+    if z.is_cuda and _rocm_arch(z.device.index) in _ONE_TILE_ARCHS:
+        return 1
     try:
         from .diffusion_memory import user_budget_reserve_bytes
         from .rocm_card_room import mem_get_info
@@ -1806,6 +1905,36 @@ def _int8_linear_class():
     return H3Int8Linear
 
 
+def _install_late_bias(vae: Any) -> bool:
+    if _env(H3_VAE_LATE_BIAS_ENV) in _FALSE or _rocm_arch() not in _LATE_BIAS_ARCHS:
+        return False
+    vae.decoder._unsloth_late_bias = True
+    return True
+
+
+def _install_int8_attention(vae: Any) -> bool:
+    """INT8 attention in every decoder block, once the kernel passed its accuracy check on this card."""
+    import torch
+
+    from . import diffusion_int8_attention as int8_attention
+
+    if (
+        _env(H3_VAE_INT8_ATTENTION_ENV) in _FALSE
+        or _rocm_arch() not in _INT8_ATTENTION_ARCHS
+        or int8_attention.mode() == "off"
+    ):
+        return False
+    attn = vae.decoder.transformer_blocks[0].attn
+    dtype = _weight_dtype(attn.to_q, None)
+    if dtype not in (torch.float16, torch.bfloat16):
+        return False
+    card = torch.device("cuda", torch.cuda.current_device())
+    if not int8_attention.verdict(card, dtype, attn.heads, attn.dim_head, timed = False).get("ok"):
+        return False
+    vae.decoder._unsloth_int8_attention = True
+    return True
+
+
 def _install_decode_scope(vae: Any, *, fp16_accum: bool) -> bool:
     """Hold ``allow_fp16_accumulation`` ON only when planned, else OFF, for the decode, via the shared owner."""
     import torch
@@ -2192,6 +2321,7 @@ def apply_h3_vae_speedups(
     on_rocm = _on_rocm()
     if planned and on_rocm:
         encodes_references = LEVER_FUSED_ENCODER in planned
+        allows_int8 = LEVER_INT8_DECODER in planned
         planned = tuple(l for l in planned if l not in _HIP_SKIPPED_LEVERS)
         try:
             lever, wrapped = _install_single_frame_encoder(vae)
@@ -2270,6 +2400,10 @@ def apply_h3_vae_speedups(
         _try(LEVER_INT8_DECODER, lambda: _install_int8_decoder(vae) > 0)
     if LEVER_FUSED_DECODER in planned:
         _try(LEVER_FUSED_DECODER, lambda: _install_decoder(vae))
+        if on_rocm and LEVER_FUSED_DECODER in engaged:
+            _try(LEVER_LATE_BIAS, lambda: _install_late_bias(vae))
+            if allows_int8:
+                _try(LEVER_INT8_ATTENTION, lambda: _install_int8_attention(vae))
     if LEVER_TILE_BATCH in planned:
         _try(LEVER_TILE_BATCH, lambda: _install_tile_batch(vae))
         from .diffusion_vae_canvas import canvas_enabled
