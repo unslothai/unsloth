@@ -38,8 +38,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 6,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -790,6 +789,104 @@ def test_qwen4_q4_on_16_gb_needs_a_build_with_partial_groups(tmp_path, monkeypat
     kw = {"arch": "qwen4exp", "gpu_free_mib": [Q4_16[1]]}
     got = _run(_build(tmp_path, GRAPH_LIBS), _qwen4(*Q4_16), **kw)[1]
     assert got.get(FLOOR) == "192" and GRAPHS not in got
+
+
+QWEN36 = "/m/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+
+
+def _qwen36(
+    model = QWEN36,
+    ft = "512",
+    more = CACHE,
+):
+    return ["-m", model, "--fit", "on", "--fit-target", ft, *more]
+
+
+@pytest.mark.parametrize(
+    "args,free,want",
+    [
+        (_qwen36(more = [*CACHE, *LOCKED]), 15900, "320"),
+        (_qwen36(more = [*CACHE, *LOCKED]), 9900, "320"),
+        (_qwen36(), 9900, "320"),
+        (_qwen36(), 10900, "320"),
+        (_qwen36(), 11900, "256"),
+        (_qwen36(ft = "640"), 11900, "256"),
+        (_qwen36(), 11500, "320"),
+        (_qwen36(), 14000, "256"),
+        (_qwen36(), 15000, "256"),
+        (_qwen36(), 15900, "320"),
+        (_qwen36(ft = "704"), 15900, "320"),
+        (_qwen36(ft = "1024"), 15900, None),
+        (_qwen36(more = [*CACHE, "--spec-default"]), 15900, "320"),
+        (_qwen36(), 7800, None),
+        (_qwen36(), 24100, None),
+        (_qwen36(ft = "256"), 15900, None),
+        (_qwen36(more = []), 15900, None),
+        (_qwen36(more = [*CACHE, *MTP]), 15900, None),
+        (_qwen36(more = [*CACHE, "--spec-type", "mtp"]), 15900, None),
+        (_qwen36(more = [*CACHE, "--model-draft", "/m/draft.gguf"]), 15900, None),
+        (_qwen36(QWEN36.replace("Q4_K_XL", "Q5_K_XL")), 15900, None),
+        (_qwen36(QWEN36.replace("Qwen3.6", "Qwen3.5")), 15900, None),
+    ],
+)
+def test_qwen36_prompt_groups_stop_sooner(tmp_path, monkeypatch, args, free, want):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, GRAPH_LIBS)
+
+    def env_of(**kw):
+        kw = {"arch": "qwen35moe", "gpu_free_mib": [free], **kw}
+        return _run(binary, args, **kw)[1]
+
+    def value(**kw):
+        return env_of(**kw).get(FLOOR)
+
+    assert value() == want
+    assert env_of().get(GRAPHS) == want
+    assert env_of(env = {GRAPHS: "128"})[GRAPHS] == "128"
+    assert value(backend = "rocm") is None
+    assert value(gpu_free_mib = [free, free], n_gpus = 2) is None
+    assert value(env = {FLOOR: "128"}) == "128"
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert value() is None
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert value() is None
+
+
+def test_qwen36_gets_its_fit_target_with_the_floor(monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_lib_reads_env", lambda *_: True)
+    both = {FLOOR: "320", GRAPHS: "320"}
+
+    def raised(
+        env = both,
+        free = (15900,),
+        arch = "qwen35moe",
+        cmd = None,
+    ):
+        return lc._prompt_free_floor_argv(["llama-server", *(cmd or _qwen36())], env, arch, free)
+
+    assert raised() == ["llama-server", *_qwen36(ft = "704")]
+    small = {FLOOR: "256", GRAPHS: "256"}
+    assert raised(env = small, free = (11900,)) == ["llama-server", *_qwen36(ft = "640")]
+    assert raised(cmd = _qwen36(ft = "704")) is None
+    assert raised(cmd = _qwen36(ft = "1024")) is None
+    assert raised(env = {}) is None
+    assert raised(env = {FLOOR: "128"}) is None
+    assert raised(free = (24100,)) is None
+    assert raised(free = (15900, 15900)) is None
+    assert raised(free = None) is None
+    assert raised(arch = "qwen4") is None
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "1")
+    assert raised(free = (24100,)) == ["llama-server", *_qwen36(ft = "704")]
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert raised() is None
+
+
+def test_qwen36_needs_a_build_that_limits_its_recorded_graphs(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, FLOOR_LIBS)
+    assert FLOOR not in _run(binary, _qwen36(), arch = "qwen35moe", gpu_free_mib = [15900])[1]
 
 
 HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
