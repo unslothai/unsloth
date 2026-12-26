@@ -27,6 +27,7 @@ class Launch:
     hub_cache: Optional[Path] = None
     model_data_dir: Optional[Path] = None
     cancelled: Optional[Callable[[], bool]] = None
+    by_hip_index: bool = False
 
 
 @dataclass

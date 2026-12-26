@@ -155,6 +155,15 @@ def _windows_amd_adapter_names() -> list[str] | None:
     return [line.strip() for line in done.stdout.splitlines() if line.strip()]
 
 
+def _adapter_key(name) -> str:
+    from utils.hardware import hardware
+    return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
+
+
+def _is_discrete(device: dict) -> bool:
+    return not device.get("unified_memory") and not device.get("shared_memory")
+
+
 def _windows_rows_matching_hip() -> dict[int, bool] | None:
     """{GPU id: is discrete} where Windows and HIP name the same card; None unless only some do."""
     names = _windows_amd_adapter_names()
@@ -162,28 +171,45 @@ def _windows_rows_matching_hip() -> dict[int, bool] | None:
         return None
     from utils.hardware import hardware
 
-    def key(name):
-        return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
-
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
         usable = {
             int(device["index"])
             for device in devices
             if not 0 <= int(device["index"]) < len(names)
-            or key(names[int(device["index"])]) == key(device.get("name"))
+            or _adapter_key(names[int(device["index"])]) == _adapter_key(device.get("name"))
         }
     except Exception:
         return None
-    discrete = {
-        int(d["index"])
-        for d in devices
-        if not d.get("unified_memory") and not d.get("shared_memory")
-    }
+    discrete = {int(d["index"]) for d in devices if _is_discrete(d)}
     # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
     if not usable & discrete or len(usable) == len(devices):
         return None
     return {gpu_id: gpu_id in discrete for gpu_id in usable}
+
+
+def _windows_renumbers_only_card(gpu_ids: list[int]) -> bool:
+    """Whether Windows lists the PC's only discrete AMD card under another number than HIP does."""
+    masks = ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+    if any(os.environ.get(name, "").strip() for name in masks):
+        return False
+    names = _windows_amd_adapter_names()
+    if not names or len(names) < 2:
+        return False
+    from utils.hardware import hardware
+
+    try:
+        devices = hardware.get_backend_visible_gpu_info().get("devices") or []
+        discrete = {
+            int(d["index"]): _adapter_key(d.get("name")) for d in devices if _is_discrete(d)
+        }
+    except Exception:
+        return False
+    if len(discrete) != 1 or list(discrete) != list(gpu_ids):
+        return False
+    rows = [_adapter_key(row) for row in names]
+    card = discrete[gpu_ids[0]]
+    return rows.count(card) == 1 and rows.index(card) != gpu_ids[0]
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
@@ -1388,8 +1414,10 @@ class ManagedEngine:
         # Studio's mask renumbers the selection from zero.
         picked = list(gpu_ids or [0])
         launch_gpus = list(range(len(picked)))
+        by_hip_index = False
         if own_mask:
             launch_gpus = _card_numbers(self.server.name, info.get("platform"), picked)
+            by_hip_index = info.get("platform") == "rocm" and _windows_renumbers_only_card(picked)
         command = self.server.command(
             Launch(
                 env_path = Path(info["path"]),
@@ -1405,6 +1433,7 @@ class ManagedEngine:
                 model_data_dir = model_data_dir,
                 cancelled = lambda: self._cancel.is_set()
                 or bool(cancel_event and cancel_event.is_set()),
+                by_hip_index = by_hip_index,
             )
         )
         child_env.update(command.env)

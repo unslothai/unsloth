@@ -2124,6 +2124,67 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     assert managed_engine._windows_rows_matching_hip() is None
 
 
+R9700, IGPU = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
+CARD, INTEGRATED = {"name": R9700}, {"name": "AMD Radeon Graphics", "unified_memory": True}
+
+
+@pytest.mark.parametrize(
+    "mask, devices, windows, picked, card_args",
+    [
+        # One discrete card, and Windows lists the integrated Radeon first: named by HIP index.
+        (None, [CARD, INTEGRATED], [IGPU, R9700], [0], ["--set", "HIP_VISIBLE_DEVICES=0"]),
+        (None, [INTEGRATED, CARD], [R9700, IGPU], [1], ["--set", "HIP_VISIBLE_DEVICES=1"]),
+        # HIP may not list the integrated Radeon at all.
+        (None, [CARD], [IGPU, R9700], [0], ["--set", "HIP_VISIBLE_DEVICES=0"]),
+        # Both number it the same, one adapter, no answer from Windows, or not Windows.
+        (None, [INTEGRATED, CARD], [IGPU, R9700], [1], ["--gpu", "1"]),
+        (None, [CARD], [R9700], [0], ["--gpu", "0"]),
+        (None, [CARD, INTEGRATED], None, [0], ["--gpu", "0"]),
+        # Strata would split over several cards it may use, so the pick has to be named.
+        (None, [CARD, CARD, INTEGRATED], [IGPU, R9700, R9700], [1], ["--gpu", "1"]),
+        ("0", [CARD], [IGPU, R9700, R9700], [0], ["--gpu", "0"]),
+        # The integrated Radeon itself was picked.
+        (None, [CARD, INTEGRATED], [IGPU, R9700], [1], ["--gpu", "1"]),
+    ],
+)
+def test_strata_on_windows_names_the_only_discrete_card_by_hip_index(
+    tmp_path, monkeypatch, mask, devices, windows, picked, card_args
+):
+    from core.inference import managed_engine
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+    from utils.hardware import hardware
+
+    for name in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising = False)
+    if mask:
+        monkeypatch.setenv("HIP_VISIBLE_DEVICES", mask)
+    devices = [{"index": index, **device} for index, device in enumerate(devices)]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: windows)
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
+    )
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    argv, _, _ = ManagedEngine("strata")._server_command(
+        {"path": str(tmp_path / "engines" / "strata"), "platform": "rocm"},
+        {"HF_HUB_CACHE": str(tmp_path / "hub")},
+        picked,
+        {},
+        "org/m-GGUF",
+        str(model),
+        8000,
+        None,
+    )
+    option, value = card_args
+    assert argv[argv.index(option) + 1] == value
+    assert ("--gpu" in argv) != ("--set" in argv)
+
+
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
 def test_strata_keeps_the_saved_root_after_the_models_location_moves(tmp_path, monkeypatch, system):
     from core.inference import engine_strata
