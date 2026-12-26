@@ -560,6 +560,54 @@ def test_a_shared_project_copy_changed_by_another_chat_stays_out(chats, monkeypa
     assert _files_in(prompts) == ARTICLE.strip()
 
 
+@pytest.mark.parametrize("then", ["stays", "leaves", "deleted"])
+@pytest.mark.parametrize("mine", ["none", "before", "after"])
+def test_only_this_chats_changes_to_a_shared_attachment_are_read(chats, monkeypatch, then, mine):
+    chats.project("p1")
+    chats.chat("thread-2", "p1")
+    chats.move("thread-1", "p1")
+    sha256, path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
+    chats.attach("thread-2", "draft.md", ARTICLE.encode())
+    if mine == "before":
+        chats.edit("thread-1", path, "Paul", old = "Peter")
+    chats.edit("thread-2", path, "1791", old = "1788")
+    if mine == "after":
+        chats.edit("thread-1", path, "Paul", old = "Peter")
+    if then == "leaves":
+        chats.move("thread-2", None)
+    if then == "deleted":
+        body = {"ids": ["thread-2"]}
+        assert chats.client.request("DELETE", "/api/chat/threads", json = body).status_code == 200
+    assert "1791" in (chats.folder("project-p1") / path).read_text()
+    draft = {**_document(ARTICLE, "draft.md"), "original": {"sha256": sha256}}
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [draft])
+
+    block = _files_in(prompts)
+    assert block == ARTICLE.strip() if mine != "after" else "Paul Aldous" in block
+
+
+@pytest.mark.parametrize("tool", ["python", "terminal"])
+def test_an_attachment_changed_by_code_in_a_project_is_read(chats, monkeypatch, tool):
+    from core.inference import file_history, tools
+
+    chats.project("p1")
+    chats.move("thread-1", "p1")
+    sha256, path = chats.attach("thread-1", "draft.md", ARTICLE.encode())
+    file_history.set_turn("thread-1", "turn-1")
+    code = f"p = {path!r}; t = open(p).read(); open(p, 'w').write(t.replace('1788', '1791'))"
+    tools.execute_tool(
+        tool,
+        {"code": code} if tool == "python" else {"command": f'python3 -c "{code}"'},
+        session_id = "project-p1",
+        thread_id = "thread-1",
+    )
+    assert "1791" in (chats.folder("project-p1") / path).read_text()
+    draft = {**_document(ARTICLE, "draft.md"), "original": {"sha256": sha256}}
+    prompts, _ = _research(monkeypatch, _made(session = "project-p1"), [draft])
+
+    assert "built in 1791 by" in _files_in(prompts)
+
+
 def test_a_long_table_and_many_files_are_read_in_part(chats, monkeypatch):
     from core import research_runs as worker
 

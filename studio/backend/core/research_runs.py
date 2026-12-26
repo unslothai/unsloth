@@ -477,9 +477,8 @@ def _chat_file(
             data = source.read(MAX_BYTES + 1)
         digest = hashlib.sha256(data).hexdigest()
         history = file_history.store()
-        # The chats of a project share its folder. The history has no attachments.
-        shared = session != thread_id and not original
-        own = history.last_wrote if shared else history.no_other_chat_wrote
+        # The chats of a project share its folder, and one copy of a file they all attach.
+        own = history.no_other_chat_wrote if session == thread_id else history.last_wrote
         if len(data) > MAX_BYTES or digest == original or not own(thread_id, folder, name, digest):
             return ""
         with tempfile.TemporaryDirectory() as spare:
@@ -528,7 +527,6 @@ def _read_chat_files(
     from core.chat_originals import attachment_sha256
     from core.inference.tools import project_session_id, sandbox_attachment_path
     from core.scheduled_tasks.scheduler import _message_pictures
-    from storage.studio_db import project_shares_attachment
 
     until = time.monotonic() + _CHAT_FILES_SECONDS
     project = get_chat_project((get_chat_thread(thread_id) or {}).get("projectId") or "") or {}
@@ -541,10 +539,7 @@ def _read_chat_files(
         message = by_id.pop(message.get("parentId"), None)
     for attachment in [item for message in branch for item in message.get("attachments") or ()]:
         original = attachment_sha256(attachment)
-        # A project's chats share one copy, so a change in it can be another chat's.
-        if original is None or (
-            project and project_shares_attachment(project["id"], thread_id, original)
-        ):
+        if original is None:
             continue
         path = sandbox_attachment_path(original, str(attachment.get("name") or ""))
         if time.monotonic() < until and (text := _chat_file(thread_id, session, path, original)):

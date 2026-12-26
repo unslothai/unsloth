@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS chat_files(
   chat_id TEXT NOT NULL, session_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL,
   name TEXT, checkpoint_id INTEGER NOT NULL, PRIMARY KEY(chat_id, session_id, rel_path));
 CREATE INDEX IF NOT EXISTS cf_name ON chat_files(chat_id, session_id, name);
+CREATE TABLE IF NOT EXISTS attachment_edits(
+  chat_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT, PRIMARY KEY(chat_id, rel_path));
 CREATE TABLE IF NOT EXISTS trimmed_changes(
   workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL, after_kind TEXT NOT NULL,
   kind TEXT NOT NULL, ambiguous INTEGER NOT NULL, checkpoint_id INTEGER NOT NULL,
@@ -662,6 +664,12 @@ class FileHistory:
                 (workdir, chat_id, rel, digest),
             ).fetchone()
 
+    def note_attachment_edit(self, chat_id, rel, digest) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO attachment_edits VALUES(?,?,?)", (chat_id, rel, digest)
+            )
+
     def last_wrote(self, chat_id, workdir, rel, digest) -> bool:
         workdir = os.path.realpath(workdir)
         with self._lock:
@@ -672,7 +680,9 @@ class FileHistory:
             own = {
                 left
                 for (left,) in self._db.execute(
-                    "SELECT digest FROM chat_files WHERE chat_id=? AND rel_path=?", (chat_id, rel)
+                    "SELECT digest FROM chat_files WHERE chat_id=? AND rel_path=?"
+                    " UNION SELECT digest FROM attachment_edits WHERE chat_id=? AND rel_path=?",
+                    (chat_id, rel) * 2,
                 )
             }
             own |= self.last_written(chat_id, workdir).get(rel, set())
@@ -1084,6 +1094,7 @@ class FileHistory:
             self._db.execute("DELETE FROM checkpoints WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_workdirs WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM attachment_edits WHERE chat_id=?", (chat_id,))
             self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
             self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
             for workdir in workdirs:

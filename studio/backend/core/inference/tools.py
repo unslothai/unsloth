@@ -13607,6 +13607,7 @@ def _edit_file_apply(
         if relative is not None:
             # The ./ form records the resolved sandbox path without adding another download chip.
             name = f"./{relative}"
+            _note_attachment_edits(_get_workdir(session_id), [relative])
     receipt = _edit_file_receipt(
         before,
         first_old,
@@ -26171,6 +26172,17 @@ def _history_end_file(history: dict) -> None:
     )
 
 
+def _note_attachment_edits(workdir: str, names: "list[str]") -> None:
+    turn = file_history.current_turn()
+    for name in names if turn else ():
+        if name.startswith(_ATTACHMENTS_DIR + "/"):
+            digest = _file_digest(os.path.join(os.path.realpath(workdir), *name.split("/")))
+            try:
+                file_history.store().note_attachment_edit(turn[0], name, digest)
+            except Exception:
+                logger.warning("file history: could not record an attachment", exc_info = True)
+
+
 def _snapshot_differs(before: tuple, after: tuple) -> bool:
     """Digest compared only when both snapshots have one, since the hash budget can shift later files."""
     if before[:2] != after[:2]:
@@ -26236,6 +26248,7 @@ def _created_file_sentinels(
     )
     if not changed:
         return folder
+    _note_attachment_edits(workdir, changed)
 
     import json as _json
 
