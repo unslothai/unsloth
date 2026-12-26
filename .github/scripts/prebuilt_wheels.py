@@ -64,19 +64,33 @@ NVCC_APPEND_FLAGS = "-Xfatbin -compress-all --compress-mode=size"
 # ccache does not hash NVCC_APPEND_FLAGS, so this goes into the cache key.
 CCACHE_TAG = "fatbin-size-sass"
 
-# sm_87, sm_110, sm_121 are integrated Arm GPUs, dropped on x86.
+# SASS targets per package (patch_cuda_targets.py trims each setup.py to these). causal-conv1d's
+# and mamba-ssm's own list also builds sm_87 (Jetson Orin), sm_110 (Jetson Thor) and sm_121 (GB10 /
+# DGX Spark, N1X), which are integrated Arm GPUs: no x86 host can have one, so the x86 wheels drop
+# them and the Arm wheels keep the full list. Every GPU a platform can reach keeps SASS compiled
+# for its own arch (ptxas schedules 87 / 103 / 121 differently from 80 / 100 / 120), so nothing
+# falls back to a sibling's cubin. flash-attn keeps its list in its SPECS env
+# (FLASH_ATTN_CUDA_ARCHS); the patch only drops the PTX its setup.py adds for the newest arch.
+# Arm wheels add one compute_80 PTX (ARM_PTX), the lowest flash-attn supports, so GPUs without SASS JIT it.
+# Windows keeps sm_120 alone: N1X (sm_121) gets the same bytes from nvcc (all 3538 kernels compare equal).
 SSM_SASS = "75;80;90;100;103;120"
 SSM_SASS_ARM = "75;80;87;90;100;103;110;120;121"
 SSM_SASS_BY_PLATFORM = {"linux_aarch64": SSM_SASS_ARM, "win_arm64": SSM_SASS_ARM}
+FLASH_SASS_BY_PLATFORM = {"linux_aarch64": "90;100;110;120", "win_arm64": "120"}
+ARM_PTX = {"linux_aarch64": "80", "win_arm64": "80"}
 
 
 def cuda_archs(package: str, platform: str) -> str:
     if package == "flash-attn":
-        return SPECS[package]["env"]["FLASH_ATTN_CUDA_ARCHS"]
+        return FLASH_SASS_BY_PLATFORM.get(platform, SPECS[package]["env"]["FLASH_ATTN_CUDA_ARCHS"])
     return SSM_SASS_BY_PLATFORM.get(platform, SSM_SASS)
 
 
-# Not manylinux, so pip accepts any glibc; the real floor is 2.35.
+def cuda_ptx(package: str, platform: str) -> str:
+    return ARM_PTX.get(platform, "")
+
+
+# Not manylinux, so pip accepts any glibc; floor is ubuntu-22.04 (2.35), not ubuntu-latest.
 PLATFORM_TAG = "linux_x86_64"
 
 # pytorch_nvcc goes unquoted into build.ninja: no spaces in paths.
@@ -107,7 +121,8 @@ PLATFORMS = {
         "extra_torches": ("2.10.0", "2.11.0", "2.12.0"),
         "extra_torch_packages": ("causal-conv1d", "mamba-ssm"),
     },
-    # NVIDIA publishes win_arm64 flash-attn itself.
+    # Torch 2.14 and 2.15 only: cu134 (CUDA 13.4) is the first toolkit with a Windows ARM64 nvcc.
+    # Each torch builds with the toolkit its own +cuNNN tag names, from WIN_ARM64_CUDA_REDIST.
     "win_arm64": {
         "os": "windows",
         "runner": "windows-11-arm",
@@ -115,7 +130,8 @@ PLATFORMS = {
         "label": " / win_arm64",
         "pytorch_nvcc": "C:/ccache/ccache.exe C:/cuda/bin/nvcc.exe",
         "torches": ("2.14.0", "2.15.0"),
-        "packages": ("causal-conv1d", "mamba-ssm"),
+        "extra_pythons": {"flash-attn": ("3.14",)},
+        "shared_device_code": ("flash-attn",),
         "torch_locals": {"2.14.0": "cu134", "2.15.0": "cu135"},
         "torch_index_args": "--extra-index-url https://pypi.nvidia.com/nvtorch_oot",
     },
@@ -137,9 +153,12 @@ WIN_ARM64_CUDA_REDIST = {
 }
 
 _PLATFORM_DEFAULTS = {
-    "torches": None,
-    "packages": None,
-    "extra_torch_packages": None,  # None = `packages`
+    "torches": None,  # every TORCH_VERSIONS entry
+    "packages": None,  # every SPECS entry
+    "extra_pythons": None,  # package -> interpreters beyond PYTHON_VERSIONS
+    # Their .cu sources include no Python header, so one interpreter's warm slices serve all of them.
+    "shared_device_code": (),
+    "extra_torch_packages": None,  # packages built for `extra_torches` (None = `packages`)
     "torch_local": "",
     "torch_locals": None,  # torch version -> local tag, over `torch_local`
     "torch_index_args": "--index-url https://download.pytorch.org/whl/cu130",
@@ -194,14 +213,13 @@ SPECS = {
         "env": {
             "FLASH_ATTENTION_FORCE_BUILD": "TRUE",
             "FLASH_ATTENTION_FORCE_CXX11_ABI": CXX11_ABI,
-            # sm_86/89 run sm_80 cubins.
             "FLASH_ATTN_CUDA_ARCHS": "80;90;100;120",
         },
         # Shards keep the build under GitHub's 6-hour job limit.
         "shards": 8,
         "build_timeout": "300m",
         "import_names": ["flash_attn", "flash_attn_2_cuda"],
-        "max_extension_mb": 230,
+        "max_extension_mb": 260,
     },
     "causal-conv1d": {
         "dist": "causal_conv1d",
@@ -262,7 +280,26 @@ ALLOWED_TORCH = tuple(
     )
 )
 
+# cp313 is the default because each extra interpreter is a whole flash-attn build; 3.14 is absent:
+# torch has a cu130 wheel for it, but nothing here is tested on 3.14; only flash-attn on win_arm64 takes it.
 PYTHON_VERSIONS = ("3.11", "3.12", "3.13")
+
+
+def _platform_pythons(platform: str, package: str) -> tuple[str, ...]:
+    return PYTHON_VERSIONS + (_platform(platform, "extra_pythons") or {}).get(package, ())
+
+
+ALLOWED_PYTHON = tuple(
+    sorted(
+        {
+            v
+            for platform in PLATFORMS
+            for package in SPECS
+            for v in _platform_pythons(platform, package)
+        },
+        key = lambda v: tuple(map(int, v.split("."))),
+    )
+)
 
 DEFAULT_PACKAGES = tuple(SPECS)
 DEFAULT_TORCH = TORCH_VERSIONS
@@ -315,11 +352,20 @@ def _resolve(raw: str, allowed, default, label: str) -> list[str]:
 
 
 def _build_env(spec: dict, platform: str) -> str:
+    """The package's NAME=VALUE pairs for one platform.
+
+    Per platform: flash-attn's FORCE_CXX11_ABI, which makes its setup.py set
+    torch._C._GLIBCXX_USE_CXX11_ABI before it builds and names the wheel. It follows the platform's
+    `abi`, so the name it writes always agrees with the one the build asserts. Today that is TRUE on
+    both platforms, which on a torch already reporting True is a no-op.
+    """
     abi = PLATFORMS[platform]["abi"]
     pairs = []
     for key, value in spec["env"].items():
         if key.endswith("FORCE_CXX11_ABI"):
             value = abi
+        elif key == "FLASH_ATTN_CUDA_ARCHS":
+            value = cuda_archs("flash-attn", platform)
         pairs.append(f"{key}={value}")
     return " ".join(pairs)
 
@@ -341,7 +387,7 @@ def build_matrix(
 ) -> list[dict]:
     chosen_packages = _resolve(packages, DEFAULT_PACKAGES, DEFAULT_PACKAGES, "package")
     chosen_torch = _resolve(torches, ALLOWED_TORCH, DEFAULT_TORCH, "torch version")
-    chosen_python = _resolve(pythons, PYTHON_VERSIONS, DEFAULT_PYTHON, "python version")
+    chosen_python = _resolve(pythons, ALLOWED_PYTHON, DEFAULT_PYTHON, "python version")
     chosen_platforms = _resolve(platforms, tuple(PLATFORMS), DEFAULT_PLATFORMS, "platform")
 
     include = []
@@ -354,9 +400,12 @@ def build_matrix(
             local = _torch_local(platform, torch_version)
             redist_version, redist_url, redist_sha256 = _cuda_redist(platform, torch_version)
             packages_here = _platform_packages(platform, torch_version)
+            warm_python = next((v for v in DEFAULT_PYTHON if v in chosen_python), chosen_python[0])
             for python_version in chosen_python:
                 for package in chosen_packages:
                     if package not in packages_here:
+                        continue
+                    if python_version not in _platform_pythons(platform, package):
                         continue
                     spec = SPECS[package]
                     smoke_exclude, smoke_extra = _smoke(package, torch_version, platform)
@@ -373,6 +422,11 @@ def build_matrix(
                             "torch_mm": torch_minor(torch_version),
                             "python": python_version,
                             "python_tag": python_tag(python_version),
+                            "warm_python_tag": python_tag(
+                                warm_python
+                                if package in _platform(platform, "shared_device_code")
+                                else python_version
+                            ),
                             "cuda_tag": CUDA_TAG,
                             "abi": target["abi"],
                             "max_jobs": spec["max_jobs"],
@@ -383,6 +437,7 @@ def build_matrix(
                             "nvcc_append_flags": NVCC_APPEND_FLAGS,
                             "ccache_tag": CCACHE_TAG,
                             "cuda_archs": cuda_archs(package, platform),
+                            "cuda_ptx": cuda_ptx(package, platform),
                             "max_extension_mb": spec["max_extension_mb"],
                             "import_names": " ".join(spec["import_names"]),
                             "wheel_name": wheel_name(
@@ -408,8 +463,8 @@ def build_matrix(
     if not include:
         raise SystemExit(
             "no cells: none of the chosen platforms builds that package / torch combination "
-            "(torch 2.10.0 to 2.12.0 build flash-attn on win_amd64 only; win_arm64 builds "
-            "causal-conv1d and mamba-ssm for torch 2.14.0 and 2.15.0 only)."
+            "(torch 2.10.0 to 2.12.0 build flash-attn on win_amd64 only; win_arm64 builds for torch "
+            "2.14.0 and 2.15.0 only; python 3.14 is flash-attn on win_arm64 only)."
         )
     return include
 
@@ -486,6 +541,7 @@ def check_pure_wheel(wheel: str) -> list[str]:
 
 
 def warm_matrix(include: list[dict]) -> list[dict]:
+    """One warm job per (cell, shard); cells sharing device code warm only under warm_python_tag."""
     return [
         {
             **cell,
@@ -493,6 +549,7 @@ def warm_matrix(include: list[dict]) -> list[dict]:
             "label": f"{cell['label']} / shard {shard + 1} of {cell['shards']}",
         }
         for cell in include
+        if cell["python_tag"] == cell["warm_python_tag"]
         for shard in range(cell["shards"])
     ]
 
@@ -660,7 +717,7 @@ def _cmd_wheel_name(args: argparse.Namespace) -> int:
         raise SystemExit(f"unknown package: {args.package}")
     if args.torch not in ALLOWED_TORCH:
         raise SystemExit(f"unknown torch version: {args.torch}")
-    if args.python not in PYTHON_VERSIONS:
+    if args.python not in ALLOWED_PYTHON:
         raise SystemExit(f"unknown python version: {args.python}")
     if args.platform not in PLATFORMS:
         raise SystemExit(f"unknown platform: {args.platform}")
@@ -668,6 +725,8 @@ def _cmd_wheel_name(args: argparse.Namespace) -> int:
         raise SystemExit(f"torch {args.torch} is not built for {args.platform}")
     if args.package not in _platform_packages(args.platform, args.torch):
         raise SystemExit(f"{args.package} for torch {args.torch} is not built for {args.platform}")
+    if args.python not in _platform_pythons(args.platform, args.package):
+        raise SystemExit(f"{args.package} is not built for python {args.python} on {args.platform}")
     print(wheel_name(args.package, args.torch, args.python, args.platform))
     return 0
 
@@ -751,14 +810,22 @@ def _archs(prefix: str, archs: set[str]) -> str:
     return ", ".join(f"{prefix}_{arch}" for arch in sorted(archs, key = int))
 
 
-def check_targets(name: str, sass: set[str], ptx: set[str], want: set[str]) -> list[str]:
+def check_targets(
+    name: str,
+    sass: set[str],
+    ptx: set[str],
+    want: set[str],
+    want_ptx: set[str] = frozenset(),
+) -> list[str]:
     problems = []
     if missing := want - sass:
         problems.append(f"{name}: no SASS for {_archs('sm', missing)}")
     if extra := sass - want:
         problems.append(f"{name}: SASS for {_archs('sm', extra)} was not asked for")
-    if ptx:
-        problems.append(f"{name}: carries PTX for {_archs('compute', ptx)}")
+    if missing := want_ptx - ptx:
+        problems.append(f"{name}: no PTX for {_archs('compute', missing)}")
+    if extra := ptx - want_ptx:
+        problems.append(f"{name}: carries PTX for {_archs('compute', extra)}")
     return problems
 
 
@@ -766,6 +833,7 @@ def _cmd_targets_gate(args: argparse.Namespace) -> int:
     want = {arch for arch in args.archs.split(";") if arch}
     if not want:
         raise SystemExit("--archs is empty")
+    want_ptx = {arch for arch in args.ptx.split(";") if arch}
     problems, checked = [], 0
     with zipfile.ZipFile(args.wheel) as archive:
         members = [n for n in archive.namelist() if n.endswith((".so", ".pyd"))]
@@ -781,7 +849,7 @@ def _cmd_targets_gate(args: argparse.Namespace) -> int:
                 f"{member}: SASS sm_{';'.join(sorted(sass, key = int))}"
                 + (f", PTX compute_{';'.join(sorted(ptx, key = int))}" if ptx else ", no PTX")
             )
-            problems += check_targets(member, sass, ptx, want)
+            problems += check_targets(member, sass, ptx, want, want_ptx)
     if not checked:
         problems.append(f"{args.wheel}: no extension with device code")
     for problem in problems:
@@ -842,9 +910,10 @@ def main(argv: list[str] | None = None) -> int:
     gate_parser.set_defaults(func = _cmd_size_gate)
 
     targets_parser = sub.add_parser(
-        "targets-gate", help = "fail unless the wheel's device code is exactly --archs SASS"
+        "targets-gate", help = "fail unless the wheel's device code is exactly --archs SASS and --ptx"
     )
     targets_parser.add_argument("--archs", required = True)
+    targets_parser.add_argument("--ptx", default = "", help = "PTX targets it must carry")
     targets_parser.add_argument("wheel")
     targets_parser.set_defaults(func = _cmd_targets_gate)
 

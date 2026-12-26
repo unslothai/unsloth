@@ -43,6 +43,7 @@ const { uploadAudioInput } = loadWithStubs<{
   },
   "@/lib/account-transition": { accountTransitionPending: () => true },
   "@/lib/api-base": { apiUrl: (path: string) => path },
+  "@/lib/read-limited-blob": {},
   "@/lib/padded-reply": paddedReply,
   "@/lib/format-fastapi-error": {
     formatApiErrorBody: () => null,
