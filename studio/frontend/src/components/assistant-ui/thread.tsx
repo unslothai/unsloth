@@ -733,6 +733,8 @@ type PromptQueueTarget = {
   temporary: boolean;
   detached: boolean;
   consumeDeepResearch: () => void;
+  /** Set when these settings can never send the prompt, so Resume takes the chat's current ones. */
+  recapture?: () => Promise<PromptQueueTarget | null>;
 };
 
 type PromptQueueItem = QueuedPrompt & {
@@ -877,6 +879,8 @@ function handleQueuedPromptAppendFailure(
   if (item.dispatchRetries > PROMPT_QUEUE_MAX_DISPATCH_RETRIES) {
     console.error("Prompt queue dispatch failed permanently:", error);
     item.dispatchRetries = 0;
+    const { target } = item;
+    if (target.recapture) run.restored = { target, recapture: target.recapture };
     holdPromptQueueRun(run);
     toast.error(translate("shell.navigation.chatQueuePaused"), {
       description: translate("chatComposer.toast.queuePausedDescription"),
@@ -4563,6 +4567,7 @@ const Composer: FC<{
     setIndexingActive(active);
   }, []);
 
+  const recaptureRef = useRef<() => Promise<PromptQueueTarget | null>>(async () => null);
   const createPromptQueueTarget = useCallback(async (): Promise<PromptQueueTarget | null> => {
     const assistantRuntime = aui.threads().__internal_getAssistantRuntime?.();
     const initialState = aui.threadListItem().getState();
@@ -4824,11 +4829,13 @@ const Composer: FC<{
                 authSessionEpoch,
                 keepQueuedFilesForPython,
               );
+              if (temporary || !lacksPythonCopy(ready)) return ready;
               // Retried, then paused: the model would be told of a file python cannot open.
-              if (keepQueuedFilesForPython && !temporary && lacksPythonCopy(ready)) {
-                throw new Error(`Could not upload ${file.name}`);
-              }
-              return ready;
+              if (keepQueuedFilesForPython) throw new Error(`Could not upload ${file.name}`);
+              const refusal = `Turn on Tools with a model that runs the python tool to attach ${file.name}.`;
+              toast.error(refusal, { id: refusal });
+              target.recapture = () => recaptureRef.current();
+              throw new Error(refusal);
             },
           );
           prompt.attachments = readyPrompt.attachments;
@@ -4907,6 +4914,9 @@ const Composer: FC<{
     };
     return target;
   }, [aui, detached, referenceThreadId]);
+  useEffect(() => {
+    recaptureRef.current = createPromptQueueTarget;
+  }, [createPromptQueueTarget]);
 
   // Is a pending start doomed? Never be stricter than the reservation, or a retry queues twice.
   const pendingQueueStartIsStale = useCallback(

@@ -672,8 +672,14 @@ for (const researched of [true, false]) {
   });
 }
 
-for (const upload of ["fails", "works"] as const) {
-  test(`a queued archive only python can read ${upload === "fails" ? "is not sent without its file" : "is sent with its upload"}`, async () => {
+for (const upload of ["fails", "works", "waits for Tools"] as const) {
+  test(`a queued archive only python can read is never sent without its file: its upload ${upload}`, async () => {
+    type Sender = {
+      append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
+      recapture?: () => Promise<Sender>;
+    };
+    let tools = upload !== "waits for Tools";
+    const notes: string[] = [];
     const settings = { params: { checkpoint: "local" }, draftMemoryOff: [] };
     const item = { id: "chat", remoteId: "chat" };
     const sent: { attachments: object[] }[] = [];
@@ -711,21 +717,29 @@ for (const upload of ["fails", "works"] as const) {
       syncPromptQueueUI: () => undefined,
       isPromptQueueTakenOver: () => false,
       getAuthSessionEpoch: () => 0,
-      pythonToolRunsInStudio: () => true,
+      pythonToolRunsInStudio: () => tools,
+      toast: { error: (note: string) => notes.push(note) },
       // Swallows a failed upload, as in attachment-originals.ts.
-      withAttachmentOriginal: async (_pending: unknown, complete: object) => (upload === "fails" ? complete : { ...complete, original }),
+      withAttachmentOriginal: async (_pending: unknown, complete: object) => (upload === "fails" || !tools ? complete : { ...complete, original }),
       lacksPythonCopy: sandbox.lacksPythonCopy,
+      recaptureRef: { current: (): Promise<Sender> => create() },
     };
-    const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<{
-      append: (prompt: object, automatic: boolean, onAccepted: () => void) => Promise<void>;
-    }>;
+    const create = new Function(...Object.keys(deps), targetFactoryJs)(...Object.values(deps)) as () => Promise<Sender>;
     const prompt = {
       prompt: "What is in it?",
       attachments: [{ name: "data.zip", content: [{ type: "text", text: sandbox.toolOnlyPlaceholder("data.zip") }] }],
       attachmentFiles: [new File(["PK"], "data.zip")],
     };
     let accepted = false;
-    const appending = (await create()).append(prompt, false, () => (accepted = true));
+    let sender = await create();
+    if (!tools) {
+      await assert.rejects(sender.append(prompt, false, () => (accepted = true)), /Turn on Tools/);
+      assert.deepEqual(notes, ["Turn on Tools with a model that runs the python tool to attach data.zip."]);
+      assert.deepEqual([accepted, sent.length, prompt.attachmentFiles.length], [false, 0, 1]);
+      tools = true;
+      sender = await sender.recapture!();
+    }
+    const appending = sender.append(prompt, false, () => (accepted = true));
     if (upload === "fails") {
       await assert.rejects(appending, /Could not upload data\.zip/);
       assert.equal(prompt.attachmentFiles.length, 1, "the next try uploads it again");
@@ -1613,6 +1627,22 @@ test("a restored queue joins held, and Resume recaptures its settings", async ()
   assert.deepEqual(await resume(), ["A", "B"]);
   assert.ok(run.items.slice(1).every((item) => item.target === atResume));
 });
+
+for (const recaptures of [true, false]) {
+  test(`Resume after a prompt could not be sent ${recaptures ? "takes the chat's settings now if its own never can" : "keeps the settings it was queued with"}`, async () => {
+    const w = world();
+    const [queued, now] = [makeTarget("chat", false), makeTarget("chat", false)];
+    w.startPromptQueue(["What is in it?"], queued);
+    if (recaptures) Object.assign(queued, { recapture: async () => now });
+    const run = w.run();
+    for (let attempt = 0; attempt < 6; attempt += 1) w.handleQueuedPromptAppendFailure(run, run.items[0], new Error("refused"));
+    assert.deepEqual([run.paused, w.errors], [true, ["Queue paused"]]);
+    w.resumePromptQueueRun(["chat"]);
+    await settle();
+    assert.equal(run.items[0].target === now, recaptures);
+    assert.equal(w.isPromptQueueRunReadyToDispatch(run), true);
+  });
+}
 
 test("a queue restored on its own waits for Resume", () => {
   const w = world();
