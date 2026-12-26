@@ -7,7 +7,7 @@ import pytest
 
 from core.inference import video_minimax_h3_residency as R
 
-# (width, height, frames): (denoise, VAE decode) peak reserved GB.
+# (w, h, frames): (denoise, VAE decode) peak reserved GB.
 MEASURED = {
     (864, 480, 124): (2.161, 6.619),
     (960, 544, 124): (2.537, 7.181),

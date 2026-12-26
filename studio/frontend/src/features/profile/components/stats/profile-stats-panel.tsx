@@ -4,7 +4,6 @@
 import { Suspense, lazy } from "react";
 import { StatsSkeleton } from "./stats-skeleton";
 
-// Not in the main bundle.
 const ProfileStatsContent = lazy(() =>
   import("./profile-stats-content").then((module) => ({
     default: module.ProfileStatsContent,

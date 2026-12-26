@@ -38,7 +38,6 @@ class InstallerExit(RuntimeError):
 
 
 _PREBUILT_LOG_RE = re.compile(r"^\[[\w.-]+-prebuilt\]\s?(?P<body>.*)$")
-# Verdict lines, such as "prebuilt install failed:".
 _PREBUILT_VERDICT_RE = re.compile(
     r"^(?:prebuilt\b[^:]*\b(?:reason|failed|refused)"
     r"|fatal helper (?:error|busy conflict)):\s*(?P<detail>.*)$"
@@ -368,7 +367,7 @@ def local_link_status(job: dict, job_lock: threading.Lock) -> dict:
 
 
 def rocm_install_args(asset: Optional[str]) -> list[str]:
-    """ROCm args from the marker asset, as setup.sh passes them; the probe can miss the gfx arch on amd-smi-only hosts."""
+    """ROCm args from the marker asset, as setup.sh does; the probe can miss gfx on amd-smi-only hosts."""
     if not asset:
         return []
     low = asset.lower()

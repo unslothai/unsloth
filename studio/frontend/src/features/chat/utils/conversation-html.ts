@@ -122,14 +122,14 @@ function firstLetter(tokens: readonly Token[]): string | undefined {
   return undefined;
 }
 
-// dir="auto" skips children that have their own, so a list or quote needs an explicit side.
+// dir="auto" skips children with their own, so lists and quotes need a side.
 function withSide(html: string, tokens: readonly Token[]): string {
   const letter = firstLetter(tokens);
   if (!letter) return html;
   return html.replace(/^<\w+/, `$& dir="${RTL_LETTER.test(letter) ? "rtl" : "ltr"}"`);
 }
 
-// As rehype-auto-direction.ts does on the chat page, for replies with right-to-left text.
+// Mirrors rehype-auto-direction.ts on the chat page.
 const RTL_OPTIONS: MarkedExtension = {
   renderer: {
     list(token) {
@@ -165,7 +165,7 @@ function formulaRule(drawn: readonly string[]): TokenizerAndRendererExtension {
       const match = /^(<\uE000(\d+)\uE000>)(?:[ \t]*\n)?/.exec(src);
       if (!match) return undefined;
       const html = drawn[Number(match[2])];
-      // A display formula fills its line, so a break after it would leave an empty one.
+      // A break after a full-line display formula leaves an empty line.
       const raw = /^<span class="[^"]*display/.test(html) ? match[0] : match[1];
       return { type: "formula", raw, html };
     },

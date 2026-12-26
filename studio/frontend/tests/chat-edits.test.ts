@@ -49,6 +49,32 @@ test("only edits that succeeded in this folder count", () => {
   assert.deepEqual(files.map((file) => file.path), ["legacy.py", "out/plot.py"]);
 });
 
+test("an edit whose receipt has only the file's name is listed by the path the call named", () => {
+  const deep = (path: string, name = "page.tsx", old = "a") => call(edit(path, old, "b"), res(`${old ? "Edited" : "Created"} ${name} (1 ${old ? "replacement" : "lines"})`));
+  const page = "app/dashboard/invoices/[id]/edit/page.tsx";
+  const files = editsIn(
+    [deep(page), deep("app/dashboard/customers/[id]/edit/page.tsx"), call(edit("app/page.tsx", "a", "b"))],
+    [deep(page), deep("a/b/c/d/new.tsx", "new.tsx", ""), deep("a/b/c/d/new.tsx", "new.tsx"), deep(".\\src\\main\\java\\shop\\App.java", "App.java")],
+    [
+      deep("/etc/page.tsx"),
+      deep("C:\\work\\page.tsx"),
+      deep("../up/a/b/c/page.tsx"),
+      deep("a/b/c/d/link.tsx"),
+      deep("shared/page.tsx"),
+      { ...deep("a/b/c/d/page.tsx"), result: res("Error: 'page.tsx' does not exist.") },
+      { ...deep("a/b/c/d/page.tsx"), result: "The user declined to run this tool call.", provenance: { approval_outcome: "denied" } },
+      call(edit("a/b/c/d/page.tsx", "a", "b"), res("Edited page.tsx (1 replacement)", { sessionId: "thread-1" })),
+    ],
+  );
+  assert.deepEqual(files.map((file) => [file.path, file.created, file.edits.length]), [
+    ["src/main/java/shop/App.java", false, 1],
+    ["a/b/c/d/new.tsx", true, 2],
+    [page, false, 2],
+    ["app/page.tsx", false, 1],
+    ["app/dashboard/customers/[id]/edit/page.tsx", false, 1],
+  ]);
+});
+
 test("a call that creates a file shows none of its other edits", () => {
   const args = { path: "new.py", edits: [...edit("", "", "a\nb").edits, ...edit("", "b", "c\nd").edits] };
   const [file] = editsIn([call(args, res("Created new.py (2 lines)\nThe other 1 edit(s) of this call were not made."))]);

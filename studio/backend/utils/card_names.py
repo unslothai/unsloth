@@ -13,7 +13,7 @@ def normalized_card_name(text: str) -> str:
 
 
 def without_driver_tag(text: str) -> str:
-    """Compare by equality: "RX 7600" is inside "RX 7600 XT"."""
+    """Use ==: "RX 7600" is inside "RX 7600 XT"."""
     return _DRIVER_TAG_RE.sub("", text).strip()
 
 

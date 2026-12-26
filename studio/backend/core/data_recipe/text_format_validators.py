@@ -4,18 +4,17 @@
 from __future__ import annotations
 
 import json
-import re
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
+from markdown_it import MarkdownIt
+
 JSON_VALIDATION_FN_MARKER = "unsloth_json_validator"
 MARKDOWN_VALIDATION_FN_MARKER = "unsloth_markdown_validator"
 
-# CommonMark fenced code blocks: https://spec.commonmark.org/0.31.2/#fenced-code-blocks
-_MARKDOWN_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
-_MARKDOWN_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_MARKDOWN_BLOCKS = MarkdownIt().disable("inline")
 
 
 @dataclass(frozen = True)
@@ -200,6 +199,20 @@ def _reject_json_constant(constant: str) -> float:
     raise ValueError(f"Invalid JSON constant: {constant}")
 
 
+def _json_numpy_default(value: Any) -> Any:
+    try:
+        import numpy as np
+    except ImportError:
+        pass
+    else:
+        if isinstance(value, (np.ndarray, np.generic)):
+            converted = value.tolist()
+            # Extended-precision scalars can stay NumPy scalars after conversion.
+            if not isinstance(converted, np.generic):
+                return converted
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _validate_text_format(*, value: Any, format_kind: str) -> dict[str, Any]:
     if format_kind == "json":
         return _validate_json_text(value)
@@ -218,25 +231,22 @@ def _validate_json_text(value: Any) -> dict[str, Any]:
         except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             return _invalid_result(str(exc))
     try:
-        json.dumps(payload, allow_nan = False)
+        json.dumps(payload, allow_nan = False, default = _json_numpy_default)
     except (TypeError, ValueError) as exc:
         return _invalid_result(str(exc))
     return _valid_result()
 
 
-# Markdown accepts unmatched brackets as text; only an unclosed fence is structural.
 def _has_unclosed_markdown_fence(text: str) -> bool:
-    fence = ""
-    for line in text.splitlines():
-        if not fence:
-            match = _MARKDOWN_FENCE_OPEN_RE.match(line)
-            if match:
-                fence = match.group(1)
-            continue
-        match = _MARKDOWN_FENCE_CLOSE_RE.match(line)
-        if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
-            fence = ""
-    return bool(fence)
+    if "```" not in text and "~~~" not in text:
+        return False
+    # With a final newline, a closed block spans its content lines plus both fences.
+    for token in _MARKDOWN_BLOCKS.parse(text + "\n"):
+        if token.type == "fence":
+            start, end = token.map
+            if end - start < token.content.count("\n") + 2:
+                return True
+    return False
 
 
 def _validate_markdown_text(value: Any) -> dict[str, Any]:

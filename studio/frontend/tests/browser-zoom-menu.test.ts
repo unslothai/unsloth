@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 test("the View menu zooms a native page that holds the keys, wherever activeElement is", () => {
-  // Native clicks don't set activeElement.
+  // Native clicks skip activeElement.
   const actions = readSrc("features/interface-zoom/lib/zoom-actions.ts");
   assert.match(
     actions,

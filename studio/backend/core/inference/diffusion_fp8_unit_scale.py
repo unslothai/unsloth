@@ -14,9 +14,7 @@ UNIT_SCALE_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE"
 MIN_ROWS_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS"
 # On sm_89, row-wise scaling is slower than unit-scale from about this many rows.
 _DEFAULT_MIN_ROWS = 256
-# Minimum seconds between eager retries of a kernel self-check that hit an OOM.
 _TRITON_RETRY_S = 30.0
-# Eager epilogue chunk size; avoids a full fp32 [M, N] buffer.
 _EAGER_EPILOGUE_ELEMS = 1 << 24
 _OFF_WORDS = ("0", "off", "false", "no", "none")
 _ON_WORDS = ("1", "on", "true", "yes", "force")
@@ -73,7 +71,7 @@ def _compiling() -> bool:
 
 
 def _traced(t: Any) -> bool:
-    """True under tracing, including AOTAutograd's, which is_compiling() misses; never trace the eager chunk loop."""
+    """Also True under AOTAutograd tracing, which is_compiling() misses; never trace the eager chunk loop."""
     if _compiling():
         return True
     try:
@@ -119,7 +117,6 @@ def stats() -> dict:
     return {**_COUNTS, "installed": bool(_STATE["installed"])}
 
 
-# Error texts for an unsupported scaled_mm layout; anything else (OOM, busy or lost device) is no verdict.
 _UNSUPPORTED_WORDS = (
     "not currently supported",
     "not supported",
@@ -488,7 +485,7 @@ def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
 
 def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
     if _STATE["installed"]:
-        # A card first used after install may need a dispatcher rebuild (no row-wise kernel, or a deferred check).
+        # A card first used after install may need a dispatcher rebuild.
         if _STATE["orig"] is not None:
             pending = _STATE["triton_pending"]
             if any(_has_context(i) for i in _STATE["acc_deferred"]):

@@ -40,7 +40,7 @@ def test_the_estimate_does_not_stall_other_requests(monkeypatch, tmp_path):
 
         beat = asyncio.create_task(heartbeat())
         await asyncio.sleep(heartbeat_seconds * 5)
-        # Count only ticks during the call; a stall leaves no list gap.
+        # Count only ticks during the call; a stall leaves no gap.
         before = len(ticks)
         result = await models_routes.get_kv_cache_estimate(
             repo_id = "org/repo",

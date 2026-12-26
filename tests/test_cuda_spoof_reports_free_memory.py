@@ -46,5 +46,5 @@ def test_a_spoofed_card_is_not_reported_as_full(filename):
     for free, total in tuples:
         assert free > 0, f"{filename} reports {free} bytes free, i.e. an exhausted card"
         assert free <= total, f"{filename} reports more free ({free}) than total ({total})"
-        # Fused loss chunk target: half of free memory, max 4GB.
+        # Fused loss chunks: half of free memory, max 4GB.
         assert free >= 8 * 1024**3, f"{filename} reports only {free} bytes free"

@@ -3872,6 +3872,7 @@ export const es = {
             vllm: "Caché de vLLM",
             unslothCompiled: "Módulos compilados de Unsloth",
             mlxDiffusion: "Modelos de imagen convertidos para Mac",
+            unslothFp8: "Modelos convertidos a FP8",
             hfXet: "Caché de transferencia de Hugging Face",
             hfAssets: "Caché de recursos de Hugging Face",
             hfDatasets: "Caché de conjuntos de datos de Hugging Face",
@@ -9843,6 +9844,13 @@ export const es = {
     failed: "La instalación no ha terminado. Los detalles están en el registro del servidor.",
     retry: "Reintentar",
     notInstalled: "Los paquetes de Data Recipes aún no están instalados.",
+  },
+  recipeCommand: {
+    title: "¿Ejecutar el comando de esta receta?",
+    body: "Esta receta es importada e inicia un servidor MCP local: el comando de abajo se ejecuta en el ordenador donde funciona Unsloth, fuera del entorno aislado. Ejecútalo solo si confías en el origen de la receta.",
+    env: "Variables de entorno: {names}",
+    run: "Ejecutar",
+    refused: "No se aprobó el comando de la receta importada.",
   },
   projectDialog: {
     removeItem: "Quitar {name}",

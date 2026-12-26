@@ -130,8 +130,9 @@ interface PinnedModelsState {
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
+  moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;
-  /** Idempotent: only the first of drop and dragend decides. */
+  /** Only the first of drop and dragend decides. */
   endPinnedDrag: (commit: boolean) => void;
 }
 
@@ -181,6 +182,26 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const next = [...state.pinned];
       next.splice(to, 0, ...next.splice(from, 1));
       if (dragSnapshot === null) writePinned(next);
+      return { pinned: next };
+    }),
+  moveRepoPinned: (fromId, targetId, edge) =>
+    set((state) => {
+      const rank = makeRepoPinRank(state.pinned);
+      const from = state.pinned[rank(fromId)];
+      const targetIndex = rank(targetId);
+      const target = state.pinned[targetIndex];
+      if (!from || !target) return state;
+      // A quant left behind would keep the row at its old rank.
+      const isMoving = (key: string) =>
+        from === fromId ? key === from : pinCoversId([key], fromId);
+      if (isMoving(target)) return state;
+      const next = state.pinned.filter((key) => !isMoving(key));
+      const slot = state.pinned
+        .slice(0, edge === "bottom" ? targetIndex + 1 : targetIndex)
+        .filter((key) => !isMoving(key)).length;
+      next.splice(slot, 0, ...state.pinned.filter(isMoving));
+      if (sameOrder(state.pinned, next)) return state;
+      writePinned(next);
       return { pinned: next };
     }),
   beginPinnedDrag: () =>

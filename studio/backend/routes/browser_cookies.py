@@ -20,7 +20,6 @@ _MAX_PAGE_COOKIE_CHARS = 64 * 1024
 
 _lock = threading.Lock()
 _jars: "OrderedDict[str, _Jar]" = OrderedDict()
-# The epoch tells a restarted process's version count from the old one.
 _EPOCH = secrets.token_hex(8)
 _version = 0
 
@@ -33,7 +32,7 @@ def _changed() -> None:
 
 class _Policy(http.cookiejar.DefaultCookiePolicy):
     def set_ok(self, cookie, request):
-        # Secure only from https, and __Secure- / __Host- prefix rules hold (rfc6265bis 5.7 steps 13, 20, 21).
+        # Secure needs https; __Secure-/__Host- prefix rules (rfc6265bis 5.7 steps 13, 20, 21).
         name = (cookie.name or "").lower()
         if cookie.secure and request.type != "https":
             return False
@@ -50,7 +49,7 @@ class _Policy(http.cookiejar.DefaultCookiePolicy):
         return super().set_ok(cookie, request)
 
     def return_ok(self, cookie, request):
-        # Cross-site: Strict never, Lax (default) only with safe methods (rfc6265bis 5.8.3).
+        # Cross-site: no Strict; Lax (default) only on safe methods (rfc6265bis 5.8.3).
         cross = getattr(request, "cross_site", None)
         mode = _same_site(cookie) if cross else ""
         if cross and (mode == "strict" or (mode != "none" and not cross["safe"])):
@@ -71,7 +70,7 @@ def _path_match(path: str, cookie_path: str) -> bool:
 
 
 class _Jar(http.cookiejar.CookieJar):
-    """While insecure, spare shadowed Secure cookies; deletes skip policy, so clear() keeps to the request's host."""
+    """Spares shadowed Secure cookies while insecure; deletes skip policy, so clear() checks the host."""
 
     insecure = False
     request: Optional[urllib.request.Request] = None
@@ -233,7 +232,7 @@ def _site_cookies(subject: str, url: str) -> Iterable[http.cookiejar.Cookie]:
     if page is None:
         return
     jar = _jar(subject)
-    # deepvalues keeps list(jar)'s order, which the prefilter must preserve.
+    # Prefiltering must preserve list(jar)'s order, which deepvalues keeps.
     domains = {
         domain: paths
         for domain, paths in list(jar._cookies.items())  # type: ignore[attr-defined]
@@ -255,7 +254,7 @@ def has_site_cookies(subject: str, url: str) -> bool:
 
 
 def page_cookies(subject: str, url: str) -> list[tuple[str, str]]:
-    """document.cookie on url's site, any path: (name=path, deadline ms|value) pairs; HttpOnly excluded."""
+    """document.cookie for url's site, any path: (name=path, deadline ms|value), no HttpOnly."""
     return _page_entries(_site_cookies(subject, url))
 
 
@@ -281,7 +280,7 @@ def set_page_cookie(
     stored: Optional[str],
     same_site: Optional[str] = None,
 ) -> None:
-    """Never overwrites HttpOnly or http-set Secure cookies (rfc6265bis 5.7)."""
+    """Never overwrites HttpOnly or http-set Secure (rfc6265bis 5.7)."""
     name, _, path = key.partition("=")
     if not path.startswith("/") or any(char in name + path for char in ";,\r\n \t"):
         return

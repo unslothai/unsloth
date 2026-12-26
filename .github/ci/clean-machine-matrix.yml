@@ -1,17 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# pr: true legs run on pull_request; all run nightly, main and dispatch; a test pins counts.
-
 macos:
-  # `overlay` decides whether this ref's Python is under test; pipe legs use the released package.
   - {os: macos-15, mode: mask,  delivery: pipe,  flags: '',           experimental: false, overlay: false, pr: true}
   - {os: macos-15, mode: mask,  delivery: file,  flags: '',           experimental: false, overlay: true,  pr: true}
-  # What the desktop app runs: no tty, stdin closed, TAURI markers on.
   - {os: macos-15, mode: mask,  delivery: tauri, flags: '',           experimental: false, overlay: true,  pr: false}
-  # No overlay: setuptools-scm's editable build would call git itself.
+  # No overlay: setuptools-scm's editable build would call git.
   - {os: macos-15, mode: trace, delivery: file,  flags: '',           experimental: false, overlay: false, pr: true}
-  # --no-torch may still need a compiler on macOS (no guaranteed cp313 arm64 sentencepiece wheel).
   - {os: macos-15, mode: mask,  delivery: file,  flags: '--no-torch', experimental: true,  overlay: true,  pr: false}
   - {os: macos-26, mode: mask,  delivery: file,  flags: '',           experimental: true,  overlay: true,  pr: false}
   # Intel's /usr/bin/git is not CLT-provided, so it survives masking.
@@ -30,7 +25,6 @@ linux:
     experimental: false
     overlay: true
     pr: false
-  # overlay: true because the released install_python_stack.py lacks the missing-git triton guard.
   - label: ubuntu2404-nonroot
     image: ubuntu:24.04
     runner: ubuntu-latest
@@ -46,7 +40,7 @@ linux:
     nonroot: true
     wget_only: true
     pr: false
-  # No elevation and no transport: failing is correct; this pins the error message.
+  # Failing is correct: no elevation and no transport.
   - label: ubuntu2404-nonroot-notransport
     image: ubuntu:24.04
     runner: ubuntu-latest
@@ -55,7 +49,6 @@ linux:
     nonroot: true
     no_transport: true
     pr: true
-  # Non-apt fails today. Tolerate the install step, not the job, or the outcome assertion is swallowed too.
   - label: fedora41
     image: fedora:41
     runner: ubuntu-latest
@@ -70,13 +63,12 @@ windows:
     experimental: false
     overlay: true
     pr: true
-  # The no-winget path skips Ensure-VCRedist, hence the explicit `import torch` assert.
+  # No winget skips Ensure-VCRedist, hence the `import torch` assert.
   - os: windows-latest
     winget: 'masked'
     experimental: false
     overlay: true
     pr: false
-  # Windows on ARM must end up on an emulated x64 interpreter; the assert checks that outcome.
   - os: windows-11-arm
     winget: 'visible'
     experimental: false
@@ -84,9 +76,7 @@ windows:
     pr: false
 
 windows_container_install:
-  # Consumer path: studio/setup.ps1 comes from the released wheel.
   - overlay: false
     pr: false
-  # This ref's setup.ps1 via UNSLOTH_CI_SOURCE_OVERLAY; without it a setup.ps1 change proves nothing.
   - overlay: true
     pr: true

@@ -34,7 +34,7 @@ def verify_password(password: str, salt: str, hashed: str) -> bool:
     return hmac.compare_digest(dk.hex(), hashed)
 
 
-# A miss must cost the same PBKDF2 round as a real account.
+# A miss must cost the same PBKDF2 work.
 _EQUALIZE_SALT = "0" * 32
 _EQUALIZE_HASH = "0" * 64
 

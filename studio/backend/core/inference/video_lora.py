@@ -14,12 +14,13 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 # Shared with core/inference/diffusion.py so both backends describe a baked set the same way.
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
 
-# Prefixes before the denoiser's module path (diffusers save_lora_weights, PEFT, kohya).
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
 _B_SUFFIXES = (".lora_B.weight", ".lora_B.default.weight", ".lora_up.weight")
@@ -138,7 +139,6 @@ _LTX2_CONNECTOR_RENAMES = {
 LTX2_CONNECTORS = "connectors."
 
 
-# Module names hold underscores too, so each kohya layout is matched whole.
 _LTX2_ATTN = r"attn[12]|audio_attn[12]|audio_to_video_attn|video_to_audio_attn"
 _LTX2_ADALN = (
     r"(?:audio_)?(?:prompt_)?adaln_single|av_ca_(?:video_scale_shift|audio_scale_shift|a2v_gate|v2a_gate)_adaln_single"
@@ -207,7 +207,6 @@ def ltx2_kohya_module(module: str) -> Optional[str]:
 
 
 def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
-    """``UNSLOTH_VIDEO_LTX2_LORA_KEYS=0`` keeps the denoiser-only diffusers names."""
     import os
     return family in _LTX2_FAMILIES and (
         os.environ.get(LTX2_LORA_KEYS_ENV) or ""
@@ -220,7 +219,6 @@ def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
 
 
 def ltx2_module_name(module: str) -> str:
-    """``connectors.<path>`` for the text connectors, else the denoiser path."""
     module = ltx2_kohya_module(module) or module
     if module.startswith(LTX2_CONNECTORS):
         return module
@@ -717,7 +715,6 @@ def _pair_mismatch(lora_id: str, expert_pair: bool) -> str:
 
 
 def _is_pair(lora_id: str) -> bool:
-    """Only the in-memory catalog holds pairs."""
     from core.inference import diffusion_lora
     return any(e.id == lora_id and e.weight_name_2 for e in diffusion_lora._CURATED)
 
@@ -850,7 +847,7 @@ def read_deltas(
     as_stored: bool = False,
     keep_zero: bool = False,
 ) -> dict:
-    """``{module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` LoRA files."""
+    """{module path: [(A, B, scale * weight), ...]}"""
     from safetensors.torch import load_file
 
     out: dict = {}
@@ -1023,6 +1020,7 @@ def bake_into_module_(
     with torch.no_grad():
         for mod, part, params in checked:
             for m, terms in part.items():
+                raise_if_load_stopped()
                 param = params[f"{m}.weight"]
                 dev = torch.device(device) if device is not None else param.device
                 w = param.data.to(dev, torch.float32)
@@ -1051,7 +1049,7 @@ SIDE_BRANCH_SPECS_ATTR = "_unsloth_side_branch_specs"
 
 
 def side_branch_enabled(fam: Any = None) -> bool:
-    """H3 LoRAs stay an unmerged side branch (a bf16 bake rounds most away); UNSLOTH_VIDEO_LORA_SIDE_BRANCH=0 bakes."""
+    """H3 LoRAs stay unmerged: a bf16 bake rounds most away. UNSLOTH_VIDEO_LORA_SIDE_BRANCH=0 bakes."""
     import os
 
     if fam is not None and getattr(fam, "name", None) != _H3_FAMILY:
@@ -1075,13 +1073,13 @@ def side_branch_bytes(module: Any) -> int:
     )
 
 
-def _side_branch_factors(
+def _side_branch_deltas(
     module: Any,
     files: Iterable[tuple[str, float]],
     *,
     label: str,
     family: Optional[str],
-    keep_zero: bool = False,
+    **read: Any,
 ) -> dict:
     import torch
 
@@ -1089,7 +1087,7 @@ def _side_branch_factors(
 
     modules = dict(module.named_modules())
     deltas = {}
-    for m, terms in read_deltas(files, family = family, keep_zero = keep_zero).items():
+    for m, terms in read_deltas(files, family = family, **read).items():
         layer = modules.get(m)
         # A small-M int8 layer sits inside a PadToMinM wrapper: adapt its Linear.
         while (
@@ -1105,7 +1103,7 @@ def _side_branch_factors(
             raise ValueError(
                 f"This LoRA adapts a layer the {label} does not have ({m}); it was trained for a different model."
             )
-        # Native int8 adapts like the torchao int8 Linear; native fp8 stays refused.
+        # Native int8 adapts like a torchao int8 Linear; native fp8 is refused.
         native = is_native_linear(layer) and getattr(layer, "scheme", None) == NATIVE_INT8
         if not isinstance(layer, torch.nn.Linear) and not native:
             raise ValueError(f"The {label} layer {m} is a {type(layer).__name__}, not a Linear.")
@@ -1114,12 +1112,22 @@ def _side_branch_factors(
             got = (int(b.shape[0]), int(a.shape[1]))
             if got != want or b.shape[1] != a.shape[0]:
                 raise ValueError(f"LoRA for {m} is {got}, the {label} layer is {want}")
-    factors = {}
-    for m, terms in deltas.items():
-        a = torch.cat([t[0].float() for t in terms], dim = 0)
-        b = torch.cat([t[1].float() * float(t[2]) for t in terms], dim = 1)
-        factors[m] = (a, b)
-    return factors
+    return deltas
+
+
+def _stacked_b(terms: Iterable[tuple]) -> Any:
+    import torch
+    return torch.cat([b.float() * float(scale) for _a, b, scale in terms], dim = 1)
+
+
+def _side_branch_factors(
+    module: Any, files: Iterable[tuple[str, float]], *, label: str, family: Optional[str]
+) -> dict:
+    import torch
+    return {
+        m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
+        for m, terms in _side_branch_deltas(module, files, label = label, family = family).items()
+    }
 
 
 def attach_side_branch_(
@@ -1130,7 +1138,7 @@ def attach_side_branch_(
     family: Optional[str] = None,
     dtype: Any = None,
 ) -> int:
-    """Attaches the LoRAs unmerged, as `base(x) + (x @ A.T) @ B.T`; the base weights are never rewritten."""
+    """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T; the base weights are never rewritten."""
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
@@ -1187,11 +1195,13 @@ def attach_side_branch_(
 
 
 STRENGTH_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_STRENGTH_IN_PLACE"
-# 0: taking a LoRA out loads the model again.
 OFF_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_OFF_IN_PLACE"
 # (what the load asked for, ((id, path, size, time), ...) in stacking order)
 SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
 SWITCHABLE_ATTR = "_unsloth_switchable_loras"
+# True: a load without the LoRAs runs another, faster build, so leaving one out loads the model
+FASTER_WITHOUT_ATTR = "_unsloth_faster_without_loras"
+SIDE_BRANCH_DTYPE_ATTR = "_unsloth_side_branch_dtype"
 
 
 def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tuple:
@@ -1200,6 +1210,37 @@ def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tupl
         st = Path(str(path)).stat()
         marks.append((lora_id, str(path), st.st_size, st.st_mtime_ns))
     return (request, tuple(marks))
+
+
+def record_packed_source(
+    pipe: Any,
+    request: tuple,
+    specs: Any,
+    paths: Iterable[str],
+    *,
+    target: Any = None,
+) -> bool:
+    """Let a placed GGUF build take other strengths in place, except where ``rescale_side_branch_`` does not write."""
+    from .diffusion_int8_attention_dispatch import ltx2_gguf_int8_but_for_a_lora
+    from .diffusion_layer_split_plan import is_layer_split
+
+    denoiser = getattr(pipe, "transformer", None)
+    if (
+        not getattr(denoiser, SIDE_BRANCH_ATTR, 0)
+        # Wan 2.2 A14B: the pair's other half sits on the second expert. A distill LoRA also set the sampler.
+        or getattr(pipe, "transformer_2", None) is not None
+        or recommended_scheduler(pipe)
+        or getattr(getattr(pipe, "connectors", None), LORAS_BAKED_ATTR, False)
+        or getattr(denoiser, "_unsloth_cfg_router", None) is not None
+        or is_layer_split(pipe)
+    ):
+        return False
+    try:
+        setattr(pipe, SIDE_BRANCH_SOURCE_ATTR, side_branch_source(request, specs, paths))
+    except OSError:
+        return False
+    setattr(pipe, FASTER_WITHOUT_ATTR, ltx2_gguf_int8_but_for_a_lora(denoiser, target))
+    return True
 
 
 def strength_in_place(pipe: Any) -> bool:
@@ -1213,21 +1254,24 @@ def strength_in_place(pipe: Any) -> bool:
     )
 
 
-def lora_off_in_place() -> bool:
+def lora_off_in_place(pipe: Any = None) -> bool:
     import os
+
+    if getattr(pipe, FASTER_WITHOUT_ATTR, False):
+        return False
     switch = (os.environ.get(OFF_IN_PLACE_ENV) or "").strip().lower()
     return switch not in ("0", "off", "false", "no")
 
 
 def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
-    """Strengths of the held LoRAs, 0 for one that `loras` leaves out; None for another LoRA or order."""
+    """Held LoRAs' strengths, 0 for one that `loras` leaves out; None for another LoRA or order."""
     if not strength_in_place(pipe):
         return None
     held = [mark[0] for mark in getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]]
     specs = normalize_specs(loras)
     if held == [i for i, _w in specs]:
         return [w for _i, w in specs]
-    if not lora_off_in_place():
+    if not lora_off_in_place(pipe):
         return None
     out = []
     for lora_id in held:
@@ -1236,7 +1280,7 @@ def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
 
 
 def switchable_loras(pipe: Any) -> list[str]:
-    if not (strength_in_place(pipe) and lora_off_in_place()):
+    if not (strength_in_place(pipe) and lora_off_in_place(pipe)):
         return []
     held = getattr(pipe, SWITCHABLE_ATTR, None)
     if held is None:
@@ -1284,19 +1328,30 @@ def rescale_side_branch_(
     """Rewrites every B in place. Not while a render runs; raises before the first write on a mismatch."""
     import torch
 
-    from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
+    from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
-    factors = _side_branch_factors(module, files, label = label, family = family, keep_zero = True)
-    if not factors or len(factors) != getattr(module, SIDE_BRANCH_ATTR, 0):
+    deltas = _side_branch_deltas(
+        module, files, label = label, family = family, keep_zero = True, as_stored = True
+    )
+    if not deltas or len(deltas) != getattr(module, SIDE_BRANCH_ATTR, 0):
         raise ValueError(f"the {label}'s LoRA layers are not the ones of this selection")
     modules = dict(module.named_modules())
     writes = []
-    for m, (_a, b) in factors.items():
+    for m, terms in deltas.items():
         weight = modules[m].lora_B[SIDE_BRANCH_ADAPTER].weight
-        if tuple(weight.shape) != tuple(b.shape):
-            raise ValueError(f"{m}: the LoRA has rank {b.shape[1]}, not {weight.shape[1]}")
-        writes.append((weight, b.to(weight.dtype)))
+        rank = sum(int(b.shape[1]) for _a, b, _scale in terms)
+        if weight.shape[1] != rank:
+            raise ValueError(f"{m}: the LoRA has rank {rank}, not {weight.shape[1]}")
+        if weight.is_meta or weight.dtype != getattr(
+            modules[m], SIDE_BRANCH_DTYPE_ATTR, weight.dtype
+        ):
+            raise ValueError(f"{m}: the LoRA's weights were moved or cast since the load")
+        writes.append((modules[m], weight, terms))
+    kept = getattr(module, "__dict__", {}).get(_KEEP_ATTR) or {}
+    pinner = kept.get("pinner") and kept["pinner"]()
+    if pinner is not None:
+        pinner.wait(module)
     groups = _offload_groups(module)
     for group in groups:
         # A pin in progress copies the old values: let it finish.
@@ -1306,13 +1361,23 @@ def rescale_side_branch_(
     prefetcher = module_prefetcher(module)
     if prefetcher is not None:
         prefetcher.drop_carried()
-    held = [getattr(group, "cpu_param_dict", None) or {} for group in groups]
+    held = [
+        getattr(group, name, None) or {}
+        for group in groups
+        for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
+    ]
+    # Whole-module offload goes back to these unless it sees the card's copy change, which a write below hides from it.
+    whole = kept.get("host") or {}
+    held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
     # Inference mode: a host copy rebuilt during a render is an inference tensor, read-only outside it.
     with torch.inference_mode():
         if torch.cuda.is_available():
             torch.cuda.synchronize()
-        for weight, b in writes:
+        for layer, weight, terms in writes:
+            if hasattr(type(layer), "idle"):
+                layer.idle = not any(float(scale) for _a, _b, scale in terms)
+            b = _stacked_b(terms).to(weight.dtype)
             copies = [weight.data, swapped.get(id(weight)), *(cpu.get(weight) for cpu in held)]
             for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
                 copy.copy_(b)
@@ -1322,15 +1387,16 @@ def rescale_side_branch_(
 
 
 def skip_side_branch_(module: Any, *, off: bool) -> bool:
-    """Skips or restores the LoRA branch; True if changed. Dynamo guards on the flag: each state compiles once."""
+    """True if changed. Dynamo guards on the flag, so each state compiles once."""
     changed = False
     for layer in module.modules():
         # Its own flag: PadToMinM hands out the attributes of the LoRA layer inside it.
         if "_disable_adapters" in layer.__dict__ and SIDE_BRANCH_ADAPTER in getattr(
             layer, "lora_B", ()
         ):
-            changed |= bool(layer.__dict__["_disable_adapters"]) != off
-            layer.__dict__["_disable_adapters"] = off
+            skip = off or getattr(layer, "idle", False)
+            changed |= bool(layer.__dict__["_disable_adapters"]) != skip
+            layer.__dict__["_disable_adapters"] = skip
     return changed
 
 
@@ -1353,6 +1419,11 @@ def baked_lora_names(pipe: Any) -> list[str]:
         if name:
             names.append(str(name))
     return names
+
+
+def held_loras(pipe: Any) -> list[str]:
+    source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
+    return [str(m[0]) for m in source[1]] if source else [s["id"] for s in baked_lora_specs(pipe)]
 
 
 def baked_lora_specs(pipe: Any) -> list[dict]:

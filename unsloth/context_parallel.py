@@ -3356,8 +3356,7 @@ class _OnDevice:
 
 
 def _broadcast_from_group_root(obj, manager, device):
-    """The first rank of the ranks that share rows sends its object (tensors through CPU), so every peer scores
-    the same samples. Under cp x tp those are the cp and tp peers together."""
+    """The group's first rank sends its object so all peers (cp and tp under cp x tp) score the same samples."""
     group = getattr(manager, "peers", None) or manager.group
     src = dist.get_global_rank(group, 0)
     payload = [_map_leaves(obj, _OnDevice) if dist.get_rank() == src else None]
@@ -3892,8 +3891,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             share = None
         if share is not None:
             snapshot = _metrics_snapshot(self)
-            # Each peer generates its own share, so the gathers inside _generate see every row once (once per tensor
-            # parallel rank under cp x tp).
+            # Peers generate own shares, so _generate's gathers see each row once (once per TP rank under cp x tp).
             copies = self.accelerator.__dict__.get(_ROLLOUT_COPIES)
             self.accelerator.__dict__[_ROLLOUT_COPIES] = _row_copies(manager) // manager.size
             row_tools = getattr(self, "_unsloth_batch_tools", None)

@@ -555,6 +555,22 @@
       "reason": "Only when the bundled model defaults YAML asks for it and is_trusted_org_repo confirms a first-party repo."
     },
     {
+      "file": "studio/backend/utils/bnb_stand_in.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "82518513c27d793b",
+      "count": 1,
+      "reason": "Loads bnb_shim/__init__.py of the installed unsloth package, located via find_spec, by its fixed name; it is standard library only."
+    },
+    {
+      "file": "studio/backend/utils/cache_inventory.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "7196101efd9fe519",
+      "count": 1,
+      "reason": "Loads Unsloth's own installed _fp8_copies.py (standard library only), located via find_spec, to list and clear FP8 copies without importing unsloth."
+    },
+    {
       "file": "studio/backend/utils/core_capabilities.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -915,6 +931,22 @@
       "reason": "Names of SciPy, scikit-learn, Numba and librosa that a library asked the stand-ins for (_USERS); no user input."
     },
     {
+      "file": "unsloth/bnb_shim/bitsandbytes/_quantize.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "b7bdf6e252a8fffb",
+      "count": 1,
+      "reason": "Every caller passes a fixed kernel file name; it is read from the unsloth/kernels folder of the same tree."
+    },
+    {
+      "file": "unsloth/bnb_shim/bitsandbytes/_quantize.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "cc905c0ca2ac1976",
+      "count": 1,
+      "reason": "Every caller passes a fixed kernel file name; it is read from the unsloth/kernels folder of the same tree."
+    },
+    {
       "file": "unsloth/dataset_num_proc.py",
       "rule": "dynamic-import",
       "sink": "__import__",
@@ -1025,6 +1057,14 @@
       "digest": "7c1db5c097328cb3",
       "count": 1,
       "reason": "Fallback when the module is loaded standalone by path (tests): loads only Unsloth's own rocm_build.py and fake_tensors.py, by literal names and a path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/triton_launch.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "470a8dc81588008a",
+      "count": 1,
+      "reason": "Loads torch_config.py of the installed unsloth_zoo package, located via find_spec, by its fixed name."
     },
     {
       "file": "unsloth/kernels/triton_launch.py",

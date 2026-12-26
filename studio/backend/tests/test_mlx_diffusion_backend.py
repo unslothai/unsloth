@@ -37,7 +37,15 @@ class FakeRuntime:
         self.step_gate: threading.Event | None = None
         self.in_step = threading.Event()
 
-    def build(self, model_path, *, model_config, precision, te_bits):
+    def build(
+        self,
+        model_path,
+        *,
+        model_config,
+        precision,
+        te_bits,
+        cancel_event = None,
+    ):
         self.builds.append(
             dict(
                 model_path = model_path,
@@ -385,6 +393,143 @@ def test_unload_frees_and_cancels(env):
     assert backend.loaded_repo_ids() == ()
     with pytest.raises(RuntimeError, match = DIFFUSION_NOT_LOADED_MSG):
         backend.generate(prompt = "x", steps = 1)
+
+
+@pytest.mark.parametrize("stop_at", ["construct", "slice", None])
+def test_unload_stops_between_mlx_weight_slices(env, monkeypatch, stop_at):
+    import sys
+    from types import SimpleNamespace
+
+    backend, _fake, _calls = env
+    runtime = mb.MfluxRuntime()
+    backend.runtime_factory = lambda: runtime
+    entered, resume = threading.Event(), threading.Event()
+    evaluated, freed, ready = [], [], []
+
+    def pause(where):
+        if where == stop_at and not entered.is_set():
+            entered.set()
+            assert resume.wait(10)
+
+    def evaluate(weights):
+        evaluated.append(len(weights))
+        pause("slice")
+
+    def component(count):
+        return SimpleNamespace(parameters = lambda: list(range(count)))
+
+    def construct(**kwargs):
+        pause("construct")
+        return SimpleNamespace(
+            transformer = component(65),
+            vae = component(33),
+            text_encoder = component(47),
+            parameters = lambda: [0],
+            _encode_prompts = lambda **kw: None,
+        )
+
+    mx = SimpleNamespace(eval = evaluate, float16 = object())
+    nn = SimpleNamespace(quantize = lambda *a, **k: None)
+    modules = {
+        "mlx": SimpleNamespace(core = mx, nn = nn),
+        "mlx.core": mx,
+        "mlx.nn": nn,
+        "mlx.utils": SimpleNamespace(tree_flatten = enumerate),
+        "mflux.models.common.config.model_config": SimpleNamespace(
+            ModelConfig = SimpleNamespace(z_image_turbo = lambda: object())
+        ),
+        "mflux.models.z_image": SimpleNamespace(ZImage = construct),
+        "mflux.models.z_image.model.z_image_text_encoder.text_encoder": SimpleNamespace(),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(runtime, "free", lambda: freed.append(True))
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, "off")
+    backend.begin_load(REPO, gguf_filename = GGUF, model_kind = "gguf", on_load_ready = ready.append)
+    if stop_at is None:
+        assert _wait_loaded(backend)["phase"] == "ready"
+        assert len(ready) == 1
+        assert evaluated == [32, 32, 1, 32, 1, 32, 15, 1]
+        backend.unload()
+    else:
+        assert entered.wait(5), backend.load_progress()
+        worker = threading.Thread(target = backend.unload)
+        worker.start()
+        try:
+            assert backend._cancel_event.wait(5)
+            assert worker.is_alive() and not freed
+        finally:
+            resume.set()
+            worker.join(10)
+        assert not worker.is_alive()
+        assert not ready
+        assert evaluated == ([] if stop_at == "construct" else [32])
+    assert freed == [True]
+    assert not backend.status()["loaded"]
+    assert backend.load_progress()["phase"] is None
+
+
+def test_stop_between_slices_returns_real_mlx_memory_and_the_next_load_works(env, monkeypatch):
+    import sys
+    import weakref
+    from types import SimpleNamespace
+
+    mx = pytest.importorskip("mlx.core")
+    nn = pytest.importorskip("mlx.nn")
+    backend, _fake, _calls = env
+    backend.runtime_factory = mb.MfluxRuntime
+    entered, resume = threading.Event(), threading.Event()
+    models, held = [], []
+    real_eval = mx.eval
+
+    class Weights(nn.Module):
+        def __init__(self, count):
+            super().__init__()
+            self.w = [mx.random.normal((128, 128)) for _ in range(count)]
+
+    class Model(nn.Module):
+        def __init__(self, **kwargs):
+            super().__init__()
+            self.transformer, self.vae, self.text_encoder = Weights(96), Weights(4), Weights(4)
+            self.itself = lambda: self
+            models.append(weakref.ref(self))
+
+        def _encode_prompts(self, **kwargs):
+            return None
+
+    def evaluate(*arrays):
+        real_eval(*arrays)
+        if not entered.is_set():
+            held.append(mx.get_active_memory())
+            entered.set()
+            assert resume.wait(10)
+
+    config = SimpleNamespace(ModelConfig = SimpleNamespace(z_image_turbo = lambda: None))
+    monkeypatch.setitem(sys.modules, "mflux.models.common.config.model_config", config)
+    monkeypatch.setitem(sys.modules, "mflux.models.z_image", SimpleNamespace(ZImage = Model))
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, "off")
+    monkeypatch.setattr(mx, "eval", evaluate)
+    mb.release_buffer_cache(mx)
+    before = mx.get_active_memory()
+
+    backend.begin_load(REPO, gguf_filename = GGUF, model_kind = "gguf")
+    assert entered.wait(10), backend.load_progress()
+    stop = threading.Thread(target = backend.unload)
+    stop.start()
+    assert backend._cancel_event.wait(5)
+    resume.set()
+    stop.join(10)
+    assert not stop.is_alive()
+    assert held[0] - before >= 32 * 128 * 128 * 4
+    assert models[0]() is None
+    assert mx.get_active_memory() - before < 4096
+    assert mx.get_cache_memory() < 4096
+    assert backend.load_progress()["phase"] is None
+
+    backend.begin_load(REPO, gguf_filename = GGUF, model_kind = "gguf")
+    assert _wait_loaded(backend)["phase"] == "ready"
+    assert mx.get_active_memory() - before >= 104 * 128 * 128 * 4
+    backend.unload()
 
 
 def test_unload_during_load_waits_for_the_build_and_discards_it(env, monkeypatch):
@@ -2424,7 +2569,15 @@ class Int8FakeRuntime(FakeRuntime):
         self.preverifies = []
         self.seen_in_generate = []
 
-    def build(self, model_path, *, model_config, precision, te_bits):
+    def build(
+        self,
+        model_path,
+        *,
+        model_config,
+        precision,
+        te_bits,
+        cancel_event = None,
+    ):
         super().build(model_path, model_config = model_config, precision = precision, te_bits = te_bits)
         return FakeModel(model_config)
 

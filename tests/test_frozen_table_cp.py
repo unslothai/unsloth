@@ -17,7 +17,7 @@ from unsloth import context_parallel as cp  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _restore_environ():
-    # ftp.load sets UNSLOTH_* env vars; restore them for later tests.
+    # ftp.load sets UNSLOTH_* env vars; restore for later tests.
     keys = ("UNSLOTH_FROZEN_TABLE", "UNSLOTH_IS_PRESENT", "UNSLOTH_ZOO_DISABLE_GPU_INIT")
     saved = {k: os.environ.get(k) for k in keys}
     yield

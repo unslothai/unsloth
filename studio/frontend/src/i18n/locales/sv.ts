@@ -4007,6 +4007,7 @@ export const sv = {
             vllm: "vLLM-cache",
             unslothCompiled: "Kompilerade Unsloth-moduler",
             mlxDiffusion: "Bildmodeller konverterade för Mac",
+            unslothFp8: "Modeller konverterade till FP8",
             hfXet: "Hugging Face-överföringscache",
             hfAssets: "Hugging Face-resurscache",
             hfDatasets: "Hugging Face-datauppsättningscache",
@@ -10007,6 +10008,13 @@ export const sv = {
     failed: "Installationen blev inte klar. Detaljerna finns i serverloggen.",
     retry: "Försök igen",
     notInstalled: "Paketen för Data Recipes är inte installerade än.",
+  },
+  recipeCommand: {
+    title: "Köra kommandot i det här receptet?",
+    body: "Det här receptet är importerat och startar en lokal MCP-server: kommandot nedan körs på datorn som kör Unsloth, utanför sandlådan. Kör det bara om du litar på var receptet kommer ifrån.",
+    env: "Miljövariabler: {names}",
+    run: "Kör",
+    refused: "Kommandot från det importerade receptet godkändes inte.",
   },
   projectDialog: {
     removeItem: "Ta bort {name}",

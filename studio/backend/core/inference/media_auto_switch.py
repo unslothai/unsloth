@@ -11,7 +11,7 @@ from typing import Any, Callable, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, MULTI_MODEL_REFUSAL_HEADERS, VIDEO
 from core.inference import media_locality
-from core.inference.media_locality import is_edit_only, missing_download_bytes
+from core.inference.media_locality import cached_build, is_edit_only
 from core.inference.media_model_index import (
     IMAGE_TASK,
     VIDEO_TASK,
@@ -149,10 +149,10 @@ async def _require_local(
     kind: str,
     openai_errors: bool,
     hf_token: Optional[str],
-) -> None:
-    """Refuses unless the pick is fully downloaded; no side effects, so a stalled planner can drop locks."""
-    missing = await bounded(
-        asyncio.to_thread(missing_download_bytes, owner, pick, hf_token),
+) -> dict:
+    """Refuses unless fully downloaded; returns the cached build's load overrides ({} = auto)."""
+    missing, overrides = await bounded(
+        asyncio.to_thread(cached_build, owner, pick, hf_token),
         deadline,
         kind = kind,
         openai_errors = openai_errors,
@@ -171,6 +171,7 @@ async def _require_local(
             openai_errors = openai_errors,
             code = "model_not_downloaded",
         )
+    return overrides
 
 
 async def _acquire_all(locks: list, deadline: float, *, kind: str, openai_errors: bool) -> None:
@@ -224,32 +225,35 @@ async def _start_load(
     pick: MediaModelPick,
     current_subject: str,
     hf_token: Optional[str] = None,
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
 ) -> None:
+    from core.inference.diffusion_families import retired_copy_loads_from_disk
+    from core.inference.media_locality import seeded_family_override, snapshot_load_repo
+
     partition = expected_partition(pick)
+    model_path = pick.model_path
+    seeded_repo = None if pick.gguf_filename else snapshot_load_repo(owner, pick)
+    # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
+    if seeded_repo and owner == DIFFUSION and retired_copy_loads_from_disk(pick.model_path):
+        seeded_repo = None
+    if seeded_repo:
+        model_path = seeded_repo
     if owner == DIFFUSION:
-        from core.inference.diffusion_families import retired_copy_loads_from_disk
-        from core.inference.media_locality import flux3_seeded_cache_repo, seeded_family_override
         from models.inference import DiffusionLoadRequest
         from routes.inference import load_diffusion_model_gated
-
-        # A seeded FLUX.3 snapshot loads by repo id (API loads are cache only), so the load plans the cached seed.
-        model_path = pick.model_path
-        family_override = None
-        seeded_repo = None if pick.gguf_filename else flux3_seeded_cache_repo(pick.model_path)
-        # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
-        if seeded_repo and retired_copy_loads_from_disk(pick.model_path):
-            seeded_repo = None
-        if seeded_repo:
-            model_path = seeded_repo
-            # An opaquely named repo id carries no family evidence, so pass the family the manifest declared.
-            family_override = seeded_family_override(pick.model_path, seeded_repo)
         await load_diffusion_model_gated(
             DiffusionLoadRequest(
                 model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,
-                family_override = family_override,
+                # An opaquely named repo id carries no family evidence; the snapshot's manifest does.
+                family_override = (
+                    seeded_family_override(pick.model_path, seeded_repo) if seeded_repo else None
+                ),
+                transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
             ),
             current_subject,
@@ -260,11 +264,13 @@ async def _start_load(
         from routes.video import load_video_model_gated
         await load_video_model_gated(
             VideoLoadRequest(
-                model_path = pick.model_path,
+                model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,
                 h3_task = partition,
+                transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
             ),
             current_subject,
@@ -340,7 +346,7 @@ async def _gated_start_load(
                     openai_errors = openai_errors,
                 )
             )
-            await _require_local(
+            overrides = await _require_local(
                 owner,
                 pick,
                 deadline,
@@ -349,7 +355,15 @@ async def _gated_start_load(
                 hf_token = hf_token,
             )
             # Own task with a cap: a first-run native install can hold the gates for minutes
-            setup = asyncio.ensure_future(_start_load(owner, pick, current_subject, hf_token))
+            setup = asyncio.ensure_future(
+                _start_load(
+                    owner,
+                    pick,
+                    current_subject,
+                    hf_token,
+                    **(overrides or {}),
+                )
+            )
             media_locality._PLANNED_ORDINAL.reset(planned)  # the task copied the context
             setup.add_done_callback(_consume_detached_error)
             with contextlib.suppress(asyncio.TimeoutError):

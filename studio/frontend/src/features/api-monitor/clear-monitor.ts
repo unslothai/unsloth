@@ -14,7 +14,6 @@ export async function clearMonitor(deps: ClearMonitorDeps): Promise<void> {
   try {
     await deps.clearRemote();
   } catch (err: unknown) {
-    // Rethrowing would go unhandled.
     deps.onError(err instanceof Error ? err.message : CLEAR_MONITOR_FAILED);
     return;
   }

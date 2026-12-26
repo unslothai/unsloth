@@ -82,6 +82,7 @@ const { useRecipeExecutions } = loadWithStubs<typeof HookModule>(
     "zustand/react/shallow": shallow,
     "../api": {
       validateRecipe: () => Promise.resolve({ valid: true, errors: [] }),
+      confirmImportedCommands: () => Promise.resolve(true),
       createRecipeJob: () => Promise.resolve({ job_id: "job-1" }),
       isRecipeJobRunning: () => Promise.resolve(anyJobRunning),
     },

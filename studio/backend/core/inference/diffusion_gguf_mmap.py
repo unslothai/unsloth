@@ -11,7 +11,7 @@ import threading
 from typing import Any
 
 GGUF_MMAP_ENV = "UNSLOTH_DIFFUSION_GGUF_MMAP"
-# Any other stock body (upstream changed it) is left alone.
+# A changed upstream body is left alone.
 _STOCK_COPY_LINE = "torch.from_numpy(tensor.data.copy())"
 _LOCK = threading.Lock()
 _STATE: dict = {}

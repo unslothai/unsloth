@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Micro-batches per pipeline step when UNSLOTH_PP_MICROBATCHES is unset, chosen once per trainer before its first step
-(a later change compiles the layers again)."""
+"""Micro-batches per step when UNSLOTH_PP_MICROBATCHES is unset, fixed once: a change recompiles the layers."""
 
 import os
 
@@ -80,8 +79,7 @@ def _whole_logits(inner):
 
 
 def _tokens_that_fit(stage, config):
-    """Tokens of one micro-batch the free memory takes for sure: 512 bytes per hidden unit and token in one layer
-    (256 values of 2 bytes, measured up to 200), the logits if the loss needs them whole, gradients, optimizer state."""
+    """Tokens per micro-batch that surely fit, counting 512 B per hidden unit in one layer, logits, grads, optimizer."""
     each = 512 * config.hidden_size
     if stage.is_last and _whole_logits(stage.parts.inner):
         each += 10 * config.vocab_size

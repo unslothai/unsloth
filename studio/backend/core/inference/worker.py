@@ -1140,8 +1140,7 @@ class _Stops:
 
 
 class _RequestStop:
-    """Once stopped, stays stopped: the next request clears the shared event while this one may still prefill.
-    The parent sets that event only after a first token; before it, a stop is in the ledger alone."""
+    """Stays stopped: the next request clears the shared event. Before a first token, a stop is only in the ledger."""
 
     def __init__(
         self,
@@ -1544,7 +1543,8 @@ def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     reply = {"type": "image_tokens_response", "request_id": cmd.get("request_id")}
     try:
         if _backend_declares(backend, "computer_use"):
-            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]))
+            photo = {} if cmd.get("screenshot", True) else {"screenshot": False}
+            reply["tokens"] = backend.image_tokens(int(cmd["width"]), int(cmd["height"]), **photo)
     except Exception as exc:
         reply["error"] = str(exc)
     _send_response(resp_queue, reply)

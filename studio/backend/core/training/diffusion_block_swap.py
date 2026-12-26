@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in DiT block swap for LoRA training on a frozen base that does not fit the card."""
-
 from __future__ import annotations
 
 import math
@@ -18,7 +16,7 @@ _OFF = ("", "0", "off", "none", "false", "no")
 _LOWP_CODE_BYTES = 1
 # diffusion_frozen_fp8 reads this marker on Linears whose codes stream through a ring slot.
 SWAPPED_WEIGHT_ATTR = "_studio_swapped_weight"
-# VRAM headroom floor and fraction; the fraction is of the VRAM free at install, not of the card.
+# VRAM headroom floor, and fraction of the VRAM free at install, not of the card.
 _RESERVE_MIN_BYTES = 3 << 30
 _RESERVE_FRACTION = 0.12
 # Bytes per (token x hidden) element: saved per checkpointed block, and for the block being recomputed.
@@ -49,7 +47,6 @@ def lowp_swap_enabled() -> bool:
     return os.environ.get(LOWP_SWAP_ENV, "1").strip().lower() not in _OFF
 
 
-# UNSLOTH_DIFFUSION_INT8_TRAIN values that keep the torchao weight-only int8 base.
 INT8_WEIGHT_ONLY_VALUES = (
     "weight-only",
     "weight_only",
@@ -64,7 +61,6 @@ INT8_WEIGHT_ONLY_VALUES = (
 
 
 def int8_w8a8_env() -> Optional[bool]:
-    """None when unset."""
     raw = os.environ.get(_INT8_TRAIN_ENV, "").strip().lower()
     if not raw:
         return None
@@ -75,7 +71,6 @@ ROCM_W8A8_TRAIN_ENV = "UNSLOTH_DIFFUSION_ROCM_W8A8_TRAIN"
 
 
 def rocm_w8a8_train_opt_in(mode: Optional[str], cfg: Any = None) -> bool:
-    """Opt-in: int8 trains the W8A8 base on ROCm."""
     if (mode or "").strip().lower() != "int8":
         return False
     if os.environ.get(ROCM_W8A8_TRAIN_ENV, "").strip().lower() not in ("1", "true", "yes", "on"):
@@ -90,7 +85,6 @@ def int8_w8a8_requested() -> bool:
 
 
 def int8_w8a8_for_run(cfg: Any = None) -> bool:
-    """The explicit env choice wins, else the kernel a resumed int8 bundle trained on, else W8A8."""
     explicit = int8_w8a8_env()
     if explicit is not None:
         return explicit
@@ -127,7 +121,6 @@ def block_swap_error(
     integrated: bool = False,
     cfg: Any = None,
 ) -> Optional[str]:
-    """cfg lets a resume keep the int8 kernel its bundle recorded."""
     if request is None:
         return None
     if device != "cuda":
@@ -222,7 +215,6 @@ def _lowp_scale_bytes(linear) -> int:
 
 
 def _frozen_bytes(module, targets = frozenset()) -> int:
-    """Host RAM freed by swapping; targets count as converted."""
     total = 0
     for m in module.modules():
         conv = id(m) in targets
@@ -240,7 +232,7 @@ def _frozen_bytes(module, targets = frozenset()) -> int:
 
 
 def _model_bytes(transformer, targets = frozenset()) -> int:
-    """Device bytes once targets (Linear ids) are converted: codes plus resident scales."""
+    """Device bytes once targets (Linear ids) are converted."""
     total = 0
     for m in transformer.modules():
         conv = id(m) in targets
@@ -344,7 +336,7 @@ def _place_rest(
 
 
 def host_lowp_weight(module) -> bool:
-    """Codes become a frozen host parameter for the swapper; the per-row scale buffer stays where it is."""
+    """Codes become a frozen host parameter; the per-row scale stays where it is."""
     import torch
 
     w = module._buffers.get("weight")
@@ -439,7 +431,7 @@ def install_dit_block_swap(
         if not converted:
             raise ValueError(f"block_swap: no eligible linear layer converted to {lowp['mode']}.")
         if failed:
-            # A failed conversion stays bf16 (2 bytes per weight), so re-size and swap extra blocks.
+            # A failed conversion stays bf16, so re-size and swap extra blocks.
             block_bytes = [[_frozen_bytes(b) for b in mod] for _, mod in lists]
             model_bytes = _model_bytes(transformer)
             need = model_bytes + trainable + reserve - free_bytes
@@ -497,6 +489,7 @@ def compile_swapped_blocks(
     fullgraph: bool,
     dynamic: bool = True,
     options: Optional[dict] = None,
+    guard = None,
 ) -> int:
     """Compiles forward, not _call_impl, whose swap hooks would break fullgraph."""
     import torch
@@ -504,9 +497,9 @@ def compile_swapped_blocks(
     n = 0
     for _, mod in swap_block_lists(transformer):
         for block in mod:
-            block.forward = torch.compile(
-                block.forward, fullgraph = fullgraph, dynamic = dynamic, options = options
-            )
+            eager = block.forward
+            compiled = torch.compile(eager, fullgraph = fullgraph, dynamic = dynamic, options = options)
+            block.forward = compiled if guard is None else guard.wrap(compiled, eager)
             n += 1
     return n
 

@@ -309,6 +309,29 @@ def test_vlm_mmproj_companion_is_relocated(monkeypatch, tmp_path):
     assert (save_dir / "MyVLM.F16-mmproj.gguf").is_file()
 
 
+def test_prefixed_projector_replaces_the_older_suffixed_one(monkeypatch, tmp_path):
+    sibling = tmp_path / "beside"
+
+    class _Model:
+        def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):
+            Path(model_save_path).mkdir(parents = True)
+            names = ("MyVLM.Q4_K_M.gguf", "mmproj-MyVLM.F16.gguf")
+            return {"gguf_files": [str(_gguf(sibling / name)) for name in names]}
+
+    _m, backend, save_dir, _cwd = _backend(monkeypatch, tmp_path, _Model())
+    save_dir.mkdir(parents = True, exist_ok = True)
+    _gguf(save_dir / "MyVLM.F16-mmproj.gguf")
+    _gguf(save_dir / "Other.F16-mmproj.gguf")
+    success, message, _p = backend.export_gguf(str(save_dir), "q4_k_m")
+
+    assert success is True, message
+    assert sorted(p.name for p in save_dir.glob("*.gguf")) == [
+        "MyVLM.Q4_K_M.gguf",
+        "Other.F16-mmproj.gguf",
+        "mmproj-MyVLM.F16.gguf",
+    ]
+
+
 def test_modelfile_is_relocated_not_deleted(monkeypatch, tmp_path):
     class _Model:
         def save_pretrained_gguf(self, model_save_path, tokenizer, quantization_method):

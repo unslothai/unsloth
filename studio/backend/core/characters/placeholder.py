@@ -33,7 +33,7 @@ _TITLES = frozenset(
 
 
 def _initials(name: str) -> str:
-    # Matches initials in features/characters/components/portrait-monogram.ts.
+    # Must match portrait-monogram.ts.
     words = name.split()
     start = next((i for i, word in enumerate(words) if word.lower().rstrip(".") not in _TITLES), 0)
     words = words[start:]

@@ -44,7 +44,6 @@ function residentRunsRecipe(
   return true;
 }
 
-/** Restore only names the recipe's model; it never loads it. */
 export function recipeModelToReload(
   recipe: RecipeBuild,
   status: ResidentBuild | null | undefined,
@@ -78,7 +77,7 @@ export function pickRunsRecipe(
   return !recipe.model_kind || (norm(recipe.model_kind) === "gguf") === picked.endsWith(".gguf");
 }
 
-/** Advances the restored recipe; true if the pick keeps its values. repick: last pick has not landed yet. */
+/** Advances the recipe; true keeps values. repick: last pick not landed. */
 export function pickKeepsRestored(
   restored: RestoredRecipe<RecipeBuild> | null,
   repick: boolean,

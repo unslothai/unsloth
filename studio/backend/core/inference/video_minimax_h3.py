@@ -408,7 +408,6 @@ def _within_measured_streamed_set(text_encoder_gb: float, transformer_gb: float)
 
 
 def h3_whole_gb(need_gb: float, free_gb: float) -> tuple[int, int]:
-    """The need always rounds above what is free."""
     free = int(free_gb)
     return max(round(need_gb), free + 1), free
 
@@ -483,13 +482,16 @@ def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
     try:
         import torch
 
+        from .host_pinning import device_integrated_status
         from .sd_cpp_args import _runs_on_apple_metal, gpu_offload_maps_weights, metal_maps_weights
         from .sd_cpp_engine import find_sd_cpp_binary
 
         if _runs_on_apple_metal():
             enough = room_bytes is None or room_bytes >= H3_NATIVE_METAL_MIN_RAM_BYTES
             return enough and metal_maps_weights(find_sd_cpp_binary(), to_install = True)
-        if not (torch.version.cuda and torch.cuda.is_available()):
+        if not torch.cuda.is_available():
+            return False
+        if not torch.version.cuda and device_integrated_status() is not False:
             return False
         return gpu_offload_maps_weights(find_sd_cpp_binary(), to_install = True)
     except Exception:  # noqa: BLE001 - unsure keeps the RAM-only advice
@@ -847,7 +849,6 @@ def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
         left = round((source_w - source_w * (new_aspect / old_aspect)) / 2)
     elif old_aspect < new_aspect:
         top = round((source_h - source_h * (old_aspect / new_aspect)) / 2)
-    # Margins that meet would crop to nothing.
     if (2 * left == source_w or 2 * top == source_h) and os.environ.get(
         "UNSLOTH_H3_NONEMPTY_CROP", "1"
     ) != "0":
@@ -947,7 +948,6 @@ def _h3_sized_reference_setup_class(base: type) -> type:
 
     class StudioSizedRef2VASetupStep(base):
         def __call__(self, components: Any, state: Any) -> Any:
-            # Only the request's own PIL images and frame lists skip the rescale; arrays and tensors keep Diffusers' sizing.
             refs = tuple(state.get("references") or ())
             own = {id(ref.image) for ref in refs if getattr(ref, "kind", None) == "image"}
             self.__dict__["_studio_own_frames"] = {
@@ -1451,7 +1451,7 @@ H3_LATE_SEEK_FIRST_LEAD_SECONDS = 1.0
 
 
 class _H3LateVideoSeek(Exception):
-    """A backwards seek yielded no decodable picture at or before the requested start."""
+    """A backwards seek yielded no picture at or before the requested start."""
 
 
 def _read_h3_video_timestamps(
@@ -2249,6 +2249,10 @@ def h3_native_compute_bytes(width: int, height: int, frames: int) -> int:
     return math.ceil(H3_NATIVE_DIT_COMPUTE_BYTES_H1 * max(1.0, volume / H3_NATIVE_H1_PIXEL_VOLUME))
 
 
+# One attention's scores without flash attention: the engine cuts at 2^29 fp32 values.
+H3_NATIVE_PLAIN_ATTN_BYTES = 2 << 30
+
+
 def h3_native_resident_bytes(file_bytes: int, width: int, height: int, frames: int) -> int:
     return (
         int(file_bytes)
@@ -2487,8 +2491,10 @@ def h3_native_memory_fit(
     mapped_need = H3_NATIVE_METAL_MIN_RAM_BYTES if metal else overhead
     budget = int(pinned_free_bytes) - H3_NATIVE_PINNED_MARGIN_BYTES if vulkan_gtt else None
     spill = max(int(device_spill_bytes or 0), 0) if vulkan_gtt else 0
-    # With pageable weights GTT holds only the running module, so the largest module, not the sum, must fit.
+    # With pageable weights GTT holds only the running module, so the largest must fit.
     pageable = bool(pageable_offload) and vulkan_gtt
+    # A build that pins its Vulkan weights cannot leave them in the file.
+    mappable = mappable and (pageable or not vulkan_gtt)
     activations = (
         f" That includes about {_gib(spill)} of activations, which this GPU keeps in the same memory as the "
         f"weights; they grow with resolution and length."
@@ -2551,7 +2557,8 @@ def h3_native_memory_fit(
     def from_disk() -> Optional[H3NativeFit]:
         # CPU-run weights are repacked, so sd.cpp loads them into RAM.
         loaded = (te_bytes if te_given else 0) + (vae_bytes if vae_on_cpu else 0)
-        if not mappable or vulkan_gtt or loaded + mapped_need > (host_ram_bytes or 0):
+        need = loaded + mapped_need + spill
+        if not mappable or not gtt_ok(te_given) or need > (host_ram_bytes or 0):
             return None
         note = (
             f"weights read from disk as needed (--mmap): they take {_gib(total)} and {ram} of RAM is available, "
@@ -2624,8 +2631,8 @@ def h3_native_memory_fit(
         if te_given
         and not te_forced
         and mappable
-        and not vulkan_gtt
-        and mapped_need <= (host_ram_bytes or 0)
+        and gtt_ok(False)
+        and mapped_need + spill <= (host_ram_bytes or 0)
         else ""
     )
     if metal and mappable and not from_disk_hint:
@@ -2696,6 +2703,7 @@ class H3NativeFitInputs:
     uma: bool = False
     pageable_offload: bool = False
     mappable: bool = False
+    plain_attn_bytes: int = 0
     split: Any = field(default = None, compare = False, hash = False)
 
 
@@ -2731,6 +2739,8 @@ def h3_native_live_fit(
     compute_bytes: Optional[int] = None,
 ) -> H3NativeFit:
     """None for compute_bytes leaves activations out."""
+    if compute_bytes:
+        compute_bytes += inputs.plain_attn_bytes
     ram, swap = h3_native_host_budgets()
     gtt_free, gtt_known = (
         amdgpu_gtt_reading(inputs.gtt_pci_slot) if inputs.check_gtt else (None, True)
@@ -2821,7 +2831,6 @@ class MiniMaxH3NativeRuntime:
     server_slot: Any = None
     offloaded_flags: Optional[tuple[str, ...]] = None
     offload_refusal: Optional[str] = None
-    # Auto only: an offloaded render is re-fit on live readings.
     fit_inputs: Any = None
     # Returns free VRAM now (bytes or {device: bytes}), read per launch for the explicit --max-vram budget.
     vram_free_probe: Optional[Callable[[], Any]] = None
@@ -2833,7 +2842,7 @@ class MiniMaxH3NativeRuntime:
 H3_NATIVE_SERVER_ENV = "UNSLOTH_H3_NATIVE_SERVER"
 H3_NATIVE_SERVER_IDLE_ENV = "UNSLOTH_H3_NATIVE_SERVER_IDLE_S"
 H3_NATIVE_SERVER_IDLE_DEFAULT_S = 180.0
-# An idle server stays only while VRAM and RAM keep max(4 GiB, 15%) free; same values as _PIN_RESERVE_*.
+# VRAM and RAM an idle server must leave free; must match _PIN_RESERVE_*.
 H3_NATIVE_SERVER_RESERVE_MIN_BYTES = 4 << 30
 H3_NATIVE_SERVER_RESERVE_FRACTION = 0.15
 

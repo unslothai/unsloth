@@ -35,7 +35,7 @@ export function syncWallpaperHost(host: Element | null | undefined): void {
   }
 }
 
-/** A microtask lets React remove the layer first, still before paint. */
+/** A microtask lets React remove the layer first, before paint. */
 export function useWallpaperHostFlags(
   layer: RefObject<HTMLElement | null>,
 ): void {

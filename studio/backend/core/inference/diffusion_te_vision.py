@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Leaves an unread vision tower out of a text encoder when loading."""
+"""Loads a text encoder without its unread vision tower."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ TEXT_ONLY_VISION_FAMILIES = frozenset(
         "qwen-image-layered",
     }
 )
-# Tower prefixes: `visual.` (bare Qwen3VLModel or 4.x checkpoint), `model.visual.` (conditional generation).
 VISION_TOWER_PREFIXES = ("visual.", "model.visual.")
 _UNEXPECTED_VISUAL = r"(^|\.)visual\."
 

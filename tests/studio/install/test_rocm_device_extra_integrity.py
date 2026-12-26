@@ -109,7 +109,6 @@ def test_update_repairs_the_selected_extra_even_with_setup_marker(
         "_has_usable_nvidia_gpu": False,
         "_detect_windows_gfx_arch": "gfx1100",
         "_probe_torch_runtime": (True, True, "2.11.0+rocm7.14.0", "7.14", None),
-        "_install_bnb_windows_rocm": True,
         "_is_win_arm64_interpreter": False,
     }.items():
         monkeypatch.setattr(stack_mod, name, lambda result = result: result)

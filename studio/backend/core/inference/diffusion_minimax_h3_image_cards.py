@@ -263,7 +263,7 @@ class EncoderFill:
                 )
 
     def wait(self) -> bool:
-        """False when the copies failed and the encoder must be read again; raises when the request is stopped."""
+        """False when the copies failed and the encoder must be read again; raises on Stop."""
         from . import diffusion_minimax_h3_image as h3i
 
         if self._thread is None:
@@ -391,7 +391,7 @@ def record(pipe: Any, plan: Any) -> None:
         )
     if card is not None:
         parts.append(
-            f"large images, or several made together, share each denoiser step with cuda:{card}"
+            f"large images, or several made together, share each denoiser step with cuda:{card} where that is faster"
         )
     mg._record_decision(
         pipe,
