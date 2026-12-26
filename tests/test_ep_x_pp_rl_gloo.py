@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""GRPO and DPO with UNSLOTH_PARALLEL="ep=2,pp=2" (gloo, 4 CPU ranks): the two ranks of each pipeline stage split its
-routed experts. Completions, losses, gradient norms and the saved adapter equal one process that accumulates the two
-replicas' batches. The replicas differ on purpose: one finishes a rollout first, and they would cut their batches into
-different numbers of micro-batches, which hangs unless they agree."""
+"""Replicas differ on purpose (one finishes a rollout first): their micro-batch counts must agree, or the run hangs."""
 
 import pathlib
 
@@ -19,7 +16,7 @@ GRPO = dict(
     beta = 0.0, loss_type = "bnpo", router_aux_loss_coef = 0.0, steps_per_generation = 1,
 )  # fmt: skip
 
-# Every arm samples by the prompt, not by its rank's seed. The batch with the widest prompts ends after 3 tokens.
+# Completions follow the prompt, not the rank's seed; the batch with the widest prompts ends after 3 tokens.
 _ROLLOUTS = """
 from unsloth.models import pp_driver
 from unsloth.models.pp_env import replica_refusal
@@ -121,15 +118,13 @@ def test_grpo_matches_one_process(family, bits, tmp_path, monkeypatch):
         pytest.importorskip("bitsandbytes")
     limit = 5e-4 if family == "gemma4" else 5e-6  # the small random Gemma 4 amplifies rounding
     one, drivers = _compare(tmp_path, monkeypatch, family, "grpo", limit, GRPO, four = four, gc = four)
-    # Accumulation runs the replicas' batches in turn: the same completions, in this order.
     merged = [r for pair in zip(*(d["rollouts"] for d in drivers)) for r in pair]
     assert [[t[:3] for t in r] for r in merged] == [[t[:3] for t in r] for r in one["rollouts"]]
     widths = [[len(r[0]) for r in d["rollouts"]] for d in drivers]
-    assert widths[0] != widths[1], widths  # one replica finished first
+    assert widths[0] != widths[1], widths
 
 
 def test_grpo_with_experts_in_the_first_stage_only(tmp_path, monkeypatch):
-    """The last stage samples and cuts the batches: it has to keep step with its replica for the first one's experts."""
     kw = dict(dense = (1, 2, 3), timeout = 400)
     _, drivers = _compare(tmp_path, monkeypatch, "qwen3_moe", "grpo", 5e-6, GRPO, **kw)
     assert not any("experts" in name for d in drivers for name in d["weights"])
@@ -143,7 +138,6 @@ def test_dpo_matches_one_process(coef, tmp_path, monkeypatch):
 
 
 def test_replicas_agree_on_the_micro_batches(monkeypatch):
-    """The smallest count wins, and a batch that cannot be cut that way lowers it for all."""
     from types import SimpleNamespace
 
     from unsloth.models import pp_driver
@@ -159,7 +153,7 @@ def test_replicas_agree_on_the_micro_batches(monkeypatch):
         group = None,
     ):
         rounds.append(tensor.tolist())
-        other = [3, 2, 2][min(len(rounds), 3) - 1]  # what the other replica can do, round by round
+        other = [3, 2, 2][min(len(rounds), 3) - 1]
         tensor.copy_(torch.minimum(tensor, torch.tensor([other, -other])))
 
     monkeypatch.setattr(

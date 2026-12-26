@@ -331,8 +331,7 @@ def _same_adapter(
     limit = 1e-3,
     file = "adapter_model.safetensors",
 ):
-    """`limit`: the difference of the whole adapter relative to its norm. One element says little: where a gradient is
-    zero up to rounding, Adam still takes a step of the full learning rate, so two CPUs differ there too."""
+    """`limit` bounds the whole adapter, not one element: rounding-noise gradients still get full Adam steps."""
     from safetensors.torch import load_file
 
     x, y = (load_file(out / f"{n}_adapter" / file) for n in (a, b))

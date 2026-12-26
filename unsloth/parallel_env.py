@@ -237,9 +237,6 @@ def translate(spec, environ = None):
         )
     ep = spec.get("ep", 1)
     if ep > 1:
-        # Experts shard over every rank; experts are token-local, so cp shards dispatch like dp rows.
-        # tp: they shard over ep data parallel rows x tp, so every rank keeps E / (ep x tp).
-        # pp: they shard over the ranks of one stage (its data parallel replicas).
         others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k not in ("cp", "tp", "pp")]
         for key in ("tp", "pp"):
             if sizes[key] > 1:
@@ -254,7 +251,7 @@ def translate(spec, environ = None):
             )
         # ep ranks share one copy of the experts (replica groups when ep < world).
         cp = sizes["cp"]  # an exported UNSLOTH_CP_SIZE that disagrees is refused below
-        inner = sizes["tp"] * sizes["pp"]  # not both: refused above
+        inner = sizes["tp"] * sizes["pp"]
         dp = spec.get("dp", None if world is None else world // (cp * inner))
         ranks = None if dp is None else dp * cp
         for key in ("tp", "pp"):
@@ -264,7 +261,6 @@ def translate(spec, environ = None):
                 raise ValueError(
                     f'Unsloth: {FLAG}="{given}": {key}={sizes[key]} must divide the number of ranks (WORLD_SIZE={world}).'
                 )
-            # ep counts data parallel rows of tp ranks, or the ranks of one stage.
             world //= sizes[key]
         if (world is not None and (world % ep or (ranks is not None and ranks != world))) or (
             ranks is not None and ranks % ep
@@ -320,7 +316,6 @@ def apply_parallel_env(environ = None):
 
 
 def _ep_pair_extra(key, spec, sizes, environ):
-    """What a launch with ep and tp, or ep and pp, asks for besides the two."""
     out = [f"cp={sizes['cp']}"] if sizes["cp"] > 1 else []
     other = "pp" if key == "tp" else "tp"
     value = max(sizes[other], _legacy_value(other, environ) or 1)
@@ -332,7 +327,6 @@ def _ep_pair_extra(key, spec, sizes, environ):
 
 
 def refuse_ep_composition(environ = None, source = None):
-    """ValueError when UNSLOTH_EP_SIZE meets a refused layout, before any model loads."""
     environ = os.environ if environ is None else environ
     ep = _legacy_value("ep", environ)
     if not isinstance(ep, int) or ep <= 1:

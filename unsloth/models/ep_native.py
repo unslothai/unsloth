@@ -108,7 +108,7 @@ def ep_env_mesh():
         ep *= tp
         device = "cuda" if cuda else "cpu"
         if pp > 1:
-            # The ranks of one pipeline stage (pp outermost, as parallel_env's root mesh).
+            # pp is outermost, as in parallel_env's root mesh.
             shape, names = (pp, world // (pp * ep), ep), ("ep_pp", "ep_rep", "ep")
             mesh = init_device_mesh(device, shape, mesh_dim_names = names)
             mesh = mesh["ep"] if shape[1] == 1 else mesh["ep_rep", "ep"]
@@ -166,8 +166,6 @@ def _tp_share(model):
 
 
 def _stage_group(model):
-    """The process group of a pipeline stage's DDP-style replicas (UNSLOTH_PP_SIZE), which share its experts; None
-    for a whole model, whose experts are shared by the world."""
     pp_native = sys.modules.get(f"{__package__}.pp_native")
     stage = None if pp_native is None else pp_native.pipeline_stage_of(model)
     if stage is None or stage.ddp_mesh is None:
@@ -1375,7 +1373,7 @@ def _apply_expert_parallel(model, mesh, preflight):
     world = dist.get_world_size(stage) if dist.is_initialized() else 1
     already = is_expert_parallel(model)
     if stage is not None and not already and not tpn.moe_blocks_with_experts(model):
-        return model  # a stage of dense layers only (DeepSeek's first ones)
+        return model
     if already and world == 1:
         return model
     plan, error = None, None
@@ -1457,7 +1455,7 @@ def _apply_expert_parallel(model, mesh, preflight):
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh
         level.__dict__[_EP_REP] = rep_mesh
-        if stage is None:  # pp_env gathers a stage's saves, and refuses generate and the exports
+        if stage is None:
             if callable(level.__dict__.get("generate")) or hasattr(type(level), "generate"):
                 _sync_generate(level)
             _ep_save_entrypoints(level)
@@ -2668,7 +2666,7 @@ def ep_trainer_setup(trainer):
     if _tpn().is_tensor_parallel(model):
         return False  # tp_native.tp_trainer_setup clips, saves and loads the experts too
     if _stage_group(model) is not None:
-        return False  # pp_env.pp_trainer_setup clips, saves and loads a stage's experts too
+        return False
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
     _undo_reentrant_pin(trainer, model)

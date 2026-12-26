@@ -1291,14 +1291,12 @@ def _ep_tp_proof(family, precision):
     return f"{_EP_TP_WRAPPER}[{family}-{_EP_TP_WRAPPER_CASES[precision]}]"
 
 
-# Replicas of two stages: dp x pp, and expert parallel inside a stage (ep, replica case ids).
 _EP_PP = "tests/test_ep_x_pp_gloo.py::test_matches_one_process"
 _EP_PP_CASES = {
     "lora": ("ep2_pp2-attention", "dp2_pp2-attention"),
     "lora+experts": ("ep2_pp2|ep2_pp2-checkpointing|ep2_dp4_pp2", "dp2_pp2"),
     "qlora": ("ep2_pp2-4bit", "dp2_pp2-4bit"),
 }
-# Multimodal checkpoints trained on text, with checkpointing.
 _EP_PP_WRAPPER = "tests/test_ep_x_pp_gloo.py::test_multimodal_families_match_one_process"
 _EP_PP_WRAPPER_CASES = {"lora": "attention", "lora+experts": "experts", "qlora": "4bit"}
 _EP_PP_FAMILIES = ("qwen3_moe", "gemma4", "qwen4_exp", "qwen4_moe")
@@ -1313,7 +1311,6 @@ _EP_PP_RL = {
 
 
 def _ep_pp_proof(family, precision, split):
-    """The run of `family` over two replicas of two stages; split: each stage's ranks share its experts."""
     if family == "qwen3_moe":
         return f"{_EP_PP}[{_EP_PP_CASES[precision][0 if split else 1]}]"
     layout = "ep2_pp2" if split else "dp2_pp2"
@@ -1678,7 +1675,6 @@ def _ep_pp_rl_cell(name, two, trainer, proof):
 
 
 def _ep_pp_cells(name, match, family, precision, aux):
-    """DDP-style replicas of two stages, their experts whole (ep 1) or split over each stage's ranks."""
     if precision not in _EP_PP_CASES or family not in _EP_PP_FAMILIES:
         return []
     two = {
@@ -1693,10 +1689,10 @@ def _ep_pp_cells(name, match, family, precision, aux):
         proof = _ep_pp_proof(family, precision, ep != _ONE)
         where = ", two stages" + (", replicas" if ep == _ONE else ", ep")
         out.append(Cell(name + where, {**two, "ep": ep}, proof, proof, "eager: no compiled region"))
-    if family in _EP_PP_RL.get(precision, {}) and not aux:  # GRPO forms no router loss
+    if family in _EP_PP_RL.get(precision, {}) and not aux:
         proof = f"{_EP_PP_RL_TEST}[{_EP_PP_RL[precision][family]}]"
         out.append(_ep_pp_rl_cell(name + ", two stages, ep, GRPO", two, "grpo", proof))
-    if family == "qwen3_moe" and precision == "lora+experts":  # DPO adds it by default
+    if family == "qwen3_moe" and precision == "lora+experts":
         proof = f"{_EP_PP_DPO_TEST}[{'router-loss' if aux else 'no-router-loss'}]"
         out.append(_ep_pp_rl_cell(name + ", two stages, ep, DPO", two, "dpo", proof))
     return out

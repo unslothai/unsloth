@@ -752,9 +752,7 @@ class PipelineDriver:
         )
 
     def _agree_on_cuts(self, cuts, kwargs, rows, seq):
-        """`cuts` with one count of micro-batches on every replica: the ranks of a stage share its experts, so each
-        pass of one of them needs the others. The smallest count wins; a batch that cannot be cut that way lowers
-        it again."""
+        """Every replica cuts alike: the smallest micro-batch count wins; a batch that cannot take it lowers it."""
         dist = _dist()
         while True:
             count = 1 if cuts is None else len(cuts[1])

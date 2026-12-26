@@ -152,7 +152,7 @@ def pipeline_parallel_env_apply(model, layout):
         stage.ddp_mesh = dp_mesh
         from .ep_native import ep_env_apply, ep_env_size
 
-        if ep_env_size() > 1:  # the experts of this stage's blocks, over the stage's ranks
+        if ep_env_size() > 1:
             import torch.distributed as dist
 
             ep_env_apply(model)

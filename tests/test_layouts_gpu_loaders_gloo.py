@@ -98,7 +98,6 @@ def test_matches_one_process(work, layout):
             assert r["tokens"] == [12 // size.get("cp", 1)]
         assert r["loss"] == pytest.approx(one["loss"], abs = 2e-4)
         assert r["norm"] == pytest.approx(one["norm"], rel = 1e-3)
-        # Only this rank's experts are read; a pipeline stage reads all of its own and splits them in the trainer.
         assert "ep" not in size or "dp" in size or "pp" in size or r["cut"], "every expert was read"
     _same_adapter(work, f"{family}-{rows}", layout)
 

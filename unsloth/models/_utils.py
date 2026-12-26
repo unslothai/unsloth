@@ -8799,9 +8799,7 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         )
     else:
         from .ep_native import ep_env_size
-        if (
-            ep_env_size() > 1
-        ):  # a stage's experts split over its ranks; read_layout knows pp and dp only
+        if ep_env_size() > 1:  # read_layout knows pp and dp only
             import copy
             layout = copy.copy(layout)
             layout.ep = ep_env_size()
@@ -8874,7 +8872,7 @@ def _pipeline_parallel_env_refusals(
     from .pp_env import pp_trainer_refusals
     from .pp_native import pipeline_stage_of
 
-    if pipeline_stage_of(model) is None:  # the split below also cuts each stage's experts
+    if pipeline_stage_of(model) is None:
         ep_refuse_prebuilt_optimizer(
             model,
             _prebuilt_optimizer(trainer, init, args, kwargs),

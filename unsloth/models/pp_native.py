@@ -170,7 +170,7 @@ class PPConfig:
     stages_per_rank: Optional[int] = None
     # Keep other stages' modules on the CPU so each rank can rebuild the whole model after training.
     keep_replica: bool = False
-    # Other ranks of a stage are DDP-style replicas, each with its own batch's router aux loss; False: they shard it.
+    # Other ranks of a stage: DDP-style replicas with their own router aux loss; False: they shard it.
     replicas: bool = False
     # Frozen table rows kept for checkpoint recomputes; None = in-flight micro-batches (at least 2).
     frozen_table_memo_slots: Optional[int] = None
@@ -2046,7 +2046,6 @@ class _StageContext:
         self.trainer_aux = None  # (coef, divisor): pp_env._trainer_router_aux
         # Real rows of the step's batch when the aux loss must cover the whole batch; None: per micro-batch.
         self.aux_batch_rows = None
-        # DDP-style replicas of the running training step: each adds its own batch's aux loss, averaged over them.
         self.aux_replicas = 1
         self.carried_aux = None  # _CarriedRouterAux of the running step (more than one micro-batch)
         # Per-step request (None: config decides); pp_env._router_aux_request.
@@ -2860,7 +2859,6 @@ class PipelineParallel:
         self.dp_mesh = None  # set by shard_model (FSDP2 over the data parallel dimension)
         # DDP-style dp: the loss is normalised over all replicas' tokens; the caller averages gradients.
         self.ddp_mesh = None
-        # Any stage's experts are split over its ranks, not only this one's; it may hold dense layers alone.
         self.shared_experts = False
         self._kept = (
             None  # PPConfig.keep_replica: [(container, key, module, stub)] of the other stages
@@ -2883,7 +2881,6 @@ class PipelineParallel:
 
     @property
     def expert_parallel(self):
-        """How many of the stage's ranks its experts are split over (1: every rank holds them all)."""
         ep_native = sys.modules.get(f"{__package__}.ep_native")
         if ep_native is None or not ep_native.is_expert_parallel(self.model):
             return 1
@@ -3556,9 +3553,7 @@ class PipelineParallel:
         grads = []
         for p in params:
             full, local, copies = self._grad_copies(p.grad)
-            if (
-                getattr(p, "_unsloth_ep", None) is not None
-            ):  # one expert parallel rank's own experts
+            if getattr(p, "_unsloth_ep", None) is not None:
                 copies = max(copies // self.expert_parallel, 1)
             if full is not p.grad:
                 p.grad = full
