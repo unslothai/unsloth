@@ -16880,23 +16880,6 @@ def _drop_layer_int8(layers, indices):
         )
 
 
-def _swap_tensor_parallel_shards(model, layers, indices):
-    """The swapped layers' stand-ins of tensor parallel (tp_native) follow the shards into host RAM."""
-    import sys
-
-    tp_native = sys.modules.get(f"{__package__}.tp_native")
-    if tp_native is None:
-        return
-    left = {id(m) for i in indices for m in tp_native.follow_swapped_shards(layers[i])}
-    if left:
-        from .float8_training import _fp8_lora_owner
-
-        owner = _fp8_lora_owner(model).__dict__
-        bases = owner.get("_unsloth_fp8_lora_bases")
-        if bases:
-            owner["_unsloth_fp8_lora_bases"] = tuple(m for m in bases if id(m) not in left)
-
-
 def _attach_block_swap(
     model,
     offload_layers,
@@ -16939,7 +16922,8 @@ def _attach_block_swap(
     if swapper is not None:
         # A trainer re-plan swaps prepared layers.
         _drop_layer_int8(layers, getattr(swapper, "indices", ()))
-        _swap_tensor_parallel_shards(model, layers, getattr(swapper, "indices", ()))
+        from .layout_offload import swap_tensor_parallel_shards
+        swap_tensor_parallel_shards(model, layers, getattr(swapper, "indices", ()))
     if restored:
         # Layers left resident keep their codes: their blocks go back to host RAM.
         from .gguf_packed import offload_prepared_gguf_packed

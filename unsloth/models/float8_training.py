@@ -1361,8 +1361,11 @@ def _probe_first_token(model):
         return None
     if count < _INT8_SPIKE_MIN_BLOCKS:
         return {}
-    if _parallel_layout_requested() or any(
-        hasattr(p, "placements") or p.is_meta for p in model.parameters()
+    sharded = _tensor_parallel_shards(
+        model
+    )  # its forward runs over the shards, on every rank at once
+    if (_parallel_layout_requested() and not (sharded and _tensor_parallel_alone())) or any(
+        p.is_meta or (hasattr(p, "placements") and not sharded) for p in model.parameters()
     ):
         return None
     ids = _first_token_ids(model, embedding.weight.shape[0])
@@ -3346,7 +3349,8 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
     int8 = is_int8_lora_recipe(recipe)
     owner = _fp8_lora_owner(model)
     swapped = _block_swapped_modules(model)
-    converted, skipped = [], {}
+    exact = int8_exact_linears(model) if int8 else ()
+    converted, skipped, kept = [], {}, []
     bases = []
     for name, module in model.named_modules():
         if not hasattr(module, "lora_A") or "_unsloth_tp_style" not in module.__dict__:
@@ -3356,6 +3360,10 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
             continue
         if id(module) in swapped:
             skipped[name] = "block-swapped layer"
+            continue
+        if id(module.base_layer) in exact:
+            skipped[name] = "it writes the first token's largest activation"
+            kept.append(id(module.base_layer))
             continue
         local = lora_base_stand_in(module)
         why = "its base is not a frozen 16-bit shard" if local is None else None
@@ -3379,6 +3387,8 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
     owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(bases)
     owner.__dict__.pop(_PARTLY_RESTORED, None)
     _record_engagement(model, recipe, len(converted), detail = {"tensor parallel": True})
+    if kept:
+        report_int8_exact_linears(model, kept)
     if _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base shards"):
         print(
             f"Unsloth: {'int8' if int8 else 'fp8'} LoRA base on this rank's shards of {len(converted)} Linear layers."

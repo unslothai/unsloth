@@ -26,12 +26,16 @@ from tests.test_int8_lora_nf4_auto import _nf4_linear
 LAYERS, SPIKE = 16, 3
 
 
-def _model(spike = SPIKE, scale = 3000.0):
+def _model(
+    spike = SPIKE,
+    scale = 3000.0,
+    hidden = 128,
+):
     torch.manual_seed(0)
     config = transformers.LlamaConfig(
         vocab_size = 64,
-        hidden_size = 128,
-        intermediate_size = 256,
+        hidden_size = hidden,
+        intermediate_size = 2 * hidden,
         num_hidden_layers = LAYERS,
         num_attention_heads = 4,
         num_key_value_heads = 4,

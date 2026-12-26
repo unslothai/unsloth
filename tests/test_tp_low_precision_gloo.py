@@ -89,7 +89,7 @@ def swap_first_layer(model, layers, tpn):
     """offload_layers as the shards see it: layer 0's frozen shards leave their storage, the stand-ins follow, and the
     shards come back in other storage. Returns whether nothing kept the storage they left."""
     from torch.multiprocessing.reductions import StorageWeakRef
-    from unsloth.models._utils import _swap_tensor_parallel_shards
+    from unsloth.models.layout_offload import swap_tensor_parallel_shards
 
     shards = [tpn._frozen_local(p) for p in layers[0].parameters() if not p.requires_grad]
     shards = [t for t in shards if t.dim() == 2]
@@ -97,7 +97,7 @@ def swap_first_layer(model, layers, tpn):
     host = [t.clone() for t in shards]
     for t in shards:
         t.data = t.new_empty(0)
-    _swap_tensor_parallel_shards(model, layers, [0])
+    swap_tensor_parallel_shards(model, layers, [0])
     freed = all(ref.expired() for ref in left)
     for t, h in zip(shards, host):
         t.data = h
@@ -128,6 +128,28 @@ def _moves(tp, ids, tpn, f8, stats):
     return out
 
 
+def _exact(mesh):
+    """INT8 LoRA: the MLP output that writes the first token's huge activation stays in 16-bit, as on one GPU, also when
+    the model is probed on its shards; every other layer runs on int8."""
+    from test_int8_lora_exact_linears import LAYERS, SPIKE, _model
+    from unsloth.kernels import int8_lora
+    from unsloth.models import float8_training as f8
+    from unsloth.models import tp_native as tpn
+
+    int8_lora.min_hidden = lambda device = None: 0
+    out = {"want": [f"layers.{SPIKE}.mlp.down_proj"]}
+    for probed_first in (True, False):
+        model = _model(hidden = 512)
+        if probed_first:
+            f8.int8_exact_linears(model)
+        tpn.apply_tensor_parallel(model, mesh)
+        converted = f8.enable_fp8_lora(model, f8.INT8_LORA_RECIPE, allow_cpu = True)
+        names = {n for n, m in model.named_modules() if hasattr(m, "lora_A")}
+        out[probed_first] = [n[n.index("layers.") :] for n in names - set(converted)]
+        assert len(converted) == 5 * LAYERS - 1
+    return out
+
+
 def _case(rank, world, kind):
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth.models import float8_training as f8
@@ -135,6 +157,8 @@ def _case(rank, world, kind):
     from unsloth.models.tp_replica import gather_replica, release_replica
 
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
+    if kind == "int8_exact":
+        return _exact(mesh)
     ids = torch.randint(0, 256, (2, 13), generator = torch.Generator().manual_seed(3))
     full = kind.startswith("float8")
     exact = _model() if full else _lora(_model())
@@ -235,10 +259,7 @@ def _distance(got, want):
     return float((a - b).norm() / b.norm())
 
 
-@pytest.mark.parametrize(
-    "kind", ["fp8_lora_row", "fp8_lora_tensor", "float8_training", "float8_subclass"]
-)
-def test_tp2_low_precision_training_is_no_further_from_16_bit(kind):
+def _run(kind):
     with tempfile.TemporaryDirectory() as tmp:
         ctx = multiprocessing.get_context("spawn")
         port = _free_port()
@@ -253,7 +274,14 @@ def test_tp2_low_precision_training_is_no_further_from_16_bit(kind):
         ]
     if "skip" in results[0]:
         pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
-    for res in results:
+    return results
+
+
+@pytest.mark.parametrize(
+    "kind", ["fp8_lora_row", "fp8_lora_tensor", "float8_training", "float8_subclass"]
+)
+def test_tp2_low_precision_training_is_no_further_from_16_bit(kind):
+    for res in _run(kind):
         alone, split = (_distance(res[k][1], res["exact"][1]) for k in ("one", "tp"))
         print(kind, "distance to 16 bit: one process", alone, "tp 2", split)
         assert alone > 1e-3, "fp8 did not run in one process"
@@ -274,3 +302,8 @@ def test_tp2_low_precision_training_is_no_further_from_16_bit(kind):
             assert 1e-3 < _distance(moves["swapped"][1], res["exact"][1]) <= split
         assert res["saved_exact"]
         assert res["replica_err"] == 0.0
+
+
+def test_tp2_int8_lora_keeps_the_same_layer_in_16_bit_as_one_gpu():
+    for res in _run("int8_exact"):
+        assert res[True] == res[False] == res["want"]
