@@ -67,7 +67,6 @@ function openChat(first: Search, temporary: string[], startsTemporary = false, o
         view,
         isMobile: false,
         runConfigInbox: { getSnapshot: () => sharedLink },
-        useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
         createThreadNonce: () => "nonce",
         // Missing where Studio is opened over plain http.
         crypto: {},
@@ -331,17 +330,18 @@ test("an address that opens the editor preview opens it once, in the chat it fin
   }
 });
 
-test("a shared link being opened keeps its address, and a dismissed one leaves the chat its own", () => {
+test("a chat gets no address while a shared link opens, nor later, when something may be typed in it", () => {
   const followed = openChat({}, [], true, true, { id: "shared" });
   assert.deepEqual(followed.address(), {});
   followed.show(null, { new: "shared" });
   followed.shareLink(null);
   assert.deepEqual(followed.address(), { new: "shared" });
-  const written = openChat({}, ["t"], true, true, { id: "shared" });
-  written.show("t");
-  written.shareLink(null);
-  assert.deepEqual(written.address(), {}, "a message sent meanwhile stays on screen");
-  const dismissed = openChat({}, [], true, true, { id: "shared" });
-  dismissed.shareLink(null);
-  assert.ok(dismissed.address().new);
+  for (const thread of [null, "t"]) {
+    const dismissed = openChat({}, ["t"], true, true, { id: "shared" });
+    dismissed.show(thread);
+    dismissed.shareLink(null);
+    dismissed.goTo(false);
+    dismissed.goTo(true);
+    assert.deepEqual(dismissed.address(), {});
+  }
 });

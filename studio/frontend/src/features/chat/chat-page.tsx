@@ -3989,20 +3989,18 @@ export function ChatPage({
     if (view.newThreadNonce && view.newThreadNonce !== newChatRef.current?.nonce) return;
     if (isThreadIncognito(activeThreadId)) setIncognito(true);
   }, [activeThreadId, setIncognito, view]);
-  // Studio can open on a temporary chat, and only an address of its own leads back to it.
+  // Studio can open on a temporary chat, and only an address of its own leads back to it. Given once, before
+  // anything is typed, and not while a link opens a chat or the editor preview: both look at the address.
   const openedRef = useRef(false);
-  // A shared link opens a chat with an address, and gives up when another one comes in between.
-  const linkOpening = useSyncExternalStore(runConfigInbox.subscribe, runConfigInbox.getSnapshot) !== null;
   useEffect(() => {
-    if (!active || linkOpening || openedRef.current) return;
+    if (!active || openedRef.current) return;
     openedRef.current = true;
     const { new: draft, thread, compare, project, live } = search;
-    // One that opens the editor preview opens it in the chat it finds, and a chat already written in stays.
-    const started = activeThreadId !== null && isThreadIncognito(activeThreadId);
-    if (incognito && !draft && !thread && !compare && !project && !live && !started) {
+    const taken = draft || thread || compare || project || live || runConfigInbox.getSnapshot();
+    if (incognito && !taken) {
       void navigate({ to: "/chat", search: { new: createThreadNonce() }, replace: true });
     }
-  }, [active, activeThreadId, incognito, linkOpening, navigate, search]);
+  }, [active, incognito, navigate, search]);
 
   // A comparison first renders with the last chat's tabs, which must not be drawn in both panels.
   const browserOpen = useBrowserStore(
