@@ -5914,17 +5914,18 @@ def test_a_question_leaves_many_missing_vectors_to_the_gap_after_the_reply(conn,
     assert calls and _vectors(conn, "later-vectors") == (93, 93)
 
 
-def test_vectors_that_are_ready_are_written_in_the_gap_too(conn, monkeypatch):
-    turns = _gap_thread("ready-vectors", 90, tag = "ready")
+@pytest.mark.parametrize("n, at_once", [(20, 20), (90, 0)])
+def test_ready_vectors_of_many_turns_are_written_in_the_gap_too(conn, monkeypatch, n, at_once):
+    turns = _gap_thread("ready-vectors", n, tag = "ready")
     conversation_archive.note_branch("ready-vectors", turns)
     _run_gap()
     calls = _counting_encoder(monkeypatch)
     evicted = (turns, None, turns)
     conversation_archive.note_branch("ready-vectors", turns, evicted = evicted)
     conversation_archive.archive_turns("ready-vectors", *evicted, rest_later = True)
-    assert _vectors(conn, "ready-vectors") == (90, 0)
+    assert _vectors(conn, "ready-vectors") == (n, at_once)
     _run_gap()
-    assert _vectors(conn, "ready-vectors") == (90, 90)
+    assert _vectors(conn, "ready-vectors") == (n, n)
     assert calls == []
 
 
@@ -5934,7 +5935,7 @@ def test_the_gap_stores_no_turn_anew_and_ends_with_the_next_question(conn, monke
 
     thread_id = f"gap-ends-{end}"
     turns = _gap_thread(thread_id, 40, tag = "ends")
-    monkeypatch.setattr(conversation_archive, "_QUESTION_MAX", 1)
+    monkeypatch.setattr(conversation_archive, "_QUESTION_MAX_CHUNKS", 1)
     evicted = (turns, None, turns)
     conversation_archive.archive_turns(thread_id, *evicted, rest_later = True)
     conversation_archive.note_branch(thread_id, turns, evicted = evicted)

@@ -35,8 +35,9 @@ logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
-# With more missing chunks or turns than this, a question leaves all vectors to the gap worker.
-_QUESTION_MAX = 8
+# With more chunks to embed or more turns to write than this, a question leaves all vectors to the gap worker.
+_QUESTION_MAX_CHUNKS = 8
+_QUESTION_MAX_TURNS = 64
 _STORE_EVERY = 64
 # Remote embedders only, billed by request; a local one gets single chunks so generation waits less.
 _PREWARM_BATCH = 16
@@ -1116,7 +1117,7 @@ def _archive_groups(
             if vectors_only and not copies:
                 continue
             if collected >= max_chunks or (
-                rest_later and (skipped or len(pending) >= _QUESTION_MAX)
+                rest_later and (skipped or len(pending) >= _QUESTION_MAX_TURNS)
             ):
                 skipped += 1
                 continue
@@ -1131,7 +1132,7 @@ def _archive_groups(
                 if vectors_only and need:
                     # The worker goes through the turns in this order.
                     break
-                if rest_later and collected + need > _QUESTION_MAX:
+                if rest_later and collected + need > _QUESTION_MAX_CHUNKS:
                     skipped += 1
                     continue
                 pending.append(
