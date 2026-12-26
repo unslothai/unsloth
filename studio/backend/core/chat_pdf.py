@@ -117,7 +117,6 @@ def _without_code_ligatures(font: bytes) -> bytes:
         return output.getvalue()
 
 
-# Formulas and typed messages keep their newlines.
 _KEPT_LINES = re.compile(
     r'(<span class="formula[^>]*>|<div class="content" dir="auto">(?:<p><img[^>]*></p>)*)([^<]*)'
 )
@@ -201,7 +200,6 @@ _EMBED = {"ltr": "\u202a", "rtl": "\u202b"}
 
 @dataclass
 class _Run:
-    # Text of one side, a bracket, or an isolate with its own runs; no side while it is neutral.
     side: str | None = None
     char: str = ""
     offset: int = 0
@@ -245,8 +243,7 @@ def _resolve(scope) -> None:
             run.side = after if before(n) == after else scope.direction
 
 
-# Story's bidi algorithm predates U+2066-2069 and bracket pairs (UAX #9, X5a and N0). So isolates become
-# embeddings between marks of the side a neutral in their place takes, and brackets get marks of their pair's side.
+# Story predates UAX #9 isolates and bracket pairs, so isolates become embeddings; brackets take their pair's side.
 def _isolate(body, block, side: str) -> None:
     if own := _direction(block):
         side = own
@@ -267,7 +264,6 @@ def _isolate(body, block, side: str) -> None:
             scopes[-1].after_mark = True
         return scope
 
-    # Embeddings end with their line; text on the next one opens them again.
     def end_line():
         directions = [leave().direction for _ in scopes[:]]
         for direction in reversed(directions):
@@ -291,7 +287,6 @@ def _isolate(body, block, side: str) -> None:
                 scope.after_mark = True
                 continue
             if char == '"':
-                # Story reads a quote as an embedding by the first letter in it, unless one starts right there.
                 marked.append(_Run(side = "quote", offset = offset + 1))
             if kind in _LETTER:
                 scope.letter = _LETTER[kind]
@@ -299,7 +294,6 @@ def _isolate(body, block, side: str) -> None:
             elif kind not in ("EN", "AN"):
                 continue
             elif kind == "EN" and scope.after_mark:
-                # A number goes with the last letter, not with the marks of a bracket or an isolate.
                 # A sign joins its number, even from another node, except after an Arabic letter.
                 place, start = sign if sign and scope.letter != "arabic" else (marked, offset)
                 place.append(_Run(side = scope.letter, offset = start))
@@ -360,7 +354,6 @@ def _isolate(body, block, side: str) -> None:
             node.append_child(body.create_text_node("\u202c" + _MARK[scope.side]))
 
 
-# As in the HTML export: the paragraph stands on its list's side, its text keeps its own direction.
 def _align_with_list(body, node) -> None:
     side, direction = _inherited_direction(node), _direction(node)
     if direction in (None, side) or side is None:
@@ -466,7 +459,6 @@ def render_chat_pdf(
         for parent in list(each(name)):
             _box_loose_text(story.body, parent)
     if 'dir="' in body_html:
-        # A list or quote without letters has no side of its own.
         for name in ("ul", "ol", "blockquote"):
             for node in list(each(name)):
                 if "dir" not in node.get_attributes() and (side := _inherited_direction(node)):
