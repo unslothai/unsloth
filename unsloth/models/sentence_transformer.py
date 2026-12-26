@@ -3134,6 +3134,12 @@ class FastSentenceTransformer(FastModel):
             ):
                 print("Unsloth: Device does not support bfloat16. Using float16 instead.")
                 dtype = torch.float16
+            if full_finetuning and dtype == torch.float16:
+                # As FastModel does: fp16 = True refuses float16 gradients, and AdamW underflows in them.
+                print(
+                    "Unsloth: Float16 full finetuning uses more memory since we upcast weights to float32."
+                )
+                dtype = torch.float32
 
             st_device = device_map
             if isinstance(st_device, dict) or (

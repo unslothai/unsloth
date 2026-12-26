@@ -203,6 +203,7 @@ def test_forced_graphs_run_a_packed_dora_block_without_them(monkeypatch):
         return lambda *args, **kw: (ran.append(tag), fn(*args, **kw))[1]
 
     monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_enabled", lambda: True)  # off on Windows without Triton
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     for dora in (True, False):
 
@@ -244,6 +245,7 @@ def test_a_chain_of_lora_blocks_keeps_graphs_on_every_layer(monkeypatch):
             return hidden_states + 1
 
     monkeypatch.setattr(torch, "compile", fake_compile)
+    monkeypatch.setattr(bc, "_enabled", lambda: True)  # off on Windows without Triton
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     bc._wrap(ChainDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
     bases = ["bnb-4bit", "gguf", "nvfp4", "fp8", "int8", "16-bit"]

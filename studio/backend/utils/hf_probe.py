@@ -19,8 +19,9 @@ def hf_file_definitely_absent(
     repo_type: str = "model",
     revision: Optional[str] = None,
     token: Optional[str] = None,
+    commits: Optional[list] = None,
 ) -> bool:
-    """True only if the Hub confirms absence; other failures fall through to existing handling."""
+    """True only if the Hub confirms absence; ``commits`` gets the commit each answer names, a 404 included."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
@@ -37,10 +38,15 @@ def hf_file_definitely_absent(
             revision = revision,
         )
         # A refused credential is not an answer about the file: ask once more without it.
-        call_with_anonymous_retry(lambda sent: get_hf_file_metadata(url, token = sent), token)
+        found = call_with_anonymous_retry(lambda sent: get_hf_file_metadata(url, token = sent), token)
+        if commits is not None:
+            commits.append(found.commit_hash)
     except LocalEntryNotFoundError:
         return False
-    except EntryNotFoundError:
+    except EntryNotFoundError as exc:
+        if commits is not None:
+            headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+            commits.append(headers.get("X-Repo-Commit"))
         return True
     except Exception as exc:  # noqa: BLE001 - no answer is not an answer of "absent"
         logger.debug("Could not probe %s for %s: %s", repo_id, filename, exc)
