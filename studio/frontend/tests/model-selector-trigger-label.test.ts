@@ -89,7 +89,7 @@ test("the composer picker shows the export tag on its rows, its chip and its Del
   assert.match(picker, /\{row\.variant \? \(\s*<span[^>]*>\s*\{row\.variant\}/);
   assert.match(
     picker,
-    /\{chosenVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
+    /\{chipVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
   );
   assert.equal(
     enText("composerModelPicker.dialogs.deleted", { model: "Run · Q4_K_M" }),

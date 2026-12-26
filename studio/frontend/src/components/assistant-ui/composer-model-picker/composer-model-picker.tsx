@@ -4590,7 +4590,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       : null;
   const loadedLlamaExtraArgs = useChatRuntimeStore((s) => s.loadedLlamaExtraArgs);
   const loraNames =
-    !pane && chosenLoaded && !pending
+    !pane && !ownModel && chosenLoaded && !pending
       ? attachedLoraAdapters(loadedLlamaExtraArgs).map((a) => loraAdapterLabel(a.path))
       : [];
   const attachedLoraDetail =
@@ -6419,7 +6419,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
                 />
               )}
-              {ownModel ? null : loraChip}
+              {loraChip}
               {reasoningChip ? (
                 <span className="unsloth-thinking-label composer-model-chip-detail shrink-0">
                   {reasoningChip}
