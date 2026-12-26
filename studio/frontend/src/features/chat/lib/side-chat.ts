@@ -14,6 +14,8 @@ export type SideChatMessage = {
   role: "user" | "assistant";
   content: string;
   pictures?: Picture[];
+  /** its picture is the only file of the turn. */
+  lone?: boolean;
 };
 
 export const SIDE_CHAT_HISTORY_CHARS = 48_000;
@@ -94,10 +96,14 @@ function messageText(message: MessageLike): string {
 
 function sideMessage(message: MessageLike, content: string): SideChatMessage {
   const pictures = picturesOf(message);
+  const lone =
+    pictures.length === 1 &&
+    (message.attachments ?? []).every((attachment) => picturesIn(attachment).length > 0);
   return {
     role: message.role as SideChatMessage["role"],
     content,
     ...(pictures.length > 0 ? { pictures } : {}),
+    ...(lone ? { lone } : {}),
   };
 }
 
@@ -129,6 +135,7 @@ export function sideChatHistory(
     if (next?.role === message.role) {
       next.content = [text, next.content].filter(Boolean).join("\n\n");
       if (turn.pictures) next.pictures = [...turn.pictures, ...(next.pictures ?? [])];
+      next.lone = false;
     } else kept.unshift(turn);
     if (!fits) break;
   }
@@ -148,27 +155,33 @@ export function sideChatHistory(
   return kept;
 }
 
-export function sideChatTurns(history: readonly SideChatMessage[], seesPictures: boolean) {
+export function sideChatTurns(
+  history: readonly SideChatMessage[],
+  seesPictures: boolean,
+  firstPictureLeads = false,
+) {
   let room = seesPictures ? MAX_PICTURES : 0;
-  return [...history]
+  const turns = [...history]
     .reverse()
-    .map(({ role, content, pictures = [] }) => {
+    .map(({ role, content, pictures = [], lone }) => {
       const named = pictures.slice(0, Math.max(0, pictures.length - room));
       const shown = pictures.slice(named.length);
       room -= shown.length;
       const text = [...pictureNames(named), content]
         .filter(Boolean)
         .join("\n\n");
-      if (shown.length === 0) return { role, content: text };
-      return {
-        role,
-        content: [
-          ...(text ? [{ type: "text" as const, text }] : []),
-          ...shown.map(({ url }) => ({ type: "image_url" as const, image_url: { url } })),
-        ],
-      };
+      return { role, text, shown, lone };
     })
     .reverse();
+  const first = turns.find(({ shown }) => shown.length > 0);
+  return turns.map((turn) => {
+    const { role, text, shown, lone } = turn;
+    if (shown.length === 0) return { role, content: text };
+    const words = text ? [{ type: "text" as const, text }] : [];
+    const images = shown.map(({ url }) => ({ type: "image_url" as const, image_url: { url } }));
+    const leads = firstPictureLeads && lone && turn === first;
+    return { role, content: leads ? [...images, ...words] : [...words, ...images] };
+  });
 }
 
 type Repo = {

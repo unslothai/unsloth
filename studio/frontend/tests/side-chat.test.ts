@@ -76,7 +76,7 @@ test("a side chat sees the user's pictures, and only their names when the model 
     "(Attached file image)",
   ]);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  assert.match(adapter, /\.\.\.sideChatTurns\(sideContext, imageGateReason === null\)/);
+  assert.match(adapter, /\/gemma-\?4\/i\.test\(params\.checkpoint\);\s*outboundMessages = \[\s*\.\.\.sideChatTurns\(sideContext, imageGateReason === null, firstPictureLeads\)/);
   assert.match(adapter, /const lonePicture = sideContext\.some\(\(\{ pictures \}\) => pictures\)\s*\? undefined/);
 });
 
@@ -96,6 +96,22 @@ test("a side chat gets the newest eight pictures, and the picture behind a long 
   assert.ok(named.length > 40_000 && named.length < 49_000, String(named.length));
   const long = sideChatHistory([say("user", "", { attachments: [photo("page.jpg")] }), say("assistant", "a".repeat(500)), say("user", "b".repeat(500))], 1000);
   assert.deepEqual(sideChatTurns(long, true)[0], { role: "user", content: [shown("page.jpg")] });
+});
+
+test("Gemma 4 gets the first picture of the main chat before its question, unless another file came with it", () => {
+  const order = (...first: unknown[]) =>
+    sideChatTurns(
+      sideChatHistory([
+        say("user", "What is this?", { attachments: first }),
+        say("assistant", "A cat"),
+        say("user", "And this?", { attachments: [photo("b.jpg")] }),
+      ]),
+      true,
+      true,
+    ).flatMap(({ content }) => (typeof content === "string" ? [] : [content.map(({ type }) => type)]));
+  assert.deepEqual(order(photo("a.jpg")), [["image_url", "text"], ["text", "image_url"]]);
+  const paper = { name: "plan.md", content: [{ type: "text", text: "Friday" }] };
+  for (const other of [paper, photo("c.jpg")]) assert.deepEqual(order(photo("a.jpg"), other)[0][0], "text");
 });
 
 test("a side chat still answering saves its question, and on leaving the answer so far", () => {

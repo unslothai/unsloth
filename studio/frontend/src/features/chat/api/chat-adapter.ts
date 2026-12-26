@@ -6152,7 +6152,12 @@ export function createOpenAIStreamAdapter(
           Boolean(message),
         );
       if (sideContext.length > 0) {
-        outboundMessages = [...sideChatTurns(sideContext, imageGateReason === null), ...outboundMessages];
+        // As firstLonePicture does for the chat's own messages.
+        const firstPictureLeads = /gemma-?4/i.test(params.checkpoint);
+        outboundMessages = [
+          ...sideChatTurns(sideContext, imageGateReason === null, firstPictureLeads),
+          ...outboundMessages,
+        ];
       }
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
