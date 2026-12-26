@@ -76,7 +76,7 @@ def find_ours(
     horizon_hours: float = LISTING_HORIZON_HOURS,
     deadline: float | None = None,
 ) -> list[dict]:
-    """Only kernels launch.parse_slug recognises are ours to read or delete; max_age_hours is applied later, not here."""
+    """Only kernels launch.parse_slug recognises are ours to read or delete; max_age_hours applies later."""
     now = now or datetime.now(timezone.utc).replace(tzinfo = None)
     found: list[dict] = []
     for page in range(1, max_pages + 1):
@@ -153,7 +153,6 @@ def verdict_of(reports: list[dict], expect: int) -> tuple[str, str]:
 
 
 def _gone(exc: BaseException) -> bool:
-    """True when the kernel is gone, perhaps deleted by another collector; that is not an infra failure."""
     text = f"{exc}".lower()
     return any(m in text for m in GONE_MARKERS)
 

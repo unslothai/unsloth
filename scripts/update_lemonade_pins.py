@@ -71,7 +71,6 @@ def _request(url: str) -> urllib.request.Request:
 
 
 def fetch_stable_releases(repo: str) -> list[dict]:
-    # Every page: prerelease candidates can push a compatible stable release past the first one.
     releases, url = [], f"{_API}/repos/{repo}/releases?per_page=100"
     while url:
         with urllib.request.urlopen(_request(url), timeout = _TIMEOUT_S) as r:

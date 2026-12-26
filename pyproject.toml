@@ -207,8 +207,7 @@ studio = [
 s3 = ["boto3>=1.34.0"]
 # Reading GGUF checkpoints with from_pretrained(..., gguf_file = ...); transformers needs 0.10.0 or newer.
 gguf = ["gguf>=0.10.0"]
-# QAT, load_in_fp8, float8_training, the torchao exports and torchao checkpoints. Not a requirement on Windows and
-# Linux ARM64, where PyTorch's GPU indexes have no current torchao: with uv, install it there without --torch-backend.
+# For QAT/FP8/torchao; not required on Windows or Linux ARM64: with uv, add it without --torch-backend.
 torchao = ["torchao>=0.13.0"]
 triton = [
     # Floor stays 3.0.0: torch 2.6.0 pins triton==3.2.0.

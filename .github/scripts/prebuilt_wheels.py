@@ -45,7 +45,6 @@ CUDA_TAG = "13"
 
 CUDA_TOOLKIT = "13.0"
 
-# torch 2.7+ is cxx11 ABI only; the tag stays to match upstream filenames.
 CXX11_ABI = "TRUE"
 
 # Device code is most of every wheel. Upstream flash-attn 2.8.1 compressed all of it; the commit
@@ -121,8 +120,6 @@ PLATFORMS = {
         "extra_torches": ("2.10.0", "2.11.0", "2.12.0"),
         "extra_torch_packages": ("causal-conv1d", "mamba-ssm"),
     },
-    # Torch 2.14 and 2.15 only: cu134 (CUDA 13.4) is the first toolkit with a Windows ARM64 nvcc.
-    # Each torch builds with the toolkit its own +cuNNN tag names, from WIN_ARM64_CUDA_REDIST.
     "win_arm64": {
         "os": "windows",
         "runner": "windows-11-arm",
@@ -153,17 +150,15 @@ WIN_ARM64_CUDA_REDIST = {
 }
 
 _PLATFORM_DEFAULTS = {
-    "torches": None,  # every TORCH_VERSIONS entry
-    "packages": None,  # every SPECS entry
-    "extra_pythons": None,  # package -> interpreters beyond PYTHON_VERSIONS
-    # Their .cu sources include no Python header, so one interpreter's warm slices serve all of them.
+    "torches": None,
+    "packages": None,
+    "extra_pythons": None,
     "shared_device_code": (),
-    "extra_torch_packages": None,  # packages built for `extra_torches` (None = `packages`)
+    "extra_torch_packages": None,
     "torch_local": "",
-    "torch_locals": None,  # torch version -> local tag, over `torch_local`
+    "torch_locals": None,
     "torch_index_args": "--index-url https://download.pytorch.org/whl/cu130",
 }
-# Emulated x64 Python on ARM must not make an x64 wheel named arm64.
 _PY_PLATFORM = {
     "linux_x86_64": "linux-x86_64",
     "win_amd64": "win-amd64",
@@ -199,7 +194,7 @@ TRITON_WINDOWS = {
 }
 WINDOWS_SMOKE_EXCLUDE = ("triton", "tilelang", "apache-tvm-ffi", "quack-kernels")
 
-# flash-attn 2.8.4 has no upstream tag; this commit has it and the C++20 switch (Dao-AILab/flash-attention#2899).
+# flash-attn 2.8.4 is untagged; this commit has it and the C++20 switch (Dao-AILab/flash-attention#2899).
 SPECS = {
     "flash-attn": {
         "dist": "flash_attn",
@@ -207,7 +202,7 @@ SPECS = {
         "repo": "Dao-AILab/flash-attention",
         "ref": "edb5c76ee329b18ed95d1f7ea9aa522a1331ab7d",
         "submodules": True,
-        # nvcc 13 OOMs above one job on a 16 GB hosted runner.
+        # nvcc 13 OOMs above one job on a 16 GB runner.
         "max_jobs": "1",
         "nvcc_threads": "2",
         "env": {
@@ -215,7 +210,6 @@ SPECS = {
             "FLASH_ATTENTION_FORCE_CXX11_ABI": CXX11_ABI,
             "FLASH_ATTN_CUDA_ARCHS": "80;90;100;120",
         },
-        # Shards keep the build under GitHub's 6-hour job limit.
         "shards": 8,
         "build_timeout": "300m",
         "import_names": ["flash_attn", "flash_attn_2_cuda"],
@@ -251,7 +245,6 @@ SPECS = {
         "patch": "cxx20",
         "build_timeout": "180m",
         "import_names": ["mamba_ssm", "selective_scan_cuda"],
-        # The cap catches flags or a trim that never reached nvcc.
         "max_extension_mb": 130,
     },
 }
@@ -280,8 +273,6 @@ ALLOWED_TORCH = tuple(
     )
 )
 
-# cp313 is the default because each extra interpreter is a whole flash-attn build; 3.14 is absent:
-# torch has a cu130 wheel for it, but nothing here is tested on 3.14; only flash-attn on win_arm64 takes it.
 PYTHON_VERSIONS = ("3.11", "3.12", "3.13")
 
 
@@ -352,13 +343,6 @@ def _resolve(raw: str, allowed, default, label: str) -> list[str]:
 
 
 def _build_env(spec: dict, platform: str) -> str:
-    """The package's NAME=VALUE pairs for one platform.
-
-    Per platform: flash-attn's FORCE_CXX11_ABI, which makes its setup.py set
-    torch._C._GLIBCXX_USE_CXX11_ABI before it builds and names the wheel. It follows the platform's
-    `abi`, so the name it writes always agrees with the one the build asserts. Today that is TRUE on
-    both platforms, which on a torch already reporting True is a no-op.
-    """
     abi = PLATFORMS[platform]["abi"]
     pairs = []
     for key, value in spec["env"].items():
@@ -541,7 +525,6 @@ def check_pure_wheel(wheel: str) -> list[str]:
 
 
 def warm_matrix(include: list[dict]) -> list[dict]:
-    """One warm job per (cell, shard); cells sharing device code warm only under warm_python_tag."""
     return [
         {
             **cell,
@@ -577,7 +560,6 @@ def parse_wheel_name(name: str) -> dict | None:
     return {
         "package": package,
         "dist": dist,
-        # Use the file's version: a leftover older asset differs from SPECS.
         "version": version,
         "torch": torch_part,
         "cuda": CUDA_TAG,

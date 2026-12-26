@@ -97,7 +97,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Dispatch inputs are allowlisted here and the raw text is never reused (command injection).
+      # Dispatch inputs are allowlisted; raw text is never reused (command injection).
       - name: Expand the dispatch inputs into a matrix
         id: plan
         env:
@@ -142,7 +142,7 @@ jobs:
         with:
           egress-policy: audit
 
-      # Before checkout: flash-attn's cutlass submodule has paths past MAX_PATH.
+      # Before checkout: flash-attn's cutlass paths exceed MAX_PATH.
       - name: Enable long paths (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -182,7 +182,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      # Same torch path for every interpreter: ccache hashes the c10 header's path, or each one recompiles.
+      # One torch path for all interpreters, or ccache misses on the c10 header path.
       - name: Use one path for every interpreter (Windows ARM64)
         if: matrix.platform == 'win_arm64'
         shell: pwsh
@@ -192,14 +192,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "venv exited $LASTEXITCODE" }
           'C:\buildenv\Scripts' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
-      # From NVIDIA's apt repo, not a third-party action: this compiler builds binaries we sign.
+      # NVIDIA's apt repo, not an action: this compiler builds binaries we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit
         if: runner.os == 'Linux'
         timeout-minutes: 25
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '600'
-          # sbsa is NVIDIA's repository for server-class aarch64, not Jetson.
           CUDA_REPO_ARCH: ${{ matrix.platform == 'linux_aarch64' && 'sbsa' || 'x86_64' }}
         run: |
           set -euo pipefail
@@ -227,7 +226,7 @@ jobs:
           ccache --version | head -1
           mkdir -p "$CCACHE_DIR"
 
-      # NVIDIA's own installer, Authenticode-checked, not a setup action: this compiler builds what we sign.
+      # Authenticode-checked NVIDIA installer, not an action: this compiler builds what we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit (Windows)
         if: matrix.platform == 'win_amd64'
         timeout-minutes: 25
@@ -261,7 +260,7 @@ jobs:
           'CUDA_HOME=C:\cuda', 'CUDA_PATH=C:\cuda' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & 'C:\cuda\bin\nvcc.exe' --version
 
-      # The sha256-pinned redist manifest hashes every archive, so nothing unhashed is unpacked.
+      # The pinned manifest hashes every archive, so nothing unhashed is unpacked.
       - name: Install the CUDA ${{ matrix.cuda_redist_version }} toolkit (Windows ARM64)
         if: matrix.platform == 'win_arm64'
         timeout-minutes: 25
@@ -287,7 +286,7 @@ jobs:
           'CUDA_HOME=C:\cuda', 'CUDA_PATH=C:\cuda' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & 'C:\cuda\bin\nvcc.exe' --version
 
-      # DISTUTILS_USE_SDK=1 makes setuptools use this environment and turns on flash-attn's MSVC flags.
+      # DISTUTILS_USE_SDK=1: setuptools uses this env and flash-attn's MSVC flags turn on.
       - name: Activate the MSVC ${{ matrix.platform == 'win_arm64' && 'arm64' || 'x64' }} environment (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -419,7 +418,7 @@ jobs:
           TORCH_INDEX_ARGS: ${{ matrix.torch_index_args }}
           PY_PLATFORM: ${{ matrix.py_platform }}
 
-      # mamba-ssm builds -std=c++17 but torch 2.13 needs C++20; upstream fixes trip the assert.
+      # torch 2.13 needs C++20 but mamba-ssm builds C++17; upstream fixes trip the assert.
       - name: Patch mamba-ssm for the torch 2.13 C++20 requirement
         if: matrix.patch == 'cxx20'
         run: python unsloth/.github/scripts/patch_mamba_cxx20.py src/setup.py
@@ -428,7 +427,7 @@ jobs:
         if: runner.os == 'Windows' && matrix.package == 'mamba-ssm'
         run: python unsloth/.github/scripts/patch_mamba_msvc.py src
 
-      # The pinned flash-attn breaks 21-argument varlen_fwd callers such as xFormers' FA2 operator.
+      # Pinned flash-attn breaks 21-argument varlen_fwd callers like xFormers.
       - name: Patch flash-attn varlen_fwd for 21-argument callers
         if: matrix.package == 'flash-attn'
         run: python unsloth/.github/scripts/patch_flash_attn_varlen_compat.py src
@@ -444,7 +443,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ccache
-          # ccache_tag names the nvcc flags ccache cannot see, so an older cache is never restored.
+          # ccache_tag names nvcc flags ccache cannot see, so an older cache is never restored.
           key: prebuilt-ccache-${{ matrix.platform }}-${{ matrix.ccache_tag }}-${{ matrix.dist }}-${{ matrix.ref }}-torch${{ matrix.torch }}-${{ matrix.python_tag }}-shard${{ matrix.shard }}of${{ matrix.shards }}-${{ github.run_id }}
           restore-keys: |
             prebuilt-ccache-${{ matrix.platform }}-${{ matrix.ccache_tag }}-${{ matrix.dist }}-${{ matrix.ref }}-torch${{ matrix.torch }}-${{ matrix.python_tag }}-shard${{ matrix.shard }}of${{ matrix.shards }}-
@@ -502,7 +501,6 @@ jobs:
   build:
     name: ${{ matrix.label }}
     needs: [plan, warm]
-    # Run even if warm was skipped or failed; compile any cache misses here.
     if: ${{ !cancelled() && needs.plan.outputs.count != '0' }}
     # Keep the Linux glibc floor at 2.35; pip does not check it for linux_x86_64 wheels.
     runs-on: ${{ matrix.runner }}
@@ -613,7 +611,7 @@ jobs:
           ccache --version | head -1
           mkdir -p "$CCACHE_DIR"
 
-      # NVIDIA's own installer, Authenticode-checked, not a setup action: this compiler builds what we sign.
+      # Authenticode-checked NVIDIA installer, not an action: this compiler builds what we sign.
       - name: Install the CUDA ${{ matrix.cuda_tag }} toolkit (Windows)
         if: matrix.platform == 'win_amd64'
         timeout-minutes: 25
@@ -882,7 +880,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then ccache -sv; else ccache -s; fi
 
-      # Local version stops pip installing another torch; assert the pre-rename name first.
+      # Local version stops pip installing another torch; check the pre-rename name first.
       - name: Name the wheel the way upstream names it
         working-directory: src
         env:
@@ -911,7 +909,7 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python ../unsloth/.github/scripts/prebuilt_wheels.py size-gate --package "$PACKAGE" "dist/${WHEEL_NAME}"
 
-      # The trim only edits text: a missing cubin passes CPU and 1-GPU smoke tests, so check the binary.
+      # The trim only edits text and smoke tests can miss a missing cubin, so check the binary.
       - name: Check the device code targets
         working-directory: src
         env:
@@ -920,7 +918,6 @@ jobs:
           WHEEL_NAME: ${{ matrix.wheel_name }}
         run: python ../unsloth/.github/scripts/prebuilt_wheels.py targets-gate --archs "$CUDA_ARCHS" --ptx "$CUDA_PTX" "dist/${WHEEL_NAME}"
 
-      # A wrong-torch wheel dies with undefined symbol: _ZN3c104impl3cow21materialize_cow_storageERNS_11StorageImplE
       - name: Smoke test the wheel in a fresh venv
         env:
           WHEEL_NAME: ${{ matrix.wheel_name }}
@@ -938,7 +935,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             smoke="$(cygpath -u "$RUNNER_TEMP")/smoke"
             py="$smoke/Scripts/python.exe"
-            # Users lack a toolkit: DLLs must come from torch's bundled CUDA, not the toolkit.
+            # Users lack a toolkit, so DLLs must come from torch's bundled CUDA.
             PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v -i -E '^/c/cuda(/|$)' | paste -sd: -)"
             export PATH
             unset CUDA_HOME CUDA_PATH
@@ -1080,7 +1077,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          # Prefixed wheel-* so the sign job downloads it with CUDA wheels; no platform tag.
+          # wheel-* prefix: the sign job downloads it with the CUDA wheels.
           name: wheel-py3-none-any-mamba_ssm
           path: dist/${{ matrix.wheel_name }}
           if-no-files-found: error
@@ -1130,7 +1127,7 @@ jobs:
   gpu-smoke:
     name: GPU forward pass
     needs: [plan, build]
-    # Linux cells only (gpu_matrix); an empty matrix is an error, so skip when none were built.
+    # gpu_matrix is Linux only and must not be empty, so skip when none were built.
     if: ${{ !cancelled() && inputs.gpu_smoke && needs.build.result == 'success' && needs.plan.outputs.gpu_count != '0' }}
     runs-on: [self-hosted, gpu]
     timeout-minutes: 90
@@ -1217,7 +1214,6 @@ jobs:
   sign:
     name: Sign and attest
     needs: [plan, build, sign-windows, pure, pure-windows]
-    # Extension-free wheel is skipped unless mamba-ssm is built; then both its jobs must pass.
     if: >-
       ${{ !cancelled() && needs.build.result == 'success'
       && (needs.sign-windows.result == 'success' || !contains(needs.plan.outputs.matrix, 'win_'))
@@ -1290,7 +1286,7 @@ jobs:
           verify-cert-identity: https://github.com/${{ github.repository }}/.github/workflows/prebuilt-cuda-wheels.yml@${{ github.ref }}
           verify-oidc-issuer: https://token.actions.githubusercontent.com
           upload-signing-artifacts: false
-          # Only meaningful on a `release` event; set so a trigger change cannot attach assets.
+          # Set so a trigger change cannot attach release assets.
           release-signing-artifacts: false
 
       - name: Attest build provenance
@@ -1349,7 +1345,7 @@ jobs:
           name: prebuilt-cuda-wheels-signed
           path: wheels
 
-      # --latest=false: installers resolve the repo's latest release. This run's SHA256SUMS is only the attestation subject.
+      # --latest=false: installers resolve the latest release. This run's SHA256SUMS is only the attestation subject.
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1374,7 +1370,7 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             wheels/*.whl wheels/*.sigstore.json
 
-      # Uses the release's own assets (GitHub digests) so a one-platform publish keeps every line.
+      # Use the release's own assets (GitHub digests) so a one-platform publish keeps every line.
       - name: Regenerate SHA256SUMS and the release notes from the published assets
         env:
           GH_TOKEN: ${{ github.token }}

@@ -46,7 +46,6 @@ on:
       - 'unsloth/**'
       - 'unsloth_cli/**'
       - 'tests/**'
-      # Backend CI's; no shard here reads them.
       - '!tests/studio/**'
       - 'docker/**'
       - 'scripts/**'
@@ -71,7 +70,6 @@ on:
       - 'studio/backend/utils/datasets/online_tokenization.py'
       - 'studio/backend/utils/hardware/hardware.py'
       - 'studio/backend/utils/subprocess_compat.py'
-      # Tests here read workflows, actions and their scripts.
       - '.github/**'
   schedule:
     - cron: '23 5 * * *'
@@ -99,7 +97,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # The merge commit and its base parent.
           fetch-depth: 2
           persist-credentials: false
 
@@ -304,8 +301,7 @@ jobs:
               --deselect tests/test_managed_tools_master_root.py
               --deselect tests/test_torch_config_guard.py
               --deselect tests/test_windows_no_sentencepiece.py
-          # Gloo files starting with d, i, m, s or u run here, the rest in distributed-cpu-ci.yml (tests/test_ci_repo_cpu_shards.py).
-          # The slow multi-process gloo files go first, so light files fill the other workers meanwhile.
+          # Gloo files d/i/m/s/u run here, rest in distributed-cpu-ci.yml; slow go first so light fill other workers.
           - shard: rest-2
             selection: >-
               tests/test_[iu]*.py
@@ -332,7 +328,7 @@ jobs:
               --deselect tests/test_studio_root_resilience.py
               --deselect tests/test_studio_shutdown_thread_wait.py
               --deselect tests/test_unsloth_home_root_agreement.py
-          # File roots only: pytest merges a file root into an overlapping directory root and may ignore it.
+          # File roots only: pytest may ignore a file root that overlaps a directory root.
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
@@ -405,7 +401,7 @@ jobs:
             echo "::error::.pre-commit-config.yaml no longer pins ruff-unsloth for ruff-format-with-kwargs"
             exit 1
           fi
-          # pip does not retry the release asset's 504s, which come in bursts lasting minutes.
+          # pip does not retry the release asset's 504s; their bursts last minutes.
           for attempt in 1 2 3 4 5 6; do
             if pip install -r "$RUNNER_TEMP/ruff-unsloth.txt"; then
               break
@@ -424,7 +420,6 @@ jobs:
       - name: Repo tests (CPU, auto-discovered)
         if: ${{ !matrix.files }}
         env:
-          # Some tests import modules from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
@@ -437,7 +432,6 @@ jobs:
       - name: Repo tests (CPU, each file in a process of its own)
         if: matrix.files
         env:
-          # Some tests import modules from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.

@@ -10,7 +10,6 @@ on:
       - 'studio/*'
       - 'studio/native_kernels/**'
       - 'tests/_shared/**'
-      # Read by single tests outside studio/backend; ci_lock_untriggered_paths.py keeps this list complete.
       - '.github/workflows/consolidated-tests-ci.yml'
       - '.github/workflows/studio-cross-tests-ci.yml'
       - '.github/workflows/studio-mac-ui-smoke.yml'
@@ -117,7 +116,6 @@ on:
   push:
     branches: [main]
     paths:
-      # Main runs every backend workflow; test_push_filters_match_pull_request_filters.py checks the filters match.
       - 'studio/**'
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -144,7 +142,6 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # PRs cancel superseded runs; main keeps the newest pending run (test_main_runs_survive_merge_bursts.py).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -152,7 +149,7 @@ permissions:
   contents: read
 
 env:
-  # 3.10, not pyproject's 3.9, because the code needs it; scripts/lint_backend_python_floor.py checks it.
+  # Code needs 3.10, not pyproject's 3.9; scripts/lint_backend_python_floor.py checks it.
   PYTHON_FLOOR: '3.10'
 
 jobs:
@@ -163,7 +160,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # --ignore=FILE does not filter explicit arguments, so shards differ only in their ignores.
         include:
           - python: '3.13'
             scope: full
@@ -177,7 +173,6 @@ jobs:
           - python: '3.13'
             scope: full
             shard: diffusion+e-g
-            # fnmatch cannot negate a word: one letter at a time, so test_diffusers* stays in a-d.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
@@ -243,7 +238,6 @@ jobs:
           python-version: '${{ matrix.python }}'
 
       - name: Install bubblewrap, so the sandbox tests run instead of skipping
-        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case.
         id: bubblewrap
         background: true
         timeout-minutes: 25
@@ -252,15 +246,13 @@ jobs:
           RETRY_ATTEMPT_TIMEOUT: '300'
           SKIP: ${{ steps.plan.outputs.skip }}
         run: |
-          # No `if:`: the step that waits for this one cannot have one (GitHub rejects it).
+          # No `if:`: GitHub rejects it on the waiting step.
           if [ "$SKIP" = true ]; then exit 0; fi
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
             'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
-          # Ubuntu 24.04 restricts user namespaces; load the bwrap AppArmor profile instead.
           if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
             bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
               'apt-get install -y --no-install-recommends apparmor-profiles || { apt-get update && apt-get install -y --no-install-recommends apparmor-profiles; }'
-            # The package ships the profile disabled, under extra-profiles; it has to be copied in to load.
             [ -f /etc/apparmor.d/bwrap-userns-restrict ] || sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ || true
             sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict || true
           fi
@@ -273,7 +265,6 @@ jobs:
       - name: Install backend test dependencies (CPU only)
         if: steps.plan.outputs.skip != 'true'
         env:
-          # unsafe-best-match picks across both indexes like pip's --extra-index-url (checked by comparing pip freeze).
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
@@ -296,11 +287,9 @@ jobs:
             'torch>=2.4,<2.15' 'torchaudio<2.12'
           # Tracks pyproject.toml's cap.
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
-          # Without peft, importorskips of core/inference silently skip; install it after CPU torch.
+          # Without peft, core/inference importorskips silently skip; install it after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
-          # torchao: the pre-quant allowlist imports its tensor constructors; CPU-only is fine.
           "$UV" pip install --system torchao
-          # usearch is not in studio.txt: installing via Studio's installer also tests that path.
           python studio/install_hnsw_prebuilt.py --strict --json
 
       - name: Collect the bubblewrap install
@@ -308,7 +297,6 @@ jobs:
 
       - name: Take read permission from every file whose change does not start this workflow
         if: github.event_name == 'pull_request' && steps.plan.outputs.skip != 'true'
-        # Permission denied in a test below: list the file above, or name the test in studio-cross-tests-ci.yml.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-backend-ci.yml
 
       - name: Backend tests
@@ -391,7 +379,7 @@ jobs:
             -k 'not llama_cpp_load_progress_live'
 
       - name: Backend tests that read what this pull request changes
-        # Mirrors "Backend tests"; tests/studio/test_backend_ci_plan.py checks they match.
+        # Must match "Backend tests" (test_backend_ci_plan.py).
         if: matrix.scope == 'full' && steps.plan.outputs.narrow
         working-directory: studio/backend
         env:

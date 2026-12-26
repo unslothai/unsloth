@@ -106,7 +106,7 @@ fi
 
 mkdir -p /workspace
 
-# AGPLv3: refuse to start if attribution is stripped; same checker also runs as an extension.
+# AGPLv3: refuse to start if attribution is stripped.
 if [[ "${UNSLOTH_SKIP_BRANDING_CHECK:-0}" != "1" ]]; then
     if ! /opt/unsloth-venv/bin/python -m unsloth_branding --verify; then
         echo "Refusing to start the container." >&2
@@ -119,7 +119,7 @@ rm -f "$JUPYTER_NOTE_FILE"
 mkdir -p "$(dirname "$JUPYTER_NOTE_FILE")"
 (umask 077 && printf '%s' "$JUPYTER_NOTE" > "$JUPYTER_NOTE_FILE")
 unset JUPYTER_PASSWORD
-# UNSLOTH_STUDIO_PASSWORD only sets the initial password (exit 1 if given later): root-only file, never supervisord's env.
+# UNSLOTH_STUDIO_PASSWORD only sets the initial password: root-only file, never supervisord's env.
 INITIAL_FILE="${UNSLOTH_STUDIO_INITIAL_PASSWORD_FILE:-/run/unsloth/studio-initial-password}"
 rm -f "$INITIAL_FILE"
 if unsloth-studio-run --stored; then

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Budget: 2x median rounded up to the next 0.5s, min 1.4x slowest median; raise it in the PR that needs it. Not a required check.
+# Budget: 2x median up to next 0.5s, min 1.4x slowest median; raise in the PR needing it. Not a required check.
 
 name: Startup profile
 
 on:
   pull_request:
     paths:
-      # main.py imports the whole backend tree at module scope.
       - 'studio/backend/**'
       - '!studio/backend/tests/**'
       # The launch phase spawns `unsloth studio --api-only`.

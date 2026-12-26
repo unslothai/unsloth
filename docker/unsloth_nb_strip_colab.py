@@ -23,7 +23,6 @@ import sys
 
 _INTRO_PREFIX = "to run this, press"
 
-# Baked tqdm widgets render stuck on "Loading widget...".
 _WIDGET_VIEW_MIME = "application/vnd.jupyter.widget-view+json"
 
 
@@ -38,7 +37,7 @@ def _is_intro_line(line):
 
 
 def _stage_metadata(staged, dest):
-    """Copy dest's mode and owner to the staged file, or os.replace can leave it root-owned. Best effort."""
+    """Without dest's mode and owner, os.replace can leave it root-owned."""
     try:
         st = os.stat(dest)
     except OSError:
@@ -180,7 +179,7 @@ def _write_state(state_path, lines):
 
 
 def _resume(path, rec):
-    """Finishes an interrupted publish, which would otherwise read as a user edit."""
+    """Finish an interrupted publish, which would otherwise read as a user edit."""
     st = _stage_clean(path)
     if st is None:
         return False
@@ -218,7 +217,6 @@ def _sha256(path):
 
 
 def _clean_marker(state_path):
-    """The key covers the state and these rules, so a change to either rechecks."""
     key = hashlib.sha256(_read(state_path) + b"\0" + _read(__file__)).hexdigest()
     return os.path.join(os.path.dirname(state_path), ".unsloth_sync_clean"), key.encode()
 
@@ -258,7 +256,7 @@ def _own_like(path, ref):
 
 
 def _create(path, data, mode, times):
-    """Rename into place: a half-written file would pass for the user's own."""
+    """A half-written file would pass for the user's own."""
     folder, name = os.path.split(path)
     _mkdirs(folder)
     tmp = os.path.join(folder, ".unsloth_nb_new." + name)
@@ -324,7 +322,7 @@ def populate(
                     except OSError:
                         have = None
                     if have is None or have not in (data, new):
-                        # Do not record user files, or the refresh reads them as pristine.
+                        # Recorded user files would look pristine to the refresh.
                         print(f"[unsloth-nb] kept existing user file: {path}")
                         continue
                     if new is not None and have == data:
@@ -341,7 +339,7 @@ def populate(
 
     lines = ["%s  %s" % (digest, rel) for rel, digest in records.items()]
     if os.path.isfile(state_path):
-        # A retry keeps the refresh's records, else notebooks read as user edits.
+        # Keep old records, else notebooks read as user edits.
         all_clean = False
         try:
             old = _read(state_path).decode("utf-8", "surrogateescape").split("\n")
@@ -382,7 +380,7 @@ def populate(
 
 
 def migrate(state_path, dest):
-    """Records each hash before publishing, so one lost state write cannot strand the set."""
+    """Record each hash before publishing, in case a state write is lost."""
     if _is_marked_clean(state_path):
         return 0
     try:
@@ -394,9 +392,9 @@ def migrate(state_path, dest):
     out = list(lines)
     changed = 0
     stopped = False
-    settled = True  # False once a read or write failed, so the next start looks again
+    settled = True  # False after an I/O failure: retry next start
     for i, line in enumerate(lines):
-        parts = line.split("  ", 1)  # `<sha256> <relpath>`, separated by two spaces
+        parts = line.split("  ", 1)
         if len(parts) != 2:
             continue
         rec, rel = parts
