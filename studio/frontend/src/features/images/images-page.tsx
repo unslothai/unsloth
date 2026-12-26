@@ -6597,6 +6597,7 @@ export function ImagesPage({
       const report = shouldReportGenerateError({
         message: msg,
         stopRequested: cancelRequested.current && cancelAcked.current,
+        onComputer: Boolean(hosted?.remote),
       });
       const offerAnyway = report && shouldOfferGenerateAnyway({ error: err, allowOversizedSent });
       // A queued compare retry would run after the grid ended, as a plain generation.
