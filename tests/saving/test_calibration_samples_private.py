@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The calibration samples of an FP8 / FP4 export are the user's text: only that user may read the copy."""
-
 import os
 import stat
 import tempfile

@@ -10937,7 +10937,7 @@ def _unsloth_save_compressed_tensors(
                 except Exception:
                     ds_to_save = calibration_dataset
                 calib_tmp = tempfile.mkdtemp(prefix = "unsloth-calib-")
-                # Inside the 0700 folder: a path save_to_disk makes itself follows the umask.
+                # Nested in the 0700 mkdtemp dir, which keeps save_to_disk's umask-driven modes private.
                 calib_kind, calib_value = "disk", os.path.join(calib_tmp, "dataset")
                 ds_to_save.save_to_disk(calib_value)
             else:
