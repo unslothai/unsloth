@@ -5914,6 +5914,18 @@ def test_a_question_leaves_many_missing_vectors_to_the_gap_after_the_reply(conn,
     assert calls and _vectors(conn, "later-vectors") == (93, 93)
 
 
+def test_a_question_embeds_for_a_moment_and_leaves_the_rest(conn, monkeypatch):
+    turns = _gap_thread("moment", 20, tag = "moment")
+    monkeypatch.setattr(conversation_archive, "_QUESTION_EMBED_S", 0)
+    calls = _counting_encoder(monkeypatch)
+    ready = []
+    for _question in range(3):
+        conversation_archive.archive_turns("moment", turns, None, turns, rest_later = True)
+        ready.append(_vectors(conn, "moment"))
+    assert ready == [(20, 8), (20, 16), (20, 20)]
+    assert len({text for call in calls for text in call}) == sum(map(len, calls)) == 20
+
+
 @pytest.mark.parametrize("n, at_once", [(20, 20), (90, 0)])
 def test_ready_vectors_of_many_turns_are_written_in_the_gap_too(conn, monkeypatch, n, at_once):
     turns = _gap_thread("ready-vectors", n, tag = "ready")
@@ -5935,7 +5947,7 @@ def test_the_gap_stores_no_turn_anew_and_ends_with_the_next_question(conn, monke
 
     thread_id = f"gap-ends-{end}"
     turns = _gap_thread(thread_id, 40, tag = "ends")
-    monkeypatch.setattr(conversation_archive, "_QUESTION_MAX_CHUNKS", 1)
+    monkeypatch.setattr(conversation_archive, "_QUESTION_MAX_TURNS", 1)
     evicted = (turns, None, turns)
     conversation_archive.archive_turns(thread_id, *evicted, rest_later = True)
     conversation_archive.note_branch(thread_id, turns, evicted = evicted)
