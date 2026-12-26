@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""FastLanguageModel hands load_in_fp8 / torchao checkpoints with offload_layers to FastModel, whose layers swap."""
 
 import json
 import types
@@ -131,7 +130,6 @@ def test_conversion_goes_through_host_ram_only_when_the_cards_are_too_small(
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(free))
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card: (free[card], 1000))
-    # 100 weights: 200 bytes in 16 bit.
     assert loader_utils._fp8_convert_in_host_ram(device_map, None, None, "m", False) == expected
     monkeypatch.setattr(_utils, "block_swap_takes_torchao", lambda: False)
     assert loader_utils._fp8_convert_in_host_ram(device_map, None, None, "m", False) is None

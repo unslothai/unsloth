@@ -3221,8 +3221,7 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
 
 
 def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
-    """The card to convert on when each converted layer must leave it at once, else None. Saving copies the converted
-    weights once more, so a conversion that stays on the cards takes about the size of the 16-bit model."""
+    """Card to convert on when the cards cannot hold the 16-bit model, else None (saving copies weights once more)."""
     from ._utils import block_swap_takes_torchao
 
     if DEVICE_TYPE_TORCH != "cuda" or not torch.cuda.is_available():
@@ -3239,7 +3238,7 @@ def _fp8_convert_in_host_ram(device_map, *model_args, **hub_kwargs):
             return None
         need = sum(2 * p.numel() for p in model.parameters())
     except Exception:
-        return None  # as before: from_pretrained reports what is wrong with the model
+        return None  # from_pretrained reports what is wrong with the model
     if sum(torch.cuda.mem_get_info(card)[0] for card in cards) >= 1.15 * need:
         return None
     return cards[0] if len(cards) == 1 else torch.cuda.current_device()

@@ -2814,7 +2814,7 @@ class FastLanguageModel(FastLlamaModel):
 
         _torchao_offload = _torchao_offload and _loaded_quant_method(model_config) == "torchao"
         if _torchao_offload:
-            model_type = None  # none of the llama paths below: FastModel offloads torchao layers
+            model_type = None
         if model_type == "llama":
             scaling_type = None
             if getattr(model_config, "rope_scaling", None) is not None:
