@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The RAG embedding model must pass the malware/pickle gate before it is persisted or
-loaded. A flagged repo (or any repo saved with force) previously reached
-SentenceTransformer unscanned, bypassing the normal model-load protections."""
+"""The embedding model must pass the malware/pickle gate before it is persisted or loaded."""
 
 from pathlib import Path
 import sys
@@ -206,7 +204,6 @@ def test_client_cannot_persist_an_unvalidated_gguf_repo(client, monkeypatch):
 
 
 def test_security_scan_uses_the_resolved_destination_backend(client, monkeypatch):
-    """The old backend may be llama while the selected model resolves to ST."""
     c, saved = client
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     monkeypatch.setattr(
@@ -453,7 +450,7 @@ def test_load_sink_allows_clean_model(monkeypatch):
 
 
 def test_sink_threads_ambient_token_into_scan(monkeypatch):
-    # a repo set via env has no request token; the scan must get the loader's token or fail open
+    # A repo set via env has no request token; the scan needs the loader's token or fails open.
     seen = {}
     mod = _types.ModuleType("utils.security")
     mod.security_load_subdirs = lambda name, token = None: (
@@ -543,7 +540,6 @@ def _erroring_plan(model, backend, error):
 
 
 def test_a_sentence_transformers_plan_error_is_refused_not_persisted(client, monkeypatch):
-    """Only llama destinations refused on plan.error; ST repos with no checkpoint were saved."""
     c, saved = client
     monkeypatch.setitem(sys.modules, "utils.security", _security_stub(blocked = False))
     import utils.models as models
@@ -564,7 +560,6 @@ def test_a_sentence_transformers_plan_error_is_refused_not_persisted(client, mon
 
 
 def test_forcing_over_a_failed_plan_stays_cache_only(client, monkeypatch):
-    """Forced save over a failed plan wrote no marker; loaders then fetched invisibly on index."""
     c, saved = client
     monkeypatch.setitem(sys.modules, "utils.security", _security_stub(blocked = False))
     monkeypatch.setattr(
@@ -600,7 +595,6 @@ def test_unload_is_offered_while_another_model_is_still_resident(client, monkeyp
 
 
 def test_the_resolved_repo_is_what_gets_verified_and_scanned(client, monkeypatch):
-    """The repo verified and scanned must be the resolved one, not the literal slashless alias."""
     from utils import utils as studio_utils
 
     monkeypatch.setattr(studio_utils, "hf_env_offline", lambda: False)
@@ -645,8 +639,7 @@ def test_the_resolved_repo_is_what_gets_verified_and_scanned(client, monkeypatch
 
 
 def test_a_llama_download_repo_is_not_used_as_the_scan_target(client, monkeypatch):
-    """Only the ST path may diverge: a llama download_repo is the GGUF companion,
-    which is not the repo whose pickles this gate is about."""
+    """Only the ST path may diverge: a llama download_repo is the GGUF companion."""
     c, _saved = client
     seen = {}
 
@@ -703,8 +696,7 @@ def test_offline_cached_acceptance_still_asks_who_is_asking(client, monkeypatch)
 
 
 def _custom_module_repo(tmp_path):
-    """A local embedding repo whose modules.json names a repo-hosted module class. Importing it
-    drops a marker file, so a test can tell whether the repo's code ran."""
+    """Importing the repo's module drops a marker file, showing whether repo code ran."""
     import json
 
     marker = tmp_path / "ran.txt"

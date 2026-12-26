@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-row AdaLN modulation and gated residual for MiniMax-H3 blocks via Triton, reading AdaLN rows through
-``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
-with explicit-rounding PTX (no FMA contraction); on ROCm plain fp32 ops built with ``enable_fp_fusion=False`` (every
-product is rounded to the activation dtype before its add, so there is nothing to contract either way). Engages per (device, dtype, hidden) only after a bit-exact check and
-a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs."""
+"""Per-row AdaLN modulation and gated residual, bit-identical to eager."""
 
 from __future__ import annotations
 
@@ -83,8 +79,7 @@ def _kernels() -> Any:
     import triton
     import triton.language as tl
 
-    # HIP (constexpr, ROCm launches only): no PTX on AMD, so plain IEEE fp32 ops (round to nearest even) built with
-    # enable_fp_fusion=False; the PTX branch is never compiled there. CUDA launches leave HIP at False.
+    # HIP has no PTX: plain fp32 ops, which must be built with enable_fp_fusion=False.
     @triton.jit
     def _mul_rn(a, b, HIP: tl.constexpr):
         if HIP:
@@ -207,8 +202,7 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
 
 
 def _on_card(t: Any) -> Any:
-    """Triton launches on the current device and stream: switch to the operand's card when another one is current
-    (a pooled or unpinned render thread on a multi-GPU host). Same card: no switch."""
+    """Triton launches on the current device, so switch to the operand's card."""
     import torch
 
     index = t.device.index
@@ -312,8 +306,7 @@ def _race_ms(fn: Any, reps: int = 7) -> float:
 
 
 def _check(device: Any, dtype: Any, dim: int) -> dict:
-    """Bit-exact check, then the timed race. Optional: any failure in either (an OOM from the probe's own tensors
-    on a tightly placed card, a JIT / launch / timing error) keeps the stock math and is never stored."""
+    """Any failure, OOM included, keeps the stock math and is never stored."""
     import torch
 
     exact = True
@@ -462,8 +455,7 @@ def verdict(x: Any) -> Optional[dict]:
 
 
 def _launch_failed(x: Any, exc: BaseException) -> None:
-    """A fused launch raised (e.g. a JIT on a cold Triton cache behind a stored winner): stock for this key until
-    the next install(). OOM propagates as from the stock math."""
+    """Keeps stock for this key until the next install(); OOM propagates."""
     import torch
 
     if isinstance(exc, torch.OutOfMemoryError):
@@ -493,8 +485,7 @@ def _use(x: Any, idx: Any, *tables: Any) -> bool:
 
 
 def _tracing() -> bool:
-    """Under torch.compile the stock math is traced as is: no ``STATS`` counters (a changing Python int is a
-    recompile guard) and no cold ``verdict`` probe (its lock and timing cannot be traced)."""
+    """Compile traces the stock math: STATS ints would be recompile guards and the probe cannot be traced."""
     try:
         return _thread_compiling()
     except Exception:  # noqa: BLE001

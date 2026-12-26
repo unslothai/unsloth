@@ -122,7 +122,6 @@ test("the result is only ever a number or undefined, never null", () => {
 });
 
 test("a zero window is passed through, not treated as absent", () => {
-  // `??` keeps 0 so a model serving no window does not fall through to a stale one.
   assert.equal(ragScopeContextLength({ isExternalRequest: false,
     loadedContextLength: 0, maxSeqLength: 8192 }), 0);
 });

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`studio/setup.sh` and `unsloth_cli` must pick the same uv cache, so both run over the same fixtures."""
-
 from __future__ import annotations
 
 import os
@@ -25,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 # Windows lacks os.geteuid and skipif decorators run at collection.
 _IS_ROOT = getattr(os, "geteuid", lambda: 1)() == 0
 
-# Sliced by name since setup.sh cannot be sourced; extraction is asserted.
+# Sliced by name since setup.sh cannot be sourced.
 _HELPERS = (
     "_uv_is_bucket_name",
     "_uv_cache_probe_writable",
@@ -149,8 +147,6 @@ _SHAPES = [
 
 @pytest.mark.parametrize("shape", _SHAPES)
 def test_both_implementations_agree_on_warmth(tmp_path, shape):
-    """Warmth decides WHICH cache is used, so a disagreement sends the two down different
-    caches for the same install."""
     cache = tmp_path / "uv"
     _build(cache, shape)
     assert _ask_shell("_uv_cache_warm", cache) is _studio()._uv_cache_has_packages(cache)
@@ -158,8 +154,6 @@ def test_both_implementations_agree_on_warmth(tmp_path, shape):
 
 @pytest.mark.parametrize("shape", _SHAPES)
 def test_both_implementations_agree_on_usability(tmp_path, shape):
-    """Usability decides whether a cache is handed to uv at all. One side accepting what the
-    other rejects means uv aborts on one entry point and not the other."""
     cache = tmp_path / "uv"
     _build(cache, shape)
     assert _ask_shell("_uv_cache_usable", cache) is _studio()._uv_cache_is_writable(cache)
@@ -169,11 +163,10 @@ def test_both_implementations_agree_on_usability(tmp_path, shape):
 @pytest.mark.parametrize(
     "store, usable",
     [
-        # Probed: `uv pip install` writes these, so a read-only one aborts uv.
         ("archive-v0", False),
         ("sdists-v9", False),
         ("git-v0", False),
-        # Measured on uv 0.10.7: install succeeds with these at 0555.
+        # uv 0.10.7 installs fine with these at 0555.
         ("osv-v0", True),
         ("binaries-v0", True),
         ("environments-v2", True),
@@ -198,16 +191,13 @@ def test_both_implementations_agree_on_which_stores_are_probed(tmp_path, store, 
 @pytest.mark.parametrize(
     "shard, usable",
     [
-        # uv rewrites index metadata on every resolve, so a read-only shard aborts it.
         ("simple-v20/pypi", False),
         ("wheels-v6/pypi", False),
-        # Content-addressed stores are only added to; uv works with them at 0555.
         ("interpreter-v4/abcd", True),
         ("archive-v0/pkg", True),
         # index/<hash> holds custom --index-url metadata; a 0555 one aborts uv 0.12.1.
         ("simple-v20/index/e1d141a6ca947dff", False),
         ("wheels-v6/index/e1d141a6ca947dff", False),
-        # Bounded: the per-package level below the hash was measured fine.
         ("wheels-v6/index/e1d141a6ca947dff/idna", True),
         ("simple-v20/pypi/deeper", True),
     ],

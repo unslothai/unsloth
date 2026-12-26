@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# _nvcc_meets_llama_minimum() from studio/setup.sh: llama.cpp needs CUDA toolkit >= 12.4.
+# llama.cpp needs CUDA toolkit >= 12.4.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -10,7 +10,6 @@ SETUP_SH="$SCRIPT_DIR/../../studio/setup.sh"
 _FUNC_FILE=$(mktemp)
 sed -n '/^_nvcc_meets_llama_minimum()/,/^}/p' "$SETUP_SH" > "$_FUNC_FILE"
 
-# Fake nvcc printing "release X.Y" in the canonical nvcc -V layout.
 make_mock_nvcc() {
     _ver=$1
     _dir=$(mktemp -d)

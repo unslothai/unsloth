@@ -23,9 +23,6 @@ def _fake_scaled_mm(
     calls: list,
     fp32_ok: bool = True,
 ):
-    """torch._scaled_mm as a Windows build has it (``rowwise_ok=False``): tensorwise (scalar scales) runs, row-wise
-    (2-D scales) raises the error the Windows wheels raise."""
-
     def scaled_mm(
         a,
         b,
@@ -54,7 +51,6 @@ def _fake_scaled_mm(
 
 @pytest.fixture
 def card(monkeypatch):
-    """An sm_120 CUDA card on a CPU host; ``card(rowwise_ok=...)`` installs its _scaled_mm and returns the call log."""
     monkeypatch.setattr(mo, "_GEMM_PROBE", {})
     monkeypatch.delenv(mo.GEMM_ENV, raising = False)
     monkeypatch.delenv(mo.ACT_SCALE_ENV, raising = False)
@@ -87,7 +83,6 @@ def test_without_the_rowwise_kernel_dynamic_runs_the_unit_scale_fallback(card, m
     }
     mo._GEMM_PROBE[0] = probe
     assert mo.fp8_gemm_runs(None, device = "cuda:0", act = "dynamic") is True
-    # the dynamic runtime is kept (before: it silently fell back to the static activation scales)
     monkeypatch.setenv(mo.ACT_SCALE_ENV, "dynamic")
     assert mo.modelopt_runtime(None) == mo.RUNTIME_DYNAMIC
     assert mo.gemm_route(0) == {
@@ -157,17 +152,14 @@ def test_the_unit_scale_forward_matches_the_rowwise_answer(card, monkeypatch, fp
     codes = (w / w_scale).clamp(-448, 448).to(torch.float8_e4m3fn)
     bias = torch.randn(n)
     layer = cls(k, n, codes, w_scale, 1.0, bias = bias, act = "dynamic", fast_accum = False)
-    # the CPU operands index as None: the layer sees this probe and believes it is on the card
     mo._GEMM_PROBE[None] = probe
     monkeypatch.setattr(layer, "_gemm", lambda x2: True)
     x = torch.randn(2, 300, k).to(torch.bfloat16)
     calls.clear()
     y = layer(x).float()
-    # never the row-wise kernel at forward time, only the tensorwise one at scale 1
     assert calls == ["tensorwise32" if fp32_ok else "tensorwise"]
     assert layer.gemm_calls == 1 and layer.unit_scale_calls == 1
     assert mo.fp8_gemm_calls(layer)["unit_scale"] == 1
-    # reference: the row-wise kernel's answer on the same codes
     x2 = x.reshape(-1, k)
     xq, s_x = layer._quantize_dynamic(x2)
     ref = (xq.float() * s_x) @ (codes.float() * w_scale).T + bias

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cold-card probe warm-up draws its operands from private seeded generators: it runs before the user's renders,
-so it must leave the default host and CUDA RNG exactly where they were. CPU only (launches and the card faked)."""
-
 from __future__ import annotations
 
 import pytest
@@ -29,10 +26,9 @@ def test_warm_operands_leave_the_default_cpu_rng_unchanged_and_repeat(monkeypatc
     cq._warm_rotq("cpu", 65, 512, "v2", (64, 4, 2))
     cq._warm_h16("cpu", 65, 512, "v1", False, True)
     assert torch.equal(torch.get_rng_state(), before)
-    assert torch.equal(a, cq._warm_input(65, 512, "cpu"))  # seeded: the same operand every time
+    assert torch.equal(a, cq._warm_input(65, 512, "cpu"))
     x, v = seen[-1]
-    assert not torch.equal(x, v)  # the SwiGLU gate and value differ
-    # what the user's next seeded draw sees is what it saw without a warm-up
+    assert not torch.equal(x, v)
     torch.manual_seed(123)
     expected = torch.randn(4)
     torch.manual_seed(123)
@@ -41,7 +37,6 @@ def test_warm_operands_leave_the_default_cpu_rng_unchanged_and_repeat(monkeypatc
 
 
 def test_every_warm_job_on_a_cuda_card_draws_from_a_private_generator(monkeypatch):
-    # Fake card: every CUDA draw is redirected to the host, and each must carry its own generator on the job's device.
     _no_launches(monkeypatch)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
@@ -68,7 +63,7 @@ def test_every_warm_job_on_a_cuda_card_draws_from_a_private_generator(monkeypatc
 
     monkeypatch.setattr(torch, "Generator", generator)
     monkeypatch.setattr(torch, "randn", randn)
-    # the producer job builds its inputs on the host, then moves them: keep them on the host here
+    # Keep the producer job's host inputs off CUDA here.
     real_to = torch.Tensor.to
     monkeypatch.setattr(
         torch.Tensor,

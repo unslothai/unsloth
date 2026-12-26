@@ -49,6 +49,7 @@ except ImportError:  # unsloth_zoo predates the scope
 
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
+from ._compute_device import compute_device
 from ._method_to_wrap import method_to_wrap
 from .rl_replacements import (
     _EXPERIMENTAL_FAST_GENERATE,
@@ -906,7 +907,8 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 unsloth_default_ddp_find_unused_parameters(args, model)
             except Exception:
                 pass
-        super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        from unsloth.import_fixes import naming_an_empty_dataset
+        with naming_an_empty_dataset(locals().get("train_dataset")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
         if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
             try:
                 from unsloth.utils.nonfinite_debug import install_nonfinite_debug
@@ -3974,11 +3976,17 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 )
             extra_args += max_length_check
         elif trainer_file in ("dpo_trainer", "kto_trainer", "orpo_trainer", "cpo_trainer"):
+            if "images" not in old_RLTrainer_source:
+                # ORPO and CPO (SimPO) everywhere, KTO before TRL 1.6: their rows go through the text tokenizer alone.
+                extra_args += (
+                    "from unsloth._unread_pictures import refuse_unread_pictures\n"
+                    f"refuse_unread_pictures('{RLTrainer_name}', model, train_dataset, eval_dataset)\n"
+                )
             if trainer_file == "dpo_trainer":
                 extra_args += (
                     "if getattr(args, 'padding_free', False) is True:\n"
                     "    from unsloth._packed_rows import _dpo_padding_free_allowed\n"
-                    "    args.padding_free = _dpo_padding_free_allowed(model)\n"
+                    "    args.padding_free = _dpo_padding_free_allowed(model, locals())\n"
                 )
             # The fast forward cuts input_ids to model.max_seq_length but these trainers build labels at args.max_length, so a longer row crashes the logps gather.
             extra_args += (
@@ -6446,8 +6454,8 @@ def _text_prepended_position_ids(position_ids):
 class _CompiledBlockCheck:
     """Hooks run each block inside the model's forward, where hybrid mixers still know the document borders."""
 
-    def __init__(self, blocks, first, compiled):
-        self.first, self.compiled, self.honored = first, compiled, True
+    def __init__(self, blocks, length, compiled):
+        self.length, self.compiled, self.honored = length, compiled, True
         self.row, self.packed, self.moved = None, {}, {}
         self.hooks = [
             block.register_forward_hook(self, with_kwargs = True, prepend = True) for block in blocks
@@ -6455,7 +6463,7 @@ class _CompiledBlockCheck:
 
     def second(self, out):
         out = out[0] if isinstance(out, (tuple, list)) else out
-        return out[..., self.first :, :].float()
+        return out[..., -self.length :, :].float()
 
     def run(self, block, hidden_states, args, kwargs):
         shared = kwargs.get("shared_kv_states")
@@ -6483,6 +6491,56 @@ class _CompiledBlockCheck:
             self.honored &= bool(leak.abs().mean() <= 0.2 * control)
 
 
+class _LayerCheck(_CompiledBlockCheck):
+    """The same question for every decoder layer by itself, on the input it had in the packed row."""
+
+    def __init__(self, backbone, length):
+        lists = [getattr(module, "layers", None) for module in backbone.modules()]
+        layers = [x for layers in lists if isinstance(layers, torch.nn.ModuleList) for x in layers]
+        super().__init__(dict.fromkeys(layers), length, None)
+        self.leaks, self.same_inputs = {}, True
+
+    def __call__(self, block, args, kwargs, out):
+        if self.row != "alone":
+            return super().__call__(block, args, kwargs, out)
+        hidden_states, packed = self.packed[block]
+        hidden_states = hidden_states[..., -self.length :, :]
+        start = (args[0] if args else kwargs["hidden_states"]).float()
+        gap = (hidden_states.float() - start).abs().mean()
+        self.same_inputs &= bool(gap <= 1e-3 * start.abs().mean())
+        self.leaks[block] = self.run(block, hidden_states, args, kwargs) - packed
+        # Go on from the packed row's values: a mix outside the layers then shows in the next input or the output.
+        if isinstance(out, (tuple, list)):
+            return type(out)([packed.to(out[0].dtype, copy = True), *out[1:]])
+        return packed.to(out.dtype, copy = True)
+
+    def apart(self):
+        return bool(
+            self.same_inputs and self.leaks and self.leaks.keys() == self.moved.keys()
+        ) and all(
+            bool(leak.abs().mean() <= 0.2 * self.moved[block].abs().mean())
+            for block, leak in self.leaks.items()
+        )
+
+
+def _same_on_every_rank(backbone):
+    """Each forward of a split model is a collective, so a step of the check holds only if it holds on every rank: rounding differs per rank under expert parallel."""
+    dist = torch.distributed
+    if not (dist.is_available() and dist.is_initialized()):
+        return bool
+    from . import ep_native, tp_native
+
+    if not (
+        tp_native.is_tensor_parallel(backbone)
+        or ep_native.is_expert_parallel(backbone)
+        or ep_native._ep_params(backbone)
+    ):
+        return bool
+    from ..context_parallel import _all_processes_agree
+
+    return lambda flag: _all_processes_agree(bool(flag), compute_device(backbone))
+
+
 @torch.no_grad()
 def _packing_honored(
     backbone,
@@ -6496,12 +6554,13 @@ def _packing_honored(
     params = next(backbone.parameters(), None)
     if params is None:
         return False
-    device = params.device
+    device = compute_device(backbone)
     config = getattr(backbone, "config", None)
     text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
     vocab = int(getattr(text_config, "vocab_size", 0) or 0)
     if vocab < 20:
         return False
+    agreed = _same_on_every_rank(backbone)
     generator = torch.Generator().manual_seed(3407)
     first, second = 24, 20
     ids = torch.randint(10, min(vocab, 32000), (1, first + second), generator = generator).to(device)
@@ -6520,6 +6579,9 @@ def _packing_honored(
     for module in backbone.modules():
         if isinstance(module, torch.nn.modules.dropout._DropoutNd):
             module.training = False
+            # GPT-2's attention takes only the rate from its Dropout module.
+            rates.append((module, "p", module.p))
+            module.p = 0.0
         # Functional dropout (`p = self.attention_dropout if self.training`, Seed-OSS's residual_dropout).
         for attr, value in list(vars(module).items()):
             if "dropout" in attr and type(value) is float and value > 0:
@@ -6553,7 +6615,7 @@ def _packing_honored(
     # Compiling every block for these short rows took minutes: the model runs uncompiled, one block per kind compiles.
     blocks = getattr(block_compile, "compiled_block_kinds", lambda model: [])(backbone)
     stock = functools.partial(quiet, stock = True) if blocks else quiet
-    check = _CompiledBlockCheck(blocks, first, quiet) if blocks and compiled_blocks else None
+    check = _CompiledBlockCheck(blocks, second, quiet) if blocks and compiled_blocks else None
     try:
         arange = lambda n: torch.arange(n, device = device)[None]
         positions = torch.cat([arange(first), arange(second)], dim = 1)
@@ -6564,15 +6626,55 @@ def _packing_honored(
             with stock():
                 return hidden(*inputs)[0]
 
-        packed = run("packed", ids, positions, [first, second])[first:]
-        alone = run(None, ids[:, first:], arange(second), [second])
-        crossed = run("crossed", ids, arange(first + second), [first + second])[first:]
+        def three_rows():
+            packed = run("packed", ids, positions, [first, second])[first:]
+            alone = run("alone", ids[:, first:], arange(second), [second])
+            return (
+                packed,
+                alone,
+                run("crossed", ids, arange(first + second), [first + second])[first:],
+            )
+
+        def first_text_stays_out():
+            # Another first text, all else unchanged. `control` below also moves the second text to later positions:
+            # learned positions make that so large that a full leak was 0.01 of it (BigBird, GPT-1, RemBERT, XLM).
+            other = ids.clone()
+            other[:, :first] = 10 + (ids[:, :first] - 10 + 7) % (min(vocab, 32000) - 10)
+            moved = run(None, other, positions, [first, second])[first:] - packed
+            if agreed(not moved.any()):
+                return True
+            free = run(None, other, arange(first + second), [first + second])[first:] - crossed
+            return agreed(moved.abs().mean() <= 0.2 * free.abs().mean())
+
+        packed, alone, crossed = three_rows()
         leak = (packed - alone).abs().mean()
         control = (crossed - alone).abs().mean()
-        honored = bool(torch.isfinite(leak)) and bool(control > 0) and bool(leak <= 0.2 * control)
+        measured = agreed(bool(torch.isfinite(leak)) and bool(control > 0))
+        honored = measured and agreed(leak <= 0.2 * control) and first_text_stays_out()
+        if measured and not honored:
+            # Rounding depends on the row's shape and can send tokens to other experts, more with every layer
+            # (Gemma 4 26B copies in bf16: 0.2 to 0.6 of the control). Layer by layer it cannot add up.
+            compiled_check = check
+            if check is not None:
+                check.row = None  # its hooks stay on the layers for the compiled row below
+            try:
+                check = _LayerCheck(backbone, second)
+                packed, alone, _ = three_rows()
+                gap = (packed - alone).abs().mean()
+                honored = check.apart() and bool(gap <= 0.01 * packed.abs().mean())
+            except Exception as error:
+                honored = False
+                logger.info(
+                    f"Unsloth: packed-row check of single layers failed ({type(error).__name__}: {error})."
+                )
+            finally:
+                for hook in check.hooks if check is not compiled_check else ():
+                    hook.remove()
+                check = compiled_check
+            honored = agreed(honored)
         if honored and check is not None:
             run("compiled", ids, positions, [first, second])
-            honored = check.honored
+            honored = agreed(check.honored)
     finally:
         for hook in check.hooks if check is not None else ():
             hook.remove()
