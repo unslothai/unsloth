@@ -218,3 +218,34 @@ def test_the_state_of_a_gguf_base_adds_the_lora_first():
     # Outside training the packed kernels, which take no LoRA term, keep short prompts.
     plain = state.matmul(x, packed).addmm_(xa, bt, alpha = 0.5)
     assert torch.equal(state.lora_first(x, packed, xa, bt, 0.5), plain)
+
+
+def _chain(depth = 5):
+    model = torch.nn.Sequential(*[_gguf("Q4_K", seed) for seed in range(depth)])
+    targets = [str(i) for i in range(depth)]
+    model = peft.get_peft_model(model, peft.LoraConfig(r = 8, target_modules = targets))
+    assert gp.mark_gguf_fused_lora(model) == depth
+    for layer in model.base_model.model:
+        layer.base_layer.__dict__["_unsloth_gguf_int8_codes"] = ()
+    return model.train()
+
+
+def test_every_int8_layer_of_a_chain_takes_the_fused_op(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GGUF_FUSED_LORA", "auto")
+    model = _chain()
+    _run(model, *_data(16))
+    assert dict(FL.PACKED_GGUF_LORA_STATS) == {"fused": 5}
+
+
+def test_a_layer_the_active_adapter_does_not_target_runs_its_base(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GGUF_FUSED_LORA", "auto")
+    model = _chain()
+    model.add_adapter("second", peft.LoraConfig(r = 4, target_modules = ["1", "3"]))
+    model.set_adapter("second")
+    x, dy = _data(16)
+    y, dx = _run(model, x, dy)
+    assert FL.PACKED_GGUF_LORA_STATS["fused"] == 2
+    assert y.isfinite().all() and dx.isfinite().all()
+    first = model.base_model.model[0]
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        assert torch.equal(first(x), first.base_layer(x))

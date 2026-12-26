@@ -2449,7 +2449,9 @@ def packed_gguf_lora_forward(proj, x, args, kwargs):
         kind = "cuda" if x.is_cuda else x.device.type
         dtype = torch.get_autocast_dtype(kind) if torch.is_autocast_enabled(kind) else x.dtype
         extras = _lora_dropout_and_bias((proj,), x) if dtype is torch.bfloat16 else None
-        W, W_quant, A, B, S = get_lora_parameters(proj)
+        # None also when the active adapter does not target this layer: it has no A or B to read.
+        if extras is not None:
+            W, W_quant, A, B, S = get_lora_parameters(proj)
         if (
             extras is None
             or extras[0] is not None
