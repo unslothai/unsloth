@@ -84,8 +84,14 @@ def _probe(key: str) -> None:
         _readings[key] = (time.monotonic(), reading)
 
 
+def expire_models_disk_reading() -> None:
+    with _lock:
+        for key, (_at, reading) in list(_readings.items()):
+            _readings[key] = (None, reading)
+
+
 def cached_models_disk_usage() -> Optional[dict]:
-    """A hung NFS/SMB statvfs blocks, so probe off-thread."""
+    """Probe off-thread: NFS/SMB statvfs can hang."""
     key = _cache_key()
     with _lock:
         at, reading = _readings.get(key, (None, None))

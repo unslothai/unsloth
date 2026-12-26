@@ -23,7 +23,6 @@ export const DEFAULT_REAP_SETTINGS: ReapSettings = {
   dataset: "",
 };
 
-/** Round half to even, like Python. */
 function roundHalfEven(x: number): number {
   const floor = Math.floor(x);
   const diff = x - floor;

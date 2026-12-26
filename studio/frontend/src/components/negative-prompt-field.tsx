@@ -41,7 +41,7 @@ export function NegativePromptField({
         </button>
         <button
           type="button"
-          // Decorative: the labelled button above is the accessible toggle.
+          // Decorative: the button above is the accessible toggle.
           aria-hidden={true}
           tabIndex={-1}
           onClick={() => onOpenChange(!open)}

@@ -24,7 +24,7 @@ def is_published_id(model: object) -> bool:
 
 
 def uses_grant(payload) -> bool:
-    """A connected Unsloth publishes the same kind of id; routed there, it is the provider's own model."""
+    """A connected Unsloth publishes such ids too; routed there, it is the provider's own model."""
     routed = payload.provider_id or payload.provider_type
     return is_published_id(payload.model) and not (
         routed and payload.external_model == payload.model

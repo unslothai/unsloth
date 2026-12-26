@@ -1,7 +1,6 @@
 name: Announce Release on Discord
 
-# Release Desktop (release-desktop.yml) announces each release once it is published;
-# this workflow only (re)announces a release by hand.
+# release-desktop.yml announces each release; this workflow only (re)announces one by hand.
 on:
   workflow_dispatch:
     inputs:

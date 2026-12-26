@@ -16,7 +16,6 @@ export function missingDecisionColumns(columns: readonly string[]): string[] {
   return missing;
 }
 
-// A failed format check can't block decision JSON.
 export async function checkDecisionDatasetColumns(
   check: () => Promise<{ columns: readonly string[] } | null>,
   uploadedFile: string | null,

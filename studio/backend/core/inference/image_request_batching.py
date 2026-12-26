@@ -94,7 +94,7 @@ class _Member:
     check: Optional[Callable[[], None]] = None
     # Until this is True the member counts as a holder of the slot its call runs under.
     stopped: Optional[Callable[[], bool]] = None
-    # A queued job has its own Stop, not shared with other requests of its account.
+    # A queued job's Stop is not shared with its account's other requests.
     own_stop: bool = False
 
 
@@ -433,7 +433,6 @@ async def _generate_once(
         except BaseException as exc:
             if isinstance(exc, Exception) and shared_outcome(exc):
                 _share(exc, batch.members[1:], batch.members[0])
-            # Nothing ran: the rest coalesce again behind the slot, not each alone.
             left_out = {id(member) for member in batch.members[1:] if member.prompt.strip()}
             raise
         _close(batch)
@@ -446,7 +445,6 @@ async def _generate_once(
                     member.future.cancel()
                     trace.count("dropped_before_call")
         leader = batch.members[0]
-        # A blank prompt fails the whole call: render it alone.
         if not leader.prompt.strip():
             trace.fallback("blank prompt")
             return None

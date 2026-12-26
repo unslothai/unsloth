@@ -11,7 +11,7 @@ export function generatorName(repoId: string, filename?: string | null): string 
   return filename ? `${repoId}:${filename}` : repoId;
 }
 
-/** Skips the colon of a Windows drive path. */
+/** Skips a Windows drive path's colon. */
 export function generatorRepo(generator: string): string {
   const colon = generator.indexOf(":", /^[A-Za-z]:[\\/]/.test(generator) ? 2 : 0);
   return colon < 0 ? generator : generator.slice(0, colon);

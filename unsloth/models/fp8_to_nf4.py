@@ -305,10 +305,9 @@ def maybe_arm_fp8_to_nf4(
     try:
         stripped = []
         for holder in holders:
-            if (
-                str((_quant_dict(holder.quantization_config) or {}).get("quant_method", "")).lower()
-                == "fp8"
-            ):
+            # Gemma 4's text config can be a proxy for the root. Removing the root entry clears both.
+            current = _quant_dict(getattr(holder, "quantization_config", None))
+            if str((current or {}).get("quant_method", "")).lower() == "fp8":
                 stripped.append(holder is not config)
                 try:
                     delattr(holder, "quantization_config")

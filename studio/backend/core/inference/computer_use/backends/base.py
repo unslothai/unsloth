@@ -108,7 +108,7 @@ class Backend:
         raise NotImplementedError
 
     def scroll(self, dx: int, dy: int) -> None:
-        """Notches: positive dy scrolls down, positive dx right."""
+        """Notches: positive dy is down, positive dx right."""
         raise NotImplementedError
 
     def key(self, mods: tuple[str, ...], key: Optional[str]) -> None:

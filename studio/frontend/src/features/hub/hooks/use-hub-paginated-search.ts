@@ -29,7 +29,7 @@ const BATCH = 48;
 export const MAX_RAW_ITEMS_PER_BATCH = BATCH * 4;
 type BusyKind = "initial" | "more";
 
-/** Calls blocked by this gap queue a trailing fire so starved filters keep paginating. */
+/** Calls blocked by this gap queue a trailing fire, or filters starve. */
 const MIN_FETCH_INTERVAL_MS = 350;
 
 // Mirrors the modelInfo TTL in hf-cache.ts.
@@ -67,7 +67,7 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
-// SDK error messages include the request URL with the user's search query.
+// SDK errors include the URL with the user's query.
 function hubErrorText(err: unknown, fallback: string): string {
   return err instanceof Error
     ? sanitizeHubErrorMessage(err.message)
@@ -254,7 +254,7 @@ export function useHubPaginatedSearch<T>(
           busyRef.current = false;
           busyKindRef.current = null;
           revalidatingRef.current = false;
-          // A refresh changes no loading flag, so a sentinel in view would not ask again.
+          // A refresh flips no loading flag, so the in-view sentinel won't re-ask.
           const owed = refreshed && pageAfterRefreshRef.current;
           if (revalidate && (queuedAfterBusyRef.current || owed)) {
             queuedAfterBusyRef.current = false;
@@ -298,7 +298,7 @@ export function useHubPaginatedSearch<T>(
       return false;
     }
 
-    // A thrown generator returns done, clearing hasMore and hiding the error; restart it.
+    // A thrown generator reports done, hiding the error; restart it.
     if (iterDeadRef.current) {
       queuedAfterBusyRef.current = false;
       queuedWhileHiddenRef.current = false;

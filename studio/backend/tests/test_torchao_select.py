@@ -51,7 +51,7 @@ def _load_module(monkeypatch):
         ("2.99.0", "torchao==0.18.0"),
         ("2.12.0+cu126", "torchao==0.18.0"),
         ("2.12.0.dev20260801+cu132", "torchao==0.18.0"),
-        # torchao 0.15.0 is the floor for diffusers 0.41's unconditional import (#13244).
+        # 0.15.0 is the floor for diffusers 0.41's unconditional import (#13244).
         ("2.9.0+cu126", "torchao==0.15.0"),
         ("2.9.0+cu128", "torchao==0.15.0"),
         ("2.9.1", "torchao==0.15.0"),

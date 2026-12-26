@@ -98,8 +98,10 @@ def _answer_text(value: Any, column: Any = None) -> str:
         return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
-    if isinstance(value, dict) and "content" not in value:
-        answer = value.get("value", value.get("text"))
+    if isinstance(value, dict) and value.get("content") is None:
+        answer = value.get("value")
+        if answer is None:
+            answer = value.get("text")
         value = _nested_answer(value) if answer is None else answer
     if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
         value = next((v for v in value if v is not None and str(v).strip()), None)
@@ -156,9 +158,10 @@ def _last_line(text: str) -> Optional[str]:
     return lines[-1] if lines else None
 
 
-_NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+_NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+_LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_POWER = rf"(?:\${_EXPONENT}\$|{_EXPONENT})"
 _UNIT = (
@@ -275,6 +278,7 @@ def _power_of_ten_value(match) -> Optional[float]:
 def _trailing_power_of_ten(text: str):
     """The match whose exponent is the last number, else None."""
     text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
+    text = _LATEX_GROUP_COMMA.sub(",", text)
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
@@ -286,7 +290,7 @@ def _trailing_power_of_ten(text: str):
     return None
 
 
-def _trailing_fraction(text: str, number_end: int):
+def _trailing_fraction(text: str, number_end: int) -> Optional[tuple[int, Optional[float]]]:
     for match in _FRACTION.finditer(text):
         top, bottom, sign, latex_top, latex_bottom = match.groups()
         if match.end(2 if top is not None else 5) != number_end:
@@ -295,10 +299,10 @@ def _trailing_fraction(text: str, number_end: int):
             top, bottom = latex_top, latex_bottom
         try:
             value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
-            return -value if sign == "-" else value
+            return match.start(), -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
-            return None
-    return False
+            return match.start(), None
+    return None
 
 
 # Matched against a whole factor, so a subexpression never replaces a sum.
@@ -386,6 +390,7 @@ def parse_number(value: Any) -> Optional[float]:
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
     text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
+    text = _LATEX_GROUP_COMMA.sub(",", text)
     last = None
     for last in _NUMBER.finditer(text):
         pass
@@ -403,8 +408,10 @@ def parse_number(value: Any) -> Optional[float]:
         # _NUMBER also consumes punctuation after a denominator, as in "1/2, or half".
         number_end = last.start() + len(last.group().rstrip(","))
         fraction = _trailing_fraction(text, number_end)
-        if fraction is not False:
-            return fraction
+        if fraction is not None:
+            start, number = fraction
+            if number is None:
+                return None
     if number is None:
         try:
             number = float(last.group().replace(",", ""))
@@ -1104,24 +1111,24 @@ def build_prompt_dataset(
 
     def _row(example):
         prompt = example[prompt_col]
-        reading = pair in _READING_PAIRS
-        if pair and not reading:
+        if pair == _ALPACA_PROMPT:
             prefix = _content_text(example[pair[0]]).strip()
-            body = _content_text(prompt).strip()
-            if body or pair == _ALPACA_PROMPT:
-                prompt = f"{prefix}\n\n{body}".strip()
+            prompt = f"{prefix}\n\n{_content_text(prompt).strip()}".strip()
+        elif pair == _CONTEXT_QA:
+            prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
             # The keyword changes the datasets.map cache key, so cached "A. A ) 14" rows are rebuilt.
             prompt = _with_choices(prompt, example[choice[-1]], kind = choice.labels)
-        # An article can mention every option without listing their labels. Check the question alone.
-        if reading and isinstance(prompt, str) and prompt.strip():
+        # The context can mention every option without listing its label.
+        if pair and pair != _ALPACA_PROMPT and isinstance(prompt, str) and prompt.strip():
             prefix = _content_text(example[pair[0]]).strip()
-            if prefix and prefix not in example[prompt_col]:
+            if prefix and (pair == _CONTEXT_QA or prefix not in example[prompt_col]):
                 prompt = f"{prefix}\n\n{prompt.strip()}"
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            out["answer"] = _answer_text(example[answer_col], answer_col)
+            # The keyword invalidates cached maps that dropped answers from null-padded structs.
+            out["answer"] = _answer_text(example[answer_col], column = answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         if keeps_tools:

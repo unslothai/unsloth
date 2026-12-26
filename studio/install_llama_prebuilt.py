@@ -181,7 +181,7 @@ if platform.system() == "Windows":
 
 
 def _hip_sdk_hipinfo() -> str | None:
-    """AMD torch wheels ship an unsigned hipinfo.exe that Smart App Control blocks; skip our own."""
+    """AMD torch wheels' unsigned hipinfo.exe trips Smart App Control; skip ours."""
     _own = [
         os.path.normcase(os.path.abspath(d)) + os.sep
         for d in (sys.prefix, os.path.dirname(sys.executable or ""))

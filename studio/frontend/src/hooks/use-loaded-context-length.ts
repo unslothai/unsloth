@@ -6,7 +6,7 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { loadedContextFields } from "@/features/model-picker/model-config/per-model-config";
 import { useEffect, useState } from "react";
 
-/** Asks the server if the Chat store lacks it. */
+/** Asks the server when the store lacks it. */
 export function useLoadedContextLength(): number | null {
   const storeContextLength = useChatRuntimeStore((s) => s.loadedContextLength);
   const [statusContextLength, setStatusContextLength] = useState<number | null>(null);

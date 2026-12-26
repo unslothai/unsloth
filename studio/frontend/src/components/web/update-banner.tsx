@@ -91,7 +91,7 @@ export function WebUpdateBanner({
           )}
           data-testid="web-update-banner"
         >
-          {/* No min-h-0 or overflow-hidden: either would zero this box's automatic minimum height. */}
+          {/* No min-h-0 or overflow-hidden: either zeroes the box's automatic min height. */}
           <div className="toast-surface relative flex max-h-[calc(100dvh_-_2rem)] grow flex-col rounded-2xl bg-white px-5 pb-4 pt-5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
 
             <button

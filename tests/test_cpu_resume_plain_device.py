@@ -14,7 +14,7 @@ _CPU_INIT = Path(__file__).resolve().parents[1] / "unsloth" / "_cpu_init.py"
 
 
 def _plain_cpu_device():
-    # Importing _cpu_init would install the whole CPU backend in this process.
+    # Importing _cpu_init would install the whole CPU backend here.
     tree = ast.parse(_CPU_INIT.read_text(encoding = "utf-8"))
     tree.body = [n for n in tree.body if getattr(n, "name", None) == "_plain_cpu_device"]
     scope = {"contextlib": contextlib, "torch": torch}

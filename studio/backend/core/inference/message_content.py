@@ -54,7 +54,6 @@ def pasted_text_body(text: str) -> str:
 
 
 def message_text_with_pastes(message: Any) -> str:
-    """Includes pasted attachment bodies, since a paste-only turn reads as empty from content alone."""
     if not isinstance(message, dict):
         return ""
     parts = [content_to_text(message.get("content"))]
@@ -94,7 +93,7 @@ def with_attachments(message: dict) -> Any:
 
 
 def is_injected(message: dict, prefixes: tuple[str, ...] = ("rag_auto_", "conv_recall_")) -> bool:
-    """An automatic search or recall: retrieved passages, so archiving them would self-feed the index."""
+    """Automatic search or recall: archiving retrieved passages would self-feed the index."""
     ids = [message.get("tool_call_id")]
     ids += [(call or {}).get("id") for call in message.get("tool_calls") or ()]
     return any(str(value or "").startswith(prefixes) for value in ids)

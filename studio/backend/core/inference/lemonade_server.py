@@ -56,10 +56,13 @@ _CONFIG_OVERRIDES: dict[str, Any] = {
 
 # The freed port can be taken before lemond binds it.
 _START_ATTEMPTS = 3
+_READY_POLL_S = 0.05
+# Windows retries a refused loopback connect every 0.5 s: asking again finds a new listener sooner.
+_CONNECT_WAIT_S = 0.05
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
-    # Never a bare 10048, which can be a port.
-    r"|(?:winerror|errno|error)\s*:?\s*10048\b",
+    # Never a bare 10048, which can be a port. 10013: the holder has the wildcard address on Windows.
+    r"|(?:winerror|errno|error)\s*:?\s*100(?:48|13)\b",
     re.IGNORECASE,
 )
 
@@ -111,7 +114,6 @@ class LemonadeServer:
         self.cache_dir = Path(cache_dir)
         self.config_dir = Path(config_dir)
         self.flm_model_dir = Path(flm_model_dir)
-        # None keeps FastFlowLM's own model_list.json.
         self.flm_config_path = Path(flm_config_path) if flm_config_path else None
         self.flm_binary = flm_binary
         self.port: Optional[int] = None
@@ -321,12 +323,10 @@ class LemonadeServer:
         env = child_env_without_native_path_secret()
         try:
             from utils.hf_cache_settings import get_hf_cache_paths
-
-            # HF_HUB_CACHE may have changed since startup.
             env = get_hf_cache_paths().child_env(env)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not read the Hugging Face cache setting for lemond: %s", exc)
-        # Lemonade CI mode forces debug even when config.json specifies info.
+        # Lemonade CI mode forces debug over config.json.
         env.pop("LEMONADE_CI_MODE", None)
         env["LEMONADE_API_KEY"] = api_key
         env["FLM_MODEL_PATH"] = str(self.flm_model_dir)
@@ -473,10 +473,22 @@ class LemonadeServer:
             log_file.close()
 
     def _wait_ready(self, timeout: float) -> bool:
+        from core.inference.llama_cpp import LlamaCppBackend
+        from core.inference.managed_engine import _port_accepts
+
         deadline = time.monotonic() + timeout
+        owned = False
         while time.monotonic() < deadline:
             if not self.is_alive() or self._stop_requested.is_set():
                 return False
+            # The port was free until lemond bound it: send the key only to our own listener.
+            owned = owned or (
+                _port_accepts(self.base_url, timeout = _CONNECT_WAIT_S)
+                and LlamaCppBackend._health_listener_is_ours(self._process, self.port)
+            )
+            if not owned:
+                time.sleep(_READY_POLL_S)
+                continue
             try:
                 response = self._client.get(
                     f"{self.base_url}/v1/health", headers = self.headers(), timeout = 2.0
@@ -485,7 +497,7 @@ class LemonadeServer:
                     return True
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException):
                 pass
-            time.sleep(0.25)
+            time.sleep(_READY_POLL_S)
         return False
 
     def request(
@@ -557,7 +569,7 @@ class LemonadeServer:
         if proc is None:
             return
         try:
-            # Kill descendants too: flm.exe survives its parent on Windows.
+            # flm.exe survives its parent on Windows.
             terminate_pid(proc.pid, timeout = 10.0, owner_verified = True)
             proc.wait(timeout = 10)
         except Exception as exc:  # noqa: BLE001 -- best-effort teardown

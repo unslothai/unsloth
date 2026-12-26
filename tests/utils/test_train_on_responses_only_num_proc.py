@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""To the zoo, None means auto-size, not in-process; an explicit count disables its small-split guard."""
+"""To the zoo, None means auto-size, not in-process; explicit counts skip its small-split guard."""
 
 import importlib.util
 import re
@@ -55,7 +55,7 @@ SMALL = dnp.ZOO_MIN_ROWS_FOR_MULTIPROC - 1
 def _reset(monkeypatch):
     dnp.reset_warning_state()
     monkeypatch.delenv(dnp.NUM_PROC_ENV_VAR, raising = False)
-    # Reaching AUTO_NUM_PROC_CAP needs >= 2 * AUTO_NUM_PROC_CAP usable CPUs.
+    # AUTO_NUM_PROC_CAP needs >= 2 * AUTO_NUM_PROC_CAP usable CPUs.
     pytest.importorskip("psutil")
     monkeypatch.setattr(dnp, "_usable_cpus", lambda: 64)
     monkeypatch.setattr(dnp, "_affordable_workers", lambda: 1000)
@@ -66,7 +66,7 @@ def _reset(monkeypatch):
 
 
 def _zoo_source():
-    """Read off disk: importing unsloth_zoo pulls in torch, which may not load here."""
+    """Read off disk: importing unsloth_zoo imports torch, which may fail here."""
     spec = importlib.util.find_spec("unsloth_zoo")
     locations = list(getattr(spec, "submodule_search_locations", None) or [])
     if spec is None or not locations:

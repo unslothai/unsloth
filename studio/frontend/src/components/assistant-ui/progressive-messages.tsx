@@ -118,7 +118,7 @@ export async function completeProgressiveMounts(
   const wanted = () =>
     [...activeWindows].filter((entry) =>
       wants === undefined || wants(entry.viewportRef.current));
-  // Trust a never-filled set as empty only after the deadline: threads still loading history look empty too.
+  // A never-filled set counts as empty only after the deadline: threads loading history look empty too.
   const deadline = Date.now() + PROGRESSIVE_MOUNT_SEARCH_MS;
   let observed = false;
   for (;;) {

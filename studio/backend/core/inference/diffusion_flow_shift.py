@@ -68,7 +68,7 @@ def scheduler_flow_shift(scheduler: Any) -> Optional[float]:
     ):
         return None
     if "flow_shift" in keys:
-        # UniPC / DPM-Solver: flow_shift only moves the grid on flow sigmas.
+        # flow_shift only moves the grid on flow sigmas.
         return _shift_number(config.get("flow_shift")) if config.get("use_flow_sigmas") else None
     if "shift" in keys:
         # FlowMatchEuler / MiniMax-H3 keep a per-request set_shift() value behind the ``shift`` property.
@@ -193,7 +193,7 @@ def install_sample_sigmas(
 
 
 def sd_cpp_sample_sigmas(grid: tuple[float, ...], steps: int) -> list[float]:
-    """sd.cpp samples custom sigmas verbatim, so it needs the terminal 0 itself."""
+    """sd.cpp samples custom sigmas verbatim, so it needs the terminal 0."""
     return [*sample_sigmas_for_steps(grid, steps), 0.0]
 
 
@@ -300,7 +300,6 @@ def shift_control(node: Optional[str], scheduler: Any) -> Optional[dict]:
         base, top = COMFY_FLUX_BASE_SHIFT, COMFY_FLUX_MAX_SHIFT
         try:
             if not config.get("use_dynamic_shifting", False) and "flow_shift" not in config.keys():
-                # Fixed mu: base = max = mu reproduces it at any size.
                 static = float(config.get("shift"))
                 if static > 0:
                     base = top = math.log(static)

@@ -5,7 +5,7 @@ from typing import Iterable
 
 
 def summed_decode_rate(passes: Iterable[dict]) -> float:
-    """``predicted_ms`` excludes each pass's first token."""
+    """``predicted_ms`` omits each pass's first token."""
     steps = seconds = 0.0
     for timings in passes:
         ms = timings.get("predicted_ms") or 0

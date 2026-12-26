@@ -15,7 +15,7 @@ function stripComments(source: string): string {
     .replace(/^[ \t]*\/\/[^\n]*/gm, "");
 }
 
-/** Brace-balanced; skips the parameter list, whose options type may open a brace. */
+/** Brace-balanced; skips the params, whose options type may open a brace. */
 function functionBody(source: string, name: string): string {
   const start = source.search(
     new RegExp(`(async )?function\\*?\\s+${name}\\b`),

@@ -1,28 +1,31 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PAL's SDMA copies can silently run before earlier kernels on Windows ROCm (ROCm/rocm-systems#12571)."""
+"""Windows ROCm: PAL SDMA copies can silently overtake earlier kernels (ROCm/rocm-systems#12571)."""
 
 from __future__ import annotations
 
 import os
 import sys
-from typing import Callable, MutableMapping, Optional
+from pathlib import Path
+from typing import Callable, MutableMapping, Optional, Union
 
 PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
-# AMD_SERIALIZE_COPY=3 makes HIP wait before and after each copy, so none overlaps surrounding kernels.
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
-# The marker lets a spawned worker strip an inherited Studio default (#20432).
+# Lets a spawned worker strip an inherited Studio default (#20432).
 AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
 
 # MiB. HIP otherwise keeps freed GPU memory, up to an eighth of shared memory.
 GPU_RESOURCE_CACHE_ENV = "GPU_RESOURCE_CACHE_SIZE"
 GPU_RESOURCE_CACHE_DEFAULT = "64"
 GPU_RESOURCE_CACHE_MARKER_ENV = "UNSLOTH_GPU_RESOURCE_CACHE_DEFAULTED"
+LLAMA_RESOURCE_CACHE_SWITCH_ENV = "UNSLOTH_LLAMA_RESOURCE_CACHE"
+# AMD takes an eighth of the card, so 1024 MiB only limits cards above 8 GB.
+LLAMA_RESOURCE_CACHE_ENV = "GPU_MAX_RESOURCE_CACHE_SIZE"
+LLAMA_RESOURCE_CACHE_MIB = "1024"
 _SMALL_PC_BYTES = 40 * 1024**3
-# Radeon GPUs inside a processor; never sold as a card.
 _APU_ARCHES = frozenset({"gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
 
@@ -37,6 +40,25 @@ def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
     if env.get(AMD_SERIALIZE_COPY_ENV) != AMD_SERIALIZE_COPY_DEFAULT:
         return False
     del env[AMD_SERIALIZE_COPY_ENV]
+    return True
+
+
+def limit_llama_resource_cache(
+    env: MutableMapping[str, str],
+    lib_dir: Union[str, Path],
+    *,
+    platform: Optional[str] = None,
+) -> bool:
+    """llama-server frees a large buffer after every prompt group, and Windows counted each one until it ended."""
+    if (platform or sys.platform) != "win32":
+        return False
+    if GPU_RESOURCE_CACHE_ENV in env or LLAMA_RESOURCE_CACHE_ENV in env:
+        return False
+    if env.get(LLAMA_RESOURCE_CACHE_SWITCH_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if not os.path.isfile(os.path.join(lib_dir, "ggml-hip.dll")):
+        return False
+    env[LLAMA_RESOURCE_CACHE_ENV] = LLAMA_RESOURCE_CACHE_MIB
     return True
 
 
