@@ -392,7 +392,7 @@
       "repetition_penalty": 1.0
     },
     "ministral-3-14b-reasoning": {
-      "temperature": 0.7,
+      "temperature": 1.0,
       "top_p": 0.95,
       "top_k": -1,
       "min_p": 0.01,
@@ -525,6 +525,13 @@
       "repetition_penalty": 1.0
     },
     "nemotron-nano-9b-v2": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "nemotron-nano-12b-v2": {
       "temperature": 0.6,
       "top_p": 0.95,
       "top_k": -1,
@@ -664,6 +671,20 @@
       "min_p": 0.0,
       "repetition_penalty": 1.05
     },
+    "lfm2-vl": {
+      "temperature": 0.1,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.15,
+      "repetition_penalty": 1.05
+    },
+    "lfm2-24b-a2b": {
+      "temperature": 0.1,
+      "top_p": 0.95,
+      "top_k": 50,
+      "min_p": 0.0,
+      "repetition_penalty": 1.05
+    },
     "lfm2": {
       "temperature": 0.3,
       "top_p": 0.95,
@@ -714,6 +735,13 @@
       "repetition_penalty": 1.0
     },
     "ernie-4.5-21b-a3b-thinking": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": -1,
+      "min_p": 0.01,
+      "repetition_penalty": 1.0
+    },
+    "ernie-4.5-vl-28b-a3b-thinking": {
       "temperature": 0.6,
       "top_p": 0.95,
       "top_k": -1,
@@ -790,6 +818,13 @@
       "min_p": 0.0,
       "repetition_penalty": 1.0
     },
+    "laguna-xs-2.1": {
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "top_k": 20,
+      "min_p": 0.0,
+      "repetition_penalty": 1.0
+    },
     "north-mini-code": {
       "temperature": 1.0,
       "top_p": 0.95,
@@ -838,14 +873,15 @@
     "deepseek-v3", "deepseek-ocr",
     "glm-5", "glm-4.6v", "glm-4.1v", "glm-4",
     "nemotron-3.5", "nemotron-3-super", "nemotron-3-ultra", "nemotron-3-nano-4b",
-    "nemotron-nano-9b-v2", "nemotron",
+    "nemotron-nano-9b-v2", "nemotron-nano-12b-v2", "nemotron",
     "minimax-m2.7", "minimax-m2.5", "minimax-m3", "minimax",
     "gpt-oss", "granite-4",
     "kimi-k3", "kimi-k2.7", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2", "kimi",
-    "lfm2.5-1.2b-thinking", "lfm2.5-8b-a1b", "lfm2.5-vl-3b", "lfm2.5-vl", "lfm2.5", "lfm2",
+    "lfm2.5-1.2b-thinking", "lfm2.5-8b-a1b", "lfm2.5-vl-3b", "lfm2.5-vl", "lfm2.5", "lfm2-vl",
+    "lfm2-24b-a2b", "lfm2",
     "smollm3", "smollm", "olmo-3", "olmo", "falcon-h1r", "falcon", "ernie-4.5-21b-a3b-thinking",
-    "ernie-4.5-vl", "ernie-4.5", "ernie", "seed-oss", "seed", "grok", "mimo-v2.5",
-    "mimo-v2-flash", "mimo",
-    "laguna-s-2.1", "north-mini-code", "ornith-1.5", "ornith-1.0"
+    "ernie-4.5-vl-28b-a3b-thinking", "ernie-4.5-vl", "ernie-4.5", "ernie", "seed-oss", "seed",
+    "grok", "mimo-v2.5", "mimo-v2-flash", "mimo",
+    "laguna-s-2.1", "laguna-xs-2.1", "north-mini-code", "ornith-1.5", "ornith-1.0"
   ]
 }
