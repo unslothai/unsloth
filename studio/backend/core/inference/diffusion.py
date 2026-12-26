@@ -111,6 +111,7 @@ from .diffusion_families import (
 )
 from .diffusion_compat import (
     assert_flux2_pick_compatible,
+    klein_base_for_pick,
     assert_flux3_pick_compatible,
     assert_pick_is_not_speech,
     flux2_pick_mismatch,
@@ -7213,6 +7214,10 @@ class DiffusionBackend:
         if model_kind != "pipeline" and not (base_repo or "").strip() and fam is not None:
             # On the family default, the int8 gate would check the wrong encoder for a FLUX.2 Klein 9B pick.
             base_repo = named_variant_base(fam, repo_id, gguf_filename) or base_repo
+            if repo_id:
+                base_repo = klein_base_for_pick(
+                    fam, base_repo, repo_id, gguf_filename, allow_network = False
+                )
         with diffusion_device_scope(gpu_ordinal):
             target = self._target_for_ordinal(fam, gpu_ordinal)
             return self._assert_precision_for_target(
@@ -24434,6 +24439,8 @@ def _resolve_base_repo(
                 _CHECKPOINT_BASES.pop(next(iter(_CHECKPOINT_BASES)))
     # Returns the UPSTREAM id; the swap happens at the fetch sites only.
     resolved = resolve_base_repo(fam, base)
+    if not (base_repo or "").strip():
+        resolved = klein_base_for_pick(fam, resolved, repo_id, gguf_filename, hf_token)
     _remember_companion_base(repo_id, resolved)
     return resolved
 

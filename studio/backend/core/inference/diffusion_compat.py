@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -294,6 +295,61 @@ def _read_gguf_header(
     return bytes(buffer[:max_bytes])
 
 
+_FLUX2_WIDTHS = (3072, 4096, 6144)
+
+
+def _safetensors_flux2_inner_dim(
+    repo_id: str, filename: str, token: Optional[str], local: Optional[str]
+) -> Optional[int]:
+    """A sixth of the ROWS of ``..double_stream_modulation_img.lin.weight``: packed 4-bit files halve its columns."""
+    try:
+        if local is not None:
+            from .diffusion_content import _read_safetensors_header
+            shapes = (_read_safetensors_header(local) or ({}, {}))[0]
+        else:
+            from huggingface_hub import HfApi
+            meta = HfApi().parse_safetensors_file_metadata(repo_id, filename, token = token)
+            shapes = {name: info.shape for name, info in meta.tensors.items()}
+    except Exception:  # noqa: BLE001 -- offline, gated or odd: the loader's own check still runs
+        return None
+    for name, shape in shapes.items():
+        if name.endswith(
+            (
+                "double_stream_modulation_img.lin.weight",
+                "double_stream_modulation_img.linear.weight",
+            )
+        ):
+            rows = int(shape[0]) if len(shape) == 2 else 0
+            return rows // 6 if rows // 6 in _FLUX2_WIDTHS and rows % 6 == 0 else None
+    return None
+
+
+def klein_base_for_pick(
+    fam: Any,
+    base: str,
+    repo_id: str,
+    gguf_filename: Optional[str],
+    hf_token: Optional[str] = None,
+    *,
+    allow_network: bool = True,
+) -> str:
+    """``base``, or the klein base of the file's own width: fine-tunes of the 9B rarely say 9B in their name."""
+    if getattr(fam, "name", None) != "flux.2-klein" or not gguf_filename:
+        return base
+    want = flux2_base_inner_dim(base or fam.base_repo)
+    if want is None:
+        return base
+    got = flux2_inner_dim_for_pick(repo_id, gguf_filename, hf_token, allow_network = allow_network)
+    if got not in (None, want) and allow_network:
+        got = _revalidated_inner_dim(repo_id, gguf_filename, hf_token, got)
+    if got in (None, want):
+        return base
+    fits = [b for b in (fam.base_repo, *fam.named_variant_bases) if flux2_base_inner_dim(b) == got]
+    leaf = Path(str(gguf_filename)).name.lower()
+    undistilled = "klein-base" in (base or "").lower() or "base" in re.split(r"[^a-z0-9]+", leaf)
+    return next((b for b in fits if ("klein-base" in b.lower()) == undistilled), base)
+
+
 def flux2_inner_dim_for_pick(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -301,7 +357,7 @@ def flux2_inner_dim_for_pick(
     *,
     allow_network: bool = True,
 ) -> Optional[int]:
-    if not repo_id or not gguf_filename or not gguf_filename.lower().endswith(".gguf"):
+    if not repo_id or not str(gguf_filename or "").lower().endswith((".gguf", ".safetensors")):
         return None
     token = normalize_token(hf_token)
     local = _local_gguf_path(repo_id, gguf_filename)
@@ -311,7 +367,9 @@ def flux2_inner_dim_for_pick(
             return _INNER_DIM_CACHE[key]
     if local is None and not allow_network:
         return None
-    if local is not None:
+    if gguf_filename.lower().endswith(".safetensors"):
+        inner_dim = _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, local)
+    elif local is not None:
         inner_dim = gguf_flux2_inner_dim_from_header(_read_local_header(local))
         if inner_dim is None:
             inner_dim = gguf_flux2_inner_dim(local)
@@ -336,6 +394,8 @@ def _revalidated_inner_dim(
     live = _hub_revision(repo_id, gguf_filename, token)
     if live is None or live == cached:
         return got
+    if gguf_filename.lower().endswith(".safetensors"):
+        return _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, None)
     return gguf_flux2_inner_dim_from_header(_read_gguf_header(repo_id, gguf_filename, token))
 
 
