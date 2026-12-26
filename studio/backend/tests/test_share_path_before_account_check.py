@@ -46,7 +46,7 @@ def touched(tmp_path, monkeypatch):
         real = getattr(module, name)
 
         def probe(path, *args, **kwargs):
-            if HOST in str(path) and str(path).startswith("//"):
+            if HOST in str(path) and str(path).replace("\\", "/").startswith("//"):
                 seen.append((name, str(path)))
             return real(path, *args, **kwargs)
 
@@ -54,7 +54,7 @@ def touched(tmp_path, monkeypatch):
 
     for name in ("stat", "lstat", "open", "mkdir", "scandir", "listdir"):
         record(os, name)
-    for name in ("exists", "lexists", "realpath"):
+    for name in ("exists", "lexists", "isfile", "isdir", "realpath"):
         record(os.path, name)
     return seen
 
