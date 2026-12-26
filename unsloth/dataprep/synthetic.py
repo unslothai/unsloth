@@ -5,8 +5,11 @@ __all__ = [
     "SyntheticDataKit",
 ]
 import socket
+import signal
 import subprocess
+import sys
 import threading
+import weakref
 from collections import deque
 import time
 import os
@@ -87,6 +90,71 @@ def terminate_tree(proc: subprocess.Popen, timeout = 15):
         proc.wait(timeout = 5)
     except:
         pass
+
+
+def _kill_group(proc: subprocess.Popen):
+    """SIGKILL what the stopped server left in the process group it leads: an engine process holds the GPU."""
+    pid = getattr(proc, "pid", None)
+    # 0, 1 and -1 would reach our own group or every process.
+    if os.name == "nt" or not isinstance(pid, int) or pid <= 1:
+        return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _stop_with_parent():
+    """preexec_fn that has Linux send the server SIGTERM once this process is gone, or None."""
+    # The kernel watches the thread that forked, so a server started by a worker thread would end with that thread.
+    if (
+        not sys.platform.startswith("linux")
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        return None
+    try:
+        import ctypes
+        prctl = ctypes.CDLL(None).prctl
+    except Exception:
+        return None
+    parent_pid = os.getpid()
+
+    def arm():
+        prctl(1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG
+        if os.getppid() != parent_pid:
+            os._exit(1)
+
+    return arm
+
+
+def _stop_vllm_server(vllm_process, owner_pid):
+    if os.getpid() != owner_pid:
+        return  # a forked child holds a copy of the kit, not the server
+    print("Attempting to terminate the VLLM server gracefully...")
+    try:
+        if os.name == "nt":
+            # terminate() ends the launcher alone here, not its children.
+            terminate_tree(vllm_process)
+        else:
+            vllm_process.terminate()
+        vllm_process.wait(timeout = 10)
+        print("Server terminated gracefully.")
+    except subprocess.TimeoutExpired:
+        print("Server did not terminate gracefully after 10 seconds. Forcing kill...")
+        vllm_process.kill()
+        vllm_process.wait()
+        print("Server killed forcefully.")
+    except Exception as e:
+        print(f"An error occurred while trying to stop the process: {e}")
+        try:
+            if vllm_process.poll() is None:
+                print("Attempting forceful kill due to error...")
+                vllm_process.kill()
+                vllm_process.wait()
+                print("Server killed forcefully after error.")
+        except Exception as kill_e:
+            print(f"Error during forceful kill: {kill_e}")
+    _kill_group(vllm_process)
 
 
 class PipeCapture:
@@ -332,7 +400,10 @@ class SyntheticDataKit:
             stdout = subprocess.PIPE,
             stderr = subprocess.PIPE,
             start_new_session = True,
+            preexec_fn = _stop_with_parent(),
         )
+        # Runs once: from cleanup(), or at interpreter exit, where __del__ is not certain to run.
+        self._stop_server = weakref.finalize(self, _stop_vllm_server, vllm_process, os.getpid())
         # Matches both "Starting vLLM API server on" (<= 0.18) and "Starting vLLM server on" (0.19).
         ready_re = re.compile(r"Starting vLLM(?:\s+API)?\s+server(?:\s+\d+)?\s+on\b")
         self.vllm_process = vllm_process
@@ -355,11 +426,15 @@ class SyntheticDataKit:
         )
         # stderr is not printed to console, but self.stderr_capture.tail(200) prints the last 200 lines.
 
-        self._await_vllm_server(timeout = timeout)
-        print("vLLM Server Ready Detected")
+        try:
+            self._await_vllm_server(timeout = timeout)
+            print("vLLM Server Ready Detected")
 
-        self._await_metrics_endpoint()
-        return
+            self._await_metrics_endpoint()
+        except BaseException:
+            # A notebook keeps the traceback of an interrupted cell, and with it this kit.
+            self._stop_server()
+            raise
 
     def _await_metrics_endpoint(
         self,
@@ -406,6 +481,7 @@ class SyntheticDataKit:
         stdout_tail = self.stdout_capture.tail(50)
         stderr_tail = self.stderr_capture.tail(50)
         terminate_tree(self.vllm_process)
+        _kill_group(self.vllm_process)
         raise RuntimeError(
             f"Unsloth: the vLLM server behind SyntheticDataKit "
             f"{what_happened}.\n"
@@ -451,30 +527,16 @@ class SyntheticDataKit:
             return False
 
     def cleanup(self):
-        if not hasattr(self, "vllm_process"):
+        vllm_process = getattr(self, "vllm_process", None)
+        if vllm_process is None:
             return
 
-        vllm_process = self.vllm_process
-        print("Attempting to terminate the VLLM server gracefully...")
-        try:
-            vllm_process.terminate()
-            vllm_process.wait(timeout = 10)
-            print("Server terminated gracefully.")
-        except subprocess.TimeoutExpired:
-            print("Server did not terminate gracefully after 10 seconds. Forcing kill...")
-            vllm_process.kill()
-            vllm_process.wait()
-            print("Server killed forcefully.")
-        except Exception as e:
-            print(f"An error occurred while trying to stop the process: {e}")
-            try:
-                if vllm_process.poll() is None:
-                    print("Attempting forceful kill due to error...")
-                    vllm_process.kill()
-                    vllm_process.wait()
-                    print("Server killed forcefully after error.")
-            except Exception as kill_e:
-                print(f"Error during forceful kill: {kill_e}")
+        # Cleared first: a second pass would destroy a torch process group that was made since.
+        self.vllm_process = None
+        if hasattr(self, "_stop_server"):
+            self._stop_server()
+        else:
+            _stop_vllm_server(vllm_process, os.getpid())
         for _ in range(10):
             clean_gpu_cache()
             gc.collect()
