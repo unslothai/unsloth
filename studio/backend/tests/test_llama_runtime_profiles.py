@@ -560,7 +560,7 @@ def test_owner_preview_and_confirm_uses_exact_authenticated_session_and_sanitize
     monkeypatch.setattr(
         runtime_routes,
         "_probe_local_candidate",
-        lambda candidate: calls.append(candidate) or profiles.ProbeEvidence(state = "ready"),
+        lambda candidate, **kwargs: calls.append(candidate) or profiles.ProbeEvidence(state = "ready"),
     )
     headers = {"Authorization": "Bearer first-test-session"}
     response = runtime_client.post(

@@ -448,3 +448,84 @@ def test_saved_named_choice_for_non_gguf_never_silently_falls_back(tmp_path, reg
     with pytest.raises(HTTPException) as exc:
         asyncio.run(ri._with_saved_settings(request))
     assert exc.value.status_code in (400,409)
+
+
+def test_approved_candidate_native_probe_adapter_is_exact_bounded_and_non_model(tmp_path, registry_db, signed_owner, monkeypatch):
+    from types import SimpleNamespace
+    from routes import llama_runtime_profiles as route
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils import llama_runtime_probe
+    binary = _native_server(tmp_path / "candidate" / stock.llama_server_binary_name())
+    candidate = profiles.inspect_local_bundle(str(binary.parent))
+    seen = []
+    monkeypatch.setattr(LlamaCppBackend,"_find_llama_server_binary",staticmethod(lambda:pytest.fail("stock discovery")))
+    monkeypatch.setattr(LlamaCppBackend,"_llama_server_env_for_binary",staticmethod(lambda executable,**kw: {"PATH":"approved-base"}))
+    def fake(runtime,args,env):
+        assert runtime.executable == str(binary.resolve())
+        assert runtime.library_dir == str(binary.parent.resolve())
+        assert not runtime.allows_stock_recovery
+        assert env == {"PATH":"approved-base"}
+        seen.append(args)
+        output = {("--version",):"version: 1 (source)\n", ("--help",):"  -m, --model MODEL\n  --host HOST\n  --port PORT\n", ("--list-devices",):"Available devices:\n  Vulkan0: synthetic GPU\n"}[args]
+        return SimpleNamespace(returncode=0,stdout=output,stderr="")
+    monkeypatch.setattr(llama_runtime_probe,"run_selected_probe",fake)
+    result = route._probe_local_candidate(candidate)
+    assert result.record() == {"state":"ready","build":None,"device_count":1}
+    assert seen == [("--version",),("--help",),("--list-devices",)]
+    # The same candidate is invalid after any dependency changes, even before approval is published.
+    binary.write_bytes(binary.read_bytes()+b"changed")
+    seen.clear()
+    with pytest.raises(RuntimeError,match="changed|unavailable"):
+        route._probe_local_candidate(candidate)
+    assert seen == []
+
+
+def test_candidate_probe_stops_on_midprobe_change_or_incomplete_help(tmp_path, registry_db, signed_owner, monkeypatch):
+    from types import SimpleNamespace
+    from routes import llama_runtime_profiles as route
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils import llama_runtime_probe
+    binary = _native_server(tmp_path / "candidate" / stock.llama_server_binary_name())
+    candidate = profiles.inspect_local_bundle(str(binary.parent))
+    monkeypatch.setattr(LlamaCppBackend,"_llama_server_env_for_binary",staticmethod(lambda executable,**kw: {}))
+    seen = []
+    changed = False
+    def fake(runtime,args,env):
+        seen.append(args)
+        if changed:
+            binary.write_bytes(binary.read_bytes()+b"changed")
+        output = "version: 12345\n" if args == ("--version",) else "unrelated help"
+        return SimpleNamespace(returncode=0,stdout=output,stderr="")
+    monkeypatch.setattr(llama_runtime_probe,"run_selected_probe",fake)
+    with pytest.raises(RuntimeError,match="help|validation"):
+        route._probe_local_candidate(candidate)
+    assert seen == [("--version",),("--help",)]
+    changed = True
+    seen.clear()
+    with pytest.raises(RuntimeError,match="changed|unavailable"):
+        route._probe_local_candidate(candidate)
+    assert seen == [("--version",)]
+
+
+def test_candidate_probe_rechecks_credential_before_each_native_command(tmp_path, registry_db, signed_owner, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from routes import llama_runtime_profiles as route
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils import llama_runtime_probe
+    binary = _native_server(tmp_path / "candidate" / stock.llama_server_binary_name())
+    candidate = profiles.inspect_local_bundle(str(binary.parent))
+    monkeypatch.setattr(LlamaCppBackend,"_llama_server_env_for_binary",staticmethod(lambda executable,**kw: {}))
+    calls = []
+    def fake(runtime,args,env):
+        calls.append(args)
+        return SimpleNamespace(returncode=0,stdout="version: 12345\n",stderr="")
+    monkeypatch.setattr(llama_runtime_probe,"run_selected_probe",fake)
+    @contextmanager
+    def guard():
+        if calls:
+            raise PermissionError("credential revoked")
+        yield
+    with pytest.raises(PermissionError,match="revoked"):
+        route._probe_local_candidate(candidate,credential_guard=guard)
+    assert calls == [("--version",)]

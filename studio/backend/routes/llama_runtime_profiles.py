@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from pathlib import Path
+import re
 import hmac
 import secrets
 
@@ -89,10 +92,75 @@ def _runtime_errors():
         raise HTTPException(status_code = 409, detail = str(exc)) from None
 
 
-def _probe_local_candidate(_candidate):
-    # The production adapter is deliberately unavailable until the selected
-    # binary's isolated environment, integrity key and bounded probes are wired.
-    raise RuntimeError("Runtime validation is not enabled")
+@dataclass(frozen = True)
+class _ApprovedCandidateProbe:
+    # Private, uncommitted approval; never accepted from a load request.
+    executable: str
+    library_dir: str
+    allows_stock_recovery: bool = False
+
+
+def _probe_local_candidate(candidate, *, credential_guard = nullcontext):
+    """Native validation only after the owner confirmation has been consumed.
+
+    Recheck the exact reviewed bundle before and after every bounded execution.
+    The registry/job publication still belongs to the approval transaction.
+    A successful device list is an observation, not hardware qualification.
+    """
+    from core.inference.llama_cpp import LlamaCppBackend, _llama_lib_dir, _listed_device_rows
+    from utils.llama_runtime_probe import run_selected_probe
+
+    if not isinstance(candidate, profiles.BundleCandidate):
+        raise RuntimeError("Runtime validation requires a reviewed candidate")
+
+    def recheck():
+        profiles._require_owner()
+        profiles._check_environment_pin()
+        try:
+            actual = profiles.inspect_local_bundle(candidate.canonical_root)
+        except (ValueError, OSError, RuntimeError):
+            raise RuntimeError("Runtime bundle changed or is unavailable; review it again") from None
+        if actual != candidate:
+            raise RuntimeError("Runtime bundle changed; review it again")
+
+    recheck()
+    try:
+        root = Path(candidate.canonical_root).resolve(strict = True)
+        binary = (root / candidate.relative_executable).resolve(strict = True)
+        library = _llama_lib_dir(str(binary)).resolve(strict = True)
+        if not binary.is_relative_to(root) or not library.is_relative_to(root):
+            raise ValueError("Bundle escaped")
+        runtime = _ApprovedCandidateProbe(str(binary), str(library))
+        base = LlamaCppBackend._llama_server_env_for_binary(runtime.executable, verify_system_rocm = False)
+    except (ValueError, OSError, RuntimeError):
+        raise RuntimeError("Runtime bundle changed or is unavailable") from None
+
+    def probe(args):
+        recheck()
+        with credential_guard():
+            pass
+        try:
+            result = run_selected_probe(runtime, args, base)
+        except (OSError, ValueError, RuntimeError):
+            raise RuntimeError("Runtime validation probe failed") from None
+        recheck()
+        if result.returncode != 0:
+            raise RuntimeError("Runtime validation probe failed")
+        return (result.stdout or "") + "\n" + (result.stderr or "")
+
+    version = probe(("--version",))
+    # Unknown source-build numbers are allowed; do not trust fork numbering
+    # to imply an upstream feature or patch level.
+    build_match = re.search(r"version:[^\r\n]*\bbuild\s+(\d+)\b", version) or re.search(r"version:\s*(\d+)\b(?!\.)", version)
+    build = int(build_match.group(1)) if build_match and 1 < int(build_match.group(1)) < 2**31 else None
+    help_text = probe(("--help",))
+    for flag in ("--model", "--host", "--port"):
+        if not re.search(r"(?m)^\s*(?:-\S+(?:,\s*|\s+))?" + re.escape(flag) + r"(?=[\s,=]|$)", help_text):
+            raise RuntimeError("Runtime validation help is incomplete; llama-server options are required")
+    rows = _listed_device_rows(probe(("--list-devices",)))
+    if rows is None or len(rows) > 256 or len({ident.casefold() for ident, _ in rows}) != len(rows):
+        raise RuntimeError("Runtime validation device list is incomplete")
+    return profiles.ProbeEvidence("ready", build, len(rows))
 
 
 def _profile_options(registry):
@@ -184,7 +252,8 @@ def confirm_local_runtime(
     _owner_ui(via_api_key)
     with _runtime_errors():
         profile_id = _approvals.confirm(
-            _session_binding(request), payload.reference, _probe_local_candidate,
+            _session_binding(request), payload.reference,
+            lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
             credential_guard = lambda: current_credential_write(credential),
         )
         return {"id": profile_id}
@@ -201,7 +270,8 @@ def revalidate_local_runtime(
     _owner_ui(via_api_key)
     with _runtime_errors():
         result = _approvals.confirm(
-            _session_binding(request), payload.reference, _probe_local_candidate,
+            _session_binding(request), payload.reference,
+            lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
             expected_profile_id = profile_id,
             credential_guard = lambda: current_credential_write(credential),
         )
@@ -288,7 +358,8 @@ def _dispatch_managed_activation(session, record, release, digest, credential):
         with _managed_admission_guard():
             root = managed_install.prepare_studio_managed_root()
         managed_install.activate_candidate(session, root, record["job_id"], release, catalog_version = record["catalog_version"],
-            expected_sequence = record["sequence"], approved_digest = digest, probe = _probe_local_candidate,
+            expected_sequence = record["sequence"], approved_digest = digest,
+            probe = lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
             credential_guard = lambda: current_credential_write(credential))
     account_thread(target = work, daemon = True, name = "runtime-install-activate").start()
 

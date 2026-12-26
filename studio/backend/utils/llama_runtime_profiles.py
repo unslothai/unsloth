@@ -513,13 +513,20 @@ def get_named_runtime_key(profile_id: str) -> RuntimeKey:
 class ProbeEvidence:
     state: str
     build: int | None = None
+    # Last-known enumerated devices, not a hardware qualification or VRAM claim.
+    device_count: int | None = None
 
     def record(self):
         if self.state != "ready" or (
             self.build is not None and not _valid_generation(self.build)
-        ):
+        ) or (self.device_count is not None and (
+            type(self.device_count) is not int or not 0 <= self.device_count <= 256
+        )):
             raise RuntimeError("Runtime validation failed")
-        return {"state": self.state, "build": self.build}
+        result = {"state": self.state, "build": self.build}
+        if self.device_count is not None:
+            result["device_count"] = self.device_count
+        return result
 
 
 @dataclass(frozen = True)
