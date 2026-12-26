@@ -34,6 +34,8 @@ type Listener = (event: unknown) => void;
 const saved = new Map<string, Map<string, RecipeExecutionRecord>>();
 let streams: Listener[] = [];
 let jobStatus = "active";
+let anyJobRunning = false;
+const loadedModels: string[] = [];
 
 const save = (record: RecipeExecutionRecord) => {
   const runs = saved.get(record.recipeId) ?? new Map();
@@ -54,18 +56,34 @@ const hydration = loadWithStubs<typeof HydrationModule>(
 const { useRecipeExecutions } = loadWithStubs<typeof HookModule>(
   new URL(`${STUDIO}/hooks/use-recipe-executions.ts`, import.meta.url),
   {
-    "@/features/chat": {},
-    "@/features/hub/lib/model-identity": {},
-    "@/features/chat/presets/preset-policy": {},
-    "@/config/env": {},
-    "@/features/model-picker": {},
-    "@/lib/toast": {},
+    "@/features/chat": {
+      getInferenceStatus: () => Promise.resolve({}),
+      validateModel: () => Promise.resolve({}),
+      loadModel: ({ model_path }: { model_path: string }) => {
+        loadedModels.push(model_path);
+        return Promise.resolve({});
+      },
+      offloadCountsFrom: () => null,
+      offloadWarning: () => null,
+    },
+    "@/features/hub/lib/model-identity": {
+      isOllamaModelId: () => false,
+      withoutNamedQuant: (id: string) => id,
+    },
+    "@/features/chat/presets/preset-policy": { unpinnedLoadContext: () => 0 },
+    "@/config/env": { usePlatformStore: { getState: () => ({}) } },
+    "@/features/model-picker": { isServedByMlx: () => false },
+    "@/lib/toast": {
+      createLoadingToastIcon: () => null,
+      toast: { message: () => 1, success: () => 1, dismiss: () => undefined },
+    },
     "@/shared/toast": trackerDeps,
     react: React,
     "zustand/react/shallow": shallow,
     "../api": {
       validateRecipe: () => Promise.resolve({ valid: true, errors: [] }),
       createRecipeJob: () => Promise.resolve({ job_id: "job-1" }),
+      isRecipeJobRunning: () => Promise.resolve(anyJobRunning),
     },
     "../data/executions-db": { saveRecipeExecution: save },
     "../executions/execution-helpers": helpers,
@@ -83,9 +101,9 @@ const record = (recipeId: string, patch: Partial<RecipeExecutionRecord> = {}) =>
 });
 const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 20)));
 
-function studio() {
+function studio(recipe: Record<string, unknown> = {}) {
   const root = createRoot(createContainer() as unknown as Element);
-  const payloadResult = { errors: [], payload: { recipe: {}, run: {}, ui: {} } };
+  const payloadResult = { errors: [], payload: { recipe, run: {}, ui: {} } };
   let current: Hook;
   function Page({ recipeId }: { recipeId: string }) {
     current = useRecipeExecutions({
@@ -112,6 +130,8 @@ function resetJob() {
   saved.clear();
   streams = [];
   jobStatus = "active";
+  anyJobRunning = false;
+  loadedModels.length = 0;
   deps.calls = [];
   deps.getRecipeJobStatus = (() => Promise.resolve({ job_id: "job-1", status: jobStatus })) as never;
   deps.getRecipeJobDataset = (() => Promise.resolve({ dataset: [], total: 0 })) as never;
@@ -204,6 +224,33 @@ test("a run found after a reload is tracked once and can be tracked again after 
   await settle();
   assert.equal(streams.length, 2);
   assert.equal(page.hook.executions[0].status, "cancelled");
+  await page.close();
+});
+
+test("a recipe does not replace the local model while a run is active", async () => {
+  resetJob();
+  const page = studio({
+    model_providers: [{ name: "local", is_local: true }],
+    model_configs: [{ alias: "m", model: "org/other", provider: "local" }],
+    columns: [{ column_type: "llm-text", model_alias: "m" }],
+  });
+  await page.open("E");
+  const start = async (run: () => Promise<boolean>) => {
+    let ok: boolean | undefined;
+    await act(async () => void run().then((value) => (ok = value)));
+    await settle();
+    return ok;
+  };
+  anyJobRunning = true;
+  assert.equal(await start(page.hook.runPreview), false);
+  assert.match(page.hook.runErrors[0], /still in progress/);
+  assert.equal(await start(page.hook.validateFromDialog), false);
+  assert.deepEqual(loadedModels, []);
+  assert.deepEqual(page.hook.executions, []);
+
+  anyJobRunning = false;
+  assert.equal(await start(page.hook.validateFromDialog), true);
+  assert.deepEqual(loadedModels, ["org/other"]);
   await page.close();
 });
 

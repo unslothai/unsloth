@@ -21,6 +21,7 @@ import {
   cancelRecipeJob,
   createRecipeJob,
   getRecipeJobDataset,
+  isRecipeJobRunning,
   validateRecipe,
 } from "../api";
 import { saveRecipeExecution } from "../data/executions-db";
@@ -398,6 +399,16 @@ async function loadLocalModelSelection(
   }
 }
 
+async function loadLocalModelForRecipe(
+  selection: LocalModelSelection,
+): Promise<string | null> {
+  // The load would replace the model that the running job generates with.
+  if (await isRecipeJobRunning().catch(() => false)) {
+    return "Another recipe run is still in progress. Wait for it to finish or cancel it first.";
+  }
+  return loadLocalModelSelection(selection);
+}
+
 function getLocalModelLoadPlanForPayload(
   payload: RecipePayload,
 ): LocalModelLoadPlan | null {
@@ -495,7 +506,7 @@ async function ensureLocalModelLoaded(
   if (await isLocalModelAlreadyLoaded(loadPlan.selection)) {
     return null;
   }
-  return loadLocalModelSelection(loadPlan.selection);
+  return loadLocalModelForRecipe(loadPlan.selection);
 }
 
 async function prepareLocalModelForRun(payload: RecipePayload): Promise<{
@@ -524,7 +535,7 @@ async function prepareLocalModelForRun(payload: RecipePayload): Promise<{
 
   const previousSnapshot = await getRestorableActiveLocalModelSelection();
   const previousSelection = previousSnapshot.selection;
-  const error = await loadLocalModelSelection(loadPlan.selection);
+  const error = await loadLocalModelForRecipe(loadPlan.selection);
   if (error) {
     return { error, restorePrevious: null };
   }
