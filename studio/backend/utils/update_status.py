@@ -189,7 +189,6 @@ def _docker_ephemeral_data() -> dict[str, Any]:
         # A container of an image from before these moved into the home still has them outside.
         "docker_ephemeral_projects": list(filter(None, map(outside, _project_folders()))),
         "docker_ephemeral_skills": outside(Path.home() / ".agents" / "skills"),
-        # A model folder on a dead network mount never answers.
         "docker_model_volumes": run_custom_folder_bounded_sync(
             "docker-model-volumes", docker_model_volumes
         )
