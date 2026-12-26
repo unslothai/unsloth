@@ -452,7 +452,12 @@ def _doc_column(key: str) -> str:
     return key
 
 
-def _gold_options(value, top = True, *, strip = True):
+def _gold_options(
+    value,
+    top = True,
+    *,
+    strip = True,
+):
     # None alternates drop, an option-less list matches its literal text; rstrip: responses are stripped
     if value is None:
         # an absent answer, not the word "None"

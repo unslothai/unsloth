@@ -323,10 +323,7 @@ def test_fewshot_examples_show_gold_as_written(tmp_path, answer, shown):
         names
     )["qa"]
     task.set_fewshot_seed(0)
-    assert (
-        task.fewshot_context(task.test_docs()[1], num_fewshot = 1)
-        == f"def g(): {shown}\n\nNext?"
-    )
+    assert task.fewshot_context(task.test_docs()[1], num_fewshot = 1) == f"def g(): {shown}\n\nNext?"
 
 
 def test_stop_sequence_reads_long_csv_fields_and_unicode_separators(tmp_path):
