@@ -6903,7 +6903,7 @@ _ROSTER_NAMES_SQL = (
     f"SELECT roster_name(d.filename) AS name FROM documents d "
     f"WHERE d.scope = ? AND {_ROSTER_PREDICATE} "
     "GROUP BY name HAVING name <> '' "
-    "ORDER BY MAX(d.created_at) DESC, MIN(d.id) LIMIT ?"
+    "ORDER BY MAX(d.created_at) DESC, MAX(d.rowid) DESC LIMIT ?"
 )
 _ROSTER_COUNT_SQL = (
     "SELECT COUNT(DISTINCT roster_name(d.filename)) FROM documents d "
