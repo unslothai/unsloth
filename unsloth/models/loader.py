@@ -81,6 +81,7 @@ from .loader_utils import (
     _adapter_fp8_source,
     _fp8_load_as_is,
     _fp8_checkpoint_is_prequantized,
+    _is_fp8_checkpoint_name,
     _first_fp8_notice_of_this_load,
     _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
@@ -1950,6 +1951,346 @@ def _set_saved_tokenizer_padding(model, side):
         m = m.model
 
 
+@contextlib.contextmanager
+def _hub_progress_bars_off():
+    from huggingface_hub.utils import (
+        disable_progress_bars,
+        enable_progress_bars,
+        are_progress_bars_disabled,
+    )
+
+    was_disabled = are_progress_bars_disabled()
+    disable_progress_bars()
+    try:
+        yield
+    finally:
+        if not was_disabled:
+            enable_progress_bars()
+
+
+def _config_wants_bitsandbytes(quantization_config):
+    return bool(
+        _config_get(quantization_config, "load_in_4bit", False)
+        or _config_get(quantization_config, "load_in_8bit", False)
+    )
+
+
+def _drop_bitsandbytes_request(model_name, load_in_4bit, load_in_8bit, kwargs):
+    """Drop a bnb quantization_config: it would still build the bnb quantizer."""
+    wants_bnb = _config_wants_bitsandbytes(kwargs.get("quantization_config", None))
+    if load_in_4bit or load_in_8bit or wants_bnb or model_name.lower().endswith("-bnb-4bit"):
+        print(
+            "Unsloth: `bitsandbytes` is unavailable here - disabling 4bit/8bit. "
+            "16bit LoRA and full finetuning still work."
+        )
+    if wants_bnb:
+        kwargs.pop("quantization_config", None)
+
+
+def _settle_repo(
+    model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8, kwargs, on_model_resolved
+):
+    # AMD Instinct needs blocksize 128 on bitsandbytes < 0.49.2; our pre-quants use 64.
+    if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
+        ("-unsloth-bnb-4bit", "-bnb-4bit")
+    ):
+        model_name = _strip_unsloth_bnb_4bit_suffix(model_name)
+        model_name = _prefer_legacy_lowercase_cache(
+            model_name, kwargs.get("local_files_only", False), kwargs.get("cache_dir", None)
+        )
+    if on_model_resolved is not None:
+        on_model_resolved(model_name)
+    if bf16_repo_loads_16bit(model_name, load_in_16bit):
+        if (
+            not load_in_16bit
+            and (load_in_4bit or load_in_8bit or load_in_fp8 != False)
+            and kwargs.get("quantization_config", None) is None
+        ):
+            print(
+                f"Unsloth: `{model_name}` is a 16bit (-bf16) checkpoint, so "
+                f"4bit/8bit/fp8 loading is disabled and the model will "
+                f"load in 16bit, which needs far more VRAM. Unsloth loads "
+                f"4bit by default. To train in 4bit, point at a 4bit repo or "
+                f"pass quantization_config = BitsAndBytesConfig(load_in_4bit = True, "
+                f"bnb_4bit_use_double_quant = True, bnb_4bit_quant_type = 'nf4', "
+                f"bnb_4bit_compute_dtype = torch.bfloat16), which quantizes this "
+                f"checkpoint while it loads."
+            )
+        load_in_4bit = load_in_8bit = load_in_fp8 = False
+        load_in_16bit = True
+    return model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8
+
+
+def _unsupported_architecture_message(model_name):
+    return (
+        f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
+        f"Please update transformers via `pip install --upgrade transformers` and try again."
+    )
+
+
+@_hub_progress_bars_off()
+def _probe_checkpoint_configs(
+    model_name,
+    base_revision,
+    adapter_revision,
+    token,
+    trust_remote_code,
+    kwargs,
+    modelscope_repo_id,
+    modelscope_dir,
+    revision,
+    load_in_fp8,
+    user_config = None,
+):
+    """Returns model config, adapter config, the config the model types came from, model types, adapter FP8 source."""
+    local_files_only = kwargs.get("local_files_only", False)
+    cache_dir = kwargs.get("cache_dir", None)
+    model_config, peft_config = user_config, None
+    autoconfig_exc = peft_exc = None
+    if model_config is None:
+        try:
+            model_config = _memo_config_probe(
+                AutoConfig.from_pretrained,
+                model_name,
+                token = token,
+                revision = base_revision,
+                trust_remote_code = trust_remote_code,
+                local_files_only = local_files_only,
+            )
+        except ImportError:
+            raise
+        except Exception as error:
+            autoconfig_exc = error
+            if "architecture" in str(error):
+                _raise_if_transformers_too_old(str(error))
+                refused = ValueError(_unsupported_architecture_message(model_name))
+                refused._legacy_diffusion = "diffusion_gemma" in str(error)
+                raise refused from error
+    try:
+        _missing = _cached_missing_adapter_error(
+            model_name,
+            model_config if user_config is None and adapter_revision is base_revision else None,
+            adapter_revision,
+            token,
+            local_files_only,
+        )
+        if _missing is not None:
+            raise _missing
+        peft_config = _memo_config_probe(
+            PeftConfig.from_pretrained,
+            model_name,
+            token = token,
+            revision = adapter_revision,
+            trust_remote_code = trust_remote_code,
+            local_files_only = local_files_only,
+        )
+    except ImportError:
+        raise
+    except Exception as error:
+        peft_exc = error
+        if "architecture" in str(error):
+            raise ValueError(_unsupported_architecture_message(model_name)) from error
+
+    if model_config is not None and peft_config is not None and not SUPPORTS_LLAMA32:
+        raise RuntimeError(
+            "Unsloth: Your repo has a LoRA adapter and a base model.\n"
+            "You have 2 files `config.json` and `adapter_config.json`.\n"
+            "We must only allow one config file.\n"
+            "Please separate the LoRA and base models to 2 repos."
+        )
+    if model_config is None and peft_config is None:
+        if "rope_scaling" in str(autoconfig_exc or peft_exc).lower() and not SUPPORTS_LLAMA31:
+            raise ImportError(
+                f"Unsloth: Your transformers version of {transformers_version} does not support new RoPE scaling methods.\n"
+                f"This includes Llama 3.1. The minimum required version is 4.43.2\n"
+                f'Try `pip install --upgrade "transformers>=4.43.2"`\n'
+                f"to obtain the latest transformers build, then restart this session."
+            )
+        if _is_mistral_format_checkpoint(model_name, token, base_revision, local_files_only):
+            _view = prepare_mistral_format_checkpoint(
+                model_name, token, base_revision, local_files_only, cache_dir = cache_dir
+            )
+            if _view is not None:
+                raise MistralFormatRedirect(_view, model_name)
+            raise RuntimeError(_mistral_format_error(model_name)) from autoconfig_exc
+        # Chain an offline error as the cause so @_offline_aware_load retries from cache.
+        _cause = next(
+            (
+                e
+                for e in (autoconfig_exc, peft_exc)
+                if e is not None and _is_offline_related_error(e)
+            ),
+            autoconfig_exc or peft_exc,
+        )
+        raise RuntimeError(
+            "Unsloth: Failed to load model. Both AutoConfig and PeftConfig loading failed.\n\n"
+            f"AutoConfig error: {autoconfig_exc}\n\n"
+            f"PeftConfig error: {peft_exc}\n\n"
+        ) from _cause
+
+    if peft_config is not None:
+        # ModelScope adapters are folders by now: check them under their repo id.
+        _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
+        # Before reading model types: it can put the original base back into peft_config.
+        adapter_fp8_source = _adapter_fp8_source(
+            model_name,
+            peft_config,
+            load_in_fp8,
+            token = token,
+            revision = revision,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+        )
+    else:
+        adapter_fp8_source = None
+        _refuse_network_share_raw_adapter_base(
+            modelscope_repo_id or model_name,
+            local_dir = modelscope_dir,
+            token = token,
+            revision = _resolved_revision(model_name, base_revision, token, local_files_only),
+            local_files_only = local_files_only,
+            cache_dir = cache_dir,
+        )
+    model_type_config = peft_config if peft_config is not None else model_config
+    if peft_config is not None and isinstance(token, str) and token:
+        model_type_config = _adapter_base_config(
+            peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
+        )
+    model_types = get_transformers_model_type(
+        model_type_config, trust_remote_code = trust_remote_code
+    )
+    return model_config, peft_config, model_type_config, model_types, adapter_fp8_source
+
+
+@_hub_progress_bars_off()
+def _adapter_base_config(
+    model_name,
+    token,
+    trust_remote_code,
+    kwargs,
+    revision = None,
+):
+    # `revision` is the base's own; the caller's names the adapter repo.
+    return _memo_config_probe(
+        AutoConfig.from_pretrained,
+        model_name,
+        token = token,
+        trust_remote_code = trust_remote_code,
+        local_files_only = kwargs.get("local_files_only", False),
+        cache_dir = kwargs.get("cache_dir"),
+        **({"revision": revision} if revision is not None else {}),
+    )
+
+
+@_hub_progress_bars_off()
+def _resolve_adapter_base(
+    model_name,
+    load_in_4bit,
+    load_in_8bit,
+    load_in_16bit,
+    load_in_fp8,
+    kwargs,
+    *,
+    token,
+    trust_remote_code,
+    use_exact_model_name,
+    fast_inference,
+    vllm_loads,
+    full_finetuning,
+    text_only,
+    fp8_source,
+    on_model_resolved,
+):
+    """Returns the repo to load, the precision flags, the offline FP8 mode, its revision and a ModelScope (repo id, folder)."""
+    local_files_only = kwargs.get("local_files_only", False)
+    cache_dir = kwargs.get("cache_dir", None)
+    quantization_config = kwargs.get("quantization_config", None)
+    base_name = fp8_base = model_name
+    if not use_exact_model_name:
+        map_name = functools.partial(
+            get_model_name,
+            base_name,
+            load_in_4bit = load_in_4bit,
+            local_files_only = local_files_only,
+            cache_dir = cache_dir,
+            quantization_config = None if fast_inference else quantization_config,
+        )
+        model_name = map_name(load_in_fp8 = load_in_fp8)
+        if load_in_fp8 != False and model_name.lower().endswith("bnb-4bit"):
+            # No FP8 copy of a 4bit base: convert its 16bit repo, since the 4bit pin does not fit it.
+            model_name = fp8_base = map_name(load_in_fp8 = False)
+            if fp8_base != base_name:
+                fp8_source = None
+    model_name, fp8_mode = _adapter_base_in_fp8(
+        fp8_base,
+        model_name,
+        fp8_source,
+        load_in_fp8,
+        fast_inference,
+        full_finetuning,
+        load_in_4bit,
+        load_in_8bit,
+        load_in_16bit,
+        text_only = text_only,
+        token = token,
+        trust_remote_code = trust_remote_code,
+    )
+    # No online FP8 over FP8 weights: vLLM refuses it below an H100.
+    if (
+        load_in_fp8 != False
+        and fp8_mode is None
+        and not _precision_flags_conflict(load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8)
+        and (
+            (model_name != base_name and _is_fp8_checkpoint_name(model_name))
+            or (
+                fast_inference
+                and _fp8_checkpoint_is_prequantized(model_name, None, token, trust_remote_code)
+            )
+        )
+    ):
+        load_in_fp8 = False
+    model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8 = _settle_repo(
+        model_name,
+        load_in_4bit,
+        load_in_8bit,
+        load_in_16bit,
+        load_in_fp8,
+        kwargs,
+        on_model_resolved,
+    )
+    snapshot = None
+    conflict = (
+        quantization_config is None or _config_wants_bitsandbytes(quantization_config)
+    ) and _precision_flags_conflict(load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8)
+    if USE_MODELSCOPE and not os.path.exists(model_name) and not conflict:
+        folder = _modelscope_snapshot_or_none(model_name)
+        if folder is not None:
+            snapshot, model_name = (model_name, folder), folder
+    base_revision = _adapter_base_revision(
+        fp8_source, fp8_mode, model_name, base_name, use_exact_model_name, vllm_loads
+    )
+    # Runs after the -bf16 rule: the view path drops the source's suffix.
+    if _adapter_base_is_mistral_format(
+        model_name, token, base_revision, local_files_only, cache_dir
+    ):
+        model_name = (
+            prepare_mistral_format_checkpoint(
+                model_name, token, base_revision, local_files_only, cache_dir = cache_dir
+            )
+            or model_name
+        )
+    return (
+        model_name,
+        load_in_4bit,
+        load_in_8bit,
+        load_in_16bit,
+        load_in_fp8,
+        fp8_mode,
+        base_revision,
+        snapshot,
+    )
+
+
 class FastLanguageModel(FastLlamaModel):
     reap_prune = staticmethod(_reap_prune)
 
@@ -2265,34 +2606,8 @@ class FastLanguageModel(FastLlamaModel):
 
         # bitsandbytes unusable (absent, or unstable on some AMD stacks). A capability check, so not gated on use_exact_model_name, which only suppresses repo-name remapping.
         if not ALLOW_BITSANDBYTES:
-            # Drop a user config only when it asks for bnb: clearing the flags alone still rebuilds the bnb quantizer.
-            _quant_cfg = kwargs.get("quantization_config", None)
-            if isinstance(_quant_cfg, dict):
-                _wants_bnb = bool(
-                    _quant_cfg.get("load_in_4bit", False) or _quant_cfg.get("load_in_8bit", False)
-                )
-            elif _quant_cfg is not None:
-                _wants_bnb = bool(
-                    getattr(_quant_cfg, "load_in_4bit", False)
-                    or getattr(_quant_cfg, "load_in_8bit", False)
-                )
-            else:
-                _wants_bnb = False
-            if (
-                load_in_4bit
-                or load_in_8bit
-                or _wants_bnb
-                or model_name.lower().endswith("-bnb-4bit")
-            ):
-                print(
-                    "Unsloth: `bitsandbytes` is unavailable here - disabling 4bit/8bit. "
-                    "16bit LoRA and full finetuning still work."
-                )
-            # 8bit is bitsandbytes too: Transformers would build the bnb quantizer and fail.
-            load_in_4bit = False
-            load_in_8bit = False
-            if _wants_bnb:
-                kwargs.pop("quantization_config", None)
+            _drop_bitsandbytes_request(model_name, load_in_4bit, load_in_8bit, kwargs)
+            load_in_4bit = load_in_8bit = False
 
         inkling2_name, inkling2_revision = inkling2_resolver_target(
             model_name,
@@ -2343,6 +2658,7 @@ class FastLanguageModel(FastLlamaModel):
         fp8_mode = None
         adapter_base_revision = None
         fp8_kept_for_int8 = False
+        requested_fp8 = load_in_fp8
         fp8_prequantized_request = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
@@ -2436,40 +2752,15 @@ class FastLanguageModel(FastLlamaModel):
         # Only this block honours use_exact_model_name; the transforms below do not.
         mapper_moved_name = model_name != old_model_name
 
-        # AMD Instinct GPUs need blocksize = 128 on bitsandbytes < 0.49.2, and our pre-quants use blocksize = 64.
-        if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
-            ("-unsloth-bnb-4bit", "-bnb-4bit")
-        ):
-            model_name = _strip_unsloth_bnb_4bit_suffix(model_name)
-            # Stripping is a remap (revision dropped); the base may only be cached under its old lowercased id.
-            model_name = _prefer_legacy_lowercase_cache(
-                model_name, kwargs.get("local_files_only", False), kwargs.get("cache_dir", None)
-            )
-        # Report the loader decision before fetching this repo, including adapter bases.
-        if on_model_resolved is not None:
-            on_model_resolved(model_name)
-        # '-bf16' hub repos load bf16; a local dir keeps the requested quant unless 16bit is set.
-        if bf16_repo_loads_16bit(model_name, load_in_16bit):
-            # load_in_4bit defaults to True, so a set flag is no proof of a request; an explicit load_in_16bit is.
-            if (
-                not load_in_16bit
-                and (load_in_4bit or load_in_8bit or load_in_fp8 != False)
-                and kwargs.get("quantization_config", None) is None
-            ):
-                print(
-                    f"Unsloth: `{model_name}` is a 16bit (-bf16) checkpoint, so "
-                    f"4bit/8bit/fp8 loading is disabled and the model will "
-                    f"load in 16bit, which needs far more VRAM. Unsloth loads "
-                    f"4bit by default. To train in 4bit, point at a 4bit repo or "
-                    f"pass quantization_config = BitsAndBytesConfig(load_in_4bit = True, "
-                    f"bnb_4bit_use_double_quant = True, bnb_4bit_quant_type = 'nf4', "
-                    f"bnb_4bit_compute_dtype = torch.bfloat16), which quantizes this "
-                    f"checkpoint while it loads."
-                )
-            load_in_4bit = False
-            load_in_8bit = False
-            load_in_fp8 = False
-            load_in_16bit = True
+        model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8 = _settle_repo(
+            model_name,
+            load_in_4bit,
+            load_in_8bit,
+            load_in_16bit,
+            load_in_fp8,
+            kwargs,
+            on_model_resolved,
+        )
 
         # Only check the flags when no non-bitsandbytes quantization_config sets the precision.
         check_precision_flags = quantization_config is None or q_load_in_4bit or q_load_in_8bit
@@ -2505,296 +2796,65 @@ class FastLanguageModel(FastLlamaModel):
             )
             base_revision = None
 
-        from huggingface_hub.utils import (
-            disable_progress_bars,
-            enable_progress_bars,
-            are_progress_bars_disabled,
-        )
-
-        was_disabled = are_progress_bars_disabled()
-        disable_progress_bars()
-
-        autoconfig_error = None
-        peft_error = None
-        autoconfig_exc = None
-        peft_exc = None
-        model_config = None
-        peft_config = None
         local_files_only = kwargs.get("local_files_only", False)
-
-        try:
-            model_config = _memo_config_probe(
-                AutoConfig.from_pretrained,
-                model_name,
-                token = token,
-                revision = base_revision,
-                trust_remote_code = trust_remote_code,
-                local_files_only = local_files_only,
-            )
-            is_model = True
-        except ImportError:
-            raise
-        except Exception as error:
-            autoconfig_error = str(error)
-            autoconfig_exc = error
-            if "architecture" in autoconfig_error:
-                _raise_if_transformers_too_old(autoconfig_error)
-                raise ValueError(
-                    f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
-                    f"Please update transformers via `pip install --upgrade transformers` and try again."
-                )
-            is_model = False
-        try:
-            _missing = _cached_missing_adapter_error(
-                model_name,
-                model_config if adapter_revision is base_revision else None,
-                adapter_revision,
-                token,
-                local_files_only,
-            )
-            if _missing is not None:
-                raise _missing
-            peft_config = _memo_config_probe(
-                PeftConfig.from_pretrained,
-                model_name,
-                token = token,
-                revision = adapter_revision,
-                trust_remote_code = trust_remote_code,
-                local_files_only = local_files_only,
-            )
-            is_peft = True
-        except ImportError:
-            raise
-        except Exception as error:
-            peft_error = str(error)
-            peft_exc = error
-            if "architecture" in peft_error:
-                raise ValueError(
-                    f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
-                    f"Please update transformers via `pip install --upgrade transformers` and try again."
-                )
-            is_peft = False
-
-        both_exist = (is_model and is_peft) and not SUPPORTS_LLAMA32
-
-        if both_exist:
-            raise RuntimeError(
-                "Unsloth: Your repo has a LoRA adapter and a base model.\n"
-                "You have 2 files `config.json` and `adapter_config.json`.\n"
-                "We must only allow one config file.\n"
-                "Please separate the LoRA and base models to 2 repos."
-            )
-        if not is_model and not is_peft:
-            error = autoconfig_error if autoconfig_error is not None else peft_error
-            if "rope_scaling" in error.lower() and not SUPPORTS_LLAMA31:
-                raise ImportError(
-                    f"Unsloth: Your transformers version of {transformers_version} does not support new RoPE scaling methods.\n"
-                    f"This includes Llama 3.1. The minimum required version is 4.43.2\n"
-                    f'Try `pip install --upgrade "transformers>=4.43.2"`\n'
-                    f"to obtain the latest transformers build, then restart this session."
-                )
-            if _is_mistral_format_checkpoint(model_name, token, base_revision, local_files_only):
-                # Known architectures load via a translated view; others keep the error.
-                _view = prepare_mistral_format_checkpoint(
-                    model_name,
-                    token,
-                    base_revision,
-                    local_files_only,
-                    cache_dir = kwargs.get("cache_dir", None),
-                )
-                if _view is not None:
-                    if not was_disabled:
-                        enable_progress_bars()
-                    raise MistralFormatRedirect(_view, model_name)
-                raise RuntimeError(_mistral_format_error(model_name)) from autoconfig_exc
-            combined_error = (
-                "Unsloth: Failed to load model. Both AutoConfig and PeftConfig loading failed.\n\n"
-                f"AutoConfig error: {autoconfig_error}\n\n"
-                f"PeftConfig error: {peft_error}\n\n"
-            )
-            # Chain an offline-related cause if there is one, so @_offline_aware_load still retries from cache.
-            _cause = next(
-                (
-                    e
-                    for e in (autoconfig_exc, peft_exc)
-                    if e is not None and _is_offline_related_error(e)
-                ),
-                autoconfig_exc or peft_exc,
-            )
-            raise RuntimeError(combined_error) from _cause
-
-        if peft_config is not None:
-            # A ModelScope adapter is a downloaded folder by now: check it under its repo id.
-            _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
-            adapter_fp8_source = _adapter_fp8_source(
-                model_name,
-                peft_config,
-                load_in_fp8,
-                token = token,
-                revision = revision,
-                cache_dir = kwargs.get("cache_dir"),
-                local_files_only = local_files_only,
-            )
-        else:
-            # The snapshot the config probe pinned, which the weight load reuses.
-            _refuse_network_share_raw_adapter_base(
-                modelscope_repo_id or model_name,
-                local_dir = modelscope_dir,
-                token = token,
-                revision = _resolved_revision(model_name, base_revision, token, local_files_only),
-                local_files_only = local_files_only,
-                cache_dir = kwargs.get("cache_dir"),
-            )
+        model_config, peft_config, _, model_types, adapter_fp8_source = _probe_checkpoint_configs(
+            model_name,
+            base_revision,
+            adapter_revision,
+            token,
+            trust_remote_code,
+            kwargs,
+            modelscope_repo_id = modelscope_repo_id,
+            modelscope_dir = modelscope_dir,
+            revision = revision,
+            load_in_fp8 = load_in_fp8,
+        )
+        is_peft = peft_config is not None
         adapter_commit = revision
         # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
-        if peft_config is not None and model_name == old_model_name:
+        if is_peft and model_name == old_model_name:
             adapter_commit = adapter_revision = _probed_adapter_commit(
                 old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
             )
-        _model_type_config = peft_config if peft_config is not None else model_config
-        if peft_config is not None and isinstance(token, str) and token:
-            _model_type_config = _memo_config_probe(
-                AutoConfig.from_pretrained,
-                peft_config.base_model_name_or_path,
-                token = token,
-                trust_remote_code = trust_remote_code,
-                local_files_only = local_files_only,
-                cache_dir = kwargs.get("cache_dir"),
-            )
-        model_types = get_transformers_model_type(
-            _model_type_config,
-            trust_remote_code = trust_remote_code,
-        )
         _raise_if_modeling_ignores_config(model_config, model_types)
         if len(model_types) == 1:
             model_type = model_types[0]
         else:
             model_type = model_types
 
-        if SUPPORTS_LLAMA32 and is_model and is_peft:
-            if os.path.isdir(model_name):
-                exist_adapter_config = os.path.exists(
-                    os.path.join(model_name, "adapter_config.json")
-                )
-                exist_config = os.path.exists(os.path.join(model_name, "config.json"))
-                both_exist = exist_adapter_config and exist_config
-            else:
-                # Both configs loaded from this remote repo, so config.json and adapter_config.json both exist.
-                both_exist = True
-
         if is_peft:
-            model_name = peft_config.base_model_name_or_path
-            if not use_exact_model_name:
-                model_name = get_model_name(
-                    model_name,
-                    load_in_4bit = load_in_4bit,
-                    load_in_fp8 = load_in_fp8,
-                    token = token,
-                    trust_remote_code = trust_remote_code,
-                    local_files_only = kwargs.get("local_files_only", False),
-                    cache_dir = kwargs.get("cache_dir", None),
-                    quantization_config = None
-                    if fast_inference
-                    else kwargs.get("quantization_config", None),
-                )
-            model_name, fp8_mode = _adapter_base_in_fp8(
-                peft_config.base_model_name_or_path,
+            (
                 model_name,
-                adapter_fp8_source,
-                load_in_fp8,
-                fast_inference,
-                full_finetuning,
                 load_in_4bit,
                 load_in_8bit,
                 load_in_16bit,
-                text_only = text_only,
-                token = token,
-                trust_remote_code = trust_remote_code,
-            )
-            # AMD Instinct GPUs need blocksize = 128 on bitsandbytes < 0.49.2, and our pre-quants use 64.
-            if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
-                ("-unsloth-bnb-4bit", "-bnb-4bit")
-            ):
-                model_name = _strip_unsloth_bnb_4bit_suffix(model_name)
-                model_name = _prefer_legacy_lowercase_cache(
-                    model_name, kwargs.get("local_files_only", False), kwargs.get("cache_dir", None)
-                )
-            if on_model_resolved is not None:
-                on_model_resolved(model_name)
-            if bf16_repo_loads_16bit(model_name, load_in_16bit):
-                if (
-                    not load_in_16bit
-                    and (load_in_4bit or load_in_8bit or load_in_fp8 != False)
-                    and kwargs.get("quantization_config", None) is None
-                ):
-                    print(
-                        f"Unsloth: `{model_name}` is a 16bit (-bf16) checkpoint, so "
-                        f"4bit/8bit/fp8 loading is disabled and the model will "
-                        f"load in 16bit, which needs far more VRAM. Unsloth loads "
-                        f"4bit by default. To train in 4bit, point at a 4bit repo or "
-                        f"pass quantization_config = BitsAndBytesConfig(load_in_4bit = True, "
-                        f"bnb_4bit_use_double_quant = True, bnb_4bit_quant_type = 'nf4', "
-                        f"bnb_4bit_compute_dtype = torch.bfloat16), which quantizes this "
-                        f"checkpoint while it loads."
-                    )
-                load_in_4bit = False
-                load_in_8bit = False
-                load_in_fp8 = False
-                load_in_16bit = True
-            # Fetch the adapter's base from ModelScope too, unless a precision conflict will raise below anyway.
-            if (
-                USE_MODELSCOPE
-                and not os.path.exists(model_name)
-                and not (
-                    check_precision_flags
-                    and _precision_flags_conflict(
-                        load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8
-                    )
-                )
-            ):
-                _snapshot = _modelscope_snapshot_or_none(model_name)
-                if _snapshot is not None:
-                    modelscope_repo_id, model_name = model_name, _snapshot
-                    modelscope_dir = _snapshot
-            adapter_base_revision = _adapter_base_revision(
-                adapter_fp8_source,
+                load_in_fp8,
                 fp8_mode,
-                model_name,
+                adapter_base_revision,
+                _snapshot,
+            ) = _resolve_adapter_base(
                 peft_config.base_model_name_or_path,
-                use_exact_model_name,
-                _vllm_will_load_weights(fast_inference, kwargs.get("num_labels")),
-            )
-            # After the -bf16 rule, since the view path no longer carries the source's suffix.
-            _cache_dir = kwargs.get("cache_dir", None)
-            if _adapter_base_is_mistral_format(
-                model_name, token, adapter_base_revision, local_files_only, _cache_dir
-            ):
-                model_name = (
-                    prepare_mistral_format_checkpoint(
-                        model_name,
-                        token,
-                        adapter_base_revision,
-                        local_files_only,
-                        cache_dir = _cache_dir,
-                    )
-                    or model_name
-                )
-
-            model_config = _memo_config_probe(
-                AutoConfig.from_pretrained,
-                model_name,
+                load_in_4bit,
+                load_in_8bit,
+                load_in_16bit,
+                load_in_fp8,
+                kwargs,
                 token = token,
                 trust_remote_code = trust_remote_code,
-                local_files_only = local_files_only,
-                cache_dir = kwargs.get("cache_dir"),
-                **(
-                    {"revision": adapter_base_revision} if adapter_base_revision is not None else {}
-                ),
+                use_exact_model_name = use_exact_model_name,
+                fast_inference = fast_inference,
+                vllm_loads = _vllm_will_load_weights(fast_inference, kwargs.get("num_labels")),
+                full_finetuning = full_finetuning,
+                text_only = text_only,
+                fp8_source = adapter_fp8_source,
+                on_model_resolved = on_model_resolved,
+            )
+            if _snapshot is not None:
+                modelscope_repo_id, modelscope_dir = _snapshot
+            model_config = _adapter_base_config(
+                model_name, token, trust_remote_code, kwargs, adapter_base_revision
             )
             _raise_if_modeling_ignores_config(model_config, model_types)
-
-        if not was_disabled:
-            enable_progress_bars()
         # A view, or an adapter trained on one, still names Mistral's tensors.
         if is_mistral_format_view(model_name) and not mistral_format_conversions_active():
             raise MistralFormatRedirect(None, model_name)
@@ -2909,8 +2969,15 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
-                # FastModel remaps old_model_name again: without the request an FP8 repo maps to its 16-bit copy.
-                load_in_fp8 = fp8_prequantized_request or load_in_fp8,
+                # FastModel remaps the name again: repeat the FP8 request unless another precision (4bit default included) is set.
+                load_in_fp8 = fp8_prequantized_request
+                or (
+                    load_in_fp8
+                    if _precision_flags_conflict(
+                        load_in_4bit, load_in_8bit, load_in_16bit, requested_fp8
+                    )
+                    else requested_fp8
+                ),
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
@@ -3449,34 +3516,8 @@ class FastModel(FastBaseModel):
 
         # bitsandbytes unusable (absent, or unstable on some AMD stacks). A capability check, so not gated on use_exact_model_name, which only suppresses repo-name remapping.
         if not ALLOW_BITSANDBYTES:
-            # A bnb config left in kwargs would rebuild the bnb quantizer even with the flags cleared.
-            _quant_cfg = kwargs.get("quantization_config", None)
-            if isinstance(_quant_cfg, dict):
-                _wants_bnb = bool(
-                    _quant_cfg.get("load_in_4bit", False) or _quant_cfg.get("load_in_8bit", False)
-                )
-            elif _quant_cfg is not None:
-                _wants_bnb = bool(
-                    getattr(_quant_cfg, "load_in_4bit", False)
-                    or getattr(_quant_cfg, "load_in_8bit", False)
-                )
-            else:
-                _wants_bnb = False
-            if (
-                load_in_4bit
-                or load_in_8bit
-                or _wants_bnb
-                or model_name.lower().endswith("-bnb-4bit")
-            ):
-                print(
-                    "Unsloth: `bitsandbytes` is unavailable here - disabling 4bit/8bit. "
-                    "16bit LoRA and full finetuning still work."
-                )
-            # 8bit is bitsandbytes too: leaving either flag set makes Transformers build the bnb quantizer and fail.
-            load_in_4bit = False
-            load_in_8bit = False
-            if _wants_bnb:
-                kwargs.pop("quantization_config", None)
+            _drop_bitsandbytes_request(model_name, load_in_4bit, load_in_8bit, kwargs)
+            load_in_4bit = load_in_8bit = False
 
         if _precision_flags_conflict(load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8):
             raise RuntimeError(
@@ -3675,39 +3716,15 @@ class FastModel(FastBaseModel):
         # Only this block honours use_exact_model_name; the transforms below do not.
         mapper_moved_name = model_name != old_model_name
 
-        # AMD Instinct GPUs need blocksize = 128 on bitsandbytes < 0.49.2, and our pre-quants use 64.
-        if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
-            ("-unsloth-bnb-4bit", "-bnb-4bit")
-        ):
-            model_name = _strip_unsloth_bnb_4bit_suffix(model_name)
-            model_name = _prefer_legacy_lowercase_cache(
-                model_name, kwargs.get("local_files_only", False), kwargs.get("cache_dir", None)
-            )
-        # Report the loader decision before fetching this repo, including adapter bases.
-        if on_model_resolved is not None:
-            on_model_resolved(model_name)
-        # '-bf16' hub repos load bf16; a local dir keeps the requested quant unless 16bit is set.
-        if bf16_repo_loads_16bit(model_name, load_in_16bit):
-            # load_in_4bit defaults to True, so a set flag is no proof of a request; an explicit load_in_16bit is.
-            if (
-                not load_in_16bit
-                and (load_in_4bit or load_in_8bit or load_in_fp8 != False)
-                and kwargs.get("quantization_config", None) is None
-            ):
-                print(
-                    f"Unsloth: `{model_name}` is a 16bit (-bf16) checkpoint, so "
-                    f"4bit/8bit/fp8 loading is disabled and the model will "
-                    f"load in 16bit, which needs far more VRAM. Unsloth loads "
-                    f"4bit by default. To train in 4bit, point at a 4bit repo or "
-                    f"pass quantization_config = BitsAndBytesConfig(load_in_4bit = True, "
-                    f"bnb_4bit_use_double_quant = True, bnb_4bit_quant_type = 'nf4', "
-                    f"bnb_4bit_compute_dtype = torch.bfloat16), which quantizes this "
-                    f"checkpoint while it loads."
-                )
-            load_in_4bit = False
-            load_in_8bit = False
-            load_in_fp8 = False
-            load_in_16bit = True
+        model_name, load_in_4bit, load_in_8bit, load_in_16bit, load_in_fp8 = _settle_repo(
+            model_name,
+            load_in_4bit,
+            load_in_8bit,
+            load_in_16bit,
+            load_in_fp8,
+            kwargs,
+            on_model_resolved,
+        )
 
         modelscope_repo_id = modelscope_dir = None
         if USE_MODELSCOPE and not os.path.exists(model_name):
@@ -3729,22 +3746,6 @@ class FastModel(FastBaseModel):
             )
             base_revision = None
 
-        from huggingface_hub.utils import (
-            disable_progress_bars,
-            enable_progress_bars,
-            are_progress_bars_disabled,
-        )
-
-        was_disabled = are_progress_bars_disabled()
-        disable_progress_bars()
-
-        autoconfig_error = None
-        peft_error = None
-        autoconfig_exc = None
-        peft_exc = None
-        model_config = None
-        peft_config = None
-        # @_offline_aware_load already forced offline when needed; nested calls inherit it.
         local_files_only = kwargs.get("local_files_only", False)
 
         def _dispatch_diffusion():
@@ -3785,156 +3786,35 @@ class FastModel(FastBaseModel):
             # Stamp False explicitly, or the trainer reads whatever an earlier load wrote.
             model = _mark_forced_float32(model, False)
             model = _mark_full_finetuning(model, full_finetuning)
-            # This early return skips the re-enable at the end of from_pretrained.
-            if not was_disabled:
-                enable_progress_bars()
             return _mark_requested_float32(model, user_float32), tokenizer
 
         try:
-            model_config = user_config
-            if model_config is None:
-                model_config = _memo_config_probe(
-                    AutoConfig.from_pretrained,
+            model_config, peft_config, _model_type_config, model_types, adapter_fp8_source = (
+                _probe_checkpoint_configs(
                     model_name,
-                    token = token,
-                    revision = base_revision,
-                    trust_remote_code = trust_remote_code,
-                    local_files_only = local_files_only,
-                )
-            is_model = True
-        except ImportError:
-            raise
-        except Exception as error:
-            autoconfig_error = str(error)
-            autoconfig_exc = error
-            # transformers may not register the legacy type "diffusion_gemma"; the diffusion loader aliases it.
-            if "diffusion_gemma" in autoconfig_error and is_diffusion_model_type("diffusion_gemma"):
-                return _dispatch_diffusion()
-            if "architecture" in autoconfig_error:
-                _raise_if_transformers_too_old(autoconfig_error)
-                raise ValueError(
-                    f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
-                    f"Please update transformers via `pip install --upgrade transformers` and try again."
-                )
-            is_model = False
-        try:
-            _missing = _cached_missing_adapter_error(
-                model_name,
-                model_config if user_config is None and adapter_revision is base_revision else None,
-                adapter_revision,
-                token,
-                local_files_only,
-            )
-            if _missing is not None:
-                raise _missing
-            peft_config = _memo_config_probe(
-                PeftConfig.from_pretrained,
-                model_name,
-                token = token,
-                revision = adapter_revision,
-                trust_remote_code = trust_remote_code,
-                local_files_only = local_files_only,
-            )
-            is_peft = True
-        except ImportError:
-            raise
-        except Exception as error:
-            peft_error = str(error)
-            peft_exc = error
-            if "architecture" in peft_error:
-                raise ValueError(
-                    f"`{model_name}` is not supported yet in `transformers=={transformers_version}`.\n"
-                    f"Please update transformers via `pip install --upgrade transformers` and try again."
-                )
-            is_peft = False
-        both_exist = (is_model and is_peft) and not SUPPORTS_LLAMA32
-        if both_exist:
-            raise RuntimeError(
-                "Unsloth: Your repo has a LoRA adapter and a base model.\n"
-                "You have 2 files `config.json` and `adapter_config.json`.\n"
-                "We must only allow one config file.\n"
-                "Please separate the LoRA and base models to 2 repos."
-            )
-        if not is_model and not is_peft:
-            error = autoconfig_error if autoconfig_error is not None else peft_error
-            if "rope_scaling" in error.lower() and not SUPPORTS_LLAMA31:
-                raise ImportError(
-                    f"Unsloth: Your transformers version of {transformers_version} does not support new RoPE scaling methods.\n"
-                    f"This includes Llama 3.1. The minimum required version is 4.43.2\n"
-                    f'Try `pip install --upgrade "transformers>=4.43.2"`\n'
-                    f"to obtain the latest transformers build, then restart this session."
-                )
-            if _is_mistral_format_checkpoint(model_name, token, base_revision, local_files_only):
-                # Known architectures load via a translated view; others keep the error.
-                _view = prepare_mistral_format_checkpoint(
-                    model_name,
-                    token,
                     base_revision,
-                    local_files_only,
-                    cache_dir = kwargs.get("cache_dir", None),
+                    adapter_revision,
+                    token,
+                    trust_remote_code,
+                    kwargs,
+                    modelscope_repo_id = modelscope_repo_id,
+                    modelscope_dir = modelscope_dir,
+                    revision = revision,
+                    load_in_fp8 = load_in_fp8,
+                    user_config = user_config,
                 )
-                if _view is not None:
-                    if not was_disabled:
-                        enable_progress_bars()
-                    raise MistralFormatRedirect(_view, model_name)
-                raise RuntimeError(_mistral_format_error(model_name)) from autoconfig_exc
-            combined_error = (
-                "Unsloth: Failed to load model. Both AutoConfig and PeftConfig loading failed.\n\n"
-                f"AutoConfig error: {autoconfig_error}\n\n"
-                f"PeftConfig error: {peft_error}\n\n"
             )
-            # Chain an offline-related cause, if any, so @_offline_aware_load still retries from cache.
-            _cause = next(
-                (
-                    e
-                    for e in (autoconfig_exc, peft_exc)
-                    if e is not None and _is_offline_related_error(e)
-                ),
-                autoconfig_exc or peft_exc,
-            )
-            raise RuntimeError(combined_error) from _cause
-
-        if peft_config is not None:
-            # A ModelScope adapter is a downloaded folder by now: check it under its repo id.
-            _refuse_network_share_adapter_base(modelscope_repo_id or model_name, peft_config)
-            adapter_fp8_source = _adapter_fp8_source(
-                model_name,
-                peft_config,
-                load_in_fp8,
-                token = token,
-                revision = revision,
-                cache_dir = kwargs.get("cache_dir"),
-                local_files_only = local_files_only,
-            )
-        else:
-            _refuse_network_share_raw_adapter_base(
-                modelscope_repo_id or model_name,
-                local_dir = modelscope_dir,
-                token = token,
-                revision = _resolved_revision(model_name, base_revision, token, local_files_only),
-                local_files_only = local_files_only,
-                cache_dir = kwargs.get("cache_dir"),
-            )
+        except ValueError as error:
+            if not getattr(error, "_legacy_diffusion", False):
+                raise
+            return _dispatch_diffusion()
+        is_peft = peft_config is not None
         adapter_commit = revision
         # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
-        if peft_config is not None and model_name == old_model_name:
+        if is_peft and model_name == old_model_name:
             adapter_commit = adapter_revision = _probed_adapter_commit(
                 old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
             )
-        _model_type_config = peft_config if peft_config is not None else model_config
-        if peft_config is not None and isinstance(token, str) and token:
-            _model_type_config = _memo_config_probe(
-                AutoConfig.from_pretrained,
-                peft_config.base_model_name_or_path,
-                token = token,
-                trust_remote_code = trust_remote_code,
-                local_files_only = local_files_only,
-                cache_dir = kwargs.get("cache_dir"),
-            )
-        model_types = get_transformers_model_type(
-            _model_type_config,
-            trust_remote_code = trust_remote_code,
-        )
         model_types_all = ",".join(model_types) + ","
         if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
             peft_config is not None and "glm5_next" in model_types
@@ -3973,12 +3853,8 @@ class FastModel(FastBaseModel):
         diffusion_config = model_config
         if diffusion_config is None and peft_config is not None:
             try:
-                diffusion_config = _memo_config_probe(
-                    AutoConfig.from_pretrained,
-                    peft_config.base_model_name_or_path,
-                    token = token,
-                    trust_remote_code = trust_remote_code,
-                    local_files_only = local_files_only,
+                diffusion_config = _adapter_base_config(
+                    peft_config.base_model_name_or_path, token, trust_remote_code, kwargs
                 )
             except Exception:
                 diffusion_config = None
@@ -4224,126 +4100,41 @@ class FastModel(FastBaseModel):
         if auto_model is not None:
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"
 
-        if SUPPORTS_LLAMA32 and is_model and is_peft:
-            if os.path.isdir(model_name):
-                exist_adapter_config = os.path.exists(
-                    os.path.join(model_name, "adapter_config.json")
-                )
-                exist_config = os.path.exists(os.path.join(model_name, "config.json"))
-                both_exist = exist_adapter_config and exist_config
-            else:
-                # Both configs loaded from this remote repo, so both files exist.
-                both_exist = True
-
         if is_peft:
-            model_name = peft_config.base_model_name_or_path
-            if not use_exact_model_name:
-                model_name = get_model_name(
-                    model_name,
-                    load_in_4bit,
-                    load_in_fp8 = load_in_fp8,
-                    local_files_only = kwargs.get("local_files_only", False),
-                    cache_dir = kwargs.get("cache_dir", None),
-                    quantization_config = None
-                    if fast_inference
-                    else kwargs.get("quantization_config", None),
-                )
-            model_name, fp8_mode = _adapter_base_in_fp8(
-                peft_config.base_model_name_or_path,
+            (
                 model_name,
-                adapter_fp8_source,
-                load_in_fp8,
-                fast_inference,
-                full_finetuning,
                 load_in_4bit,
                 load_in_8bit,
                 load_in_16bit,
-                text_only = text_only,
+                load_in_fp8,
+                fp8_mode,
+                adapter_base_revision,
+                _snapshot,
+            ) = _resolve_adapter_base(
+                peft_config.base_model_name_or_path,
+                load_in_4bit,
+                load_in_8bit,
+                load_in_16bit,
+                load_in_fp8,
+                kwargs,
                 token = token,
                 trust_remote_code = trust_remote_code,
+                use_exact_model_name = use_exact_model_name,
+                fast_inference = fast_inference,
+                vllm_loads = fast_inference and is_vLLM_available(),
+                full_finetuning = full_finetuning,
+                text_only = text_only,
+                fp8_source = adapter_fp8_source,
+                on_model_resolved = on_model_resolved,
             )
-            # AMD Instinct needs blocksize 128 on bitsandbytes < 0.49.2, and our pre-quants use 64.
-            if not ALLOW_PREQUANTIZED_MODELS and model_name.lower().endswith(
-                ("-unsloth-bnb-4bit", "-bnb-4bit")
-            ):
-                model_name = _strip_unsloth_bnb_4bit_suffix(model_name)
-                model_name = _prefer_legacy_lowercase_cache(
-                    model_name, kwargs.get("local_files_only", False), kwargs.get("cache_dir", None)
-                )
-            # Report the loader decision before fetching this repo, including adapter bases.
-            if on_model_resolved is not None:
-                on_model_resolved(model_name)
-            # Warn when -bf16 drops the quant flags, or it resurfaces as an OOM that never mentions quantization.
-            if bf16_repo_loads_16bit(model_name, load_in_16bit):
-                # A user quantization_config stays in **kwargs and still quantizes, so it needs no warning.
-                if (
-                    not load_in_16bit
-                    and (load_in_4bit or load_in_8bit or load_in_fp8 != False)
-                    and kwargs.get("quantization_config", None) is None
-                ):
-                    print(
-                        f"Unsloth: `{model_name}` is a 16bit (-bf16) checkpoint, so "
-                        f"4bit/8bit/fp8 loading is disabled and the model will "
-                        f"load in 16bit, which needs far more VRAM. Unsloth loads "
-                        f"4bit by default. To train in 4bit, point at a 4bit repo or "
-                        f"pass quantization_config = BitsAndBytesConfig(load_in_4bit = True, "
-                        f"bnb_4bit_use_double_quant = True, bnb_4bit_quant_type = 'nf4', "
-                        f"bnb_4bit_compute_dtype = torch.bfloat16), which quantizes this "
-                        f"checkpoint while it loads."
-                    )
-                load_in_4bit = False
-                load_in_8bit = False
-                load_in_fp8 = False
-                load_in_16bit = True
-            # The adapter names its base by repo id, so fetch that from ModelScope too.
-            if USE_MODELSCOPE and not os.path.exists(model_name):
-                _snapshot = _modelscope_snapshot_or_none(model_name)
-                if _snapshot is not None:
-                    modelscope_repo_id, model_name = model_name, _snapshot
-                    modelscope_dir = _snapshot
-            adapter_base_revision = _adapter_base_revision(
-                adapter_fp8_source,
-                fp8_mode,
-                model_name,
-                peft_config.base_model_name_or_path,
-                use_exact_model_name,
-                fast_inference and is_vLLM_available(),
-            )
-            # After the -bf16 rule, since the view path drops the suffix; the caller's revision names the adapter repo.
-            _cache_dir = kwargs.get("cache_dir", None)
-            if _adapter_base_is_mistral_format(
-                model_name, token, adapter_base_revision, local_files_only, _cache_dir
-            ):
-                model_name = (
-                    prepare_mistral_format_checkpoint(
-                        model_name,
-                        token,
-                        adapter_base_revision,
-                        local_files_only,
-                        cache_dir = _cache_dir,
-                    )
-                    or model_name
-                )
-
-            if user_config is not None:
-                model_config = user_config
-            else:
-                model_config = _memo_config_probe(
-                    AutoConfig.from_pretrained,
-                    model_name,
-                    token = token,
-                    trust_remote_code = trust_remote_code,
-                    local_files_only = local_files_only,
-                    **(
-                        {"revision": adapter_base_revision}
-                        if adapter_base_revision is not None
-                        else {}
-                    ),
+            if _snapshot is not None:
+                modelscope_repo_id, modelscope_dir = _snapshot
+            model_config = user_config
+            if model_config is None:
+                model_config = _adapter_base_config(
+                    model_name, token, trust_remote_code, kwargs, adapter_base_revision
                 )
             _raise_if_modeling_ignores_config(model_config, model_types)
-
-        if not was_disabled:
-            enable_progress_bars()
         # A view, or an adapter trained on one, still names Mistral's tensors.
         if is_mistral_format_view(model_name) and not mistral_format_conversions_active():
             raise MistralFormatRedirect(None, model_name)
