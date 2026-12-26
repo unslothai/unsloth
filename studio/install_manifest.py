@@ -62,20 +62,23 @@ PASS_INPUT_FILES: Tuple[str, ...] = TRACKED_REQUIREMENT_FILES + (
     "overrides.txt",
     "single-env/constraints.txt",
     "single-env/overrides-darwin-arm64.txt",
+    "single-env/overrides-win32.txt",
 )
 
 # Absent means not ours to delete, so not current either.
 SIDECAR_OWNED_MARKER = ".unsloth-studio-owned"
 
+NPP_PACKAGES = ("nvidia-npp", "nvidia-npp-cu11", "nvidia-npp-cu12")
 # Unused by Studio, with the packages only they need; kept while a requirement file here names one (scipy off Windows).
 DROPPED_PACKAGES: Tuple[str, ...] = (
     *("jiwer", "rapidfuzz", "torch-c-dlpack-ext", "tyro", "shtab", "typeguard"),
     *("flatbuffers", "pytorch-tokenizers", "mammoth", "cobble", "jsonpath-rust-bindings"),
     *("scikit-learn", "scipy", "joblib", "threadpoolctl", "cloudpickle", "numba", "llvmlite"),
     *("librosa", "audioread", "audioop-lts", "decorator", "lazy-loader", "msgpack", "pooch"),
+    *NPP_PACKAGES,
     *("standard-aifc", "standard-chunk", "standard-sunau"),
     *("inflect", "markdown2", "pystoi", "torch-stoi"),
-    *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer"),
+    *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer", "pywin32"),
 )
 # Installed with --no-deps, so what these declare does not keep a dropped package.
 NO_DEPS_REQUIREMENT_FILES: Tuple[str, ...] = ("extras-no-deps.txt", "single-env/data-designer.txt")
@@ -1097,12 +1100,16 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
     return {
         name
         for name, when in times.items()
-        if name not in foreign and when * 1000 <= last_pass_ms and among_ours(when)
+        if name not in foreign
+        and when * 1000 <= last_pass_ms
+        # mcp required pywin32, so every pass had it installed, often as the last of a burst.
+        and (name == "pywin32" or among_ours(when))
     }
 
 
-def _would_be_half_removed(name: str) -> bool:
-    """uv deletes the metadata first, so a file in use (Windows) or an unwritable folder would strand the package."""
+def _unsafe_to_remove(name: str) -> bool:
+    """uv deletes metadata first, so a file in use (Windows) or an unwritable folder strands the package.
+    It also deletes through links: Dockerfile.studio links nvidia/*/lib to the notebooks' environment."""
     from importlib.metadata import distributions
 
     folders: set = set()
@@ -1119,7 +1126,12 @@ def _would_be_half_removed(name: str) -> bool:
                     pass
                 except OSError:
                     return True
-    return any(folder.is_dir() and not os.access(folder, os.W_OK) for folder in folders)
+    root = venv_root().resolve()
+    return any(
+        folder.is_dir()
+        and not (os.access(folder, os.W_OK) and folder.resolve().is_relative_to(root))
+        for folder in folders
+    )
 
 
 def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set) -> Dict[str, set]:
@@ -1161,6 +1173,15 @@ def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set)
     return needed_by
 
 
+def _torchcodec_needs_npp(version: str) -> bool:
+    """CUDA builds below 0.13 need nvidia-npp, which their metadata omits; untagged PyPI builds are CUDA on ARM64 and 0.11.0."""
+    release, _, build = version.partition("+")
+    cuda = build.startswith("cu") or (
+        not build and (release == "0.11.0" or platform.machine().lower() in ("aarch64", "arm64"))
+    )
+    return cuda and not _version_satisfies(release, ">=0.13")
+
+
 def dropped_packages(
     last_pass_ms: Optional[float],
     req_root: Path,
@@ -1179,21 +1200,27 @@ def dropped_packages(
 
     wanted = set().union(*map(named, TRACKED_REQUIREMENT_FILES))
     settled = settled_dropped_packages(root)
-    names = [name for name in DROPPED_PACKAGES if name not in settled | wanted]
+    names = [name for name in DROPPED_PACKAGES if name not in settled.union(wanted, NPP_PACKAGES)]
     gone = [name for name in names if name not in index]
-    left = [name for name in names if name in index]
-    if last_pass_ms is None or not left:
+    left = [name for name in names if name in index and last_pass_ms is not None]
+    # Only torchcodec uses NPP, so whose it is, when it came and what an earlier update settled do not matter.
+    npp = [name for name in NPP_PACKAGES if name in index and name not in wanted]
+    if not left + npp:
         return [], gone
-    studio = _installed_by_studio(last_pass_ms, wanted)
+    studio = _installed_by_studio(last_pass_ms or 0, wanted)
     theirs = [name for name in left if name not in studio]
     alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
-    needed_by = _needed_by(index, wanted | studio, alone)
+    # Every pass renews or links unsloth, so its time never marks it as ours; Studio asks for none of its extras.
+    needed_by = _needed_by(index, wanted | studio | {"unsloth"}, alone)
+    if "torchcodec" in index and _torchcodec_needs_npp(index["torchcodec"][0]):
+        for name in NPP_PACKAGES:
+            needed_by.setdefault(name, set()).add("torchcodec")
     remove: List[str] = []
     stuck: set = set()
     while True:
         free = [
             name
-            for name in left
+            for name in left + npp
             if name not in theirs
             and name not in stuck
             and name not in remove
@@ -1201,7 +1228,7 @@ def dropped_packages(
         ]
         if not free:
             return remove, gone + theirs
-        stuck.update(filter(_would_be_half_removed, free))
+        stuck.update(filter(_unsafe_to_remove, free))
         remove += [name for name in free if name not in stuck]
 
 

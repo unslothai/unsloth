@@ -31,6 +31,8 @@ linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "
 
 
 def _perms(tensor) -> str:
+    if not sys.platform.startswith("linux"):
+        return "unknown"
     ptr = tensor.data_ptr()
     with open("/proc/self/maps") as maps:
         for line in maps:

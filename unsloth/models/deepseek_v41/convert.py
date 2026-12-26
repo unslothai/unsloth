@@ -259,6 +259,17 @@ def _source_dir(
     return os.path.join(base, *sub.split("/")) if sub else base
 
 
+def _has_nvfp4_experts(weight_map):
+    return any(name.endswith(".weight_scale_2") for name in weight_map)
+
+
+def _usable_copy(src, done):
+    """An empty marker on NVFP4 files came from a version that copied packed bytes as weights; it is not usable."""
+    return os.path.isfile(done) and (
+        os.path.getsize(done) > 0 or not _has_nvfp4_experts(_read_index(src))
+    )
+
+
 def _target_dir(src):
     root = os.environ.get("UNSLOTH_DSV41_CONVERTED_DIR")
     if not root:
@@ -329,7 +340,7 @@ def convert_released_checkpoint(path, **hub_kwargs):
     os.makedirs(parent, exist_ok = True)
     done = os.path.join(dst, ".unsloth_converted")
     with _dst_lock(dst):
-        if os.path.isfile(done) and not os.path.islink(dst):
+        if not os.path.islink(dst) and _usable_copy(src, done):
             _drop_lock_file(dst)
             return dst
         # Private unpredictable staging dir, published by one atomic rename under the lock.
@@ -367,6 +378,21 @@ def _convert_into(src, tmp, dst):
         if f not in handles:
             handles[f] = safe_open(os.path.join(src, _checked_shard(f)), "pt")
         return handles[f].get_tensor(name)
+
+    nvfp4 = _has_nvfp4_experts(weight_map)
+    if nvfp4:
+        from ..nvfp4_experts_as_mxfp4 import _View, as_mxfp4_experts
+
+        for f in set(weight_map.values()) - set(handles):
+            handles[f] = safe_open(os.path.join(src, _checked_shard(f)), "pt")
+        stored, read = (
+            as_mxfp4_experts({n: handles[f].get_slice(n) for n, f in weight_map.items()}),
+            get,
+        )
+        weight_map = dict.fromkeys(stored) | {n: f for n, f in weight_map.items() if n in stored}
+
+        def get(name):
+            return stored[name][...] if isinstance(stored[name], _View) else read(name)
 
     pack_fp4 = keep_fp4_experts_packed()
     has_fp4 = any(
@@ -472,4 +498,5 @@ def _convert_into(src, tmp, dst):
             or f in ("generation_config.json", "special_tokens_map.json")
         ):
             shutil.copy(os.path.join(src, f), os.path.join(tmp, f))
-    open(os.path.join(tmp, ".unsloth_converted"), "w", encoding = "utf-8").close()
+    with open(os.path.join(tmp, ".unsloth_converted"), "w", encoding = "utf-8") as f:
+        f.write("nvfp4" if nvfp4 else "")

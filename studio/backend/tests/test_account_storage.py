@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from storage import api_usage_db, profile_stats_db, rag_db, studio_db
+from storage.qwen_thinking_defaults import _DONE_KEY
 from utils.account_context import OWNER, AccountContext, account_thread, current_account_id, run_as
 from utils.paths import storage_roots as roots
 from utils.paths.lazy import LazyPath
@@ -83,7 +84,12 @@ def test_each_database_gets_its_schema(account_home, module_name, table):
     for account in ACCOUNTS:
         conn = run_as(account, connect)
         try:
-            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+            rows = conn.execute(f"SELECT * FROM {table}").fetchall()
+            if table == "app_settings":
+                # A new database notes that it has no old Qwen defaults to move.
+                assert [row["key"] for row in rows] == [_DONE_KEY]
+            else:
+                assert rows == []
             if module_name == "chat_generation_runs_db":
                 conn.execute("SELECT progress_at, progress_tokens FROM chat_generation_runs")
             conn.execute("CREATE TABLE account_probe (account_id TEXT)")
