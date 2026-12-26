@@ -576,8 +576,6 @@ def test_auto_sizes_by_the_most_expensive_layer_type(monkeypatch):
 
 
 class _PinsInReplay(_FakeLayer):
-    """A MoE layer: a checkpoint's recompute holds the decoded experts, a kept layer decodes them again."""
-
     EXPERTS = 3 << 30
     fail = False
 
@@ -629,14 +627,12 @@ def test_auto_does_not_count_experts_only_a_recompute_holds(monkeypatch, old_zoo
             layer(hidden)
             seen.append((state.active, getattr(state, "as_kept", False)))
     monkeypatch.setattr(torch._C, "_current_graph_task_id", lambda: -1)
-    # Measured as kept layers, and each checkpoint is told so only while its layer is measured.
     assert memory["replay"] == [False] * 6 and seen == [(True, False)] * 6
     assert not state.active and planner.layer_bytes == gib
     monkeypatch.undo()
 
 
 def test_a_layer_without_experts_is_still_measured_as_a_recompute(monkeypatch):
-    # A checkpoint inside the layer reads this state to keep off the buffer that holds the layer's input.
     from unsloth_zoo import gradient_checkpointing as zoo_gc
 
     ns, found = _load()
@@ -668,6 +664,7 @@ def test_a_measured_layer_that_fails_leaves_the_checkpoint_state_alone(monkeypat
     model = _FakeModel([0], memory)
     model.model.layers = torch.nn.ModuleList(_PinsInReplay(1 << 30, memory) for _ in range(2))
     ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
     hidden = torch.zeros(1, 16, 4)
     model(hidden)
     with torch.no_grad():
@@ -681,9 +678,14 @@ def test_a_measured_layer_that_fails_leaves_the_checkpoint_state_alone(monkeypat
     state = zoo_gc._GC_RECOMPUTE_TLS
     assert not state.active and not getattr(state, "as_kept", False)
     model.model.layers[1].fail = False
-    # Outside a checkpoint's recompute nothing is switched, and nothing stale is put back.
-    model.model.layers[1](hidden)
-    assert not state.active
+    # The retried step's no-grad forward, then an evaluation: neither may end the failed measurement.
+    with torch.no_grad():
+        model.model.layers[1](hidden)
+    assert not state.active and not planner.measured
+    model.model.layers[1].eval()(hidden)
+    assert not state.active and not planner.measured
+    model.model.layers[1].train()(hidden)
+    assert not state.active and planner.measured == {1}
     monkeypatch.undo()
 
 
@@ -1617,8 +1619,8 @@ def test_auto_counts_every_call_of_a_looped_layer(
         (None, "sdpa", True, 1),
         (None, "flash_attention_2", True, 1),
         (None, "eager", True, 2),
-        ("gpt_oss", "eager", True, 1),  # trains with flex attention
-        ("gpt_oss", "eager", False, 2),  # Triton is off, so torch.compile is, and eager runs
+        ("gpt_oss", "eager", True, 1),
+        ("gpt_oss", "eager", False, 2),
     ],
 )
 def test_auto_scales_eager_attention_quadratically(monkeypatch, model_type, attn, triton, exponent):

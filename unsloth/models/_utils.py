@@ -7835,8 +7835,18 @@ def _with_pad_target_masking(trainer, args, kwargs):
     return args, kwargs
 
 
+def _leave_generation_mode(trainer):
+    """Undo a callback's for_inference(): Trainer's model.train() does not turn gradient checkpointing back on."""
+    model = getattr(trainer, "model", None)
+    if getattr(model, "_flag_for_generation", False) and hasattr(model, "for_training"):
+        model.for_training(
+            use_gradient_checkpointing = getattr(trainer, "_unsloth_run_checkpointing", None)
+        )
+
+
 def _make_seq2seq_aware_get_batch_samples(original):
     def _unsloth_get_batch_samples_dispatch(self, *args, **kwargs):
+        _leave_generation_mode(self)
         # Seq2Seq labels are unshifted: counting labels[..., 1:] drops one per row and inflates the GA loss.
         if _head_counts_unshifted_labels(getattr(self, "model", None)):
             result = _unsloth_get_batch_samples(self, *args, **kwargs)
@@ -13867,9 +13877,7 @@ class _AutoCheckpointSkip:
             set()
         )  # layers with checkpointing on when the first training forward starts
         self.before = None
-        self.replay_state = (
-            None  # the checkpoint's recompute state while a layer is measured as a kept one
-        )
+        self.replay_state = None
         self.measured = set()
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
@@ -14154,6 +14162,8 @@ class _AutoCheckpointSkip:
     def _probe_pre_hook(self, index, module, args):
         if torch.compiler.is_compiling():
             return
+        # Still set when a measured layer raised: its next call must not end that measurement.
+        self.before = self.replay_state = None
         if (
             self.started is not None
             and self.kept is None
@@ -14201,7 +14211,6 @@ class _AutoCheckpointSkip:
                 hidden.device,
                 self._recompute_kept_bytes(hidden.device),
             )
-            self.replay_state = None
             # Only experts: a checkpoint inside the layer must see the recompute, or it offloads over the layer's input.
             if torch._C._current_graph_task_id() != -1 and self._has_experts(module):
                 self._measure_as_kept()
@@ -14227,7 +14236,6 @@ class _AutoCheckpointSkip:
                 state.as_kept = True
 
     def _end_measure_as_kept(self):
-        # The checkpoint restores its own state, so a forward that raised leaves nothing behind.
         if self.replay_state is not None:
             (state, as_kept), self.replay_state = self.replay_state, None
             state.active = True
