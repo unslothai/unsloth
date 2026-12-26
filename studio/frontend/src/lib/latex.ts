@@ -1047,8 +1047,9 @@ const BARE_NUMBER_RE = /^\d+(?:,\d{3})*(?:\.\d+)?$/;
 /** these characters almost always indicate real LaTeX. */
 const LATEX_CHAR_RE = /[\\^_{}]/;
 
-/** a price followed by a source or by code; the `_` in either is no subscript. */
-const LINK_OR_CODE_RE = /https?:\/\/|`[^`]+`/i;
+/** after a price, code or a source; the `_` and braces in either are no TeX. A link inside a TeX group is part of it. */
+const CODE_RE = /`[^`]+`/;
+const LINK_RE = /https?:\/\//i;
 const TEX_GROUP_RE = /\{[^{}]*\}/g;
 
 /** math operators excluding `^` and `_`, which LATEX_CHAR_RE checks first. */
@@ -1071,7 +1072,7 @@ const SIMPLE_MATH_RE =
  *   - `$1,000$`     -> NOT math (single currency-like token)
  */
 function looksLikeMathBody(body: string): boolean {
-  if (LINK_OR_CODE_RE.test(body.replace(TEX_GROUP_RE, ""))) return false;
+  if (CODE_RE.test(body) || LINK_RE.test(body.replace(TEX_GROUP_RE, ""))) return false;
   if (LATEX_CHAR_RE.test(body)) return true;
   const trimmed = body.trim().replace(TRAIL_PUNCT_RE, "");
   if (!trimmed) return false;
