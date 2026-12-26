@@ -16,10 +16,12 @@ import {
   contextFill,
   formatRate,
   gpuLabel,
+  modelLabel,
   modelPhase,
   modelRate,
   modelRows,
   monitorModels,
+  monitorSlots,
   niceCeiling,
   partialRateCoverage,
   requestStatus,
@@ -637,6 +639,7 @@ test("model rows group requests per model, busiest first", () => {
     [
       ["big", 2, 1, 3, 25],
       ["small", 0, 0, 1, 80],
+      ["local-model", 0, 0, 0, null],
     ],
   );
 });
@@ -695,4 +698,104 @@ test("chartGapMs flags a pause but not ordinary polling jitter", () => {
   const gap = chartGapMs([...steady, 64_100, 65_100]);
   assert.ok(gap > 1100 && gap < 60_000);
   assert.equal(chartGapMs([0, 60_000]), Number.POSITIVE_INFINITY);
+});
+
+test("visible servers contribute capacity once, independent of in-flight or historical requests", () => {
+  const q = (active: number, capacity: number, queued: number) => ({
+    active,
+    capacity,
+    queued,
+    free: capacity - active,
+  });
+  const api = response([entry({ model: "past" })], {
+    active_model: "Qwen",
+    active_requests: 7,
+    queue: q(0, 4, 0),
+    additional_models: [
+      { model: "Gemma", queue: q(2, 2, 3) },
+      { model: "Ministral", queue: q(2, 4, 0) },
+    ],
+  });
+  assert.deepEqual(monitorSlots(api), { active: 4, capacity: 10, queued: 3 });
+  assert.deepEqual(monitorSlots(scopeMonitor(api, "Gemma")), {
+    active: 2,
+    capacity: 2,
+    queued: 3,
+  });
+  assert.equal(monitorSlots(api, "Qwen")?.active, 0);
+  assert.equal(monitorSlots(api, "Ministral")?.capacity, 4);
+  assert.equal(monitorSlots(api, "past"), null);
+  assert.equal(monitorSlots(null), null);
+  assert.deepEqual(monitorSlots({ ...api, active_model: null }), {
+    active: 4,
+    capacity: 6,
+    queued: 3,
+  });
+  assert.equal(monitorSlots({ ...api, queue: null }), null);
+  assert.equal(
+    monitorSlots({ ...api, additional_models: [{ model: "Gemma" }] }),
+    null,
+  );
+});
+
+test("model labels distinguish variants and repositories", () => {
+  const q4 = "org/Model-GGUF:Q4";
+  const q8 = "org/Model-GGUF:Q8";
+  const clone = "other/Model-GGUF:Q8";
+  assert.equal(modelLabel(q4, [q4]), "Model");
+  assert.equal(modelLabel(q4, [q8, q4]), "Model:Q4");
+  assert.equal(modelLabel(q8, [q4, q8]), "Model:Q8");
+  assert.equal(modelLabel(q8, [clone, q8]), q8);
+  assert.equal(modelLabel("remote:custom", ["remote:custom"]), "remote:custom");
+});
+
+test("model rows show each idle server's configured context and honor the filter", () => {
+  const api = response([], {
+    active_model: "Qwen",
+    context_length: 1_048_576,
+    additional_models: [{ model: "Gemma", context_length: 131_072 }],
+  });
+  assert.deepEqual(
+    modelRows(api).map((row) => [row.model, row.contextLength, row.requests]),
+    [
+      ["Gemma", 131_072, 0],
+      ["Qwen", 1_048_576, 0],
+    ],
+  );
+  const filtered = modelRows(scopeMonitor(api, "Gemma"));
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].contextLength, 131_072);
+});
+
+test("model rows use server limits and leave unknown or ambiguous limits blank", () => {
+  const api = response(
+    [
+      entry({ model: "repo", context_length: 512 }),
+      entry({ model: "past", context_length: 2048 }),
+    ],
+    { active_model: "repo:Q8", context_length: 65536 },
+  );
+  const rows = modelRows(api);
+  assert.equal(rows.length, 2);
+  assert.equal(rows.find((row) => row.model === "repo")?.contextLength, 65536);
+  assert.equal(rows.find((row) => row.model === "past")?.contextLength, null);
+  api.additional_models = [{ model: "repo:Q4", context_length: 4096 }];
+  const limits = new Map(
+    modelRows(api).map((row) => [row.model, row.contextLength]),
+  );
+  assert.equal(limits.get("repo"), null);
+  assert.equal(limits.get("repo:Q8"), 65536);
+  assert.equal(limits.get("repo:Q4"), 4096);
+});
+
+test("zero and missing context lengths are never displayed as configured limits", () => {
+  const api = response([], {
+    active_model: "Qwen",
+    context_length: 0,
+    additional_models: [{ model: "Gemma" }],
+  });
+  assert.deepEqual(
+    modelRows(api).map((row) => row.contextLength),
+    [null, null],
+  );
 });

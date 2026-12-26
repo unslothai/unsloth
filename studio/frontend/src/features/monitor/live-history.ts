@@ -3,7 +3,11 @@
 
 // Must run under node --test, which cannot resolve the "@/" alias.
 
-import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
+import type {
+  ApiMonitorEntry,
+  ApiMonitorQueue,
+  ApiMonitorResponse,
+} from "../chat/types/api.ts";
 
 export interface LiveCounters {
   sampled_at: number;
@@ -264,6 +268,44 @@ function serverFor(api: ApiMonitorResponse, model: string) {
     ? exact
     : servers.filter((row) => row.model.startsWith(`${model}:`));
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Queue snapshots are per resident server, not per request ID. Never
+ * present a partial total as the capacity of the entire selection. */
+export function monitorSlots(
+  api: ApiMonitorResponse | null,
+  model: string | null = null,
+) {
+  if (!api) return null;
+  if (model !== null) return serverFor(api, model)?.queue ?? null;
+  const servers = monitorServers(api);
+  if (!servers.length) return null;
+  let active = 0;
+  let capacity = 0;
+  let queued = 0;
+  for (const { queue } of servers) {
+    if (!queue) return null;
+    active += queue.active;
+    capacity += queue.capacity;
+    queued += queue.queued;
+  }
+  return { active, capacity, queued };
+}
+
+/** Remove redundant GGUF packaging from chart labels, never a distinguishing variant. */
+export function modelLabel(name: string, names: readonly string[]): string {
+  const short = (id: string) =>
+    id
+      .split("/")
+      .at(-1)
+      ?.replace(/-GGUF(?=:|$)/i, "") || id;
+  const base = (id: string) =>
+    /-GGUF:/i.test(id) ? short(id).split(":")[0] : short(id);
+  const others = names.filter((other) => other !== name);
+  if (!others.some((other) => base(other) === base(name))) return base(name);
+  return others.some((other) => short(other) === short(name))
+    ? name
+    : short(name);
 }
 
 /** Keep names in the chart window even after their requests leave the API's recent rows. */
@@ -649,6 +691,8 @@ export function requestTotals(
 
 export interface ModelRow {
   model: string;
+  contextLength: number | null;
+  queue: ApiMonitorQueue | null;
   running: number;
   unknownPhase: number;
   requests: number;
@@ -657,15 +701,19 @@ export interface ModelRow {
 }
 
 export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
+  if (!response) return [];
+  // Include loaded models before their first request. Use the same identifiers
+  // as the picker so a bare GGUF request doesn't create a second server row.
   const byModel = new Map<string, ApiMonitorEntry[]>();
+  for (const model of monitorModels(response, [])) {
+    if (model) byModel.set(model, []);
+  }
   for (const entry of recentRequests(response, Number.POSITIVE_INFINITY)) {
-    if (!entry.model) {
-      continue;
-    }
-    byModel.set(entry.model, [...(byModel.get(entry.model) ?? []), entry]);
+    byModel.get(entry.model)?.push(entry);
   }
   return [...byModel.entries()]
     .map(([model, entries]) => {
+      const server = serverFor(response, model);
       const running = entries.filter((entry) => entry.status === "running");
       const lastDone = entries.find(
         (entry) => entry.status === "completed" && entry.tok_per_sec != null,
@@ -673,6 +721,11 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
       const live = running.find((entry) => entry.live_tok_per_sec != null);
       return {
         model,
+        contextLength:
+          server?.context_length && server.context_length > 0
+            ? server.context_length
+            : null,
+        queue: server?.queue ?? null,
         running: running.length,
         // A non-streaming request can hold a slot without reporting a phase.
         unknownPhase: running.filter((entry) => entry.running_phase == null)
