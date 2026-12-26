@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 # Shared with core/inference/diffusion.py so both backends describe a baked set the same way.
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
@@ -1025,6 +1027,7 @@ def bake_into_module_(
     with torch.no_grad():
         for mod, part, params in checked:
             for m, terms in part.items():
+                raise_if_load_stopped()
                 param = params[f"{m}.weight"]
                 dev = torch.device(device) if device is not None else param.device
                 w = param.data.to(dev, torch.float32)
