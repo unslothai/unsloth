@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""GGUF -> transformers weight mappings for architectures transformers' GGUF quantizer does not map itself
-(it maps qwen35, qwen35moe and lfm2), in its own WeightRenaming / WeightConverter terms. Each mirrors what
-transformers' legacy loader does to the same file (`modeling_gguf_pytorch_utils` TENSOR_PROCESSORS), with
-row permutations kept on the packed blocks. Imported only on transformers >= 5.18."""
+"""GGUF to transformers weight mappings; import only on transformers >= 5.18."""
 
 import torch
 from transformers.core_model_loading import ConversionOps, WeightConverter, WeightRenaming
@@ -31,6 +18,7 @@ __all__ = [
     "EXTRA_GGUF_CONFIG_ARCHS",
     "EXTRA_GGUF_IGNORE_MERGES",
     "EXTRA_GGUF_NFC",
+    "EXTRA_GGUF_PREPENDED_BOS",
     "EXTRA_GGUF_PRE_TOKENIZER_SPLITS",
     "EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES",
     "GGUF_PRE_TOKENIZER_CORRECTIONS",
@@ -275,16 +263,7 @@ def _gemma(config):
     return renamings + offset
 
 
-# ----------------------------------------------------------------------------------------------------------
-# Inkling 2 (`inkling2` = Small, `inkling2_loop` = Mini): llama.cpp's conversion/inkling2.py writes the text
-# backbone under ggml leaf names. Beyond the renames it changes four things, each undone here on the values it
-# stores (every one of them F32 in the file, or rows only, so the quantized linears and expert stacks stay packed):
-#   1. the dynamic short convolutions of the full-attention layers store `static_weight` (K, C) as its flipped
-#      transpose; the static ones store `conv1d.weight` (C, 1, K) squeezed to (C, K);
-#   2. `relative_position_bias.proj` (d_rel, extent) is stored transposed;
-#   3. the unembedding keeps the padded vocabulary rows, which transformers' lm_head drops;
-#   4. the loop model's message queries, one (L, 4, H) parameter, are stored per loop layer as (4, H).
-# ----------------------------------------------------------------------------------------------------------
+# llama.cpp's conversion/inkling2.py changes layouts beyond the renames; the ops below undo that.
 
 
 def _one(input_dict):
@@ -332,8 +311,7 @@ class _StackSources(ConversionOps):
 
 
 def _inkling2(config):
-    # Packed weight loads only (GPU and CPU; the tokenizer reads the config builder alone): older transformers
-    # lack the 5.24 layout and would fail later on shape mismatches.
+    # Older transformers lack the 5.24 layout and would fail later on shape mismatches.
     from .inkling2 import raise_if_inkling2_unsupported
 
     raise_if_inkling2_unsupported()
@@ -522,8 +500,7 @@ def _inkling2_config(
         "mlp_gate_softcap": get("activation.situ_beta"),
         "mlp_up_softcap": get("activation.situ_linear_beta"),
         "final_logit_softcapping": softcap,
-        # lm_head drops the padded vocabulary rows, so it is never the embedding; the tensor names may not be at
-        # hand either (the first shard of a split file holds metadata only).
+        # lm_head drops the padded vocabulary rows, so it is never the embedding.
         "tie_word_embeddings": False,
         "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
         "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
@@ -645,6 +622,9 @@ def _deepseek41_config(metadata, tensor_names):
         raise KeyError(
             "Unsloth: the DeepSeek-V4.1 GGUF has no vocabulary to size the embeddings from."
         )
+    from .deepseek_v41 import register_deepseek_v41
+
+    register_deepseek_v41()  # a tokenizer read before any model needs the config class
     config = {
         "model_type": "deepseek_v41_text",
         "architectures": ["DeepseekV41TextForCausalLM"],
@@ -992,6 +972,11 @@ def qwen4exp_finish_gguf_load(model, tensor_paths, metadata):
     table.bind(store)
     # A full save writes the decoded rows: the GGUF planes would not reload under the module's own name.
     table.export_decoded = "weight"
+    # Read-ahead (unsloth_zoo.frozen_table_store) calls ids_of_tokens, which must hash with these multipliers.
+    ids_of_tokens = getattr(old, "_unsloth_ids_of_tokens", None)
+    if ids_of_tokens is not None:
+        ids_of_tokens.multipliers = multipliers
+        table._unsloth_ids_of_tokens = ids_of_tokens
     module.ngram_embedding = table
     module._unsloth_gguf_layer_multipliers = multipliers
     return 1
@@ -1012,8 +997,7 @@ def qwen4exp_after_gguf_load(model):
 
 
 def _lfm2moe(config):
-    """LFM2 MoE per llama.cpp conversion/lfm2.py `LFM2MoeModel`. LFM2 renamings are spelled out because
-    transformers 5.18 (the gguf_packed floor) has no `lfm2` GGUF mapping."""
+    """LFM2 renamings are spelled out because transformers 5.18 has no `lfm2` GGUF mapping."""
     renamings = [
         WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
         WeightRenaming(r"^token_embd_norm\.", "model.embedding_norm."),
@@ -1192,8 +1176,7 @@ def _gpt_oss(config):
 
 
 def _gpt_oss_layer_types(pattern, layers):
-    """llama.cpp's reading of `attention.sliding_window_pattern`: a per-layer flag array, else a period (default 2)
-    whose last layer is full attention; period 0 makes every layer sliding."""
+    """A per-layer flag array, or a period whose last layer is full attention; period 0 makes every layer sliding."""
     if isinstance(pattern, (list, tuple)):
         if len(pattern) < layers:
             raise ValueError(
@@ -1874,8 +1857,7 @@ def muse_glimmer_finish_gguf_load(model, tensor_paths, metadata):
     return len(infos)
 
 
-# `tokenizer.ggml.pre` -> split regex, for names transformers' GGUF tokenizer reader lacks (it then falls back to
-# GPT-2's byte-level split). Inkling 2's tokenizer.json splits with the GPT-4o pattern; llama.cpp maps `inkling2` to it.
+# Inkling 2's tokenizer.json splits with the GPT-4o pattern; llama.cpp maps `inkling2` to it.
 _GPT4O_SPLIT = (
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
@@ -1911,10 +1893,14 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
         r"|\s+(?!\S)|\s+"
     ),
     "stablelm2": _QWEN2_SPLIT,
+    # NemoChonk's tekken.json, verbatim.
+    "tekken-num3": (
+        r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p"
+        r"{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}{1,3}(?=(?:\p{N}{3})*"
+        r"(?!\p{N}))|\p{N}{1,2}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+    ),
 }
-# `tokenizer.ggml.pre` -> Split regexes applied in order, for a pre-tokenizer transformers' one-regex table cannot hold.
-# `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
-# LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM uses the same three).
+# `tokenizer.ggml.pre` -> Split regexes applied in order; `joyai-llm` is verbatim from DeepSeek V4.1.
 EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
     # Single digits, then GPT-2's split (llama.cpp's SMOLLM pre-type; tokenizer.json is Digits + ByteLevel).
     **dict.fromkeys(
@@ -1948,8 +1934,11 @@ EXTRA_GGUF_IGNORE_MERGES = frozenset(
         "pixtral",
         "qwen4",
         "tekken",
+        "tekken-num3",
     }
 )
+# `tokenizer.ggml.pre` -> the BOS its tokenizer puts before every text.
+EXTRA_GGUF_PREPENDED_BOS = {"tekken-num3": "<s>"}
 # Names whose tokenizer.json composes accents first (NFC); newer GGUFs also set `tokenizer.ggml.normalizer.nfc`.
 EXTRA_GGUF_NFC = frozenset({"deepseek-r1-qwen", "minimax-m2", "qwen2", "qwen35", "seed-coder"})
 GGUF_PRE_TOKENIZER_CORRECTIONS = {
@@ -2014,6 +2003,189 @@ def gguf_stripped_specials(architecture, tokens):
     return set(), False
 
 
+class _InverseSigmoid(ConversionOps):
+    """Sigmoid values to logits; read: sigmoid(x), write: 2 sigmoid(x), keep: diag(1 - max_forget * sigmoid(-x))."""
+
+    def __init__(
+        self,
+        mode,
+        max_forget = None,
+    ):
+        self.mode, self.max_forget = mode, max_forget
+
+    @torch.no_grad
+    def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+        (tensor,) = input_dict.values()
+        tensor = (tensor[0] if isinstance(tensor, (list, tuple)) else tensor).double()
+        if self.mode == "write":
+            tensor = tensor / 2
+        elif self.mode == "keep":
+            tensor = (1 - torch.diagonal(tensor)) / self.max_forget
+        tiny = 1e-12
+        logit = torch.logit(tensor.clamp(tiny, 1 - tiny))
+        return {target_patterns[0]: (-logit if self.mode == "keep" else logit).float()}
+
+
+def _nemochonk(config):
+    from transformers.integrations.gguf.gguf_conversion_mapping import LogNegate
+
+    from .nemochonk.gguf_adapter import updates_first
+
+    text = _text(config)
+    heads, updates = text.linear_num_heads, text.linear_num_householder
+    # (rows per head and update) of our k, v and beta -> the GGUF's order of whole updates, undone here.
+    widths = {"k": text.linear_key_head_dim, "v": text.linear_value_head_dim}
+
+    def ours(width):
+        return torch.argsort(updates_first(heads * updates * width, text))
+
+    q_rows = heads * widths["k"]
+    k_rows = q_rows * updates
+    converters = [
+        WeightConverter(
+            # matched after the renamings below; full attention layers keep their row order
+            source_patterns = rf"layers\.{i}\.self_attn\.{x}_proj\.weight",
+            target_patterns = f"layers.{i}.self_attn.{x}_proj.weight",
+            operations = [PermuteRows(ours(widths[x]))],
+        )
+        for x in ("k", "v")
+        for i, block in enumerate(text.blocks)
+        if block[0] == "M"
+    ]
+    converters += [
+        WeightConverter(
+            source_patterns = r"\.ssm_beta\.weight",
+            target_patterns = ".self_attn.beta_proj.weight",
+            operations = [PermuteRows(ours(1))],
+        ),
+        WeightConverter(
+            source_patterns = r"\.ssm_conv1d\.weight",
+            target_patterns = ".self_attn.qkv_conv",
+            operations = [
+                PermuteRows(
+                    torch.cat(
+                        [
+                            torch.arange(q_rows, device = "cpu"),
+                            q_rows + ours(widths["k"]),
+                            q_rows + k_rows + ours(widths["v"]),
+                        ]
+                    )
+                )
+            ],
+        ),
+        WeightConverter(
+            source_patterns = r"\.ssm_a\.weight",
+            target_patterns = ".self_attn.decay_log",
+            operations = [LogNegate()],
+        ),
+    ]
+    streams = [
+        (r"^hc_head_read\.weight", "model.streams_read.read_logit", "read"),
+        (r"\.hc_moe_read\.weight", ".mlp.shortcut_read.read_logit", "read"),
+    ]
+    for leaf, module in (("hc_attn", "attn_streams"), ("hc_ffn", "mlp_streams")):
+        streams += [
+            (rf"\.{leaf}_read\.weight", f".{module}.read_logit", "read"),
+            (rf"\.{leaf}_write\.weight", f".{module}.write_logit", "write"),
+            (rf"\.{leaf}_mix\.weight", f".{module}.retention_logit", "keep"),
+        ]
+    converters += [
+        WeightConverter(
+            source_patterns = source,
+            target_patterns = target,
+            operations = [_InverseSigmoid(mode, text.residual_max_forget)],
+        )
+        for source, target, mode in streams
+    ]
+    renamings = [
+        WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
+        WeightRenaming(r"^output_norm\.", "model.norm."),
+        WeightRenaming(r"^output\.", "lm_head."),
+        WeightRenaming(r"^blk\.", "model.layers."),
+        # Indexer leaves first: `indexer.attn_k` would otherwise match `attn_k`.
+        WeightRenaming(r"\.indexer\.attn_k\.", ".self_attn.indexer.index_k_proj."),
+        WeightRenaming(r"\.indexer\.attn_q_b\.", ".self_attn.indexer.q_b_proj."),
+        WeightRenaming(r"\.indexer\.k_norm\.", ".self_attn.indexer.k_norm."),
+        WeightRenaming(r"\.indexer\.q_norm\.", ".self_attn.indexer.q_input_norm."),
+        WeightRenaming(r"\.indexer\.proj\.", ".self_attn.indexer.weights_proj."),
+        WeightRenaming(r"\.attn_norm\.", ".input_layernorm."),
+        WeightRenaming(r"\.ffn_norm\.", ".post_attention_layernorm."),
+        WeightRenaming(r"\.attn_(q|k|v)\.", r".self_attn.\1_proj."),
+        WeightRenaming(r"\.attn_output\.", ".self_attn.o_proj."),
+        WeightRenaming(r"\.attn_gate\.", ".self_attn.output_gate."),
+        WeightRenaming(r"\.ssm_alpha\.", ".self_attn.decay_proj."),
+        WeightRenaming(r"\.ssm_dt\.bias", ".self_attn.decay_bias"),
+        WeightRenaming(r"\.ssm_norm\.", ".self_attn.o_norm."),
+        WeightRenaming(r"\.ffn_up_exps\.weight", ".mlp.experts.gate_up_proj"),
+        WeightRenaming(r"\.ffn_down_exps\.weight", ".mlp.experts.down_proj"),
+        WeightRenaming(r"\.ffn_(up|down)_shexp\.", r".mlp.shared_experts.\1_proj."),
+        WeightRenaming(r"\.ffn_latent_(up|down)\.", r".mlp.latent_\1_proj."),
+        WeightRenaming(r"\.ffn_routed_norm\.", ".mlp.latent_norm."),
+        WeightRenaming(r"\.ffn_pre_exp_norm\.", ".mlp.shortcut_norm."),
+        WeightRenaming(r"\.ffn_gate_inp\.", ".mlp.gate."),
+        WeightRenaming(r"\.exp_probs_b\.bias", ".mlp.gate.e_score_correction_bias"),
+        WeightRenaming(r"\.ffn_(up|down)\.", r".mlp.\1_proj."),
+    ]
+    return renamings + converters
+
+
+def _nemochonk_config(metadata, tensor_names):
+    prefix = "nemochonk"
+    get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E402,E731
+    layers = int(get("block_count")) - int(metadata.get(f"{prefix}.nextn_predict_layers", 0) or 0)
+    dense = [int(n) for n in _per_layer(get("feed_forward_length"), layers)[:layers]]
+    experts = [int(n) for n in _per_layer(get("expert_feed_forward_length"), layers)[:layers]]
+    kv_heads = [int(n) for n in _per_layer(get("attention.head_count_kv"), layers)[:layers]]
+    vocab = metadata.get("tokenizer.ggml.tokens")
+    if not isinstance(vocab, int):
+        vocab = len(vocab) if isinstance(vocab, (list, tuple)) else get("vocab_size")
+    heads = get("ssm.group_count")
+    if int(get("expert_gating_func")) != 2 or not get("expert_weights_norm"):
+        raise NotImplementedError(
+            "Unsloth: this NemoChonk GGUF does not use normalized sigmoid routing."
+        )
+    from .nemochonk import register_nemochonk
+
+    register_nemochonk()  # a tokenizer read before any model needs the config class
+    return {
+        "model_type": "nemochonk",
+        "architectures": ["NemoChonkForCausalLM"],
+        "vocab_size": vocab,
+        "hidden_size": get("embedding_length"),
+        "intermediate_size": max(dense) or 1,
+        "layer_pattern": "".join(
+            ("*" if kv else "M") + ("E" if e else "-" if d else "")
+            for kv, e, d in zip(kv_heads, experts, dense)
+        ),
+        "num_attention_heads": get("attention.head_count"),
+        "num_key_value_heads": 1,
+        "head_dim": get("attention.key_length"),
+        "index_n_heads": get("attention.indexer.head_count"),
+        "index_head_dim": get("attention.indexer.key_length"),
+        "index_topk": get("attention.indexer.top_k"),
+        "indexer_norm_eps": get("attention.layer_norm_epsilon"),
+        "linear_num_heads": heads,
+        "linear_key_head_dim": get("ssm.state_size"),
+        "linear_value_head_dim": get("ssm.inner_size") // heads,
+        "linear_conv_kernel": get("ssm.conv_kernel"),
+        "linear_num_householder": 3,  # llama.cpp's converter refuses any other count
+        "linear_decay_lower_bound": metadata.get(f"{prefix}.ssm.decay_min"),
+        "n_routed_experts": get("expert_count"),
+        "num_experts_per_tok": get("expert_used_count"),
+        "moe_intermediate_size": max(experts),
+        "moe_latent_size": get("moe_latent_size"),
+        "n_shared_experts": get("expert_shared_count"),
+        "routed_scaling_factor": get("expert_weights_scale"),
+        "router_bias_space": get("router_bias_space"),
+        "num_residual_streams": get("hyper_connection.count"),
+        "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "max_position_embeddings": get("context_length"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+
+
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
     "llama": _llama,
@@ -2032,6 +2204,7 @@ EXTRA_GGUF_ARCHS = {
     "gpt-oss": _gpt_oss,
     "gemma4": _gemma4,
     "glm5-next": _glm5_next,
+    "nemochonk": _nemochonk,
     "muse-glimmer": _muse_glimmer,
 }
 
@@ -2045,6 +2218,7 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "gpt-oss": _gpt_oss_config,
     "gemma4": _gemma4_config,
     "glm5-next": _glm5_next_config,
+    "nemochonk": _nemochonk_config,
     "muse-glimmer": _muse_glimmer_config,
 }
 

@@ -7,7 +7,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 
 const ICON_SIZE = "size-[calc(16px*var(--ui-space-scale,1))]";
 
-/** Shows from when an update is found until it is installed. */
 export function SidebarUpdateButton({
   label,
   updating,
@@ -57,7 +56,7 @@ export function SidebarUpdateButton({
           icon={Download01Icon}
           strokeWidth={2}
           aria-hidden="true"
-          className={ICON_SIZE}
+          className={cn(ICON_SIZE, "[&>path:last-child]:-translate-y-[0.75px]")}
         />
       )}
     </button>

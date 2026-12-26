@@ -28,7 +28,7 @@ import { DEFAULT_FILE_VIEW, useBrowserStore } from "./store";
 import { useTextPlace } from "./use-text-place";
 import { VideoFile } from "./video-file";
 
-// The preview shows at most 200,000 chars (4 bytes each at most): a 50 MB body is never decoded whole.
+// The preview shows at most 200,000 chars, so a huge body is never decoded whole.
 const MAX_TEXT_BYTES = 1024 * 1024;
 
 function useObjectUrl(blob: Blob, enabled: boolean, svg: boolean): string | null {
@@ -88,11 +88,10 @@ function TextFile({
   const [resolvedHtml, setResolvedHtml] = useState<string | null>(null);
   const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
   const requestEdits = useBrowserStore((state) => state.requestEdits);
-  // HTML runs only once previewed, so opening to source does not run it.
+  // HTML doesn't run until previewed.
   const [previewed, setPreviewed] = useState(view.mode === "preview");
   if (!previewed && view.mode === "preview") setPreviewed(true);
   const fileKind = textFileKind(name, contentType, plainText);
-  // A React preview runs only in a tab of its own; anywhere else it is just its code.
   const kind = fileKind === "react" && !tabId ? "code" : fileKind;
   useEffect(() => {
     let active = true;
@@ -123,9 +122,8 @@ function TextFile({
       });
     return () => controller.abort();
   }, [text, origin, reloadNonce]);
-  // A reload reruns the last page at once; changed images then rerun it with the new page.
   const previewHtml = origin ? resolvedHtml : text;
-  // Stable: the frame reports its counts from an effect that depends on these.
+  // Stable: the frame's reporting effect depends on these.
   const onConsoleOpenChange = useCallback(
     (consoleOpen: boolean) => tabId && useBrowserStore.getState().setFileView(tabId, { consoleOpen }),
     [tabId],
@@ -198,7 +196,6 @@ function TextFile({
       </>
     );
   }
-  // Same frame as the attachment preview: network stays off until the user allows it.
   if (kind === "html") {
     return (
       <>

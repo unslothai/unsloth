@@ -15,7 +15,6 @@ export function DiagnosticsCopyActions({
   children,
 }: {
   onCopyDiagnostics: () => Promise<CopySupportDiagnosticsResult>;
-  /** Under a log in a popup: one quiet button at its start. */
   compact?: boolean;
   children?: React.ReactNode;
 }) {

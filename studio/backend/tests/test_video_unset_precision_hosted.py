@@ -1,7 +1,6 @@
 # Copyright 2025-present the Unsloth AI Inc. team. All rights reserved.
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The Video page omits ``transformer_quant`` for Automatic. The download plan and the first download have to treat that
-as auto, as the load does, or the full-size denoiser is downloaded next to the hosted INT8 file the load runs."""
+"""An unset transformer_quant must plan and download as auto, as the load does."""
 
 import types
 
@@ -29,7 +28,6 @@ BASES = [LTX, WAN_A14B, WAN_5B]
 
 @pytest.fixture(autouse = True)
 def _nvidia_24gb(monkeypatch):
-    """A 24 GB RTX 40 card in a PC with 64 GB of RAM."""
     import core.inference.diffusion_prequant as pq
     import core.inference.diffusion_transformer_quant as tq
 
@@ -77,7 +75,7 @@ def _covered(self, fam, scheme, base, h3_task, hf_token, **kw):
 
 
 def _load(monkeypatch, base, **request):
-    """What ``_run_load`` downloads for the denoiser: (full-size shards?, hosted schemes, kwargs of the load)."""
+    """Returns (full-size shards?, hosted schemes, kwargs of the load)."""
     b = V.VideoBackend()
     b._load_token = 7
     pulled, hosted, seen = [], [], []
@@ -93,7 +91,6 @@ def _load(monkeypatch, base, **request):
 
 
 def _plan(monkeypatch, base, **request):
-    """Denoiser weight files the download plan names."""
     from core.inference.diffusion import DiffusionBackend
 
     fam = detect_video_family(base)
@@ -173,13 +170,11 @@ def test_a_chosen_precision_is_passed_on_as_chosen(monkeypatch, base, scheme):
 
 
 def test_the_request_itself_stays_unset(monkeypatch):
-    """The status shows Automatic, not a precision the user never picked."""
     for base in BASES:
         assert _load(monkeypatch, base)[2].get("transformer_quant") is None
 
 
 def test_an_unset_load_that_already_holds_bf16_keeps_it(monkeypatch):
-    """Wan 2.2 5B on a card that holds the full-size model: Automatic keeps bf16."""
     memory = DeviceMemory("cuda", "cuda", "discrete_vram", free_mib = 94 * GIB, total_mib = 96 * GIB)
     monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda _t: memory)
     for request_ in ({}, {"transformer_quant": "auto"}):
@@ -209,7 +204,7 @@ def test_a_plan_made_during_training_never_touches_the_gpu(monkeypatch, base, re
 @pytest.mark.parametrize("training", [False, True])
 @pytest.mark.parametrize("base", BASES)
 def test_a_plan_made_beside_a_loaded_model(monkeypatch, base, training, resident, mode):
-    """18 GB of the card are held by a model the load unloads first ("off") or keeps ("always")."""
+    """18 GB is held by a model the load unloads first ("off") or keeps ("always")."""
     from core.inference import gpu_arbiter
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -232,7 +227,7 @@ def test_a_plan_made_beside_a_loaded_model(monkeypatch, base, training, resident
     if training:
         assert full and not hosted and not reads
     elif base == WAN_5B and mode == "always":
-        # Offloaded beside the kept model, where Wan 2.2 5B needs the full-size files.
+        # Offloaded beside the kept model, Wan 2.2 5B needs the full-size files.
         assert full and not hosted
     else:
         assert (full, hosted) == (set(), {"int8"})
@@ -256,7 +251,6 @@ def test_an_offline_load_without_the_hosted_file_reads_the_full_size_one(monkeyp
 )
 @pytest.mark.parametrize("base", BASES)
 def test_the_load_opens_what_was_ordered(monkeypatch, fake_runtime, base, gib, cap):  # noqa: F811
-    """The whole default load on each card: no weights are downloaded for nothing and none are missing."""
     import diffusers
 
     import core.inference.diffusion_small_host as small_host
@@ -286,5 +280,5 @@ def test_the_load_opens_what_was_ordered(monkeypatch, fake_runtime, base, gib, c
     V.VideoBackend().load_pipeline(**{k: v for k, v in kwargs.items() if k != "_load_token"})
     opened["hosted"] = opened["hosted"] or bool(spy.seeded)
     assert opened == {"full": full, "hosted": hosted == ["int8"]}
-    # An offloaded Wan 2.2 5B cannot run from its hosted file, and a card that holds bf16 keeps it.
+    # An offloaded Wan 2.2 5B cannot run its hosted file; a card that holds bf16 keeps it.
     assert full is (base == WAN_5B and gib != 24)

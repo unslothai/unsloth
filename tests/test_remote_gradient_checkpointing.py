@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Remote decoder loops that bypass the checkpoint function must still checkpoint when enabled."""
-
 import sys
 
 import pytest
@@ -161,8 +159,7 @@ def test_native_models_are_never_wrapped():
 
 
 class ResidualLayer(RemoteLayer):
-    """Kimi-K3's attention-residual layers: a second tensor that needs a gradient is carried
-    from layer to layer as a keyword."""
+    """Like Kimi-K3: a second tensor needing grad is passed layer to layer as a keyword."""
 
     def forward(
         self,

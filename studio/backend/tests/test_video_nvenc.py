@@ -14,8 +14,7 @@ from torch.torch_version import TorchVersion  # noqa: E402
 
 from core.inference import video_nvenc as vn  # noqa: E402
 
-# A CUDA build's version tag: Studio reads ROCm from the "+rocm" tag too (AMD SDK / Radeon wheels leave
-# torch.version.hip unset), so a test that fakes NVIDIA clears both.
+# A "+rocm" tag reads as ROCm, so fake a CUDA tag.
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 

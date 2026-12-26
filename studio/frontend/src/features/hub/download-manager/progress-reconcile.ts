@@ -10,7 +10,7 @@ import type {
 } from "./download-manager-types";
 
 export function hasObservedExpectedBytes(job: ManagedDownload): boolean {
-  // Finalized bytes only: an `.incomplete` blob at full size is not yet verified.
+  // A full-size `.incomplete` blob is not yet verified.
   return (
     job.expectedBytes > 0 &&
     job.completedBytes >= job.expectedBytes &&
@@ -18,12 +18,10 @@ export function hasObservedExpectedBytes(job: ManagedDownload): boolean {
   );
 }
 
-// Unvalidated wire value; NaN/Infinity would render "NaN%". 0 means "not measured".
 function finiteReading(value: number | null | undefined): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-// Xet commits bytes in batches, so a small transfer can sit at 0 B; show activity instead.
 export function isIndeterminateProgress(
   progress: {
     downloadedBytes: number;
@@ -48,7 +46,6 @@ export function resolveProgressUpdate(
   madeProgress: boolean;
 } {
   if (progressResp.progress_scope === "active_files") {
-    // Current Xet files, not a repo plan: batches reset counters (even to zero).
     const expected = Math.max(0, finiteReading(progressResp.expected_bytes));
     const downloadedBytes = expected > 0
       ? Math.min(expected, Math.max(0, finiteReading(progressResp.downloaded_bytes)))
@@ -64,7 +61,6 @@ export function resolveProgressUpdate(
   const isGgufVariantJob =
     job.kind === DOWNLOAD_KIND.MODEL && job.variant !== null;
   const backendOwnsGgufProgress = isGgufVariantJob && reported > 0;
-  // Snapshots stay monotonic to absorb jitter; a new generation or retry drops the high-water mark.
   const resetMonotonic = opts.resetMonotonic === true;
   const trustBackend = backendOwnsGgufProgress || resetMonotonic;
   const expected = trustBackend
@@ -74,9 +70,7 @@ export function resolveProgressUpdate(
     : Math.max(reported > 0 ? reported : job.expectedBytes, job.expectedBytes);
   const previousDownloadedBytes = job.downloadedBytes;
   const reportedCompleted = finiteReading(progressResp.completed_bytes);
-  // All-zero poll is unmeasurable: hold the last reading; bytes may drop (Xet to HTTP).
   const reportedDownloaded = finiteReading(progressResp.downloaded_bytes);
-  // Whether this poll measured the counter or held it; a held figure belongs to the previous total.
   const measuredTransfer = resetMonotonic || reportedDownloaded > 0;
   const downloadedBytes = measuredTransfer
     ? Math.max(0, reportedDownloaded)
@@ -87,11 +81,10 @@ export function resolveProgressUpdate(
     : measuredCompleted
       ? reportedCompleted
       : Math.max(job.completedBytes, 0);
-  // Honour completion only when this poll measured completed bytes, so both come from one reading.
   const completeOnDisk = progressResp.complete_on_disk === true && measuredCompleted;
   const madeProgress =
     resetMonotonic ||
-    // An unmeasured scan returns zeroes; do not let the idle grace finalize it as gone.
+    // Unmeasured scans read zero; idle grace must not mark them gone.
     progressResp.cache_measured === false ||
     downloadedBytes > previousDownloadedBytes ||
     expected !== job.expectedBytes;
@@ -103,8 +96,7 @@ export function resolveProgressUpdate(
         ? downloadedBytes / expected
         : 0;
   const cappedFraction = Math.min(rawFraction, MAX_PROGRESS_FRACTION);
-  // Keep the variant bar monotonic (shared blobs/ dir can dip a reading), except across a
-  // generation/attempt change; `skipFloor` covers polls still reading the killed partial.
+  // Monotonic variant bar (shared blobs can dip), except new generation/attempt or skipFloor.
   const fraction =
     isGgufVariantJob && !resetMonotonic && opts.skipFloor !== true
       ? Math.max(cappedFraction, job.fraction)
@@ -141,7 +133,6 @@ export function serverRunChange(
   return runCounterChanged(known.attempt, status.attempt) ? "attempt" : null;
 }
 
-// Bytes left rise only once the retry worker purges the killed partial.
 export function floorHoldEnded(
   hold: FloorHold,
   expectedBytes: number,

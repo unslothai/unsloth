@@ -10,10 +10,10 @@ export interface StagedQueue {
   entries: StagedDownloadEntry[];
 }
 
-// Display state only. The owning hook still controls advancement and loading.
+// Display state only; the owning hook controls advancing and loading.
 export const useStagedDownloadQueues = create<{
   queues: Record<string, StagedQueue>;
-  // Bumped when a session change drops every job, so mounted staging hooks drop their plans too.
+  // Bumped to drop staged plans.
   resets: number;
 }>(() => ({ queues: {}, resets: 0 }));
 

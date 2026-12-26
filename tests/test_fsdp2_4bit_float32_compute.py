@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""On a CPU without bfloat16, TRL's bfloat16 LoRA weights must not make FSDP2 gather a float32 4-bit model in bfloat16."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -45,8 +43,6 @@ def test_float32_4bit_model_is_gathered_as_stored(lora, config):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("compute", [None, torch.float32])
 def test_16bit_models_keep_their_dtype(dtype, compute):
-    """compute None: 4-bit layers in the frozen weights' own dtype; float32: only the 4-bit layers differ."""
     from unsloth.models.fsdp2_native import _compute_dtype
-
     model = _model(compute or dtype, dtype, torch.float32, dtype)
     assert _compute_dtype(model) == dtype

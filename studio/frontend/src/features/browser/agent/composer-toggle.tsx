@@ -12,10 +12,9 @@ import type { ReactNode } from "react";
 import { useBrowserPanelAvailable } from "../panel-availability";
 import { useBrowserAgentStore } from "./agent-store";
 
-/** Off when the model lacks tools, as MCP is, or the chat has no panel (mobile, compare). */
 export function useBrowserAgentDisabled(): boolean {
   const noTools = useChatRuntimeStore((s) => !!s.params.checkpoint && !s.modelLoading && !s.supportsTools);
-  // Always call both hooks: short-circuit skips one, and React crashes on changed hook order.
+  // Call both hooks: short-circuiting would break hook order.
   const panelAvailable = useBrowserPanelAvailable();
   return noTools || !panelAvailable;
 }
@@ -41,7 +40,6 @@ export function BrowserAgentMenuItem() {
   );
 }
 
-/** Shown while browser use is on; a click turns it off. `glyph` wraps the icon like the other pills. */
 export function BrowserAgentPill({ glyph }: { glyph: (icon: ReactNode) => ReactNode }) {
   const t = useT();
   const disabled = useBrowserAgentDisabled();

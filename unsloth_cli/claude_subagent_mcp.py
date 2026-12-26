@@ -29,6 +29,7 @@ from unsloth_cli.commands.start import (
     _SUBAGENT_PLAN_DESCRIPTION,
     _SUBAGENT_PLAN_INSTRUCTIONS,
     _SUBAGENT_READ_ONLY_NOTE,
+    _SUBAGENT_REFUSED_NOTE,
     _agent_config_path,
     _claude_flags,
     _claude_local_env,
@@ -335,6 +336,7 @@ def run_local_agent(
     allowed = os.environ.get("UNSLOTH_CLAUDE_SUBAGENT_TOOLS", "default").split(",")
     if "default" not in allowed:
         tools = ",".join(t for t in tools.split(",") if t in allowed)
+    note = _SUBAGENT_READ_ONLY_NOTE if read_only else "" if bypass else _SUBAGENT_REFUSED_NOTE
     command = [
         "claude",
         "--model",
@@ -361,7 +363,7 @@ def run_local_agent(
         command,
         local_env,
         _CLAUDE_ENV_UNSET,
-        f"Task: {task}\n\n{_SUBAGENT_READ_ONLY_NOTE}" if read_only else f"Task: {task}",
+        f"Task: {task}\n\n{note}" if note else f"Task: {task}",
         cancel_event,
         os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(),
     )

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 CPU offload (UNSLOTH_FSDP2_CPU_OFFLOAD) steps the optimizer on the CPU shards. torchrun
-(nproc > 1) and accelerate launch export OMP_NUM_THREADS=1, so that step ran on one core per rank; the
-step now gets a share of the rank's cores and the pool is restored afterwards. A user's thread count stays."""
-
 import os
 import sys
 import types
@@ -39,7 +35,6 @@ def native(monkeypatch):
         "ACCELERATE_USE_CPU",
     ):
         monkeypatch.delenv(name, raising = False)
-    # torchrun --nproc-per-node 2 on a host whose rank sees 8 physical cores.
     monkeypatch.setenv("TORCHELASTIC_RUN_ID", "test")
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
@@ -74,14 +69,14 @@ def _step():
 def test_offloaded_step_undoes_launcher_single_thread(native):
     native._swap_bnb_optimizer(_args(), cpu_shards = True)
     _step()
-    # 8 cores / 2 local ranks; the pool is back to the launcher's 1 after every step.
+    # 8 cores / 2 local ranks; the pool is back to 1 after every step.
     assert _Recording.seen == [4, 4]
     assert torch.get_num_threads() == 1
 
 
 def test_user_thread_counts_are_kept(native, monkeypatch):
     native._swap_bnb_optimizer(_args(), cpu_shards = True)
-    torch.set_num_threads(3)  # the user's own torch.set_num_threads
+    torch.set_num_threads(3)
     _step()
     assert _Recording.seen == [3, 3]
     # A user's OMP_NUM_THREADS=1 (no launcher marker) stays 1.
@@ -90,7 +85,6 @@ def test_user_thread_counts_are_kept(native, monkeypatch):
     _Recording.seen = []
     _step()
     assert _Recording.seen == [1, 1]
-    # UNSLOTH_CPU_THREADS sets the count.
     monkeypatch.setenv("UNSLOTH_CPU_THREADS", "2")
     _Recording.seen = []
     _step()
@@ -100,8 +94,6 @@ def test_user_thread_counts_are_kept(native, monkeypatch):
 
 def test_gpu_shards_and_cpu_trainer_are_left_alone(native):
     native._swap_bnb_optimizer(_args(), cpu_shards = False)
-    native._swap_bnb_optimizer(
-        _args(use_cpu = True), cpu_shards = True
-    )  # CPU Trainer: zoo sizes its pool
+    native._swap_bnb_optimizer(_args(use_cpu = True), cpu_shards = True)
     _step()
     assert _Recording.seen == [1, 1]
