@@ -256,15 +256,22 @@ def test_an_index_rewritten_with_equal_size_and_time_is_read_again(folders, tmp_
     assert _list(tmp_path)["Local"]["partial"]
 
 
-def _link_folder(link: Path, target: Path) -> None:
+def _link_folder(link: Path, target: Path, kind: str) -> None:
+    if kind == "junction":
+        if os.name != "nt":
+            pytest.skip("junctions exist on Windows only")
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        return
     try:
         link.symlink_to(target, target_is_directory = True)
     except OSError:
-        import _winapi
-        _winapi.CreateJunction(str(target), str(link))
+        pytest.skip("no right to make links")
 
 
-def test_shards_behind_a_linked_folder_are_judged_on_every_request(folders, tmp_path):
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_shards_behind_a_linked_folder_are_judged_on_every_request(folders, tmp_path, kind):
     _hub, custom = folders
     local, other = custom / "Local", tmp_path / "other"
     local.mkdir()
@@ -274,7 +281,7 @@ def test_shards_behind_a_linked_folder_are_judged_on_every_request(folders, tmp_
     (local / "config.json").write_bytes(_sharded(())["config.json"])
     (local / INDEX).write_text(json.dumps({"weight_map": weight_map}))
     (local / "head.safetensors").write_bytes(b"weights")
-    _link_folder(local / "weights", other)
+    _link_folder(local / "weights", other, kind)
     (other / shards[0]).write_bytes(b"weights")
     assert _list(tmp_path)["Local"]["partial"]
     (other / shards[1]).write_bytes(b"weights")
@@ -337,6 +344,26 @@ def test_listing_helpers_answer_like_pathlib(tmp_path):
         (tmp_path / "gone").write_bytes(b"1")
     assert scan_is_file(tmp_path / "gone")
     assert "gone" in {entry.name for entry in folder_entries(tmp_path)}
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_linked_folders_are_listed_like_pathlib(tmp_path, kind):
+    from utils.scan_listing import folder_entries, tree_entries
+    from utils.scan_memo import scan_memo
+
+    root, target, gone = tmp_path / "root", tmp_path / "target", tmp_path / "gone"
+    for folder in (root / "sub", target, gone):
+        folder.mkdir(parents = True)
+    (target / "x.gguf").write_bytes(b"1")
+    _link_folder(root / "live", target, kind)
+    _link_folder(root / "dead", gone, kind)
+    _link_folder(root / "sub" / "loop", root, kind)
+    gone.rmdir()
+    with scan_memo():
+        assert {
+            entry.name: (entry.is_file(), entry.is_dir()) for entry in folder_entries(root)
+        } == {path.name: (path.is_file(), path.is_dir()) for path in root.iterdir()}
+        assert sorted(entry.path for entry in tree_entries(root)) == sorted(root.rglob("*"))
 
 
 def test_relative_name_is_relative_to(tmp_path):
