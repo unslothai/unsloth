@@ -244,6 +244,12 @@ def test_a_model_loaded_from_a_folder_does_not_name_the_folder():
     assert model["id"] == model["label"] == "my-model"
 
 
+def test_a_model_that_starts_small_on_a_cpu_is_offered_at_that_size():
+    status = {**LOADED, "default_size": {"width": 512, "height": 512}}
+    defaults = remote_unsloth_images.describe_model(status, 9, 0.0)["defaults"]
+    assert (defaults["width"], defaults["height"]) == (512, 512)
+
+
 def _refuse(request):
     raise httpx.ConnectError("refused")
 
