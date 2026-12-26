@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A norm adds its squares in blocks, and another block size is another order of the same float32 sum. Inductor picks the
-size per kernel, by the number of tensors it reads and by timing two sizes, separately for the graph with gradients (the
-DPO policy pass) and the one without (the reference), so the same norm could round differently in the two passes. Our
-regions give both one size, untimed; UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves it to Inductor. Inductor offers a second
-size in two ways: a larger block for models wider than 2048 (Gemma 4 E4B: 2560), half the block where a norm needs many
-registers (Gemma 4 E2B: 1536)."""
+"""Another block size is another order of the same float32 sum, so a norm of our regions gets one size, untimed, in every
+pass. Inductor offers a second one for widths above 2048 (Gemma 4 E4B: 2560) and, as half the block, where a norm needs
+many registers (E2B: 1536)."""
 
 import contextlib
 import importlib.util
@@ -28,7 +25,7 @@ _PATH = os.path.join(
 )
 PASSES = [(adapter, grad) for adapter in (True, False) for grad in (True, False)]
 WIDTHS = [1536, 2560]
-# What Inductor asks of a card: an RTX 3090 and an RTX 50 card, whose default block is smaller.
+# An RTX 3090 and an RTX 50 card, whose default block is smaller.
 CARDS = [dict(cc = 86, major = 8), dict(cc = 120, major = 12)]
 
 
@@ -77,7 +74,7 @@ def _hooked(
         monkeypatch.delenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", switch)
-    # Another test in this process may have installed the hook of the real module: start from torch's own method.
+    # Another test may have installed the hook of the real module.
     stock = TritonKernel.codegen_kernel
     while getattr(stock, "_unsloth_fixed_sum_blocks", False):
         stock = stock.__wrapped__
@@ -105,8 +102,7 @@ def _options(M):
 
 
 def _norm_kernels(monkeypatch, run):
-    """[sizes, half the block too?] of every norm kernel Inductor writes for the first graph `run` compiles, on each of
-    CARDS. More than one size, or half the block too: Inductor times them at first use and keeps the fastest."""
+    """[sizes, half the block too?] of every norm kernel in the first graph `run` compiles, on each of CARDS."""
     import torch.utils._triton as triton_utils
     from torch._inductor.graph import GraphLowering
     from torch._inductor.runtime import triton_heuristics
@@ -143,7 +139,6 @@ def _norm_kernels(monkeypatch, run):
     for kernel in re.findall(
         r"@triton_heuristics\.reduction\(\n(.*?)\n\)\n@triton\.jit", written[0], re.S
     ):
-        # The whole record, not only the counts: the offer of a larger block is one of its entries.
         meta = eval(re.search(r"^\s*inductor_meta=(\{.*\}),?$", kernel, re.M)[1])
         assert {"num_load", "num_reduction", "dynamic_scale_rblock"} <= set(meta)
         for device in devices:
@@ -185,7 +180,6 @@ def test_every_pass_gets_the_same_untimed_size(monkeypatch, width, norms):
     for adapter, grad in PASSES:
         kernels = _small_layer(monkeypatch, M, width, norms, adapter, grad)
         assert not _timed(kernels), (adapter, grad)
-        # The size is one that Inductor has for the training graph.
         assert len(kernels) == len(stock), (adapter, grad)
         assert all(k[0][0] in s[0] for k, s in zip(kernels, stock)), (adapter, grad)
 
@@ -207,8 +201,7 @@ def test_kernels_outside_our_regions_keep_inductors_choice(monkeypatch):
 
 @pytest.mark.parametrize("width", WIDTHS)
 def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch, width):
-    """adapter + gradients: training. adapter, no gradients: the first pass of a checkpointed layer. No adapter, no
-    gradients: the reference of DPO, KTO and GRPO's KL term."""
+    """Adapter without gradients: the first pass of a checkpointed layer. Neither: the reference of DPO, KTO and GRPO."""
     gemma4 = pytest.importorskip("transformers.models.gemma4.modeling_gemma4")
     peft = pytest.importorskip("peft")
     M = _hooked(monkeypatch, "_ublock_gemma4")

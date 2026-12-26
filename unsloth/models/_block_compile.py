@@ -83,11 +83,8 @@ def _fixed_sum_blocks_supported():
     return hasattr(inductor_config, "dynamic_scale_rblock")
 
 
-# One block size for the sum inside a norm (_norm_sums_in_fixed_blocks). Inductor has two sizes to offer where the model
-# is wider than 2048 or the norm needs many registers, and keeps the faster one of a short timing at first use. They are
-# about equally fast, so chance decides, and the graphs with and without gradients are timed on their own: policy
-# and reference could add the same squares in another order, and a fresh LoRA on Gemma 4 scored a DPO loss of up to 2.8
-# instead of log 2, in some runs only. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
+# One block size for the sum in a norm (_norm_sums_in_fixed_blocks). Inductor times two about equally fast ones per graph,
+# so a DPO policy and its reference could round apart. UNSLOTH_BLOCK_FIXED_SUM_BLOCKS=0 leaves the size to Inductor.
 if (
     os.environ.get("UNSLOTH_BLOCK_FIXED_SUM_BLOCKS", "1").strip() != "0"
     and _fixed_sum_blocks_supported()
@@ -6243,12 +6240,9 @@ def _sdpa_alignment_without_guard():
 
 
 def _norm_sums_in_fixed_blocks():
-    """Kernels of our regions report a load count that depends only on their number of sums, as Inductor reads the block
-    size off loads + sums: up to 8 it offers a second, larger block and times both, from 10 on it halves the block. A
-    training kernel with two fused norms gets to 10, the same norms without gradients may not. So two sums count as 10,
-    as in training, and one sum as 9, which leaves one size each. The count is written into the generated kernel, so
-    compile workers and Inductor's disk cache follow, and `dynamic_scale_rblock` in the options (the switch of this hook,
-    and of the timing by registers) is part of the cache key. Kernels outside our regions keep Inductor's choice."""
+    """Inductor reads the block size off loads + sums: up to 8 it times a second, larger block, from 10 on it halves the
+    block, and fused norms can reach 10 with gradients only. So kernels of our regions always report 9 (one sum) or 10.
+    `dynamic_scale_rblock` marks our regions and is part of the compile cache key."""
     if _COMPILE_OPTIONS.get("dynamic_scale_rblock", True):
         return False
     try:
