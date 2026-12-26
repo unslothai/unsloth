@@ -239,5 +239,5 @@ def test_why_a_joined_lokr_is_kept_away_from_int8(tmp_path):
     _attach(dense, path)
     hosted = _pipe()
     _to_int8(hosted)
-    with pytest.raises(Exception, match = "cat"):
+    with pytest.raises(Exception, match = "LoKr"):
         _attach(hosted, path)
