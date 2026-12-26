@@ -41,9 +41,15 @@ def test_cached_names_match_a_fresh_cleanup(roster_name):
     assert [roster_name(1), roster_name(1.0), roster_name(True)] == ["1", "1.0", "True"]
 
 
-def test_each_filename_is_cleaned_once_across_turns(roster_name, rag_conn):
+@pytest.mark.parametrize("clock_stands_still", [False, True])
+def test_each_filename_is_cleaned_once_across_turns(
+    roster_name, rag_conn, monkeypatch, clock_stands_still
+):
     from routes import inference
 
+    # Files added within one tick of a coarse clock (Windows) get the same created_at.
+    if clock_stands_still:
+        monkeypatch.setattr(store, "_now", lambda: "2026-01-01T00:00:00+00:00")
     for i in range(60):
         store.create_document(
             rag_conn,
