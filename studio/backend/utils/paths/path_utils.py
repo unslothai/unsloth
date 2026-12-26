@@ -12,7 +12,7 @@ from utils.account_context import is_owner_context
 
 logger = get_logger(__name__)
 
-# Opening a Windows cloud placeholder recalls it; these attributes detect one without reading.
+# Opening a Windows cloud placeholder recalls it; these attributes spot one without reading.
 _WINDOWS_CONTENT_RECALL_ATTRIBUTES = 0x00001000 | 0x00040000 | 0x00400000
 
 
@@ -153,7 +153,7 @@ def _looks_windows_shaped(path: str) -> bool:
 
 
 def host_normalize_path(path: str) -> str:
-    """Only Windows-shaped paths are rewritten: a backslash is a legal POSIX filename character."""
+    """Rewrites only Windows-shaped paths: backslash is legal in POSIX filenames."""
     if not path:
         return path
 
@@ -209,7 +209,7 @@ def is_local_path(path: str) -> bool:
     if is_unfinished_hf_local_dir(path):
         return False
 
-    # Managed accounts' share paths are refused later; classify them without signing in to the host.
+    # Managed accounts' share paths are refused later; classify without host sign-in.
     if is_network_or_device_path(path) and not is_owner_context():
         return True
 
@@ -560,7 +560,7 @@ DEFAULT_APP_OPEN_EXTENSIONS = frozenset(
 _OPEN_STAGING_MAX_AGE_S = 24 * 60 * 60
 
 
-# Replaces older builds' hard links, which the sandbox refuses; keeping the dir lets open apps save.
+# Replaces old builds' hard links, refused by the sandbox; keeping dir lets open apps save.
 def _break_hard_links(entry: Path) -> None:
     import stat as stat_module
     import tempfile
@@ -652,7 +652,7 @@ def _same_bytes(handle: int, staged: Path, size: int) -> bool:
 
 
 def _stage_for_open(path: Path, root: Optional[Path] = None) -> Path:
-    """Copy, not hard link; O_NOFOLLOW covers only the last component, so the real location is checked."""
+    """Copy, not hard link; O_NOFOLLOW covers only the last component, so check the real location."""
     import shutil
     import stat as stat_module
     import tempfile
@@ -683,7 +683,7 @@ def _stage_for_open(path: Path, root: Optional[Path] = None) -> Path:
         staging.mkdir(parents = True, exist_ok = True)
         _prune_open_staging(staging)
 
-        # Reuse only byte-identical copies: apps may edit them, and coarse mtimes miss same-size rewrites.
+        # Reuse only byte-identical copies: apps may edit them; coarse mtimes miss same-size rewrites.
         def newest_first(entry: Path) -> int:
             try:
                 return entry.lstat().st_mtime_ns

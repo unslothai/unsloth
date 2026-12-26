@@ -48,7 +48,7 @@ export function modelReadsSamplingSeed(
   if (activeModel?.isAudio && !activeModel.hasAudioInput) {
     return false;
   }
-  // SGLang seed needs --enable-deterministic-inference; transformers has none.
+  // SGLang seed needs --enable-deterministic-inference; none in transformers.
   return (
     activeModel?.isGguf === true ||
     activeModel?.isMlx === true ||

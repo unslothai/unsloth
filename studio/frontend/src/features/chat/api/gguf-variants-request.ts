@@ -41,14 +41,14 @@ export function ggufVariantsQuery(
   return params;
 }
 
-/** Callers must dispose the result once settled. */
+/** Callers must dispose result once settled. */
 export function ggufVariantsAbort(signal?: AbortSignal): PollSignal {
   return signal
     ? pollSignal(signal, GGUF_VARIANTS_TIMEOUT_MS)
     : disposableTimeoutSignal(GGUF_VARIANTS_TIMEOUT_MS);
 }
 
-/** Settles on abort or timeout regardless: authFetch's shared 401 refresh ignores the signal. */
+/** Still settles on abort or timeout: authFetch's shared 401 refresh ignores signal. */
 export function runBoundedVariantsRequest<T>(
   signal: AbortSignal | undefined,
   request: (signal: AbortSignal) => Promise<T>,

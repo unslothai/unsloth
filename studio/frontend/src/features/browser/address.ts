@@ -24,7 +24,7 @@ export const SEARCH_ENGINES: Record<SearchEngineId, { label: string; searchUrl: 
 
 const SCHEME = /^[a-z][a-z\d+.-]*:\/\//i;
 const HOST_LIKE = /^(?:[\p{L}\p{N}_-]+\.)+(?:\p{L}{2,}|xn--[a-z\d-]+)(?::\d+)?(?:[/?#]\S*)?$/iu;
-// Names with these extensions are searches, not hosts; .py, .md and .rs are omitted as real TLDs.
+// These extensions mean search, not host; omits real TLDs .py, .md, .rs.
 const FILE_NAME = /^[^/?#:]+\.(?:cpp|jsx?|tsx?|jsonl?|html?|css|txt|csv|ya?ml|toml|ipynb|gguf|safetensors|bin|pdf|png|jpe?g)$/i;
 const IPV4_LIKE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]\S*)?$/;
 const IPV6_LIKE = /^\[[\da-f:.]+\](?::\d+)?(?:[/?#]\S*)?$/i;
@@ -58,7 +58,7 @@ function redirectTarget(url: string): string | null {
       return parsed.searchParams.get("q") ?? parsed.searchParams.get("url");
     }
   } catch {
-    // Not a URL; the fetch reports it.
+    // Not a URL; fetch reports it.
   }
   return null;
 }
@@ -124,7 +124,7 @@ export function hostOf(url: string): string {
 
 const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-// Punycode host, no credentials: no posing as another site.
+// Punycode host, no credentials: stops site spoofing.
 export function displayAddress(address: string, full: boolean): string {
   if (!/^https?:\/\//i.test(address)) return address;
   let shown: string;

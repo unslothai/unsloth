@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-# Before torch import.
+# Before torch.
 import importlib.util as _ilu  # noqa: E402
 import pathlib as _pathlib  # noqa: E402
 
@@ -55,7 +55,7 @@ import warnings
 
 import pytest
 
-# Every model load would ask Hugging Face for four repos; past 500 requests in 5 minutes all tests wait.
+# Else each model load asks Hugging Face for 4 repos; past 500 requests in 5 minutes all tests wait.
 os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
@@ -191,7 +191,7 @@ _MAIN_TORCH_THREADS: list = []
 
 @pytest.fixture(autouse = True)
 def _main_torch_threads_reasserted():
-    """Threads beyond a flex_attention kernel's compiled count overrun the heap."""
+    """Threads above a flex_attention kernel's compiled count overrun the heap."""
     torch = sys.modules.get("torch")
     if torch is None or not hasattr(torch, "get_num_threads"):
         yield
@@ -256,7 +256,7 @@ _ENV_SET_BY_IMPORTS = {
     "UNSLOTH_PATCHED",
     "UNSLOTH_TRITON_LIBHIP",
 }
-# Unsloth writes these at load or train start: restored, not the test's fault.
+# Unsloth sets these at load or train start: restored, not a test fault.
 _ENV_SET_BY_LOADS = {
     "UNSLOTH_FORCE_FLOAT32",
     "UNSLOTH_MIXED_PRECISION",
@@ -356,7 +356,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 def _has_real_accelerator() -> bool:
-    """Call before any spoof; a test reads this AST for the name."""
+    """Call before spoofs; a test reads this AST for the name."""
     from real_accelerator import has_real_accelerator
     return has_real_accelerator()
 
@@ -462,7 +462,7 @@ def _install_device_type_stub(name: str) -> None:
 
 
 def _preimport_bitsandbytes() -> None:
-    """Must precede the CUDA spoof on CPU torch."""
+    """Must precede CPU torch's CUDA spoof."""
     try:
         import bitsandbytes  # noqa: F401
     except Exception:
@@ -489,7 +489,7 @@ _apply_upstream_import_fixes_for_tests()
 
 
 def _spawned_processes_get_the_stand_in() -> None:
-    """Without the bitsandbytes package, `import unsloth` puts its stand-in into this process only."""
+    """Without bitsandbytes, `import unsloth` adds its stand-in to this process only."""
     shim = sys.modules.get("unsloth.bnb_shim")
     if shim is not None and shim.is_active():
         path = [

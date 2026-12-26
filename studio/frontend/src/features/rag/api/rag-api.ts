@@ -292,7 +292,7 @@ export async function projectHasSources(projectId: string): Promise<boolean> {
 export const PROJECT_SOURCES_CHANGED_EVENT = "unsloth-project-sources-changed";
 export const PROJECT_SOURCES_UPDATED_EVENT = PROJECT_SOURCES_CHANGED_EVENT;
 
-/** Only drops the cache: a refetch before a mutation would resurrect a row. */
+/** Only drops the cache: refetching before a mutation would revive a row. */
 export function invalidateProjectSources(projectId: string): void {
   projectSourcesCache.delete(projectId);
 }
@@ -641,7 +641,7 @@ export function watchProjectFolderJob(
 
 const folderReconcileNotBefore = new Map<string, number>();
 
-/** Shorter than the backend scan interval, so periodic callers aren't skipped. */
+/** Below the backend scan interval, so periodic callers aren't skipped. */
 const FOLDER_RECONCILE_MIN_GAP_MS = 5000;
 
 interface FolderLookup {

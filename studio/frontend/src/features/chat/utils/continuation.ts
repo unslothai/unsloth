@@ -112,7 +112,7 @@ const STATUS_REASON: Record<
   length: "length",
   interrupted: "error",
   context_window: "length",
-  // Not `cancelled` (reload drops the stamped reason) nor `error` (red box over the bar).
+  // Not `cancelled` (reload drops stamped reason) or `error` (red box over bar).
   empty: "length",
   quote_cut: "length",
   repeating: "length",
@@ -189,7 +189,7 @@ export function stripContinuationOverlap(
   if (partial.length === 0 || continuation.length === 0) {
     return continuation;
   }
-  // The seed may carry literal-tag marks the replay lacks; marks keep lengths, so cut the original.
+  // The seed may have literal-tag marks the replay lacks; they keep length, so cut the original.
   const seed = unmarkLiteralThinkTags(partial);
   const replay = unmarkLiteralThinkTags(continuation);
   const limit = Math.min(partial.length, continuation.length, MAX_OVERLAP);
@@ -223,7 +223,7 @@ export function joinContinuation(
   return `${partial}${stripContinuationOverlap(partial, continuation)}`;
 }
 
-/** Per-arrival isRestart would let Stop persist the continuation alone. */
+/** Per-arrival isRestart would let Stop persist only the continuation. */
 export function createContinuationMerger(
   partial: string,
   repair: boolean,
@@ -292,7 +292,7 @@ export function isContinuableContent(
 
 export type CarriedTurn = { content: unknown[]; metadata?: unknown };
 
-/** Calls cut off without a result are dropped, so the model makes them again. */
+/** Drops calls cut off without results, so the model remakes them. */
 export function splitInterruptedToolTurn(
   content: readonly unknown[] | undefined,
 ): { finished: unknown[]; tail: unknown[] } | null {
@@ -323,7 +323,7 @@ export function continueBlocker(
   if (has("tool-call")) {
     return "tools";
   }
-  // A continuation carries no citations and restarts their [N] numbering.
+  // Continuations carry no citations and restart their [N] numbering.
   return has("source") ? "sources" : null;
 }
 
@@ -580,7 +580,7 @@ export function readContinuationRequest(
 
 export const AUTO_CONTINUE_LIMIT = 3;
 
-/** Keyed by parent: a sibling run would reset a per-message counter. */
+/** Keyed by parent: sibling runs would reset a per-message counter. */
 const spent = new Map<string, number>();
 
 export function shouldAutoContinue(
@@ -629,7 +629,7 @@ export function autoContinueCount(key: string | null | undefined): number {
   return key ? (spent.get(key) ?? 0) : 0;
 }
 
-/** A lease, so a crashed tab can't block forever; hidden tabs tick about once a minute. */
+/** A lease: crashed tabs can't block forever; hidden tabs tick about once a minute. */
 export const AUTO_CONTINUE_LEASE_TTL_MS = 180_000;
 
 export const AUTO_CONTINUE_LEASE_RENEW_MS = 30_000;
@@ -924,7 +924,7 @@ export function createAutoContinueTab({
           ),
         false,
       );
-      // Marked done, not released: only a lapsing lease hands the message on.
+      // Marked done, not released: only lease lapse hands the message on.
       ownTokens.delete(messageId);
     },
     forget(messageId) {
@@ -950,7 +950,7 @@ export function createAutoContinueTab({
         }
         store.setItem(AUTO_CONTINUE_LEASE_KEY, JSON.stringify(leases));
       } catch {
-        // Nothing to undo: unwritable storage held no lease of ours either.
+        // Nothing to undo: unwritable storage held none of our leases.
       }
       ownTokens.clear();
     },
@@ -974,13 +974,13 @@ export function forgetAutoContinue(messageId: string | null | undefined): void {
   tab.forget(messageId);
 }
 
-/** A run keeps streaming after the user opens another chat. */
+/** Runs keep streaming after the user opens another chat. */
 export type AutoContinueRunSignal = {
   isRunning(threadId: string): boolean;
   subscribe(onChange: () => void): () => void;
 };
 
-/** Must be the run's own promise: the next round is claimed while it winds down. */
+/** Must be the run's own promise: next round is claimed as it winds down. */
 export type AutoContinueIssuedRun = {
   whenSettled(onSettled: () => void): void;
 };
@@ -1040,7 +1040,7 @@ export function createAutoContinueLeaseKeeper({
         release(hold.messageId, hold.threadId, at);
         continue;
       }
-      // Unarmed and unsettled means unbounded preflight: never time out.
+      // Unarmed, unsettled means unbounded preflight: never time out.
     }
     if (holds.size === 0 && unsubscribe) {
       unsubscribe();
@@ -1075,7 +1075,7 @@ export function createAutoContinueLeaseKeeper({
         return;
       }
       issued.whenSettled(() => {
-        // Use the captured hold: the key may be reclaimed by the next round.
+        // Use the captured hold: the next round may reclaim the key.
         hold.settled = true;
         observe();
       });
@@ -1129,7 +1129,7 @@ export function runStartedThisSession(
   return Boolean(messageId) && startedThisSession.has(messageId as string);
 }
 
-/** The claim is per message, budget per turn; check both or a spinner sticks. */
+/** Claim is per message, budget per turn; check both or a spinner sticks. */
 export function shouldAutoContinueMessage(
   messageId: string | null | undefined,
   reason: IncompleteReason | null | undefined,

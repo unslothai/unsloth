@@ -43,7 +43,7 @@ export function passedDragThreshold(dx: number, dy: number): boolean {
   return Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX;
 }
 
-/** Non-button handles get no click, so clear the sentinel. */
+/** Non-button handles get no click: clear the sentinel. */
 export function sentinelAfterSettle(moved: boolean, clickFollows: boolean): boolean {
   return moved && clickFollows;
 }
@@ -91,7 +91,7 @@ export type UseDragPosition = {
 type Fit = { width: number; height: number; viewport: Viewport };
 
 export function useDragPosition(storageKey: string): UseDragPosition {
-  // Clamps never write back, so shrinking keeps the chosen spot.
+  // Clamps never write back: shrinking keeps the chosen spot.
   const [chosen, setPosition] = useState<DragPosition | null>(() =>
     typeof window === "undefined" ? null : readStored(storageKey),
   );
@@ -131,7 +131,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
   const frameRef = useRef(0);
   const pendingRef = useRef<{ dx: number; dy: number } | null>(null);
 
-  // Return the same object when unchanged, or the ResizeObserver loops forever.
+  // Return the same object if unchanged, or ResizeObserver loops forever.
   const reclamp = useCallback((width: number, height: number) => {
     const view = viewport();
     if (isDegenerateBox(view)) return;
@@ -168,11 +168,11 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     (event: React.PointerEvent<HTMLElement>) => {
       const panel = panelRef.current;
       if (event.button !== 0 || !panel) return;
-      // Without capture, pointerup over another window is lost.
+      // Uncaptured, pointerup over another window is lost.
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
-        // Capture is best effort; the window listeners below still drive the drag.
+        // Capture is best effort; window listeners below still drive the drag.
       }
       const box = panel.getBoundingClientRect();
       sessionRef.current = {
@@ -225,7 +225,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
       cancelAnimationFrame(frameRef.current);
       frameRef.current = 0;
     }
-    // Apply an owed frame, or a mid-flick release lands behind the pointer.
+    // Flush owed frame, or mid-flick releases land behind the pointer.
     applyPending();
     const session = sessionRef.current;
     const panel = panelRef.current;
@@ -240,7 +240,7 @@ export function useDragPosition(storageKey: string): UseDragPosition {
     if (moved && session) {
       const landed = { left: session.lastLeft, top: session.lastTop };
       setPosition(landed);
-      // Persist only user-chosen spots: persisting a reclamp would overwrite a large window's spot.
+      // Persist only user-chosen spots: saving a reclamp would overwrite a large window's spot.
       store(storageKey, landed);
     }
     movedRef.current = sentinelAfterSettle(

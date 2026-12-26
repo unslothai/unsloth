@@ -41,7 +41,7 @@ export function surface2D(canvas: HTMLCanvasElement): Surface2D | null {
 }
 
 function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
-  // softwareCompositing() last: it creates a WebGL context.
+  // softwareCompositing() last: creates a WebGL context.
   const offscreen =
     blinkOffscreen(
       typeof navigator === "undefined" ? "" : navigator.userAgent,
@@ -56,14 +56,14 @@ function createSurface2D(canvas: HTMLCanvasElement): Surface2D | null {
         return { ctx, buffer, offscreen: true };
       }
     } catch {
-      // A canvas that already has a context cannot be transferred: draw on it directly.
+      // A canvas with a context cannot be transferred: draw directly.
     }
   }
   let ctx: CanvasRenderingContext2D | null = null;
   try {
     ctx = canvas.getContext("2d");
   } catch {
-    // Transferred elsewhere: no 2D context on this element.
+    // Transferred elsewhere: no 2D context here.
   }
   return ctx ? { ctx, buffer: canvas, offscreen: false } : null;
 }

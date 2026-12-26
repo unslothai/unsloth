@@ -129,7 +129,7 @@ export function mutatesSearchableText(record: {
       ? (target as unknown as Element)
       : (target.parentElement ?? null);
   if (!element) return true;
-  // Check attribute changes from the parent so parked regions reindex.
+  // Check attribute changes from parent so parked regions reindex.
   const from = record.type === "attributes" ? element.parentElement : element;
   if (!from) return true;
   return from.closest(SKIPPED_REGION_SELECTOR) === null;
@@ -272,7 +272,7 @@ function releaseCaret(held: CaretHold | null): void {
   }
 }
 
-/** Without a highlight registry, select the active match. */
+/** No highlight registry: select the active match. */
 export function selectRangeFallback(range: Range | null): void {
   if (typeof window === "undefined") return;
   const selection = window.getSelection();
@@ -427,7 +427,7 @@ export function revealRangeWhenPainted(range: Range, tries = 8): void {
 
 let revealGeneration = 0;
 
-/** isConnected alone can't stop reveals: the workspace stays mounted after close. */
+/** isConnected alone can't stop reveals: workspace stays mounted after close. */
 export function cancelRevealPasses(): void {
   revealGeneration += 1;
 }

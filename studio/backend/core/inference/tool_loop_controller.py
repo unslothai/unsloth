@@ -10,7 +10,7 @@ import copy
 import json
 import re
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
@@ -1492,6 +1492,7 @@ class ToolLoopController:
         self._wrong_name_replies = 0
         self._wrong_name_batch: int | None = -1
         self._refused_batch = self._ended_by_refusal = False
+        self._declined: Counter[str] = Counter()
         self._batch_names_a_tool = False
         self._force_final_answer = False
         # Hashed: a result can hold images.
@@ -1842,6 +1843,7 @@ class ToolLoopController:
     def record_result(self, decision: ToolCallDecision, result: Any) -> ToolCallCompletion:
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        self._declined.pop(decision.key, None)
         self._wrong_name_replies = 0
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
@@ -1990,9 +1992,17 @@ class ToolLoopController:
             return f"{body}\n\n{_same_content_note(decision.tool_name, self._same_content)}{suffix}"
         return text
 
-    def record_refusal(self, reason: str | None) -> None:
+    def record_refusal(
+        self,
+        reason: str | None,
+        key: str = "",
+    ) -> None:
         from state.tool_approvals import DECISION_UNATTENDED
 
+        if key and reason != DECISION_UNATTENDED:
+            self._declined[key] += 1
+            if self._declined[key] >= _SAME_FAILURES:
+                self._force_final_answer = True
         if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
             return
         self._refused_batch = True

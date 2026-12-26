@@ -16632,15 +16632,18 @@ def _x86_64_windows() -> bool:
     return sys.platform == "win32" and _x86_64_linux_or_windows()
 
 
-def _qwen4_iq3_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The one launch these were timed on; UD-Q4_K_XL there missed a limit of the test."""
+def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The two launches these were timed on: UD-Q4_K_XL with MTP, UD-IQ3_XXS with DFlash."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    q4, iq3 = _QWEN4_LONG_CTX_QUANTS
     return (
-        model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
+        (
+            (model.startswith(q4) and _extra_args_requests_mtp(cmd, env))
+            or (model.startswith(iq3) and _extra_args_requests_dflash(cmd, env))
+        )
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
         and _argv_moe_cache_auto(cmd)
         and _argv_loads_pinned(cmd, env)
-        and _extra_args_requests_dflash(cmd, env)
         and "LLAMA_KV_LEND" not in env
     )
 
@@ -17161,6 +17164,28 @@ _PIN_OPT_INS = (
         single_gpu = False,
         requires = ("LLAMA_GRAMMAR_INDEX",),
     ),
+    # Same two for small Qwen3.5 JSON answers: timed on 9B; 4B has the same vocabulary.
+    _PinOptIn(
+        "LLAMA_GRAMMAR_INDEX",
+        "UNSLOTH_GRAMMAR_INDEX",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        when = _qwen35_4b_9b_on_gpu,
+        gpu_only = True,
+    ),
+    _PinOptIn(
+        "LLAMA_GRAMMAR_TILES",
+        "UNSLOTH_GRAMMAR_TILES",
+        _LLAMA_COMMON_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset(),
+        single_gpu = False,
+        requires = ("LLAMA_GRAMMAR_INDEX",),
+        when = _qwen35_4b_9b_on_gpu,
+        gpu_only = True,
+    ),
     # llama.cpp#661: Gemma D512 target FA converts its KV heads one at a time; --fit gives the MoE cache more room.
     _PinOptIn(
         "GGML_CUDA_FA_SERIAL_KV",
@@ -17582,7 +17607,7 @@ _PIN_OPT_INS = (
             _LLAMA_LIB_GLOBS,
             _QWEN4_ARCHS,
             requires = requires,
-            when = _qwen4_iq3_16gb_prompts,
+            when = _qwen4_16gb_prompts,
             host = _x86_64_windows,
             free_mib = _KV_LEND_FREE_MIB_16,
             cuda_sms = frozenset({120}),
@@ -71890,6 +71915,23 @@ class LlamaCppBackend:
                 _batch_marker = object()
                 batch_conversation_start = len(conversation)
 
+                def _receipts_due() -> bool:
+                    if (
+                        not self._effective_context_length
+                        or estimate_messages_tokens_dense(self._countable_messages(conversation))
+                        + estimate_messages_tokens_dense(safe_tools or [])
+                        <= 0.7 * _receipts_past
+                    ):
+                        return False
+                    try:
+                        return (
+                            _fit_count_tokens(conversation, safe_tools, _reasoning_kw)
+                            > _receipts_past
+                        )
+                    except Exception:
+                        logger.debug("declined call: prompt count failed", exc_info = True)
+                        return True
+
                 # Reuse the text card's id for the first same-name call, or a duplicate card opens.
                 _text_provisional_id = _text_args_id if not has_structured_tc else ""
                 _started_reads: dict = {}
@@ -72121,7 +72163,7 @@ class LlamaCppBackend:
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                             denial = decision.tool_denied_event(_decision_reason)
-                            tool_controller.record_refusal(_decision_reason)
+                            tool_controller.record_refusal(_decision_reason, decision.key)
                             yield denial
                             denied_message = {
                                 "role": "tool",
@@ -72132,8 +72174,8 @@ class LlamaCppBackend:
                                 denied_message["tool_call_id"] = decision.tool_call_id
                                 _tool_card_by_message[id(denied_message)] = decision.tool_call_id
                             conversation.append(denied_message)
-                            # Refused args are rendered; compact them or the context overflows.
-                            if decision.tool_call_id:
+                            # Without room only: a model may send the marker back as its next call.
+                            if decision.tool_call_id and _receipts_due():
                                 conversation[:] = compact_refused_tool_arguments(
                                     conversation, decision.tool_call_id
                                 )
@@ -72718,7 +72760,7 @@ class LlamaCppBackend:
                                 ):
                                     _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                     _every, _n_every = compact_completed_tool_arguments(
-                                        conversation, protect_last = 1
+                                        conversation, protect_last = 1, declined = True
                                     )
                                     _spent_every = None
                                     if _n_every:
@@ -72985,7 +73027,7 @@ class LlamaCppBackend:
                         if _with_result_tokens is None:
                             # Unverified, so apply the compaction the budget assumed rather than overflow the next fit.
                             _fitted, _n_fitted = compact_completed_tool_arguments(
-                                conversation, protect_last = 1
+                                conversation, protect_last = 1, declined = True
                             )
                             _why = "its prompt could not be counted"
                         elif _with_result_tokens > _result_ceiling:

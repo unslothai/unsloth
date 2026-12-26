@@ -31,7 +31,7 @@ export function LocalizedEditCanvas({
   resetKey: number;
   onLayerChange: (dataUrl: string | null) => void;
   onColorsChange: (names: string[]) => void;
-  /** "Mask from text" result for paint and mask modes; each new key is drawn into the layer once. */
+  /** "Mask from text" result for paint and mask modes; each new key draws on the layer once. */
   applyMask?: AppliedMask | null;
 }) {
   const dispRef = useRef<HTMLCanvasElement | null>(null);
@@ -45,7 +45,7 @@ export function LocalizedEditCanvas({
   const [readyFor, setReadyFor] = useState<string | null>(null);
   const ready = readyFor === layerKey;
 
-  // The old layer is dropped at once so Generate never pairs it with the new source.
+  // Drop the old layer now so Generate never pairs it with the new source.
   useEffect(() => {
     let live = true;
     drawing.current = false;
@@ -84,7 +84,7 @@ export function LocalizedEditCanvas({
     };
   }, [image, mode, resetKey, onLayerChange, onColorsChange]);
 
-  // A mask result from before this canvas mounted is not replayed.
+  // Mask results from before this canvas mounted aren't replayed.
   const appliedKey = useRef<number | null>(applyMask?.key ?? null);
   useEffect(() => {
     if (!applyMask || !ready || mode === "annotate") return;
@@ -104,7 +104,7 @@ export function LocalizedEditCanvas({
     })
       .then((url) => {
         if (!live || url === null) return;
-        // An empty Replace reports null, so the page's empty-layer checks still hold.
+        // Empty Replace reports null, so page empty-layer checks still hold.
         dirty.current = !applyMask.empty;
         onLayerChange(applyMask.empty ? null : url);
       })
@@ -182,7 +182,7 @@ export function LocalizedEditCanvas({
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // setPointerCapture can throw for synthetic events; safe to ignore.
+      // setPointerCapture can throw on synthetic events; ignore.
     }
     const p = toNatural(e);
     last.current = p;
