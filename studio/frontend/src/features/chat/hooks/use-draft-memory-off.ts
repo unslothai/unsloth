@@ -3,7 +3,7 @@
 
 import { useEffect, useRef } from "react";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import { composerDraftKey, draftMemoryIsOff, draftTextWaits, isQueryDraftId, keepDraftMemoryOff } from "../utils/composer-draft";
+import { composerDraftKey, draftFilesMemoryIsOff, draftMemoryIsOff, draftTextWaits, isQueryDraftId, keepDraftMemoryOff } from "../utils/composer-draft";
 import { draftFiles } from "../utils/draft-files";
 
 const linksShown = new Set<string>();
@@ -43,19 +43,21 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
       if (off && draftTextWaits(key)) keepDraftMemoryOff(key, true);
     }
     const wasOff = draftMemoryIsOff(key);
-    if (!wasOff && !off) return;
-    if (draftTextWaits(key)) {
+    const filesOff = draftFilesMemoryIsOff(key);
+    if (!filesOff && !off) return;
+    const textWaits = draftTextWaits(key);
+    if (textWaits) {
       restore(wasOff);
-      return;
+      if (wasOff === filesOff) return;
     }
-    const run = { content, off };
+    const run = { content, off: textWaits ? wasOff : off };
     reading.current = run;
     void draftFiles(key).then((files) => {
       const here = reading.current === run;
       if (here) reading.current = null;
-      if (files.length > 0 && (wasOff || !draftTextWaits(key))) {
-        keepDraftMemoryOff(key, wasOff);
-        if (here) restore(wasOff);
+      if (files.length > 0 && (filesOff || !draftTextWaits(key))) {
+        keepDraftMemoryOff(key, filesOff);
+        if (here) restore(filesOff);
       } else {
         keepDraftMemoryOff(key, run.content !== "" && run.off);
       }

@@ -116,11 +116,13 @@ export function writeComposerDraft(key: string, text: string): void {
     else storageFor(key).removeItem(key);
   } catch {
   }
+  if (text) storeMemoryOff(key);
 }
 
 const MEMORY_OFF_PREFIX = "chat-draft-memory-off:";
 // Storage seeds a tab once, as it does the text.
 const memoryOff = new Map<string, boolean>();
+const filesMemoryOff = new Set<string>();
 
 /** Whether the draft in this slot was written with Memory off. */
 export function draftMemoryIsOff(key: string): boolean {
@@ -131,7 +133,17 @@ export function draftMemoryIsOff(key: string): boolean {
 export function keepDraftMemoryOff(key: string, off: boolean): void {
   if (off && deletedDraftIds.has(slotId(key))) return;
   memoryOff.set(key, off);
+  storeMemoryOff(key);
+}
+
+// Another tab may have stored a newer draft: its choice stays until this tab's draft replaces it.
+function storeMemoryOff(key: string): void {
+  const off = memoryOff.get(key);
   const stored = MEMORY_OFF_PREFIX + slotId(key);
+  if (off === undefined || off === (readComposerDraft(stored) !== null)) return;
+  if ((readComposerDraft(key) ?? "") !== latestDraft(key)) return;
+  const pasteKey = LEGACY_PASTE_DRAFT_PREFIX + slotId(key);
+  if (!off && JSON.stringify(readPasteDraft(pasteKey)) !== JSON.stringify(latestPasteDraft(pasteKey))) return;
   try {
     if (off) storageFor(stored).setItem(stored, "1");
     else storageFor(stored).removeItem(stored);
@@ -143,15 +155,21 @@ export function keepDraftMemoryOff(key: string, off: boolean): void {
 /** Goes with the text and pastes that replace those in the other slot. */
 export function moveDraftMemoryOff(from: string, to: string): void {
   const off = draftMemoryIsOff(from);
+  const filesOff = !off && draftMemoryIsOff(to);
   keepDraftMemoryOff(from, false);
-  if (off || !draftMemoryIsOff(to)) {
-    keepDraftMemoryOff(to, off);
-    return;
-  }
+  keepDraftMemoryOff(to, off);
+  if (!filesOff) return;
   // Files are not replaced, so theirs stays.
+  filesMemoryOff.add(to);
   void draftFiles(to).then((files) => {
-    if (files.length === 0) keepDraftMemoryOff(to, false);
+    filesMemoryOff.delete(to);
+    if (files.length > 0) keepDraftMemoryOff(to, true);
   });
+}
+
+/** Whether files that may wait in the slot were left there with Memory off. */
+export function draftFilesMemoryIsOff(key: string): boolean {
+  return draftMemoryIsOff(key) || filesMemoryOff.has(key);
 }
 
 export function adoptLegacyDraft(threadId: string | null, overwrite = false): boolean {
@@ -264,13 +282,15 @@ function dropPerChatDraft(threadId: string): void {
   if (lastTypedDraftId === threadId) lastTypedDraftId = null;
   perChatDrafts.delete(composerDraftKey(threadId));
   perChatPastes.delete(composerPasteDraftKey(threadId));
-  keepDraftMemoryOff(composerDraftKey(threadId), false);
+  memoryOff.delete(composerDraftKey(threadId));
   void keepDraftFiles(composerDraftKey(threadId), []);
   try {
     const textKey = `${LEGACY_DRAFT_PREFIX}${threadId}`;
     storageFor(textKey).removeItem(textKey);
     const pasteKey = `${LEGACY_PASTE_DRAFT_PREFIX}${threadId}`;
     storageFor(pasteKey).removeItem(pasteKey);
+    const memoryKey = MEMORY_OFF_PREFIX + threadId;
+    storageFor(memoryKey).removeItem(memoryKey);
   } catch {
   }
 }

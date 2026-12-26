@@ -565,3 +565,39 @@ test("New chat pressed again while the files are read does not switch Memory bac
   assert.equal(tab.isOff(), true);
   assert.equal((await openTab()).isOff(), true);
 });
+
+test("switching Memory in a tab that shows an older draft leaves the choice of the newer one alone", async () => {
+  for (const newer of [{ text: "Something private and more" }, { text: "Something", paste: "A private page" }] satisfies Waiting[]) {
+    installLocalStorageFake();
+    const first = await openTab();
+    await first.switchMemory(true);
+    await first.write({ text: "Something" });
+    const old = await openTab();
+    await first.write(newer);
+    await old.switchMemory(false);
+    assert.deepEqual([old.isOff(), first.isOff()], [false, true]);
+    assert.equal((await openTab()).isOff(), true);
+    await old.write({ text: "Written with Memory on" });
+    assert.equal((await openTab()).isOff(), false);
+  }
+});
+
+test("a draft that becomes the shared one never shows the choice of the draft it replaces", async () => {
+  const { keepDraftFiles } = await import("../src/features/chat/utils/draft-files.ts");
+  const tab = await openTab({ share: true });
+  await tab.switchMemory(true);
+  await tab.write({ text: "Something private" });
+  await tab.show({ thread: "another chat" });
+  await tab.setShare(false);
+  await tab.show();
+  await tab.write({ text: "Written with Memory on" });
+  const read = holdFiles();
+  await tab.setShare(true);
+  assert.deepEqual([tab.text(), tab.isOff()], ["Written with Memory on", false]);
+  await read();
+  await tab.settle();
+  await tab.type("Written with Memory on, and more");
+  assert.equal(tab.isOff(), false);
+  assert.equal((await openTab({ share: true })).isOff(), false);
+  await keepDraftFiles("chat-draft:latest", []);
+});
