@@ -65473,6 +65473,13 @@ class LlamaCppBackend:
                 read_slots = _read_slots,
                 on_warning = _warn,
                 alive = _alive,
+                offer_fill = gpu_idle_clocks.KEEPALIVE_FILL_ENV not in (child_env or {})
+                and bool(binary)
+                and _lib_reads_env(
+                    _llama_lib_dir(binary),
+                    _GGML_GPU_LIB_GLOBS["cuda"],
+                    gpu_idle_clocks.KEEPALIVE_FILL_ENV,
+                ),
             ).start()
         except Exception as exc:
             logger.debug("GPU idle clock check not started: %s", exc)
@@ -76597,6 +76604,7 @@ _binary_scan.register(
             _CUDA_MOE_SCALE_REDUCE_ENV,
             _CUDA_HOST_SYNC_ENV,
             _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
+            "GGML_CUDA_KEEPALIVE_FILL",
             "GGML_CUDA_KV_RESIDENT",
         )
     ),
