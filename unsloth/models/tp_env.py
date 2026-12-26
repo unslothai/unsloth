@@ -92,7 +92,7 @@ _REFUSED_LOAD_FLAGS = (
         "8-bit weights from bitsandbytes (load_in_8bit = True; load in 4-bit or 16-bit)",
     ),
 )
-# load_in_8bit = "int8" arrives here as float8_training = "int8_lora" (onthefly_quant), not as load_in_8bit.
+# load_in_8bit = "int8" arrives as float8_training = "int8_lora" (onthefly_quant), not as load_in_8bit.
 _USE_INT8 = '8-bit weights from bitsandbytes (load_in_8bit = True; use load_in_8bit = "int8", 4-bit or 16-bit)'
 # Tensor parallel cannot cut torchao's Float8Tensor; pipeline stages keep each one whole.
 _REFUSED_TP_LOAD_FLAGS = (
@@ -129,7 +129,6 @@ _INT8_LORA = 'the int8 base (load_in_8bit = "int8"; load in 4-bit or 16-bit)'
 
 
 def _refused_flags(flags, values):
-    """What `values` asks for of `flags`, each in its own words: the int8 base is not fp8 training."""
     return [
         _INT8_LORA if key == "float8_training" and _int8_lora(values) else what
         for key, what in flags

@@ -10,7 +10,6 @@ CALLS = {"fp8": 0, "int8": 0}
 
 
 def _to_float8_tensors(model):
-    """torchao's Float8Tensor layers. A CPU has no FP8 matmul: the product comes from the unpacked codes."""
     import torchao.quantization.quant_api as quant_api
 
     from unsloth.models import loader_utils
@@ -72,8 +71,7 @@ def loader(load, kind):
 
 
 def before_training(model, kind):
-    """The int8 base goes on with the adapter, which only a GPU's get_peft_model does.
-    Returns how many layers hold the format."""
+    """The int8 base goes on with the adapter, which only a GPU's get_peft_model does. Returns how many layers hold the format."""
     if kind == "int8":
         from _int8_lora_ddp_worker import _cpu_kernels
 

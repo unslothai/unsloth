@@ -53,7 +53,6 @@ def work(tmp_path_factory):
 
 
 def _write_gguf(moe, out):
-    """The mixture-of-experts checkpoint as a Q8_0 file: whole blocks of 32 also in half a row."""
     gguf = pytest.importorskip("gguf")
     import torch
     import transformers
