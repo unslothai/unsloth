@@ -10,18 +10,22 @@ import * as projectFiles from "../src/features/chat/utils/project-files.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 test("a project file holds Send until it is attached, and a failure is counted", async () => {
-  const read = { fails: false };
+  const read = { fails: false, folder: undefined as number | undefined };
   const { attachProjectFile, projectFilesOf, useProjectFilesLoading } = loadWithStubs<typeof ProjectFile>(new URL("../src/features/chat/api/project-file.ts", import.meta.url), {
     zustand: { create },
-    "./chat-api": { readProjectFile: async () => (read.fails ? Promise.reject(new Error("gone")) : new Blob(["x"])) },
+    "./chat-api": { readProjectFile: async (_project: string, _path: string, folder?: number) => {
+      read.folder = folder;
+      return read.fails ? Promise.reject(new Error("gone")) : new Blob(["x"]);
+    } },
     "@/features/library/file-name": { libraryFileType: () => "" },
     "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor },
-    "../hooks/use-chat-projects": { projectFolder: () => ({ sessionId: "project-p@0" }) },
+    "../hooks/use-chat-projects": { projectFolder: () => ({ folder: 3, sessionId: "project-p@3" }) },
     "../utils/project-files": projectFiles,
   });
   const of = (chat: string) => projectFilesOf(useProjectFilesLoading.getState(), chat);
   const failed = async (result: boolean | undefined) => {
-    await attachProjectFile("a", "p", "a.txt", async () => {
+    await attachProjectFile("a", "p", "a.txt", async (file) => {
+      assert.deepEqual([projectFiles.projectPlaceOf(file)?.sessionId, read.folder], ["project-p@3", 3], "read from the folder it is marked with");
       assert.deepEqual([of("a").loading, of("b").loading], [1, 0]);
       return result;
     }).catch(() => undefined);

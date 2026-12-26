@@ -8,8 +8,8 @@ import { splitProjectPath, withProjectPlace } from "../utils/project-files";
 import { readProjectFile } from "./chat-api";
 
 async function projectFile(projectId: string, path: string): Promise<File> {
-  const { sessionId } = projectFolder(projectId);
-  const blob = await readProjectFile(projectId, path);
+  const { folder, sessionId } = projectFolder(projectId);
+  const blob = await readProjectFile(projectId, path, folder);
   const { name } = splitProjectPath(path);
   const file = new File([blob], name, { type: libraryFileType(name, blob.type) });
   return withProjectPlace(file, { sessionId, file: path });
