@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Computer use: a model sees this machine's screen and drives its mouse and keyboard."""
+"""A model controls this machine."""
 
 from .tool import (
     COMPUTER_TOOL_NAME,

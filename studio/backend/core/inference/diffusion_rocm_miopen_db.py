@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm MIOpen find-db / perf-db for diffusion VAE convs on gfx1151. Studio runs MIOpen in immediate mode, which
-takes a conv's solver from the user find-db when it has a record and otherwise from MIOpen's heuristic; the heuristic
-pick is slower on the Wan VAE. Running Find on the user's machine costs minutes per shape, so Studio ships the db AMD
-CI measured, one directory per exact stack in ``rocm_miopen_db/`` (arch, torch, HIP and MIOpen versions must all
-match; MIOpen itself also keys the files on its build). ``UNSLOTH_DIFFUSION_ROCM_MIOPEN_DB=0`` turns it off.
-
-MIOpen reads ``MIOPEN_USER_DB_PATH`` once, on the process's first conv: a db installed after another pipeline already
-ran a conv in this process does not apply until the next process, and release restores the variable (for child
-processes) but cannot unload a db MIOpen already opened."""
+"""MIOpen reads MIOPEN_USER_DB_PATH once, at the process's first conv; a later install has no effect there."""
 
 from __future__ import annotations
 
@@ -26,9 +18,8 @@ from .rocm_bf16 import is_rocm_torch
 
 MIOPEN_DB_ENV = "UNSLOTH_DIFFUSION_ROCM_MIOPEN_DB"
 USER_DB_ENV = "MIOPEN_USER_DB_PATH"
-# A user who set any of these runs MIOpen their own way (their own db, or Find): Studio stays out.
+# A user who set any of these runs MIOpen their own way: Studio stays out.
 _USER_ENVS = (USER_DB_ENV, "MIOPEN_FIND_MODE", "MIOPEN_FIND_ENFORCE")
-# Measured archs only; widen with evidence.
 TUNED_ARCHES = frozenset({"gfx1151"})
 MANIFEST = "manifest.json"
 STACK_KEYS = ("arch", "torch", "hip", "miopen", "platform")
@@ -56,7 +47,7 @@ def _user_owns_miopen() -> bool:
         if v is None:
             continue
         if k == USER_DB_ENV and _STATE["active"] and v == _STATE["path"]:
-            continue  # ours
+            continue
         return True
     return False
 
@@ -82,9 +73,7 @@ def _device_count(torch: Any) -> int:
 
 
 def current_stack(arch: str) -> dict:
-    """The keys a shipped db must match exactly; the MIOpen version comes from torch (MIOpen's own number)."""
     import torch
-
     try:
         miopen = torch.backends.cudnn.version()
     except Exception:  # noqa: BLE001
@@ -113,7 +102,6 @@ def _db_files(path: Path, manifest: dict) -> list:
 
 
 def shipped_db(stack: dict) -> Optional[Path]:
-    """The shipped db directory measured on exactly this stack, else None. A manifest missing a key never matches."""
     want = {k: str(stack.get(k)) for k in STACK_KEYS}
     for path in sorted(_DB_DIR.glob(f"{stack.get('arch')}_*")):
         if not path.is_dir():
@@ -156,7 +144,6 @@ def _digest(files: list) -> str:
 
 
 def _materialise(src: Path, manifest: dict) -> Path:
-    """Writable copy (MIOpen appends records); kept if seeded from same bytes, else replaced."""
     from .diffusion_compile_cache import cache_root
 
     files = _db_files(src, manifest)
@@ -229,10 +216,7 @@ def _restore() -> None:
 
 
 def seed_process(device: Any = None, logger: Any = None) -> bool:
-    """Seed ``MIOPEN_USER_DB_PATH`` once before the process's first conv runs (MIOpen reads it only once).
-    Holds a process-level claim so unloading an earlier pipeline does not drop the variable before a later
-    pipeline (e.g. Wan 2.2) loads; explicit ``uninstall()`` or ``UNSLOTH_DIFFUSION_ROCM_MIOPEN_DB=0`` still
-    restores it."""
+    """Holds a process-level claim so unloading one pipeline does not drop the variable before a later one loads."""
     ok, why = eligible(device)
     if not ok:
         if _STATE["active"] and disabled():
@@ -252,9 +236,7 @@ def install_for_pipe(
 ) -> bool:
     ok, why = eligible(device)
     if not ok:
-        if _STATE[
-            "active"
-        ]:  # a declined load (another arch, opted out) must not inherit an earlier load's db
+        if _STATE["active"]:  # A declined load must not inherit an earlier load's db.
             uninstall(None)
         return False
     with _LOCK:
@@ -295,7 +277,6 @@ def _drop(token: object) -> None:
 
 
 def release(pipe: Any) -> None:
-    """Pipeline teardown: drop its claim; the last owner out restores MIOPEN_USER_DB_PATH."""
     if pipe is None:
         return
     token = getattr(pipe, _OWNER_ATTR, None)
@@ -322,10 +303,7 @@ def is_active() -> bool:
     return bool(_STATE["active"])
 
 
-# A Windows ROCm process's first conv loads MIOpen's CK grouped-conv library (MIOpenCKGroupedConv_<arch>.dll, ~2.0 s
-# on gfx1151) and creates the first MIOpen handle (~0.4 s), whatever solver the conv ends up on. One small conv on a
-# background thread during the load moves both off the first image. Only once the db is active: MIOpen reads
-# MIOPEN_USER_DB_PATH on the process's first conv, so a warm-up before the db would lock it out for the process.
+# Start only once the db is active: a warm-up conv before it would lock the db out for the process.
 WARM_ENV = "UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM"
 WARM_THREAD = "unsloth-miopen-warm"
 _WARM: dict = {"started": False, "thread": None}
@@ -341,11 +319,7 @@ def _warm_conv(device: Any) -> None:
 
 
 def warm_ahead(device: Any = None, logger: Any = None) -> bool:
-    """The same warm-up before a load needs the card: when the Images page has done its imports, else once a load has
-    chosen its files.
-
-    HIP lets no other card work start while the libraries load: a warm-up beside the end of the load held the upload of
-    its weights back for up to 3 s (gfx1151). ``UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM=late`` keeps it there. Never raises."""
+    """HIP blocks other card work while the libraries load, so warm up before a load needs the card."""
     try:
         if (
             sys.platform != "win32"
@@ -374,7 +348,6 @@ def warm_ahead(device: Any = None, logger: Any = None) -> bool:
 
 
 def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
-    """Start the once-per-process background conv on Windows when Studio's MIOpen db is active. Never raises."""
     try:
         if sys.platform != "win32" or (os.environ.get(WARM_ENV) or "").strip().lower() in (
             "0",
