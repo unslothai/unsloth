@@ -16040,6 +16040,26 @@ def _swa_kv_max_measured(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _swa_kv_max_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Gemma-4-26B, resident or placed by --fit: an install without ROCm torch plans Strix Halo that way."""
+    cmd = [*cmd, "--fit", "off"]
+    return _swa_kv_max_measured(cmd, env) and _argv_gguf_ints_match(
+        cmd, env, {"gemma4.embedding_length": 2816}
+    )
+
+
+def _inkling2_small_steps(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        sys.platform.startswith("linux")
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+    )
+
+
+def _inkling2_small_steps_fitted(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _inkling2_small_steps([*cmd, "--fit", "off"], env)
+
+
 def _cpu_fa_mtp_decode(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _extra_args_requests_mtp(cmd, env)
@@ -17346,6 +17366,39 @@ _PIN_OPT_INS = (
         when = _swa_kv_max_measured,
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
+    ),
+    # Strix Halo, 4 slots: 11% faster per step after a 16K prompt. The other Gemma 4 sizes were not timed there.
+    _PinOptIn(
+        "LLAMA_SWA_KV_MAX",
+        "UNSLOTH_SWA_KV_MAX",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = _swa_kv_max_fitted,
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+    ),
+    # After a 16K prompt, F16 K/V is 5-11% faster per step; q8_0 K/V gains only 2%, so it stays off.
+    _PinOptIn(
+        "LLAMA_INKLING_DENSE_NMAX",
+        "UNSLOTH_INKLING_ROCM_SMALL_STEPS",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _inkling2_small_steps,
+        value = "8",
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1200", "gfx1201"}),
+    ),
+    _PinOptIn(
+        "LLAMA_INKLING_DENSE_NMAX",
+        "UNSLOTH_INKLING_ROCM_SMALL_STEPS",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        backends = _HIP_PROMPT_GFX11_BACKENDS,
+        when = _inkling2_small_steps_fitted,
+        value = "8",
+        hip_archs = _HIP_PROMPT_GFX11_ARCHS,
     ),
     _PinOptIn(
         "GGML_HIP_FA_WMMA_512",
