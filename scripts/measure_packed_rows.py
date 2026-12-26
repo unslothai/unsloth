@@ -3,8 +3,8 @@
 
 """Which causal LM classes of Transformers keep packed documents apart, measured on tiny random copies.
 
-    python scripts/measure_packed_rows.py measure OUT.json [--shard I/N]   # once per Transformers version, CPU
-    python scripts/measure_packed_rows.py loaded OUT.json [--shard I/N]    # then on a GPU: adds to OUT.json
+    python scripts/measure_packed_rows.py measure OUT.json [--shard I/N]   # once per Transformers version
+    python scripts/measure_packed_rows.py loaded OUT.json [--alone]        # adds to OUT.json, minutes on a CPU
     python scripts/measure_packed_rows.py write OUT.json [OUT.json ...]    # unsloth/_packed_rows_measured.py
 
 `write` keeps what it does not measure again, so a new Transformers version needs only its own OUT.json. A class goes
@@ -77,7 +77,11 @@ _SMALL = {
     **dict.fromkeys(
         (
             "attention_dropout",
+            "residual_dropout",
+            "activation_dropout",
             "hidden_dropout",
+            "hidden_dropout_prob",
+            "attention_probs_dropout_prob",
             "dropout",
             "layerdrop",
             "resid_pdrop",
@@ -291,43 +295,85 @@ def _tiny_tokenizer():
     )
 
 
-def measure_loaded(name, model_type):
-    """The class as FastLanguageModel hands it out, in train mode. In a process of its own: the patches stay."""
-    os.environ["UNSLOTH_RETURN_LOGITS"] = "1"
+def _pretend_a_gpu():
+    """Unsloth changes the models of a GPU run only (gpt-oss!), so a host without one has to look like it has one."""
+    import importlib.util
+    import torch
+    from torch.utils import _device
+
+    if torch.cuda.is_available():
+        return None
+    os.environ["UNSLOTH_DISABLE_CPU_FALLBACK"] = "1"
+    # Remembers torch.zeros and the like before they are wrapped, else `with torch.device("meta")` misses them.
+    _device._device_constructors()
+    path = Path(__file__).resolve().parents[1] / "tests" / "_zoo_aggressive_cuda_spoof.py"
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.apply()
+    from unsloth import device_type
+
+    real = device_type.get_current_device
+    for module in list(sys.modules.values()):
+        if getattr(module, "__name__", "").startswith("unsloth."):
+            if getattr(module, "get_current_device", None) is real:
+                module.get_current_device = lambda: "cpu"
+    return {"": "cpu"}
+
+
+def measure_loaded(
+    name,
+    model_type,
+    device_map = None,
+):
+    """The class as FastLanguageModel hands it out, in train mode."""
     import torch
     from unsloth import FastLanguageModel
     from unsloth._packed_rows import _packed_rows_verdict
 
-    if not torch.cuda.is_available():
-        # On a CPU Unsloth leaves gpt-oss as it is, so it looks clean there.
-        raise SystemExit("`loaded` needs a GPU")
+    def answer(**options):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = os.path.join(folder, f"tiny-{model_type.replace('_', '-')}")
+            tiny_model(name, model_type, "eager").save_pretrained(folder)
+            _tiny_tokenizer().save_pretrained(folder)
+            if device_map is not None:
+                options["device_map"] = device_map
+            model, _ = FastLanguageModel.from_pretrained(
+                folder,
+                max_seq_length = 256,
+                dtype = torch.float32,
+                load_in_4bit = False,
+                use_gradient_checkpointing = False,  # some old classes refuse it
+                **options,
+            )
+        model.train()
+        verdict = _packed_rows_verdict(model, model.config)
+        moved, control = second_document_moves(model)
+        if verdict == "as_is" and moved <= _LIMIT * control and control > 0:
+            return "clean"
+        return f"loaded by Unsloth: {verdict}, moves {moved:.2g} of {control:.2g}"
 
-    with tempfile.TemporaryDirectory() as folder:
-        folder = os.path.join(folder, f"tiny-{model_type.replace('_', '-')}")
-        tiny_model(name, model_type, "eager").save_pretrained(folder)
-        _tiny_tokenizer().save_pretrained(folder)
-        model, _ = FastLanguageModel.from_pretrained(
-            folder, max_seq_length = 256, dtype = torch.float32, load_in_4bit = False
-        )
-    model.train()
-    verdict = _packed_rows_verdict(model, model.config)
-    moved, control = second_document_moves(model)
-    if verdict == "as_is" and moved <= _LIMIT * control and control > 0:
-        return "clean"
-    return f"loaded by Unsloth: {verdict}, moves {moved:.2g} of {control:.2g}"
+    try:
+        try:
+            return answer()
+        except ValueError as e:
+            if device_map is None or "cannot be run on CPU with flex" not in str(e):
+                raise
+            return answer(attn_implementation = "eager")
+    except Exception as e:
+        return f"loaded by Unsloth: {type(e).__name__}: {' '.join(str(e).split())[:200]}"
 
 
-def _loaded_in_a_process(name, model_type):
-    command = [sys.executable, __file__, "one", name, model_type]
+def _loaded_alone(name):
+    command = [sys.executable, __file__, "loaded", "-", "--only", name]
     try:
         run = subprocess.run(command, capture_output = True, text = True, timeout = 600)
     except subprocess.TimeoutExpired:
         return "loaded by Unsloth: no answer after 600 s"
-    answer = [line[8:] for line in run.stdout.splitlines() if line.startswith("ANSWER: ")]
+    answer = [line for line in run.stdout.splitlines() if line.startswith(f"{name}: ")]
     if run.returncode == 0 and answer:
-        return answer[-1]
-    error = (run.stderr.strip().splitlines() or ["no output"])[-1]
-    return f"loaded by Unsloth: stopped, {error[:200]}"
+        return answer[-1][len(name) + 2 :]
+    return f"loaded by Unsloth: stopped, {(run.stderr.strip().splitlines() or ['no output'])[-1][:200]}"
 
 
 def is_clean(result):
@@ -386,36 +432,39 @@ def main():
         run = commands.add_parser(command)
         run.add_argument("out")
         run.add_argument("--shard", default = "0/1")
+        if command == "loaded":
+            run.add_argument("--only", nargs = "+", help = "these classes, answers to stdout alone")
+            run.add_argument("--alone", action = "store_true", help = "a process for every class")
     commands.add_parser("write").add_argument("results", nargs = "+")
-    one = commands.add_parser("one")
-    one.add_argument("name")
-    one.add_argument("model_type")
     args = parser.parse_args()
     if args.command == "write":
         return write(args.results)
+    if args.command == "loaded":
+        os.environ["UNSLOTH_RETURN_LOGITS"] = "1"
+        os.environ.setdefault("UNSLOTH_BLOCK_COMPILE", "0")  # minutes per class
+        device_map = None if args.alone else _pretend_a_gpu()
     import unsloth  # noqa: F401
     import transformers
 
-    if args.command == "one":
-        return print("ANSWER: " + measure_loaded(args.name, args.model_type), flush = True)
+    types = causal_lm_classes()
+    if args.command == "loaded" and args.only:
+        for name in args.only:
+            print(f"{name}: {measure_loaded(name, types[name], device_map)}", flush = True)
+        return
     index, count = map(int, args.shard.split("/"))
     out = Path(args.out)
     data = {"transformers": transformers.__version__, "classes": {}}
     if args.command == "loaded":
-        import torch
-
-        if not torch.cuda.is_available():
-            raise SystemExit(
-                "`loaded` needs a GPU: on a CPU Unsloth leaves some classes as they are"
-            )
         data = json.loads(out.read_text(encoding = "utf-8"))
         if data["transformers"] != transformers.__version__:
             raise SystemExit(f"{out} was measured with Transformers {data['transformers']}")
-    for name, model_type in sorted(causal_lm_classes().items())[index::count]:
+    for name, model_type in sorted(types.items())[index::count]:
         if args.command == "measure":
             data["classes"][name] = measure(name, model_type)
         elif is_clean({**data["classes"][name], "loaded": "clean"}):
-            data["classes"][name]["loaded"] = _loaded_in_a_process(name, model_type)
+            data["classes"][name]["loaded"] = (
+                _loaded_alone(name) if args.alone else measure_loaded(name, model_type, device_map)
+            )
         else:
             continue
         print(name, data["classes"][name], flush = True)
