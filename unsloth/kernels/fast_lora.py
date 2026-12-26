@@ -2418,7 +2418,7 @@ def _packed_gguf_lora_declined(proj, x, args, kwargs):
     if args or kwargs:
         return "call arguments"
     if not proj.training:
-        return "not training"  # generation and evaluation keep the packed kernels for few rows
+        return "not training"
     if _is_compiling() and not TRACE_LORA_FUNCTIONS:
         return "compiling before torch 2.11"
     if (
@@ -2444,15 +2444,12 @@ def _packed_gguf_lora_declined(proj, x, args, kwargs):
 
 
 def packed_gguf_lora_forward(proj, x, args, kwargs):
-    """PEFT lora.Linear forward on a packed GGUF base in training: the fused LoRA_W op of FastLanguageModel's projections,
-    so base + LoRA is rounded once. unsloth_zoo's PEFT forward calls it first; None: PEFT's forward runs."""
     reason = _packed_gguf_lora_declined(proj, x, args, kwargs)
     if reason is None:
         kind = "cuda" if x.is_cuda else x.device.type
         dtype = torch.get_autocast_dtype(kind) if torch.is_autocast_enabled(kind) else x.dtype
         extras = _lora_dropout_and_bias((proj,), x) if dtype is torch.bfloat16 else None
         W, W_quant, A, B, S = get_lora_parameters(proj)
-        # With dropout or a bias LoRA_W adds LoRA after the base, as PEFT does.
         if (
             extras is None
             or extras[0] is not None
@@ -2477,8 +2474,6 @@ def packed_gguf_lora_forward(proj, x, args, kwargs):
 
 
 def int8_gguf_lora_forward(proj, x, args, kwargs):
-    """`packed_gguf_lora_forward` where the base runs as int8. On the packed blocks PEFT's forward is about 1% faster on
-    narrow models (Gemma 4 E2B, RTX 5090)."""
     if "_unsloth_gguf_int8_codes" not in proj.base_layer.__dict__:
         return None
     return packed_gguf_lora_forward(proj, x, args, kwargs)

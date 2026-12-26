@@ -1284,7 +1284,6 @@ def _gguf_int8_auto_margin(device):
 
 
 def _peft_forward_asks_base():
-    """Whether PEFT's lora.Linear forward, as unsloth_zoo rewrote it, lets the base run base + LoRA in one op."""
     try:
         from peft.tuners.lora.layer import Linear
         return "_unsloth_fused_lora_forward" in str(Linear.forward.__code__.co_consts)
@@ -1293,8 +1292,6 @@ def _peft_forward_asks_base():
 
 
 def mark_gguf_fused_lora(model):
-    """FastModel: PEFT layers on a packed GGUF base train through the fused LoRA op while the base is int8
-    (UNSLOTH_GGUF_FUSED_LORA=1: on the packed blocks too, 0: never). Returns the layers marked."""
     from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
 
     try:
@@ -1328,8 +1325,7 @@ def _marked_gguf_bases(model):
 
 
 def _gguf_int8_fused_bases(model):
-    """ids of base Linears under Unsloth's fused LoRA kernels; None if unknown. Auto runs only these as int8: with the
-    LoRA added after the base's rounding the others gained less and lost more accuracy when measured."""
+    """Ids of base Linears under the fused LoRA kernels, None if unknown. Auto int8s only these: the others measured less accurate."""
     try:
         from . import llama as _llama
     except Exception:
@@ -1727,8 +1723,7 @@ _GGUF_INT8_ROLLOUTS = "_unsloth_gguf_int8_rollouts"
 
 
 def settle_gguf_int8_rollouts(model, rollouts):
-    """Automatic int8 leaves FastModel's layers packed while a trainer writes its answers inside the step: GRPO on
-    Gemma 4 E4B took 4.32 s with it, 4.35 s without, for 3.4 GB more. Called with the first step of every trainer."""
+    """Int8 gains little when answers are written inside the step: GRPO on Gemma 4 E4B took 4.32 s with it, 4.35 s without, for 3.4 GB more."""
     if model is None or not _gguf_int8_live_mode()[1]:
         return
     roots = _gguf_int8_roots(model)

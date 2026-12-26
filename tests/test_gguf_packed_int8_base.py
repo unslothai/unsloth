@@ -2009,7 +2009,7 @@ def test_fastmodel_layers_stay_packed_while_a_trainer_generates(monkeypatch, fak
             any(c.__name__.endswith(_utils._MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__),
         )
         _first_step(trainer)
-        gp.drop_gguf_int8_codes(model)  # a rollout's switch to inference and back
+        gp.drop_gguf_int8_codes(model)
         gp.prepare_gguf_int8(model)
         return "_unsloth_gguf_int8_codes" in base.__dict__
 
@@ -2024,7 +2024,7 @@ def test_fastmodel_layers_stay_packed_while_a_trainer_generates(monkeypatch, fak
     assert out.count("writes its answers inside the step") == (2 if room == "plenty" else 1)
     assert "would train faster" not in out
     assert torch.equal(base.dequantize_weight(torch.float32), before)
-    marked.clear()  # FastLanguageModel's layers, and a forced base, are not touched
+    marked.clear()
     monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(base)})
     assert step("GRPOTrainer") == (room == "plenty")
 

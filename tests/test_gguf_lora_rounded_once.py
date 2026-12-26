@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA on packed GGUF blocks: the LoRA term is added before the only bf16 rounding, so an update smaller
-than half a rounding step of the base output is kept, in the output and in the input gradient."""
-
 import contextlib
 
 import numpy as np
@@ -130,7 +127,6 @@ def test_peft_order_drops_most_of_it(name):
 
 @pytest.mark.parametrize("name", list(BASES))
 def test_as_a_dense_base_of_the_same_weight(name):
-    """The fused op on packed blocks gives FastLanguageModel's result on the decoded weight, bit for bit."""
     model, layer = _lora(BASES[name]())
     x, dy = _data(300)
     y, dx = _run(model, x, dy)
@@ -195,7 +191,6 @@ def test_compiled(name):
 
 
 def test_by_default_only_an_int8_base_takes_the_fused_op(monkeypatch):
-    """On the packed blocks PEFT's forward runs, bit for bit as before."""
     x, dy = _data(300)
     monkeypatch.setenv("UNSLOTH_GGUF_FUSED_LORA", "auto")
     model, layer = _lora(_gguf("Q4_K"))
