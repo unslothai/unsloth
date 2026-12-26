@@ -56,7 +56,9 @@ def _run(
         lora = peft.LoraConfig(r = 8, lora_alpha = 8, target_modules = ["q_proj", "v_proj", "up_proj"])
         model = peft.get_peft_model(model, lora)
     else:
-        model = peft.PeftModel.from_pretrained(model, adapter, is_trainable = True)
+        model = peft.PeftModel.from_pretrained(
+            model, adapter, is_trainable = True, torch_device = "cpu"
+        )
     words = ["red", "blue", "sun", "tree", "road", "fish", "lamp"]
     pairs = [
         dict(
