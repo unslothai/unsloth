@@ -26,7 +26,7 @@ new service, a mandatory LLM or a cloud call.
 
 ### 3. Architecture
 
-- Structured `memory_records` in the same account `studio.db`, schema version 4.
+- Structured `memory_records` in the same account `studio.db`, schema version 5.
 - FTS5 external-content index with triggers; BM25 retrieval.
 - Optional reciprocal-rank fusion with the existing RAG embedder, only with the
   resident local SentenceTransformers model. Remote embedders are not used for memory.
@@ -114,7 +114,8 @@ V4 upgrades V1–V3 in a savepoint and preserves source epochs. It adds a
 durable queue, dirty scopes, expiry and foreign-key indexes, consent triggers
 and the incumbent revision for conflicts. Empty personal project IDs become
 NULL. Existing chats lack reliable capture consent and are never backfilled.
-Older version-aware builds refuse V4.
+V5 drops queued turns when a project's memory mode changes. A build older than
+the stored version turns memory off and leaves chats and settings working.
 
 ### 8. Local inference
 
@@ -230,6 +231,11 @@ mobile. All content synthetic.
 The branch includes #16906, project scope guidance from #22697 and the
 connection memory budget from #22712.
 
+Memory routes and the worker lifespan are in `routes/memory.py`. `main.py` is
+unchanged, and `settings.py` and `studio_db.py` hold only small hooks. The hook
+list, the rules behind it and the sync procedure are in
+[MEMORY_V2.md](MEMORY_V2.md#staying-mergeable-with-upstream).
+
 ### 15. AI assistance
 
 Implementation, audits, tests and documentation were produced with substantial
@@ -247,6 +253,6 @@ python tests/bench_memory_dreaming.py --label review --work ./synthetic --out re
 
 cd ../frontend
 npm run typecheck
-node --experimental-strip-types --test tests/memory-manager.test.ts tests/context-memory.test.ts tests/learned-memory-draft.test.ts
+node --experimental-strip-types --test tests/memory-manager.test.ts tests/memory-manager-drafts.test.ts tests/context-memory.test.ts tests/learned-memory-draft.test.ts
 npm run build
 ```

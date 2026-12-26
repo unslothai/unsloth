@@ -28,7 +28,7 @@ same tools and API a view of their own structured records.
 
 ## Files
 
-- `backend/core/memory/store.py` - schema v4, migration, records, lifecycle,
+- `backend/core/memory/store.py` - schema v5, migration, records, lifecycle,
   FTS5 retrieval, ranking, context budgeting, profiles, tombstones, audit.
 - `backend/core/memory/extraction.py` - structured operation validation and
   conservative explicit-statement extraction.
@@ -37,7 +37,8 @@ same tools and API a view of their own structured records.
 - `backend/core/chat_memory.py` - existing facade; mirrors writes, uses V2
   context when retrieval is enabled. Legacy fallback is limited to the default
   profile. Other profiles use their own recent facts when ranking is disabled.
-- `backend/routes/settings.py` - `/api/settings/memory/*` endpoints.
+- `backend/routes/memory.py` - `/api/settings/memory/*` endpoints and the lifespan
+  that starts and stops the workers. `routes/settings.py` only includes its router.
 - `backend/routes/inference.py` - `connection_memory_window`, the context
   budget from upstream #22712, including Lemonade and Remote Unsloth.
 - `frontend/src/features/settings/components/memory-manager-section.tsx` - UI.
@@ -75,9 +76,10 @@ Related tables:
   insert/update/delete triggers.
 - `memory_meta` - `schema_version` and migration flags.
 
-`SCHEMA_VERSION = 4`. `ensure_schema()` upgrades v0-v3 databases in place. A
+`SCHEMA_VERSION = 5`. `ensure_schema()` upgrades v0-v4 databases in place. A
 database stamped with a newer schema version is left untouched rather than
-partially rewritten, so a downgraded Studio cannot corrupt a newer one.
+partially rewritten, so a downgraded Studio cannot corrupt a newer one. Memory
+is then off (`unsupported_schema`) and chats and settings keep working.
 
 Foreign keys cascade from `chat_projects`; project deletion also clears
 conflicts, tombstones and summaries for that project. Account isolation is
@@ -96,6 +98,9 @@ Later legacy writes are mirrored by `chat_memory.update()` inside the same
 `BEGIN IMMEDIATE` transaction. A rejected structured write rolls back the
 legacy write too, so the stores cannot silently diverge.
 
+Version 5 adds one trigger: changing a project's memory mode drops its queued
+turns, so a queued turn never inherits broader consent.
+
 Version 4 adds `memory_pending`, `memory_dirty`, an expiry index, the
 admission and revocation triggers and `memory_conflicts.incumbent_revision`.
 The upgrade canonicalizes empty personal project IDs to SQL NULL in records,
@@ -109,7 +114,7 @@ queues existing chats; only turns saved afterwards with capture on are queued.
 Version 3 adds one small table, two chat message triggers and a scope index.
 No separate command, chat rewrite or history backfill is required. Existing
 tombstones apply immediately. A missing source stamp counts as zero. Older
-schema-aware builds refuse v4. Legacy-only builds can see the legacy table
+schema-aware builds refuse newer versions. Legacy-only builds can see the legacy table
 but lack replay protection and cannot see structured-only records.
 
 ## Identity model
@@ -350,6 +355,10 @@ restore, source-chat link, summary editing, maintenance status, manual
 consolidation and an explicit clear-scope/clear-all flow. Clearing is scoped to
 the selected profile and asks for confirmation.
 
+A "Manage memory" link opens the scope it was clicked in. Unsaved facts and
+edits survive closing Settings. They are held in browser memory only, per
+project, account and profile, and are dropped on sign-out.
+
 Creating a profile stores a `memory_profiles` row and makes it selectable. The
 UI does not yet expose a per-chat binding picker; bindings remain a backend/API
 capability.
@@ -517,6 +526,54 @@ The first launch asks for an admin password; use a throwaway one. This serves
 the production build, so no Vite dev server is needed. The dev server in this
 worktree hits a duplicate-React resolution error, which is an environment issue,
 not a memory change.
+
+## Staying mergeable with upstream
+
+Memory code lives in its own files. Upstream files hold only these hooks:
+
+| Upstream file | What memory adds |
+|---|---|
+| `backend/routes/settings.py` | includes `routes/memory.py`; profile fields on the learned-memory routes |
+| `backend/storage/studio_db.py` | three calls: `prepare_database`, and `mark_copied_history` after an import and a fork |
+| `backend/core/chat_memory.py` | the real overlap: profiles, ranked context and the structured mirror |
+| `backend/core/rag/embeddings.py` | `encode_resident_local`, which needs that module's private locks |
+| `backend/routes/accounts.py`, `core/training/account_jobs.py` | start or stop the account's worker |
+| `backend/core/inference/chat_generation_runs.py` | passes the saved user turn's ID to the completion |
+| `frontend/.../personalization-tab.tsx`, `chat-memory-section.tsx`, `settings-search.ts` | mounts and indexes the manager |
+
+`backend/main.py` needs no change: FastAPI runs the router's lifespan with the
+app's. Rules that keep it this way:
+
+1. Put new behaviour in `core/memory/`, `routes/memory.py` or the manager. Add a
+   call, not logic, to an upstream file.
+2. Place a call between two code lines, never beside a comment. Upstream rewrites
+   comments in bulk (#26730, #26731), and that caused three of the four conflicts of
+   2026-12-25. The fourth was two lists that both grew at the end (#26702).
+3. Do not reword, reformat or restore upstream lines.
+
+### Sync procedure
+
+Check first. Neither command changes the branch or the working tree:
+
+```bash
+git fetch origin main
+git merge-tree --write-tree --name-only HEAD origin/main   # exit 1 and a file list: conflicts
+git log --oneline HEAD..origin/main -- studio/backend/core/chat_memory.py \
+  studio/backend/storage/studio_db.py studio/backend/routes/settings.py \
+  studio/backend/core/rag/embeddings.py studio/frontend/src/features/settings
+```
+
+Read the second list even when there is no conflict: a clean merge can still
+change behaviour that memory relies on. Then:
+
+1. Once per clone: `git config rerere.enabled true`, `git config rerere.autoupdate
+   false` and `git config merge.conflictStyle zdiff3`. rerere then replays a known
+   resolution but leaves the file unstaged for review.
+2. `git merge origin/main`. Resolve by intent and read `git diff` before staging. If
+   both sides changed the logic of `chat_memory.py`, ask its upstream author.
+3. Confirm that the hooks above are the only differences:
+   `git diff --stat origin/main -- studio/backend studio/frontend/src`.
+4. Run the tests in [Verification](#verification) and push without force.
 
 ## Known limitations
 
