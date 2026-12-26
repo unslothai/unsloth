@@ -2895,7 +2895,6 @@ class _NativeRedraw:
         if self.mask is None:
             return image
         from core.inference.diffusion_mask import blur_mask, overlay_with_mask
-
         return overlay_with_mask(image, self.source, blur_mask(self.mask, self.mask_blur))
 
 
