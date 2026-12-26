@@ -93,8 +93,7 @@ def test_the_child_re_arms_the_finalize_only_after_it_changes_the_tree(sync: str
 
 
 def test_the_re_arm_is_still_conditional(sync: str):
-    """Non-vacuity for the test above: an unconditional finalize makes an up-to-date
-    boot noisy, which is why it is gated at all."""
+    """Ungated finalize makes clean boots noisy."""
     tail = sync[sync.index("refreshed from GitHub") :]
     assert "_FINALIZED=0" in tail
     assert re.search(r"if \[[^\n]*\]; then\s*\n\s*_FINALIZED=0", tail), tail

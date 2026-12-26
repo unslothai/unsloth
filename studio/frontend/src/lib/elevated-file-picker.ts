@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// WebView2's file chooser is unreliable as administrator (#24233, MicrosoftEdge/WebView2Feedback#802).
+// WebView2's file chooser is flaky as admin (#24233).
 
 export interface PickedFile {
   token: string;
@@ -22,7 +22,6 @@ export interface NativeFilePickerBackend {
 
 type PageWindow = Window & typeof globalThis;
 
-/** Routes every file input in `win` through `backend`. Returns an uninstaller. */
 export function installNativeFilePicker(
   win: PageWindow,
   backend: NativeFilePickerBackend,
@@ -47,8 +46,6 @@ export function installNativeFilePicker(
         input.dispatchEvent(new Event("cancel", { bubbles: true }));
         return;
       }
-      // A file that cannot be read (too large, changed) is reported and skipped, like a browser
-      // keeping the rest of a folder; the picker's own filter still runs on what arrives.
       const transfer = new DataTransfer();
       const kept: PickedFile[] = [];
       const failures: string[] = [];
@@ -82,7 +79,7 @@ export function installNativeFilePicker(
         return;
       }
       input.files = transfer.files;
-      // FileList hands back its own File objects, so the folder path is set on those.
+      // FileList returns its own File objects, so set folder paths there.
       kept.forEach((file, index) => {
         const held = input.files?.[index];
         if (file.relativePath && held) {
@@ -119,7 +116,7 @@ export function installNativeFilePicker(
       showPicker.call(this);
     }
   };
-  // Real clicks, keyboard activation and <label> clicks skip the patched click(); catch them here.
+  // Real clicks, keys and <label> clicks skip the patched click().
   const onClick = (event: MouseEvent) => {
     if (isFileInput(event.target)) {
       event.preventDefault();
@@ -133,12 +130,11 @@ export function installNativeFilePicker(
   };
 }
 
-/** Desktop on Windows: installs the native picker when the app runs elevated. */
 export async function installElevatedFilePicker(
   win: PageWindow,
 ): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
-  // An older desktop shell has no such command and keeps WebView2's chooser.
+  // Older shells lack this command.
   const elevated = await invoke<boolean>("desktop_file_picker_elevated").catch(
     () => false,
   );

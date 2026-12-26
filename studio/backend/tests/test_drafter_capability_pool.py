@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Queued drafter checks must not hold the shared default executor that other routes use."""
+"""Drafter checks must not hold the shared default executor."""
 
 import asyncio
 import threading

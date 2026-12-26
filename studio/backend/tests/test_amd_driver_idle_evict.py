@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The startup notice for AMD Windows drivers with the ROCm/TheRock#7221 idle-eviction bug.
-
-Adrenalin 26.5.1 through PRO 26.9.1 page out live allocations on an idle RDNA4 card, which
-freezes multi-GPU hosts; 26.5.1 (32.0.31007.1017) is the first bad build and 26.9.2
-(32.0.32015.2008) the fix. Every adapter and driver version here is pinned: nothing reads the
-host's registry or WMI.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -78,11 +70,11 @@ def test_driver_version_parses_both_spellings(value, expected):
 @pytest.mark.parametrize(
     "driver,flagged",
     [
-        ("32.0.21001.9005", False),  # older than 26.3.1
+        ("32.0.21001.9005", False),
         (LAST_GOOD, False),
         ("32.0.22042.14003", False),
         ("32.0.23017.1001", False),  # 26.1.1
-        ("32.0.23033.1002", False),  # 26.3.1 R9700 package, measured clean in TheRock#7221
+        ("32.0.23033.1002", False),  # 26.3.1 R9700 package, clean in TheRock#7221.
         ("32.0.31007.1016", False),
         (FIRST_BAD, True),
         ("32.0.31036.15", True),  # PRO 26.Q3
@@ -142,7 +134,7 @@ def test_only_rdna4_amd_cards_are_flagged(name, gfx, flagged):
 
 
 def test_an_arch_from_the_registry_beats_the_name():
-    # A gfx1100 record that happens to carry an RDNA4-looking name is still RDNA3.
+    # gfx1100 is RDNA3, whatever the name says.
     assert hw.amd_driver_idle_evict_notice([_amd(name = "RX 9070 (rebadged)", gfx = "gfx1100")]) is None
 
 
@@ -153,8 +145,8 @@ def test_one_gpu_is_a_warning():
 @pytest.mark.parametrize(
     "others",
     [
-        [_amd()],  # 3x R9700 shape, cut to two
-        [_amd(name = "AMD Radeon RX 9070", gfx = "gfx1201")],  # RX 9070 + R9700
+        [_amd()],
+        [_amd(name = "AMD Radeon RX 9070", gfx = "gfx1201")],
         [_amd(name = "AMD Radeon(TM) Graphics", gfx = "gfx1036")],  # Ryzen iGPU driving the display
         [{"vendor": "nvidia", "name": "NVIDIA GeForce RTX 3060"}],
         [{"vendor": "intel", "name": "Intel(R) UHD Graphics 770"}],
@@ -255,7 +247,6 @@ def test_the_live_adapter_decides_over_a_stale_same_named_record(monkeypatch, li
 
 
 def test_live_names_match_like_the_inventory_join(monkeypatch):
-    # The registry row says "AMD Radeon AI PRO R9700", WMI a differently cased, longer name.
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw.threading, "Thread", _InlineThread)
     _registry(monkeypatch, _amd())
@@ -298,7 +289,6 @@ def test_no_affected_registry_record_skips_the_live_scan(monkeypatch, records):
 
 
 def test_a_stale_registry_record_the_live_scan_drops_publishes_nothing(monkeypatch):
-    # A removed R9700 left its old record behind; the card in the box is an RX 7900 XTX.
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw.threading, "Thread", _InlineThread)
     _registry(monkeypatch, _amd())

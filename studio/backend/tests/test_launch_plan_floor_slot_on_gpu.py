@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""When the 32K per-slot floor would spill a reasoning model and drop its default slots, Auto plans
-the slots it would end at first, fully on the GPU, as the same count set by hand does."""
-
 from __future__ import annotations
 
 import os
@@ -37,7 +34,7 @@ def test_auto_takes_the_one_slot_plan_that_stays_on_the_gpu(tmp_path):
     assert argv["auto"] == argv["one_slot"]
     assert _flag(argv["auto"], "--fit") == "off"
     assert int(_flag(argv["auto"], "-c")) > 32768
-    # A slot count or KV type the user set, and the KV step's own switch, keep the spilled plan.
+    # User-set slots or KV type keep the spilled plan.
     assert _flag(argv["four_slots"], "--parallel") == "4"
     assert _flag(argv["kv_f16"], "--cache-type-k") == "f16"
     for kept in (argv["four_slots"], argv["kv_f16"], no_step[CELL + "auto"][2]):

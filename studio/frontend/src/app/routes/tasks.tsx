@@ -14,7 +14,7 @@ export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tasks",
   staticData: { titleKey: "shell.navigation.tasks" },
-  // ?edit=<task id> opens that task; ?create=true opens a new one.
+  // ?edit takes a task id.
   validateSearch: (search: Record<string, unknown>): { edit?: string; create?: boolean } => ({
     ...(typeof search.edit === "string" && search.edit !== "" ? { edit: search.edit } : {}),
     ...(search.create === true || search.create === "true" ? { create: true } : {}),

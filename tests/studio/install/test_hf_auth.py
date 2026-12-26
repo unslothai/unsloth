@@ -1,4 +1,5 @@
-"""HF auth on the llama.cpp prebuilt installer: auth_headers sends HF_TOKEN to huggingface.co only, and a redirect handler strips Authorization on cross-host redirects. Offline."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""HF_TOKEN must reach huggingface.co only, including across redirects."""
 
 import importlib.util
 import sys
@@ -26,7 +27,6 @@ GH_URL = "https://api.github.com/repos/unslothai/llama.cpp/releases"
 
 
 def _headers(url, env):
-    """Call auth_headers under a fully controlled token environment."""
     with patch.dict(mod.os.environ, env, clear = False):
         for var in _TOKEN_VARS:
             if var not in env:

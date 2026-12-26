@@ -1,4 +1,4 @@
-"""GPU smoke test for GGUF export; llama-cli generation is hard-bounded and skipped without a binary."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ _ANSWER = f"The secret unsloth code is {PHRASE}."
 
 
 def _find_llama_cli():
-    """Locate a llama-cli binary; None if the export only built llama-quantize."""
     candidates = []
     try:
         from unsloth_zoo.llama_cpp import LLAMA_CPP_DEFAULT_DIR
@@ -56,8 +55,7 @@ def _run_llama_capped(
     max_bytes = 16384,
     timeout = 240,
 ):
-    """Run one llama-cli generation, hard-bounded by a byte cap and a watchdog kill so a
-    conversation-mode build cannot run away on empty stdin."""
+    """Byte cap and watchdog stop a conversation-mode llama-cli running away on empty stdin."""
     proc = subprocess.Popen(
         [cli, "-m", gguf, "-p", prompt, "-n", "48", "--temp", "0"],
         stdin = subprocess.DEVNULL,
@@ -81,7 +79,6 @@ def _run_llama_capped(
 
 @pytest.fixture(scope = "module")
 def exported_gguf(tmp_path_factory):
-    """Train a tiny phrase-imprinting LoRA and export a q8_0 GGUF once for the module."""
     out_dir = str(tmp_path_factory.mktemp("gguf_export"))
 
     model, tokenizer = FastLanguageModel.from_pretrained(
@@ -194,7 +191,6 @@ def test_gguf_llama_cli_inference_reflects_finetune(exported_gguf):
 
     text = _run_llama_capped(cli, gguf, exported_gguf["prompt"])
     assert text.strip(), "llama-cli produced no output"
-    # The phrase is imprinted on every example, so its presence proves the weights survived GGUF export.
     assert PHRASE in text, f"trained phrase not found in GGUF inference output:\n{text[:500]}"
 
 
@@ -205,7 +201,6 @@ IMATRIX_QUANTS = ["iq2_xxs", "iq4_xs"]
 
 @pytest.fixture(scope = "module")
 def exported_imatrix_gguf(tmp_path_factory):
-    """Finetune a tiny LoRA and export IQ low-bit GGUFs with imatrix_file=True (auto-download)."""
     out_dir = str(tmp_path_factory.mktemp("imatrix_gguf"))
 
     model, tokenizer = FastLanguageModel.from_pretrained(

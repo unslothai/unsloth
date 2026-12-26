@@ -1944,9 +1944,7 @@ def _recording_create_connection(
     answers_above = None,
     overrun = 1.0,
 ):
-    """``socket.create_connection`` on a virtual clock: a dial charges its timeout
-    rather than sleeping it. *stall* burns the whole dial (*overrun* times it),
-    *answers_above* is an ``(ip, seconds)`` that connects only when given more."""
+    """Virtual clock: a dial charges its timeout instead of sleeping."""
     calls = []
     spent = [0.0]
     real_monotonic = time.monotonic

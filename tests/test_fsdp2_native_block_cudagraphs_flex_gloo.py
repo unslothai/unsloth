@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_BLOCK_CUDAGRAPHS=1, native FSDP2 (gloo, world 2): flex BlockMask blocks free their weights."""
-
 import importlib.util
 import multiprocessing
 import os
@@ -39,7 +37,6 @@ def _load_block_compile():
 
 
 def _mark_blocks(model, bc):
-    """Stand-in for _block_compile's CUDA-only wrapper; `_test_no_mask` blocks count as non-BlockMask."""
     note = getattr(bc, "_note_block_mask_call", None)
     restore = {}
     for module in model.modules():
@@ -102,7 +99,6 @@ def _build(attn):
 
 
 def _sizes(model):
-    """{block index: [all-gather output storage sizes]} after the step."""
     from torch.distributed.fsdp import FSDPModule
 
     index = {id(m): i for i, layer in enumerate(model.model.layers) for m in layer.modules()}
@@ -176,7 +172,7 @@ def _worker(rank, world, port, out, path):
             "flex_no_graphs": _run(native, bc, rank, "flex_attention", False),
             "sdpa": _run(native, bc, rank, "sdpa", True),
             "flex_then_sdpa": _run(native, bc, rank, "flex_attention", True, switch_to = "sdpa"),
-            # layer 0 called without a BlockMask; the budget holds one block, not two
+            # Layer 0 gets no BlockMask; the budget holds one block, not two.
             "mixed_budget": _run(
                 native, bc, rank, "flex_attention", True, no_mask = (0,), budget_blocks = 1.5
             ),
@@ -220,7 +216,7 @@ def test_dense_block_weights_stay_kept_under_block_cudagraphs(ranks):
 
 
 def test_a_call_without_block_mask_keeps_the_weights_again(ranks):
-    # Sometimes flex, sometimes not: the graphed calls need one address, so the block keeps.
+    # Graphed calls need one address, so a block sometimes using flex keeps its weights.
     for res in ranks:
         run = res["flex_then_sdpa"]
         assert all(s == 0 for sizes in run["sizes"][0].values() for s in sizes), run["sizes"]
@@ -229,7 +225,6 @@ def test_a_call_without_block_mask_keeps_the_weights_again(ranks):
 
 
 def test_flex_blocks_leave_the_keep_budget(ranks):
-    # Two blocks over the budget; the flex one drops out, so the other keeps its weights and graphs.
     for res in ranks:
         run = res["mixed_budget"]
         last = run["sizes"][-1]
@@ -245,7 +240,6 @@ def test_losses_are_unchanged(ranks):
 
 
 def test_flex_note_does_not_count_only_the_first_block(capsys):
-    # Regression: the note once counted 1 block when every block takes a BlockMask.
     import types
 
     native = _load_native()
