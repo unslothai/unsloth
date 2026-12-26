@@ -27,6 +27,8 @@ def pc(device, ring, monkeypatch):  # noqa: F811 - the fixtures above
         set_aside_gib,
         used_gib = 0.2,
         readable = True,
+        commit_gib = 15,  # free now, with a page file of 2 GB that Windows can still enlarge
+        growth_gib = 80,
     ):
         device("win32", integrated = True)
         monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
@@ -43,7 +45,11 @@ def pc(device, ring, monkeypatch):  # noqa: F811 - the fixtures above
         used = int(used_gib * GIB) if readable else None
         monkeypatch.setattr("utils.host_memory.system_total_mib", lambda: int(31.8 * 1024))
         monkeypatch.setattr("utils.host_memory.system_available_mib", lambda: 19 * 1024)
-        monkeypatch.setattr("utils.host_memory.windows_commit_mib", lambda: (32 * 1024, 34 * 1024))
+        monkeypatch.setattr(
+            "utils.host_memory.windows_commit_mib", lambda: (commit_gib * 1024, 34 * 1024)
+        )
+        pagefile = types.SimpleNamespace(growth_mib = growth_gib * 1024)
+        monkeypatch.setattr("core.inference.llama_cpp._windows_pagefile_state", lambda: pagefile)
         monkeypatch.setattr(hw, "_rocm_windows_adapter_memory_bytes", lambda _luid: used)
         monkeypatch.setattr(
             "core.inference.safetensors_pread.host_memory",
@@ -83,11 +89,41 @@ def test_weights_for_the_gpus_own_memory_upload_fast(
     assert bool(calls) is fast
 
 
-@pytest.mark.parametrize("set_aside, early", [(96, True), (0.5, False)])
-def test_that_memory_is_taken_while_the_pipeline_is_built(pc, monkeypatch, set_aside, early):
-    from core.inference import card_room_ahead
+@pytest.mark.parametrize(
+    "commit, growth, fast",
+    [(15, 80, True), (22, 0, True), (20, 0, False), (15, 5, False), (None, 80, False)],
+)
+def test_a_small_page_file_keeps_the_copy_that_needs_less_at_once(
+    pc, monkeypatch, commit, growth, fast
+):
+    """Windows counts the GPU's own memory against RAM plus page file, beside the weights still held for the PC."""
+    calls = pc(96, commit_gib = commit or 0, growth_gib = growth)
+    if commit is None:
+        monkeypatch.setattr("utils.host_memory.windows_commit_mib", lambda: None)
+    _upload(_weights(monkeypatch, 13.3))
+    assert bool(calls) is fast
+
+
+@pytest.mark.parametrize("set_aside, asked", [(96, False), (0.5, True)])
+def test_no_ram_is_cleared_for_a_model_that_takes_none(pc, monkeypatch, set_aside, asked):
+    from core.inference import windows_free_pages as W
 
     pc(set_aside)
+    calls = []
+    monkeypatch.setattr(W, "make_room", lambda *a: calls.append(a))
+    W.make_room_for_load(55_000, "cuda", ())
+    assert bool(calls) is asked
+
+
+@pytest.mark.parametrize(
+    "set_aside, growth, early", [(96, 80, True), (96, 10, False), (0.5, 80, False)]
+)
+def test_that_memory_is_taken_while_the_pipeline_is_built(
+    pc, monkeypatch, set_aside, growth, early
+):
+    from core.inference import card_room_ahead
+
+    pc(set_aside, growth_gib = growth)
     monkeypatch.setattr(card_room_ahead, "weight_bytes", lambda _paths: 13 * GIB)
     monkeypatch.setattr(torch, "empty", lambda *_a, **_k: object())
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)

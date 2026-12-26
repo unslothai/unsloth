@@ -373,6 +373,29 @@ def test_an_answer_longer_than_the_window_is_finished(ask, path, thinks, thread)
     assert events[-1]["usage"]["completion_tokens"] == spent
 
 
+@_SAVED
+@pytest.mark.parametrize("parts", [1, 3], ids = ["it fits", "over several windows"])
+@pytest.mark.parametrize("whole", [True, False], ids = ["whole call", "cut call"])
+def test_a_run_goes_on_after_a_long_answer_that_ends_in_a_call(ask, whole, parts, thread):
+    said = _sse({"content": "\nNow I save it."})
+    if whole:
+        calls = [said, *_call(1)[1:]]
+    else:
+        text = '{"command":"cat > a.txt <<EOF\\n' + "one more row\\n" * 200
+        call = {"index": 0, "id": "c1", "type": "function"}
+        call["function"] = {"name": "terminal", "arguments": text}
+        calls = [said, _sse({"tool_calls": [call]}), _finish("length"), _usage(1500), _done()]
+    streams = [*(_told(f"p{n}")[1] for n in range(parts)), calls, _ANSWER]
+    payloads, events, _ = ask("loop", streams, thread_id = thread)
+    own, result = payloads[-1]["messages"][-2:]
+    assert _count(payloads[-1]["messages"], None, payloads[-1]["tools"]) < 4096 * 3 // 4
+    assert result["role"] == "tool" and "Not enough context" not in result["content"]
+    assert ("No such file" in result["content"]) is whole
+    assert own["content"].endswith("line 249 of the story.\n\nNow I save it.")
+    assert own["content"].startswith("In part p0, line 0" if parts == 1 else "[… omitted …]")
+    assert events[-1]["finish_reason"] == "stop"
+
+
 def test_a_request_that_adds_nothing_ends_the_answer(ask):
     """Some models write only markup a reader never sees once the answer is complete."""
     text, told = _told("p0")

@@ -49,7 +49,7 @@ _MAPPER_HELPERS = {
 
 from transformers import __version__ as transformers_version
 from unsloth.models._utils import TorchAOConfig
-from ..import_fixes import unsloth_logging_enabled
+from ..import_fixes import torchao_install_hint, unsloth_logging_enabled
 from unsloth_zoo.utils import Version, get_quant_type
 from .packed_expert_loader import quantize_moe_experts_if_requested  # noqa: F401  (re-exported)
 import gc
@@ -3369,12 +3369,15 @@ def _offline_quantize_to_fp8(
             is_vlm = False
 
     temp_dir = _private_fp8_cache_dir()
+    if text_config is not None:
+        # Own folder: earlier copies kept the whole model's weight names and do not load. The copy's name is read elsewhere.
+        temp_dir = os.path.join(temp_dir, "text")
+        os.makedirs(temp_dir, mode = 0o700, exist_ok = True)
     # Cache text-only and full-VLM artifacts separately so neither reuses the other (#5816).
     cache_name = model_name.split("/")[-1] + "-fp8-" + fp8_mode
     # The basename alone would let org-a/model and org-b/model share one artifact.
     source = os.path.abspath(model_name) if os.path.isdir(model_name) else model_name
-    version = _fp8_source_version(source, revision, token)
-    cache_name += "-" + hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
+    cache_name += "-" + _fp8_source_digest(source, revision, token)
     if revision is not None:
         # Sanitizing is lossy (release/v1 and release.v1 collapse), so a digest of the raw ref rides along and two refs never share an artifact.
         digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:12]
@@ -3435,7 +3438,13 @@ def _offline_quantize_to_fp8(
         # Atomic publish: the isdir check above must never see another rank's half-written artifact.
         partial = tempfile.mkdtemp(prefix = cache_name + ".partial-", dir = temp_dir)
         try:
-            model.save_pretrained(partial, safe_serialization = False)
+            names = {}
+            if text_config is not None and (
+                "save_original_format" in inspect.signature(model.save_pretrained).parameters
+            ):
+                # Else Transformers puts the whole model's weight names back, which the text-only class does not know.
+                names["save_original_format"] = False
+            model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
                 clean_gpu_cache()
@@ -3480,6 +3489,15 @@ def _fp8_source_version(
     return "".join(f"\n{name} {size} {changed}" for name, size, changed in sorted(files))
 
 
+def _fp8_source_digest(
+    source,
+    revision = None,
+    token = None,
+):
+    version = _fp8_source_version(source, revision, token)
+    return hashlib.sha256((source + version).encode("utf-8")).hexdigest()[:12]
+
+
 def _record_fp8_source(artifact, source, revision):
     """Name the 16-bit checkpoint an fp8 artifact was converted from, so save_pretrained_merged merges LoRA into those
     weights: the artifact holds torchao FP8 tensors, which a 16-bit merge cannot read as weights. Also backfills
@@ -3494,6 +3512,23 @@ def _record_fp8_source(artifact, source, revision):
         os.replace(partial, path)
     except OSError as error:
         print(f"Unsloth: could not record the fp8 source of {artifact} ({error}).")
+
+
+def fp8_source_checkpoint(artifact, token = None):
+    """The 16-bit source of an fp8 artifact; None if unrecorded, a pinned revision, or no longer the converted weights."""
+    try:
+        with open(os.path.join(artifact, FP8_SOURCE_FILE), encoding = "utf-8") as f:
+            record = json.load(f)
+        source = record.get("model_name")
+        if not source or record.get("revision") is not None:
+            return None
+        return (
+            source
+            if _fp8_source_digest(source, token = token) in os.path.basename(artifact)
+            else None
+        )
+    except (OSError, ValueError):
+        return None
 
 
 def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
@@ -7069,7 +7104,8 @@ def _get_fp8_mode_and_check_settings(
     # CUDA needs pytorch/ao#3158 (0.15.0); XPU was validated on 0.18.0.
     if importlib.util.find_spec("torchao") is None:
         raise ValueError(
-            "Unsloth: Please install torchao for on the fly float8 to work! Try `unsloth/Qwen3-8B` instead."
+            "Unsloth: On the fly `load_in_fp8` needs torchao, which is not installed. Install it with "
+            f"{torchao_install_hint()} Or load a model that has an FP8 repository, such as `unsloth/Qwen3-8B`."
         )
     import torchao
 

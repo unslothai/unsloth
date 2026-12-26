@@ -16,7 +16,7 @@ from unsloth.models.llama import LlamaAttention_fast_forward
 
 transformers = pytest.importorskip("transformers")
 
-RL_HYBRID_REFUSAL = "DPO / GRPO context parallelism does not support linear attention hybrids"
+RL_HYBRID_REFUSAL = "of the linear attention hybrids only the Gated DeltaNet ones do"
 
 
 def _trainer():
@@ -139,3 +139,20 @@ def test_rl_hooks_sit_on_the_module_that_takes_the_input_ids():
     # The head beside the decoder: the module around it is the CausalLM itself.
     text = decoder()
     assert cp._decoders(_named(language_model = text, lm_head = torch.nn.Linear(4, 4))) == [text]
+
+
+def test_dpo_router_loss_reaches_trls_own_head_behind_a_wrapped_forward(monkeypatch):
+    """models/rl.py wraps the forward TRL put on the model: the import in its body cannot be found by looking."""
+    mixtral = pytest.importorskip("transformers.models.mixtral.modeling_mixtral")
+    monkeypatch.setattr(mixtral, "load_balancing_loss_func", mixtral.load_balancing_loss_func)
+
+    class Model(torch.nn.Module):
+        router_aux_loss_coef = 0.1
+
+    model = Model()
+    model.router_aux_loss_coef = 0.1
+    model.forward = lambda *args, **kwargs: None
+    cp._install_in_local_import(model)
+    assert not hasattr(mixtral.load_balancing_loss_func, "_unsloth_cp_original")
+    cp._install_in_local_import(model, rl = True)
+    assert hasattr(mixtral.load_balancing_loss_func, "_unsloth_cp_original")
