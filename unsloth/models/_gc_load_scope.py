@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+"""Freeze the import heap during from_pretrained and get_peft_model: their gc.collect() calls would rescan it."""
 
 import contextlib
 import functools
