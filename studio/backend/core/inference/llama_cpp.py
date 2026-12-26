@@ -69275,8 +69275,8 @@ class LlamaCppBackend:
         _markup_cache = _sweep_cache()
 
         def _sendable(messages, markup_cache):
+            cut, after = _turn_record.sending(messages)
             if _live_turn is not None:
-                cut, after = _turn_record.after_cut(messages)
                 _live_turn.update(sent = list(messages), cut = cut, after_cut = after)
             sent = neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile

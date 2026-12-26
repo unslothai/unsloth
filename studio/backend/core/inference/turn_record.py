@@ -1225,6 +1225,9 @@ class TurnRecord:
             self._sent = _Sent(
                 cut, _said(source), sent[:start], sent[start + 1 : end], exchanges, over
             )
+        self._store()
+
+    def _store(self) -> None:
         if self._chat is None:
             return
         with _SENT_LOCK:
@@ -1234,11 +1237,20 @@ class TurnRecord:
             while len(_SENT) > _SENT_CHATS:
                 _SENT.popitem(last = False)
 
-    def after_cut(self, prompt: list[dict]) -> tuple[Optional[dict], list[dict]]:
-        """The last call the cut took, and what the running turn was sent with after it."""
+    def sending(self, prompt: list[dict]) -> tuple[Optional[dict], list[dict]]:
+        """The last call the cut took, and what the running turn is sent with after it."""
         front = {id(m) for m in (self._request, *self._sent.between)} if self._sent else ()
         place = max((i for i, message in enumerate(prompt) if id(message) in front), default = None)
-        if place is None or not self._stays(prompt[place + 1 :]):
+        if place is None:
+            return None, []
+        asked = next((i for i, m in enumerate(prompt[: place + 1]) if m is self._request), None)
+        if asked is not None:
+            # Look-ups of earlier turns can leave between the cut and this.
+            self._sent = self._sent._replace(
+                before = prompt[:asked], between = prompt[asked + 1 : place + 1]
+            )
+            self._store()
+        if not self._stays(prompt[place + 1 :]):
             return None, []
         return self._sent.cut, prompt[place + 1 :]
 
