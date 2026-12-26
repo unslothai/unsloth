@@ -185,13 +185,23 @@ def test_an_endless_cycle_trips_soon_after_the_limit(cycle):
     [
         "I will not talk in class again.\n" * 500,
         "I will not talk in class again.\n" * 4_000,
+        "The quick brown fox jumps over the lazy dog.\n" * 4_000,
         "".join(f"| {i} | item {i} | 0.00 | yes |\n" for i in range(9_000)),
         "".join(f"0,0,0,0,{i}\n" for i in range(20_000)),
         "    assert run() == 0\n" * 3_000,
         base64.b64encode(random.Random(0).randbytes(150_000)).decode(),
         _PROSE,
     ],
-    ids = ["500 lines", "4000 lines", "table", "test data", "code", "base64", "prose"],
+    ids = [
+        "500 lines",
+        "4000 lines",
+        "4000 longer lines",
+        "table",
+        "test data",
+        "code",
+        "base64",
+        "prose",
+    ],
 )
 def test_a_long_answer_on_request_is_never_cut(answer):
     assert _trips_at(answer, ANSWER_LOOP_CHARS) is None

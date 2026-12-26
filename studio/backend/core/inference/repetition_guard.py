@@ -22,7 +22,7 @@ _MAX_TRACKED_WINDOWS = 100_000
 
 # Characters of one exact cycle in a row before a reply counts as an endless loop.
 THOUGHT_LOOP_CHARS = 32_768
-ANSWER_LOOP_CHARS = 131_072
+ANSWER_LOOP_CHARS = 262_144
 
 _LOOP_PROBE = 64
 

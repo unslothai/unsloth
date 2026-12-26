@@ -286,7 +286,7 @@ def _texts(events):
 
 
 @pytest.mark.parametrize("run", [_plain, _tools, _final])
-@pytest.mark.parametrize("field, limit", [("reasoning_content", 32_768), ("content", 131_072)])
+@pytest.mark.parametrize("field, limit", [("reasoning_content", 32_768), ("content", 262_144)])
 def test_an_endless_cycle_ends_the_reply_and_keeps_it(monkeypatch, run, field, limit):
     sent = _looping(field, 3 * limit // len(_CYCLE))
     backend, _closed, erased = _backend(monkeypatch, [sent], busy_slots = set())
@@ -305,10 +305,10 @@ def test_an_endless_cycle_ends_the_reply_and_keeps_it(monkeypatch, run, field, l
 
 
 @pytest.mark.parametrize("run", [_plain, _tools, _final])
-def test_a_line_asked_for_500_times_arrives_whole(monkeypatch, run):
-    line = "I will not talk in class again.\n"
-    stream = [_sse({"content": line}) for _ in range(500)] + [_sse(finish = "stop"), _DONE]
+def test_a_line_asked_for_4000_times_arrives_whole(monkeypatch, run):
+    line = "The quick brown fox jumps over the lazy dog.\n"
+    stream = [_sse({"content": line}) for _ in range(4_000)] + [_sse(finish = "stop"), _DONE]
     backend, _closed, _erased = _backend(monkeypatch, [stream], busy_slots = set())
     events = list(run(backend))
-    assert max(_texts(events), key = len).strip() == (line * 500).strip()
+    assert max(_texts(events), key = len).strip() == (line * 4_000).strip()
     assert not any(isinstance(e, dict) and e.get("type") == "repeating" for e in events)
