@@ -1921,33 +1921,46 @@ async def _with_lookup_tables(
         )
 
         variants = list(answer.response.variants or ())
-        # A host that reads the tables resident lists no discount: no header is worth reading.
-        if not variants or not await listing_thread(True, _host_streams_lookup_tables):
-            return answer
-        mode = await listing_thread(True, _listing_lazy_mode)
         found: dict[int, int] = {}
         arch: Optional[str] = None
         unresolved = []
-        for index, v in enumerate(variants):
-            if not str(v.filename or "").lower().endswith(".gguf"):
-                continue
-            # An update's cached file is the old revision: online, read the published header.
-            published = v.update_available and not offline and not prefer_local_cache
-            path = (
-                None
-                if published and not is_local_path(repo_id)
-                else await listing_thread(True, _local_variant_gguf, answer, repo_id, v, local_path)
-            )
-            if path:
-                local_arch, table = await listing_thread(True, local_lookup_info, path, mode)
-                # Only a lazy one speaks for the repo: a repo can hold several families.
-                if lazy_architecture(local_arch):
-                    arch = arch or local_arch
-                if local_arch is not None:
-                    found[index] = table
-                    continue
-            # Not on disk, or unreadable there (a shard still downloading): the Hub's header.
-            unresolved.append((index, v))
+
+        try:
+            async with asyncio.timeout(_LOOKUP_DEADLINE_S):
+                # A host that reads the tables resident lists no discount: no header is worth reading.
+                if not variants or not await listing_thread(True, _host_streams_lookup_tables):
+                    return answer
+                mode = await listing_thread(True, _listing_lazy_mode)
+
+                for index, v in enumerate(variants):
+                    if not str(v.filename or "").lower().endswith(".gguf"):
+                        continue
+                    # An update's cached file is the old revision: online, read the published header.
+                    published = v.update_available and not offline and not prefer_local_cache
+                    path = (
+                        None
+                        if published and not is_local_path(repo_id)
+                        else await listing_thread(
+                            True, _local_variant_gguf, answer, repo_id, v, local_path
+                        )
+                    )
+                    if path:
+                        local_arch, table = await listing_thread(
+                            True, local_lookup_info, path, mode
+                        )
+                        # Only a lazy one speaks for the repo: a repo can hold several families.
+                        if lazy_architecture(local_arch):
+                            arch = arch or local_arch
+                        if local_arch is not None:
+                            found[index] = table
+                            continue
+                    # Not on disk, or unreadable there: the Hub's header.
+                    unresolved.append((index, v))
+
+        except TimeoutError:
+            # Preserve completed lookups without waiting for remote headers.
+            unresolved.clear()
+
         remote_ok = (
             unresolved
             and not offline
@@ -2057,24 +2070,29 @@ async def _with_single_file_engram(
             return answer
         found: dict[int, int] = {}
         remote = []
-        for index, v in todo:
-            if v.downloaded:
-                # The copy a load reuses, which may predate the header the pricing pass read.
-                path = await listing_thread(
-                    True, _reused_variant_gguf, answer, repo_id, v, local_path
-                )
-                if path:
-                    found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
-                    continue
-            if int(v.lookup_table_bytes or 0) > 0:
-                found[index] = int(v.lookup_table_bytes)
-                continue
-            path = await listing_thread(True, _local_variant_gguf, answer, repo_id, v, local_path)
-            if path:
-                found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
-                if found[index]:
-                    continue
-            remote.append((index, v))
+        try:
+            async with asyncio.timeout(_LOOKUP_DEADLINE_S):
+                for index, v in todo:
+                    if v.downloaded:
+                        # The copy a load reuses, which may predate the header the pricing pass read.
+                        path = await listing_thread(
+                            True, _reused_variant_gguf, answer, repo_id, v, local_path
+                        )
+                        if path:
+                            found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                            continue
+                    if int(v.lookup_table_bytes or 0) > 0:
+                        found[index] = int(v.lookup_table_bytes)
+                        continue
+                    path = await listing_thread(True, _local_variant_gguf, answer, repo_id, v, local_path)
+                    if path:
+                        found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                        if found[index]:
+                            continue
+                    remote.append((index, v))
+        except TimeoutError:
+            # Keep completed lookups without starting another wait for remote headers.
+            remote.clear()
         if (
             remote
             and not offline

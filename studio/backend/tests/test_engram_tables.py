@@ -1314,6 +1314,44 @@ class TestSingleFileQuants:
         assert variants[1].engram_precision is None
         assert remembered == {"ud-iq1_s": "IQ4_NL"}
 
+    def test_stalled_engram_lookup_does_not_block_listing(self, monkeypatch):
+        import asyncio
+        import threading
+
+        from hub.services.models import gguf_variants as gv
+
+        release = threading.Event()
+        started = threading.Event()
+
+        def stalled_lookup(*args, **kwargs):
+            started.set()
+            release.wait(5.0)
+            return None
+
+        monkeypatch.setattr(gv, "_LOOKUP_DEADLINE_S", 0.05)
+        monkeypatch.setattr(gv, "_reused_variant_gguf", stalled_lookup)
+
+        answer = self._answer(downloaded=True, lookup_table_bytes=0)
+
+        async def run():
+            return await asyncio.wait_for(
+                gv._with_single_file_engram(
+                    answer,
+                    SINGLE_REPO,
+                    hf_token=None,
+                    offline=True,
+                    prefer_local_cache=False,
+                ),
+                timeout=1.0,
+            )
+
+        try:
+            result = asyncio.run(run())
+            assert started.is_set()
+            assert result is answer
+        finally:
+            release.set()
+
     def test_a_downloaded_quant_is_named_from_the_copy_a_load_reuses(self, monkeypatch):
         import hub.utils.gguf_lookup_tables as glt
         from hub.services.models import gguf_variants as gv
