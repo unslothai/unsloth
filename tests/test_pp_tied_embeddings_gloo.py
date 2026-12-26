@@ -5,7 +5,7 @@ import os
 
 import pytest
 import torch
-from tests.pp_gloo_train import checkpoint, close, same_training, train
+from tests.pp_gloo_train import checkpoint, close, merged, same_training, train
 
 
 LLAMA_32_ROPE = dict(
@@ -119,6 +119,25 @@ def test_a_checkpoint_holds_one_copy_and_resumes(tmp_path):
         )
     for a, b in zip(again, whole):
         close(a["weights"], b["weights"], 1e-6, "resumed weights")
+
+
+@pytest.mark.parametrize(
+    "saved,resumed", [(("", 1), ("pp=2", 2)), (("pp=2", 2), ("", 1)), (("pp=2", 2), ("pp=4", 4))]
+)
+def test_a_checkpoint_resumes_on_another_layout(saved, resumed, tmp_path):
+    pytest.importorskip("trl")
+    path = str(tmp_path / "model")
+    checkpoint("qwen3", path, tie_word_embeddings = True)
+    args = dict(max_steps = 4, save_strategy = "steps", save_steps = 2, weight_decay = 0.01)
+    kw = dict(trainer = "sft", full = True, args = args)
+    whole = train(str(tmp_path), "whole", path, *saved, **kw)
+    folder = str(tmp_path / "whole_run" / "checkpoint-2")
+    again = train(str(tmp_path), "again", path, *resumed, resume = folder, **kw)
+    for ranks in (whole, again):
+        if len(ranks) > 1:
+            head = ranks[-1]["weights"].pop("lm_head.weight")
+            assert torch.equal(head, ranks[0]["weights"]["model.embed_tokens.weight"])
+    close(merged(again, "weights"), merged(whole, "weights"), 5e-5, "resumed weights")
 
 
 def test_a_save_refuses_copies_that_differ(tmp_path, monkeypatch):

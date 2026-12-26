@@ -9931,8 +9931,9 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
     _release_inference_replica(self.model)
     rank = dist.get_rank() if dist.is_initialized() else 0
     path = _ckpt_path(output_dir, rank)
-    stage = self.__dict__.get("_unsloth_pipeline_parallel")
-    copy = stage.tied_copy() if stage is not None else None
+    from .pp_native import tied_copy_of
+
+    copy = tied_copy_of(self.model)
     trainables = {
         name: (p._local_tensor if _is_dtensor(p) else p).detach()
         for name, p in self.model.named_parameters()
@@ -10110,8 +10111,9 @@ def _tp_load_from_checkpoint(
             f"{resume_from_checkpoint}'s 1-GPU adapter."
         )
         return
-    stage = self.__dict__.get("_unsloth_pipeline_parallel")
-    copy = stage.tied_copy() if stage is not None else None
+    from .pp_native import tied_copy_of
+
+    copy = tied_copy_of(self.model)
     with torch.no_grad():
         for name, p in target.named_parameters():
             if p.requires_grad and p is not copy:

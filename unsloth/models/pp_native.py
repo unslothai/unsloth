@@ -265,6 +265,12 @@ def pipeline_stage_of(model):
     return None
 
 
+def tied_copy_of(model):
+    """The last stage's copy of a trained tied embedding, which the first stage steps and saves; else None."""
+    stage = pipeline_stage_of(model)
+    return None if stage is None else stage.tied_copy()
+
+
 _SHAPE_HISTORY = 64
 
 

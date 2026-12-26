@@ -8,6 +8,7 @@ from __future__ import annotations
 import collections.abc
 import functools
 import gc
+import itertools
 import os
 import types
 
@@ -2385,12 +2386,12 @@ def _pp_clip(accelerator, stage):
                 "Unsloth: pipeline parallel gradient clipping supports the 2-norm only."
             )
         params = [p for p in parameters if p.requires_grad]
+        stage.send_tied_grad()
         sync = accelerator.__dict__.get(_DP_SYNC)
         if sync is not None:
             _dp_average(params, sync["mesh"])
             ep_sync_expert_grads(stage.model)
             sync["synced"] = True
-        stage.send_tied_grad()
         scaler = getattr(accelerator, "scaler", None)
         if scaler is not None and scaler.is_enabled():
             from torch.amp.grad_scaler import OptState
@@ -2522,6 +2523,30 @@ def pp_trainer_setup(trainer):
             accelerator.scaler._init_scale = (
                 2.0**16 / dp
             )  # the loss scale grows with dp, never with pp
+    if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
+        make_optimizer = trainer.create_optimizer
+
+        def create_optimizer_tied(*args, **kwargs):
+            from .fsdp2_native import _inner_optimizer
+
+            optimizer = make_optimizer(*args, **kwargs)
+            inner = _inner_optimizer(trainer.optimizer if optimizer is None else optimizer)
+            if not getattr(inner, "_unsloth_pp_tied_hooked", False):
+                copy = (
+                    stage.tied_copy()
+                )  # not this stage's to step: its groups stay those of one process
+                for group in inner.param_groups if copy is not None else ():
+                    keep = [p is not copy for p in group["params"]]
+                    for key in {"params", "param_names"} & set(group):
+                        group[key] = list(itertools.compress(group[key], keep))
+                # Registered before the DDP average, whose optimizer groups no longer hold the copy.
+                inner.register_step_pre_hook(lambda *_: stage.send_tied_grad())
+                inner.register_step_post_hook(lambda *_: stage.send_tied_weight())
+                inner._unsloth_pp_tied_hooked = True
+            return optimizer
+
+        trainer.__dict__["create_optimizer"] = create_optimizer_tied
+        trainer.__dict__["_unsloth_pp_tied_hooked"] = True
     if sync is not None and sync.get("_unsloth_pp_hooked") is None:
         create_optimizer = trainer.create_optimizer
 
@@ -2541,23 +2566,6 @@ def pp_trainer_setup(trainer):
 
         trainer.__dict__["create_optimizer"] = create_optimizer_pp
         sync["_unsloth_pp_hooked"] = True
-    if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
-        make_optimizer = trainer.create_optimizer
-
-        def create_optimizer_tied(*args, **kwargs):
-            from .fsdp2_native import _inner_optimizer
-
-            optimizer = make_optimizer(*args, **kwargs)
-            inner = _inner_optimizer(trainer.optimizer if optimizer is None else optimizer)
-            if not getattr(inner, "_unsloth_pp_tied_hooked", False):
-                # Registered after the DDP average. Clipping sent the gradient already; without clipping it goes here.
-                inner.register_step_pre_hook(lambda *_: stage.send_tied_grad())
-                inner.register_step_post_hook(lambda *_: stage.send_tied_weight())
-                inner._unsloth_pp_tied_hooked = True
-            return optimizer
-
-        trainer.__dict__["create_optimizer"] = create_optimizer_tied
-        trainer.__dict__["_unsloth_pp_tied_hooked"] = True
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
     if needs is not None:
         from .pp_driver import install
