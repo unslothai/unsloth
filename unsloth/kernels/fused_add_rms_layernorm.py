@@ -30,6 +30,7 @@ def _add_rms_layernorm_inference(
     HAS_RESIDUAL: tl.constexpr,  # add residual before norm
     BLOCK_SIZE: tl.constexpr,  # block size, next pow2 of row width
 ):
+    RESCALE: tl.constexpr = 2.0**-76
     row = tl.program_id(0).to(tl.int64)
     cols = tl.arange(0, BLOCK_SIZE)
     mask = cols < n_cols
@@ -46,6 +47,12 @@ def _add_rms_layernorm_inference(
     # torch.mean multiplies by 1 / n.
     variance = tl.sum(h * h, axis = 0) * (1.0 / n_cols)
     inv_var = tl.math.rsqrt(variance + tl.full((), eps, tl.float32))
+    # Large finite rows overflow the sum of squares to inf, and rsqrt(inf) zeroed the row.
+    # Redo it scaled by 2**-76 (exact, eps vanishes), which fits rows near the float32 max
+    # at MAX_FUSED_SIZE. Branched so that normal rows keep their exact rounding.
+    if variance == float("inf"):
+        h = h * RESCALE
+        inv_var = tl.math.rsqrt(tl.sum(h * h, axis = 0) * (1.0 / n_cols))
     normed = (h * inv_var).to(X.dtype.element_ty)
     w = tl.load(W + cols, mask = mask, other = 0)
     y = normed.to(tl.float32) * w.to(tl.float32)
