@@ -548,6 +548,10 @@ _FLUX1_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = (
         "t5xxl_shard",
     ),
 )
+# Chroma conditions on T5-XXL alone; Chroma1-HD's text_encoder shards are byte-identical to FLUX.1-schnell's.
+_CHROMA_SD_CPP_TEXT_ENCODERS: tuple[tuple[str, str, str], ...] = tuple(
+    te for te in _FLUX1_SD_CPP_TEXT_ENCODERS if te[2] != "clip_l"
+)
 # FLUX.3 Klein's encoder is Qwen3-VL-4B-Instruct (byte-identical), read by sd.cpp --llm at hidden
 # states 4-32; Q8_0 over Q4_K_M as encoder quant error dominates; VAE refs need no projector.
 _FLUX3_SD_CPP_TEXT_ENCODERS = (
@@ -1543,6 +1547,11 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         scheduler_overrides = (("use_beta_sigmas", True),),
         aliases = ("chroma1", "chroma1-hd", "chroma-hd"),
         fp16_incompatible = True,
+        # sd.cpp's Chroma shift is a mu: 0 is the diffusers route's shift 1.
+        sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
+        sd_cpp_text_encoders = _CHROMA_SD_CPP_TEXT_ENCODERS,
+        sd_cpp_flow_shift = 0.0,
+        sd_cpp_scheduler = "beta",
     ),
     DiffusionFamily(
         name = ANIMA_FAMILY_NAME,
