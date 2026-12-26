@@ -211,6 +211,7 @@ test("the bar shows each stop reason as the label the model is sent, as a senten
     "context_window",
     "empty",
     "quote_cut",
+    "repeating",
   ] as const) {
     assert.equal(enText(incompleteNoticeKey(reason)), `${incompleteLabel(reason)}.`);
   }
@@ -283,6 +284,29 @@ test("a reply cut mid-quote is reported, and offers a retry rather than a resume
   assert.deepEqual(
     restoredAssistantStatus({ custom: { incomplete: { reason: "quote_cut" } } }),
     { type: "incomplete", reason: "length" },
+  );
+});
+
+test("a reply ended because it went in circles says so, and never goes on by itself", () => {
+  assert.equal(
+    incompleteLabel("repeating"),
+    "Stopped because the model kept repeating the same text",
+  );
+  assert.match(incompleteRemedy("repeating") ?? "", /so far is kept/);
+  assert.deepEqual(
+    readIncompleteInfo({ custom: { incomplete: { reason: "repeating" } } }),
+    { reason: "repeating" },
+  );
+  assert.equal(shouldAutoContinue("repeating", "parent-1"), false);
+  assert.deepEqual(
+    restoredAssistantStatus({ custom: { incomplete: { reason: "repeating" } } }),
+    { type: "incomplete", reason: "length" },
+  );
+  assert.match(CHAT_ADAPTER, /if \(chunk\.repeating\) \{\s*repeating = true;\s*continue;\s*\}/);
+  // It arrives beside finish_reason "length", so it has to win.
+  assert.match(
+    CHAT_ADAPTER,
+    /const finalIncompleteReason =\s*\(repeating \? "repeating" : null\) \?\?\s*resolveIncompleteReason/,
   );
 });
 
@@ -447,7 +471,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /\{remedy \? null : \([\s\S]{0,700}<span>\{t\("messageActions\.resume"\)\}<\/span>\n\s*<\/Button>/,
+    /\{remedy && !\(reason === "repeating" && resumable\) \? null : \([\s\S]{0,700}<span>\{t\("messageActions\.resume"\)\}<\/span>\n\s*<\/Button>/,
     "the resume button is offered again for a cut it cannot help",
   );
 });

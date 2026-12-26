@@ -276,7 +276,7 @@ def test_mtp_decode_probe_wired_under_tensor_parallel():
     guard = src[max(0, probe - 400) : probe]
     assert "self._tensor_parallel" in guard and "_spec_requested_mtp" in guard
     after = src[probe : probe + 900]
-    assert "_with_flash_attn_off" in after and "healthy = False" in after
+    assert "_raise_tensor_crash" in after and "healthy = False" in after
     # Match the fallback's shape, not exact spelling: its drafter list grows and wraps (#13806).
     match = re.search(
         r"not healthy\s+and\s*\(\s*_spec_requested_mtp\s+or\s+_spec_requested_dspark\b"

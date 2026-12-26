@@ -1377,7 +1377,15 @@ def make_release_tools(bindir, system):
             os.symlink(link, os.path.join(bindir, name))
         elif not name.startswith("llama-server"):
             with open(os.path.join(bindir, name), "wb") as f:
-                f.write(b"x\0" + b"".join(n.encode() + b"\0" for n in names[name]))
+                f.write(
+                    b"x\0"
+                    + b"".join(
+                        n[7:].encode("utf-16-le") + b"\0\0"
+                        if n.startswith("utf-16 ")
+                        else n.encode() + b"\0"
+                        for n in names[name]
+                    )
+                )
     with open(os.path.join(bindir, "help.txt"), "w", encoding = "utf-8") as f:
         f.write("\n".join(release["help"]) + "\n")
     fake = _FAKE_SERVER.format(

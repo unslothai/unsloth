@@ -340,6 +340,7 @@ from .diffusion_batched import (
     raise_if_host_memory_error,
 )
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
+from .diffusion_load_stop import stops_between_layers
 from .diffusion_offload_prefetch import (
     cross_forward_render,
     cross_forward_step,
@@ -13069,6 +13070,37 @@ class VideoBackend:
         )
 
     @staticmethod
+    def _h3_native_cached_plan(
+        wanted: tuple[tuple[str, str], ...],
+        gguf_filename: str,
+        sizes_out: Optional[dict[str, int]] = None,
+    ) -> Optional[dict[str, Any]]:
+        """The plan when the Hub does not answer and all four files are cached, else None."""
+        from core.inference.diffusion import DiffusionBackend
+
+        required = checkpoint = 0
+        for repo, filename in wanted:
+            if Path(repo).expanduser().exists():
+                continue
+            if not DiffusionBackend._hub_file_is_loadable(repo, filename):
+                return None
+            try:
+                size = Path(_cached_checkpoint_file(repo, filename)).stat().st_size
+            except (OSError, TypeError):
+                size = 0
+            if size and sizes_out is not None:
+                sizes_out[filename] = size
+            required += size
+            if filename == gguf_filename:
+                checkpoint = size
+        return {
+            "entries": [],
+            "total_bytes": 0,
+            "required_bytes": required,
+            "checkpoint_bytes": checkpoint,
+        }
+
+    @staticmethod
     def _h3_native_download_plan(
         repo_id: str,
         gguf_filename: str,
@@ -13134,6 +13166,13 @@ class VideoBackend:
                 if filename == gguf_filename:
                     entry["gguf_filename"] = filename
         except Exception as exc:  # noqa: BLE001 -- inline loading remains the fallback
+            cached = (
+                VideoBackend._h3_native_cached_plan(wanted, gguf_filename, sizes_out)
+                if not missing_files and hub_reachability.hub_unanswered(exc)
+                else None
+            )
+            if cached is not None:
+                return cached
             logger.warning("video.h3_native_download_plan_failed: %s", exc)
             # Flagged: zero means unknown, not nothing to fetch.
             return {
@@ -13622,6 +13661,7 @@ class VideoBackend:
     @rocm_probe_load_scoped
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
+    @stops_between_layers(lambda self, token: self._raise_if_video_load_superseded(token))
     def load_pipeline(
         self,
         repo_id: str,
@@ -17670,6 +17710,7 @@ class VideoBackend:
                             try:
                                 pin_streamed_top_level_group(denoiser, logger = logger)
                             except Exception as exc:  # noqa: BLE001 -- a speed-up only
+                                stop_check()
                                 logger.warning("video.h3_top_group: %s", exc)
                             block_pinner = None
                             if (
@@ -17727,6 +17768,7 @@ class VideoBackend:
                                             denoiser, logger = logger
                                         )
                                     except Exception as exc:  # noqa: BLE001 -- a speed-up only
+                                        stop_check()
                                         done, total = 0, 0
                                         logger.warning("video.h3_block_pin: %s", exc)
                                     if total and done == total:
@@ -17744,7 +17786,8 @@ class VideoBackend:
                                 logger.warning("video.h3_stream_prefetch: %s", exc)
                             if block_pinner is not None and not covered:
                                 # Only the prefetcher's onload is sure to wait for a group's pin.
-                                block_pinner.join()
+                                while not block_pinner.join(0.25):
+                                    stop_check()
                         if h3_dit_resident_enabled() and denoiser_streamed in (
                             "stream",
                             "stream_lazy",
@@ -18391,7 +18434,8 @@ class VideoBackend:
 
             if h3_te_resident_enabled():
                 if block_pinner is not None:
-                    block_pinner.join()
+                    while not block_pinner.join(0.25):
+                        stop_check()
                 keep_h3_te_resident(getattr(pipe, "text_encoder", None), logger = logger)
             install_h3_te_read_ahead(getattr(pipe, "text_encoder", None), logger = logger)
         resolved = build_resolved_record(
