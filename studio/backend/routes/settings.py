@@ -952,6 +952,13 @@ class DownloadTransportResponse(BaseModel):
 class DownloadSpeedLimitPayload(BaseModel):
     mbps: Optional[float] = Field(default = None, ge = 0)
 
+    @field_validator("mbps", mode = "before")
+    @classmethod
+    def _reject_bool(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("mbps must be a number, not a boolean")
+        return value
+
 
 class DownloadSpeedLimitResponse(BaseModel):
     mbps: Optional[float] = None

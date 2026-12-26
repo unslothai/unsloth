@@ -194,7 +194,7 @@ def test_set_validates_and_persists(store):
     assert store[speed_limit.DOWNLOAD_SPEED_LIMIT_SETTING_KEY] is None
     assert speed_limit.set_download_speed_limit_mbps(2.5) == 2.5
     assert speed_limit.set_download_speed_limit_mbps(0) is None
-    for junk in ("8", -1, True, float("nan"), float("inf")):
+    for junk in ("8", -1, True, False, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             speed_limit.set_download_speed_limit_mbps(junk)
 
@@ -220,6 +220,13 @@ def test_route_saves_and_clears_a_limit(client, store):
 
 def test_route_rejects_a_negative_limit(client):
     assert client.put("/download-speed-limit", json = {"mbps": -1}).status_code == 422
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_route_rejects_a_boolean_and_keeps_the_limit(client, store, flag):
+    store[speed_limit.DOWNLOAD_SPEED_LIMIT_SETTING_KEY] = 25.0
+    assert client.put("/download-speed-limit", json = {"mbps": flag}).status_code == 422
+    assert store[speed_limit.DOWNLOAD_SPEED_LIMIT_SETTING_KEY] == 25.0
 
 
 def test_a_managed_account_downloads_under_the_owners_limit(monkeypatch):
