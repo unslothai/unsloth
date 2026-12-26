@@ -138,6 +138,8 @@ class LoadRequest(BaseModel):
     )
     model_path: str = Field(..., description = "Model identifier or local path")
     llama_runtime_id: Optional[str] = Field(None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection")
+    expected_llama_runtime_revision: Optional[str] = Field(None, pattern = r"^[0-9a-f]{64}$")
+    _resolved_llama_runtime: Any = PrivateAttr(default = None)
 
     @field_validator("llama_runtime_id", mode = "before")
     @classmethod
@@ -825,6 +827,8 @@ class ValidateModelRequest(BaseModel):
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
     llama_runtime_id: Optional[str] = Field(None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection")
+    expected_llama_runtime_revision: Optional[str] = Field(None, pattern = r"^[0-9a-f]{64}$")
+    _resolved_llama_runtime: Any = PrivateAttr(default = None)
 
     @field_validator("llama_runtime_id", mode = "before")
     @classmethod

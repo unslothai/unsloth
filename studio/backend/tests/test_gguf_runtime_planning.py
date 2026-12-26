@@ -76,3 +76,32 @@ def test_default_uses_stock_discovery_and_explicit_missing_state(tmp_path, monke
     assert missing.executable is None and missing.library_dir is None
     assert missing.allows_stock_recovery
     assert resolved.public_revision != missing.public_revision
+
+
+def test_backend_factory_keeps_named_discovery_separate_and_private_intent(tmp_path, registry_db, signed_owner, monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend, GgufLoadIntent
+    from models.inference import LoadRequest
+    from routes.inference import _gguf_request_intent
+    from dataclasses import replace
+    pid, binary = _register(tmp_path)
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: pytest.fail("stock finder used")))
+    resolved = LlamaCppBackend.resolve_selected_runtime(pid)
+    assert resolved.executable == str(binary.resolve())
+    request = LoadRequest(model_path = "org/model", llama_runtime_id = pid)
+    request._resolved_llama_runtime = resolved
+    intent = _gguf_request_intent(GgufLoadIntent(model_identifier = "org/model"), request,
+        chat_template_override = None, extra_args = None, gpu_ids = None, n_parallel = 1)
+    assert intent.runtime is resolved
+    assert replace(intent, n_ctx = 8192).runtime is resolved
+    assert str(binary) not in repr(intent)
+    assert "runtime" not in request.model_dump() and "_resolved_llama_runtime" not in request.model_dump()
+    assert request.model_dump()["llama_runtime_id"] == pid
+
+
+def test_replay_only_public_runtime_id_and_saved_settings_win():
+    from models.inference import LoadRequest
+    from routes.inference import _REPLAY_LOAD_FIELDS, _replay_load_kwargs
+    assert "llama_runtime_id" in _REPLAY_LOAD_FIELDS
+    assert "runtime" not in _REPLAY_LOAD_FIELDS and "_resolved_llama_runtime" not in _REPLAY_LOAD_FIELDS
+    kwargs = _replay_load_kwargs({"kwargs": {"llama_runtime_id": "default", "max_seq_length": 4096}}, {"llama_runtime_id": "default"})
+    assert set(kwargs) <= {"llama_runtime_id", "max_seq_length"}

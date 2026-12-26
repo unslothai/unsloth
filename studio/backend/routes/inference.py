@@ -9936,6 +9936,7 @@ def _same_launch_target(loaded_id, loaded_variant, identifier, variant) -> bool:
 
 _REPLAY_LOAD_FIELDS = frozenset(
     {
+        "llama_runtime_id",
         "max_seq_length",
         "max_seq_length_auto_derived",
         "chat_template_override",
@@ -10561,8 +10562,11 @@ def _gguf_request_intent(
     settings = {
         name: getattr(request, name)
         for name in (f.name for f in dataclass_fields(source))
-        if hasattr(request, name) and (name != "hf_token" or source.hf_repo)
+        if name != "runtime" and hasattr(request, name) and (name != "hf_token" or source.hf_repo)
     }
+    resolved = getattr(request, "_resolved_llama_runtime", None)
+    if resolved is not None:
+        settings["runtime"] = resolved
     settings.update(
         n_ctx = request.max_seq_length,
         chat_template_override = chat_template_override,

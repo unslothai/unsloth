@@ -55,7 +55,7 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import (
     Any,
@@ -1247,6 +1247,9 @@ class GgufLoadIntent:
     force_reload: bool = False
 
     cpu_fallback: bool = False
+    # Private resolved identity, never a user field or replay payload. Residency
+    # must compare exact runtime keys explicitly, not generic intent equality.
+    runtime: Optional["ResolvedRuntime"] = field(default = None, repr = False, compare = False)
 
     def __post_init__(self):
         for key in ("tensor_split", "gpu_ids", "extra_args"):
@@ -22583,6 +22586,13 @@ class LlamaCppBackend:
             return (None if is_legacy else resolved), is_legacy
         except (ImportError, OSError, ValueError):
             return None, True
+
+    @classmethod
+    def resolve_selected_runtime(cls, profile_id = None):
+        from utils.llama_runtime_resolution import resolve_runtime
+        return resolve_runtime(profile_id, find_default = cls._find_llama_server_binary,
+            launch_path = cls._exec_path_for_launch, binary_revision = cls._binary_revision,
+            library_dir = _llama_lib_dir)
 
     @staticmethod
     def _find_llama_server_binary(*, include_denied: bool = False) -> Optional[str]:
