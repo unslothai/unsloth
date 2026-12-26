@@ -14496,7 +14496,7 @@ def _cpu_free_for_moe_misses() -> bool:
     if cores is None or logical is None or not _MOE_CPU_MISS_MIN_CORES <= cores <= logical - 2:
         return False
     try:
-        # llama.cpp leaves the misses to other threads, slower, when an affinity mask or a quota takes CPUs away
+        # llama.cpp runs misses on slower threads when an affinity mask or quota takes CPUs away
         return _restricted_cpu_count(len(os.sched_getaffinity(0)), logical) is None
     except OSError:
         return False
@@ -17044,7 +17044,7 @@ def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # =on is set per backend by _cuda_pin_env and _hip_pin_env.
+    # An explicit =on is handled by _cuda_pin_env and _hip_pin_env, not here.
     return (
         _moe_switch(_MOE_CPU_MISS_SWITCH_ENV) != "on"
         and _qwen4_slow_link_launch(cmd, env)
@@ -17981,7 +17981,7 @@ _PIN_OPT_INS = (
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
     ),
-    # CPU rounding changes replies (KLD 0.022; fused CUDA kernels: 0.049). 4 real cores wrote 0.83x, 6 behind PCIe 4 x8 were level.
+    # Measured speed: 0.83x on 4 real cores, level on 6 behind PCIe 4 x8.
     _PinOptIn(
         _LLAMA_MOE_CPU_MISS_ENV,
         _MOE_CPU_MISS_SWITCH_ENV,
