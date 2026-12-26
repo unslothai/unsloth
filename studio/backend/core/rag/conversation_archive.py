@@ -33,10 +33,9 @@ logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
-# Background embedding waits for idle inference. A new generation waits for the batch in flight, so a
-# batch takes the chunks the embedder does in about this long: one at first, never more than the cap.
-_PREWARM_BATCH = 4
-_PREWARM_BATCH_S = 0.2
+# Background embedding waits for idle inference. A new generation waits for the batch in flight, so an
+# embedder on this machine gets one chunk at a time; a remote one is billed and answers a batch as fast.
+_PREWARM_BATCH = 16
 # Before a chat's first compaction, an embedder this slow for a chunk, twice in a row, is left alone.
 _EARLY_MAX_CHUNK_S = 0.3
 _PREWARM_MAX_CHUNKS = 2048
@@ -759,6 +758,8 @@ def _requeue(jobs: list) -> None:
 
 def _prewarm_jobs(jobs: list) -> None:
     from utils.account_context import run_as
+
+    embeddings.in_background.set(True)
     for index, (account, thread_id, messages, cancel_check, early) in enumerate(jobs):
         if early:
             _prewarm_stop.wait(_EARLY_SETTLE_S)
@@ -824,19 +825,18 @@ def _prewarm_turns(
     chunk_limit = embeddings.chunk_tokens(model)
     conn = rag_db.get_connection()
     try:
-        budget, todo, done, size, slow = _PREWARM_MAX_CHUNKS, [], 0, 1, 0
+        budget, todo, done, slow = _PREWARM_MAX_CHUNKS, [], 0, 0
+        size = _PREWARM_BATCH if config.is_connection_model(model) else 1
 
         def embed(least: int) -> None:
-            nonlocal todo, done, size, slow
+            nonlocal todo, done, slow
             while len(todo) >= least and wanted() and _embedder_free():
                 batch, todo = todo[:size], todo[size:]
                 began = time.monotonic()
                 done += _prewarm_batch(model, identity, batch)
-                each = max(time.monotonic() - began, 1e-3) / len(batch)
-                slow = slow + 1 if each > _EARLY_MAX_CHUNK_S else 0
+                slow = slow + 1 if time.monotonic() - began > _EARLY_MAX_CHUNK_S else 0
                 if early and slow == 2:
                     raise _GapClosed
-                size = min(_PREWARM_BATCH, max(1, int(_PREWARM_BATCH_S / each)))
 
         for group in group_turns(messages):
             if _gap_closed() or stopped() or budget <= 0:
@@ -852,7 +852,7 @@ def _prewarm_turns(
             misses = [t for t, v in zip(texts, _cached_vectors(identity, texts)) if v is None]
             todo += misses[:budget]
             budget -= len(misses)
-            embed(_PREWARM_BATCH)
+            embed(size)
         embed(1)
     except _GapClosed:
         pass

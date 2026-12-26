@@ -201,3 +201,22 @@ def test_one_blas_thread_while_embedding_and_the_old_count_after(
             SimpleNamespace(encode = encode, _linears_in_onednn = routed), ["text"], True
         )
     assert seen == [during] and count == [8]
+
+
+@pytest.mark.parametrize("threads, during", [(16, [8, 16]), (4, [2, 4]), (2, [])])
+def test_background_embedding_takes_half_the_threads(monkeypatch, threads, during):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(torch, "get_num_threads", lambda: threads)
+    taken = []
+    monkeypatch.setattr(torch, "set_num_threads", taken.append)
+    model = SimpleNamespace(encode = lambda *_args, **_kwargs: taken.append("encode"))
+    embeddings._encode_with(model, ["text"], True)
+    assert taken == ["encode"]
+    taken.clear()
+    token = embeddings.in_background.set(True)
+    try:
+        embeddings._encode_with(model, ["text"], True)
+    finally:
+        embeddings.in_background.reset(token)
+    assert taken == [*during[:1], "encode", *during[1:]]

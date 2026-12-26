@@ -27,6 +27,7 @@ from typing import Any, Callable
 from utils.cpu_threads import (
     fit_threads_to_affinity,
     fit_torch_to_physical_cores,
+    half_the_torch_threads,
     one_blas_thread,
     runtime_capped_openblas_loaded,
 )
@@ -792,6 +793,10 @@ def _inference_ctx():
     return _inference_ctx_factory()()
 
 
+# Set by a thread whose embedding nobody waits for.
+in_background: ContextVar[bool] = ContextVar("embedding_in_background", default = False)
+
+
 def _encode_with(model, texts: list[str], normalize: bool):
     # Affinity narrowed in Task Manager mid-index must reach this thread's pool (#14313).
     fit_threads_to_affinity()
@@ -799,7 +804,8 @@ def _encode_with(model, texts: list[str], normalize: bool):
     try:
         # Only then: Linear layers left in OpenBLAS need its threads.
         blas = one_blas_thread if getattr(model, "_linears_in_onednn", False) else nullcontext
-        with _inference_ctx(), blas():
+        threads = half_the_torch_threads if in_background.get() else nullcontext
+        with _inference_ctx(), blas(), threads():
             return model.encode(
                 texts,
                 normalize_embeddings = normalize,

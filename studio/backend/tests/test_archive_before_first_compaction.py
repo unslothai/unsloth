@@ -336,29 +336,50 @@ def test_a_chat_deleted_before_its_batch_is_not_embedded(conn, encoded, monkeypa
 
 
 @pytest.mark.parametrize(
-    "seconds, early, most",
-    [(0.001, True, 4), (0.06, True, 3), (0.15, True, 1), (0.5, False, 1), (0.5, True, 0)],
+    "seconds, early, chunks",
+    [(0.05, True, 12), (0.5, False, 12), (0.5, True, 2)],
+    ids = ["quick", "slow, after a compaction", "slow, before the first one"],
 )
-def test_a_batch_takes_what_the_embedder_does_in_time(conn, monkeypatch, seconds, early, most):
-    """A new message waits for the batch in flight. Too slow for that: as without the early start."""
-    spent, batches = [0.0], []
+def test_a_new_message_waits_for_one_chunk_at_most(conn, monkeypatch, seconds, early, chunks):
+    """Too slow for that: as without the early start."""
+    spent, batches, background = [0.0], [], []
     clock = SimpleNamespace(monotonic = lambda: time.monotonic() + spent[0], sleep = time.sleep)
     real = embeddings.encode_with_identity
 
     def encode(texts, **kwargs):
         batches.append(len(texts))
-        spent[0] += seconds * len(texts)
+        background.append(embeddings.in_background.get())
+        spent[0] += seconds
         return real(texts, **kwargs)
 
     monkeypatch.setattr(embeddings, "encode_with_identity", encode)
     monkeypatch.setattr(archive, "time", clock)
-    turns = _chat(LINE - 600)
+    turns = _chat(2400)
     _save_thread("sized", turns)
     archive.note_branch("sized", turns, early = early)
     archive._start_prewarm()
     _end_gap()
-    assert batches[0] == 1 and max(batches) == max(most, 1)
-    assert sum(batches) == (len(turns) // 2 if most else 2)
+    assert batches == [1] * chunks and all(background)
+    assert not embeddings.in_background.get()
+
+
+def test_a_remote_embedder_gets_as_few_requests_as_before(conn, monkeypatch):
+    from core.rag import config
+
+    batches = []
+    real = embeddings.encode_with_identity
+    monkeypatch.setattr(
+        embeddings,
+        "encode_with_identity",
+        lambda texts, **kwargs: (batches.append(len(texts)), real(texts, **kwargs))[1],
+    )
+    monkeypatch.setattr(config, "is_connection_model", lambda name: True)
+    turns = _chat(4000)
+    _save_thread("remote", turns)
+    archive.note_branch("remote", turns)
+    archive._start_prewarm()
+    _end_gap()
+    assert batches == [16, 4]
 
 
 def test_the_chat_belongs_to_the_account_that_noted_it(conn, monkeypatch):
