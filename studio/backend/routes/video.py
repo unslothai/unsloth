@@ -1141,6 +1141,11 @@ async def _generate_with_connection(
         folder = storage_roots.workspace_root(),
         request_id = request.request_id,
     )
+    if request.request_id:
+        from core.inference import video_gallery
+        if (saved := await asyncio.to_thread(video_gallery.get_record, video_id)) is not None:
+            hosted_video_jobs.add_saved(job, saved)
+            return _cloud_answer(job)
     try:
         hosted_video_jobs.add(job)
     except hosted_video_jobs.TrackFull as exc:
@@ -1171,7 +1176,11 @@ async def generate_video(
 
     ``generator`` names a saved connection's model instead: that clip is made by its provider, beside
     any local render, and is followed and stopped through the same routes by its ``video_id``."""
+    from core.inference import hosted_video_jobs
+
     video_id = uuid.uuid4().hex
+    if request.generator and request.request_id:
+        video_id = hosted_video_jobs.clip_id(current_account_id(), request.request_id)
     if request.generator:
         from auth.authentication import security
         from core.inference.llama_keepwarm import (

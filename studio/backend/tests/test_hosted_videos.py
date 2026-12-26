@@ -476,7 +476,7 @@ def test_a_refused_clip_says_so(studio, provider_type):
 @pytest.mark.parametrize(
     "status,body,says",
     [
-        (401, {"error": {"message": f"Incorrect API key {KEY}"}}, r"Incorrect API key \[key\]"),
+        (401, {"error": {"message": f"Incorrect API key {KEY}"}}, "refused the API key"),
         (403, None, "refused the API key"),
         (402, {}, "more credit"),
         (429, {}, "limit was reached. Try again later.$"),
@@ -947,6 +947,22 @@ def test_an_order_before_the_restart_was_read_neither_loses_nor_repeats_a_clip(s
     assert orders(studio) == 3
     studio.cloud.finish = True
     assert {ended(studio, i)["phase"] for i in (*ids, third)} == {"completed"}
+
+
+def test_a_request_sent_again_after_its_clip_was_saved_and_studio_restarted_orders_nothing(
+    studio, monkeypatch
+):
+    connect("openrouter")
+    given = {"request_id": "request-1"}
+    video_id = generate(studio, "openrouter", **given).json()["video_id"]
+    assert ended(studio, video_id)["phase"] == "completed"
+    restart(studio, monkeypatch)
+    again = generate(studio, "openrouter", **given).json()
+    assert again["video_id"] == video_id and orders(studio) == 1
+    assert ended(studio, video_id)["video"]["id"] == video_id
+    studio.account = ALICE
+    monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
+    assert generate(studio, "openrouter", **given).status_code == 404
 
 
 def test_a_second_studio_on_the_same_folder_leaves_the_clips_of_the_first_alone(

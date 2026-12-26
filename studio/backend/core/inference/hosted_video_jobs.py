@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hashlib
 import json
 import os
 import tempfile
@@ -149,6 +150,18 @@ def get(account_id: str, video_id: str) -> Optional[HostedVideoJob]:
 
 def by_request(account_id: str, request_id: str) -> Optional[HostedVideoJob]:
     return next((j for j in list(_jobs.get(account_id, ())) if j.request_id == request_id), None)
+
+
+def clip_id(account_id: str, request_id: str) -> str:
+    """The same for the same request, so its saved clip is known even after a restart."""
+    return hashlib.sha256(f"{account_id}:{request_id}".encode()).hexdigest()[:32]
+
+
+def add_saved(job: HostedVideoJob, video: dict[str, Any]) -> None:
+    """A clip that was asked for again after it was saved: its page reads that outcome, nothing is ordered."""
+    job.started = job.told = job.ended = True
+    job.phase, job.video = "completed", video
+    _jobs.setdefault(job.account_id, []).append(job)
 
 
 def failed_unseen(account_id: str) -> list[HostedVideoJob]:
