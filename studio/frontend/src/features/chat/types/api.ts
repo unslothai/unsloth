@@ -6,6 +6,7 @@ import type { ManagedEngineOffer } from "@/features/model-picker";
 import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
+import type { GpuIndexKind } from "@/hooks/gpu-selection";
 
 export type { CpuFallbackReason };
 
@@ -66,6 +67,7 @@ export interface ListLorasResponse {
 export interface LoadModelRequest {
   llama_runtime_id?: string;
   expected_llama_runtime_revision?: string;
+  expected_gpu_index_kind?: GpuIndexKind;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine_kv_cache_dtype?: "auto" | "fp8";

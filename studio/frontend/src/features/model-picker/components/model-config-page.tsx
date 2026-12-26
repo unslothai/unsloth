@@ -491,7 +491,11 @@ function reconcileConfigGpuSelection(
   const supported = isDiffusion
     ? withoutUnsupportedDiffusionSettings(config, context.indexKind ?? null)
     : config;
-  if (supported.selectedGpuIds == null) {
+  if (supported.selectedGpuIds == null || (
+    !isDiffusion && (supported.engine ?? "auto") === "auto" &&
+    supported.llamaRuntimeId && supported.llamaRuntimeId !== "default"
+  )) {
+    // Do not reinterpret a named runtime's GPU ordinal using Default's inventory.
     return supported;
   }
   const reconciled = reconcileGpuSelection(

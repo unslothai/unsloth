@@ -4335,6 +4335,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             config.selectedGpuIndexKind,
             isDiffusion,
             candidate.kind === "gguf" && !diffusionUnknown,
+            candidate.kind === "gguf" && (config.engine ?? "auto") === "auto" ? config.llamaRuntimeId : undefined,
           )
         : null;
     // Reconciled against the raw pick: a ratio only applies to the GPU set it was saved with.

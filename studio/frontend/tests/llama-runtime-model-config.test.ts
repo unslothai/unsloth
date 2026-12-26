@@ -230,3 +230,25 @@ test("resident config comparison uses verified named revision and rejects stock 
   );
   assert.equal(residentRuntimeMatchesConfig(named, null, standing), false);
 });
+
+test("a named GPU pin retains its ordinal namespace without a Default inventory", async () => {
+  const { preserveNamedGpuSelection } = await import("../src/hooks/gpu-selection.ts");
+  assert.deepEqual(preserveNamedGpuSelection(profile,[7,1],"vulkan"), {ids:[7,1],indexKind:"vulkan"});
+  assert.deepEqual(preserveNamedGpuSelection(profile,[2],undefined), {ids:[2],indexKind:"physical"});
+  assert.deepEqual(preserveNamedGpuSelection(profile,[2],null), {ids:[2],indexKind:null});
+  assert.equal(preserveNamedGpuSelection("default",[7],"vulkan"), undefined);
+  assert.equal(preserveNamedGpuSelection(undefined,[7],"vulkan"), undefined);
+});
+test("named GPU namespace is sent with the exact pin on validate and load", () => {
+  const target = {isGguf:true,isDiffusion:false,engine:"auto"};
+  const fields = llamaServerLoadFields({...cfg, selectedGpuIds:[7,1], selectedGpuIndexKind:"vulkan"}, target);
+  assert.equal(fields.expected_gpu_index_kind,"vulkan");
+  assert.equal(validateRequestBody({model_path:model,hf_token:null,max_seq_length:0,load_in_4bit:true,is_lora:false,gpu_ids:[7,1],...fields},null).expected_gpu_index_kind,"vulkan");
+  assert.equal(llamaServerLoadFields({...cfg, selectedGpuIds:[2]}, target).expected_gpu_index_kind,"physical");
+  assert.throws(() => llamaServerLoadFields({...cfg,selectedGpuIds:[2],selectedGpuIndexKind:null},target), /GPU.*namespace/i);
+  assert.equal(llamaServerLoadFields({...cfg,selectedGpuIds:null,selectedGpuIndexKind:null},target).expected_gpu_index_kind,undefined);
+  for (const t of [{...target,isDiffusion:true},{...target,isGguf:false},{...target,engine:"strata"}]) {
+    assert.equal(llamaServerLoadFields({...cfg,selectedGpuIds:[7],selectedGpuIndexKind:"vulkan"},t).expected_gpu_index_kind,undefined);
+  }
+  assert.equal(llamaServerLoadFields({...cfg,llamaRuntimeId:"default",selectedGpuIds:[7],selectedGpuIndexKind:"vulkan"},target).expected_gpu_index_kind,undefined);
+});

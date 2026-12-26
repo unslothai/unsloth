@@ -31,6 +31,18 @@ export interface ReconciledGpuSelection {
   indexKind: GpuIndexKind | null;
 }
 
+/** A named runtime's ordinals are not Default's device inventory.
+ * Keep the exact pin until the selected backend can validate it. */
+export function preserveNamedGpuSelection(
+  runtimeId: string | undefined,
+  ids: number[] | null | undefined,
+  savedIndexKind: GpuIndexKind | null | undefined,
+): ReconciledGpuSelection | undefined {
+  if (!runtimeId || runtimeId === "default") return undefined;
+  if (ids == null || ids.length === 0) return { ids: null, indexKind: null };
+  return { ids, indexKind: savedIndexKind === undefined ? "physical" : savedIndexKind };
+}
+
 export function sameGpuSelection(
   left: ReconciledGpuSelection,
   right: ReconciledGpuSelection,

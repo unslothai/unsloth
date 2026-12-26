@@ -50,6 +50,7 @@ import {
   type ReconciledGpuSelection,
   type GpuIndexKind,
 } from "@/hooks/use-gpu-info";
+import { preserveNamedGpuSelection } from "@/hooks/gpu-selection";
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
 import { create, type StateCreator } from "zustand";
@@ -3148,12 +3149,14 @@ export function reconcilePersistedGpuIds(
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
   forGguf = false,
+  namedRuntimeId?: string,
 ): number[] | null {
   return reconcilePersistedGpuSelection(
     ids,
     savedIndexKind,
     forDiffusion,
     forGguf,
+    namedRuntimeId,
   ).ids;
 }
 
@@ -3162,8 +3165,10 @@ export function reconcilePersistedGpuSelection(
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
   forGguf = false,
+  namedRuntimeId?: string,
 ): ReconciledGpuSelection {
-  return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion, forGguf);
+  return (!forDiffusion ? preserveNamedGpuSelection(namedRuntimeId, ids, savedIndexKind) : undefined) ??
+    reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion, forGguf);
 }
 
 export function requestedGpuIdsFromResponse(resp: {

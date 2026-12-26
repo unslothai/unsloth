@@ -4,6 +4,7 @@
 import { ggufOnManagedEngine } from "../../../lib/managed-engine.ts";
 import { isRuntimeId } from "../../settings/api/llama-runtime-payload.ts";
 import type { LoadModelRequest } from "../types/api";
+import { preserveNamedGpuSelection, type GpuIndexKind } from "../../../hooks/gpu-selection";
 import {
   type ServerTuningValues,
   serverTuningLoadPayload,
@@ -13,6 +14,8 @@ export interface LlamaServerLoadSettings extends ServerTuningValues {
   llamaRuntimeId?: string;
   /** A load/validate constraint, never saved in per-model or portable settings. */
   expectedLlamaRuntimeRevision?: string;
+  selectedGpuIds?: number[] | null;
+  selectedGpuIndexKind?: GpuIndexKind | null;
   reasoningBudget?: number | null;
   reasoningBudgetMessage?: string | null;
   nBatch?: number | null;
@@ -39,6 +42,12 @@ export function llamaServerLoadFields(
   if (namedRuntimeScope && settings.llamaRuntimeId !== undefined && !isRuntimeId(settings.llamaRuntimeId)) {
     throw new Error("Invalid selected llama.cpp runtime");
   }
+  const namedGpu = namedRuntimeScope
+    ? preserveNamedGpuSelection(settings.llamaRuntimeId, settings.selectedGpuIds, settings.selectedGpuIndexKind)
+    : undefined;
+  if (namedGpu?.ids && namedGpu.indexKind === null) {
+    throw new Error("GPU selection has no verified index namespace. Reopen Run Settings and select the device again.");
+  }
   // MLX enforces the budget itself, per reply.
   const budgeted = llamaServer || (target.isMlx === true && !target.isDiffusion);
   const mlx = target.isMlx === true && !target.isDiffusion;
@@ -47,6 +56,7 @@ export function llamaServerLoadFields(
       ? { llama_runtime_id: settings.llamaRuntimeId,
           ...(settings.expectedLlamaRuntimeRevision ? { expected_llama_runtime_revision: settings.expectedLlamaRuntimeRevision } : {}) }
       : {}),
+    ...(namedGpu?.ids && namedGpu.indexKind ? { expected_gpu_index_kind: namedGpu.indexKind } : {}),
     reasoning_budget: budgeted ? (settings.reasoningBudget ?? -1) : -1,
     reasoning_budget_message: budgeted
       ? (settings.reasoningBudgetMessage ?? "")

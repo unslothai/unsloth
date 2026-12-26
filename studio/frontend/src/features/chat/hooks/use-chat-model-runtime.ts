@@ -1762,6 +1762,7 @@ export function useChatModelRuntime() {
                 savedIndexKind,
                 status.is_diffusion ?? false,
                 status.is_gguf === true && !ggufOnManagedEngine(true, status.engine),
+                namedChoice ? comparedConfig.llamaRuntimeId : undefined,
               ),
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
@@ -1819,6 +1820,7 @@ export function useChatModelRuntime() {
                 confirmedStatus.is_diffusion ?? false,
                 confirmedStatus.is_gguf === true &&
                   !ggufOnManagedEngine(true, confirmedStatus.engine),
+                namedChoice ? comparedConfig.llamaRuntimeId : undefined,
               );
               const hydrated = useChatRuntimeStore.getState();
               if (!sameGpuSelection(hydrated.selectedGpuIds, picked)) {
@@ -2323,6 +2325,9 @@ export function useChatModelRuntime() {
             isGguf &&
             !ggufDiffusionUnknown &&
             !ggufOnManagedEngine(true, stateBeforeUnload.params.engine);
+          const namedGpuRuntimeId = isGguf && !targetIsDiffusion &&
+            !ggufOnManagedEngine(true, stateBeforeUnload.params.engine)
+            ? requestedRuntimeId : undefined;
           const stagedGpuIds =
             pendingLoadConfig?.selectedGpuIds !== undefined
               ? reconcilePersistedGpuIds(
@@ -2330,6 +2335,7 @@ export function useChatModelRuntime() {
                   pendingLoadConfig.selectedGpuIndexKind,
                   targetIsDiffusion,
                   llamaGguf,
+                  namedGpuRuntimeId,
                 )
               : null;
           let loadSelectedGpuIds =
@@ -2340,6 +2346,7 @@ export function useChatModelRuntime() {
                   stateBeforeUnload.selectedGpuIndexKind,
                   targetIsDiffusion,
                   llamaGguf,
+                  namedGpuRuntimeId,
                 );
           loadSplitRatio = reconcileTensorSplit(
             loadSplitRatio,
@@ -2576,6 +2583,9 @@ export function useChatModelRuntime() {
                   llamaExtraArgs: loadLlamaExtraArgs,
                   llamaRuntimeId: requestedRuntimeId,
                   expectedLlamaRuntimeRevision: loadRuntimeRevision,
+                  selectedGpuIds: loadSelectedGpuIds,
+                  selectedGpuIndexKind: pendingLoadConfig?.selectedGpuIds !== undefined
+                    ? pendingLoadConfig.selectedGpuIndexKind : stateBeforeUnload.selectedGpuIndexKind,
                   ...loadServerTuning,
                 },
                 {

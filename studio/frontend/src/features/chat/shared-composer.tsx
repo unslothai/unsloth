@@ -1829,8 +1829,12 @@ export function SharedComposer({
                 ownConfig.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
                 llamaGguf,
+                targetIsGguf && !ggufOnManagedEngine(true, ownConfig.engine) ? ownConfig.llamaRuntimeId : undefined,
               )
-            : reconcilePersistedGpuIds(
+            : targetIsGguf && !resolvedIsDiffusion && !ggufOnManagedEngine(true, ownConfig.engine) &&
+                ownConfig.llamaRuntimeId && ownConfig.llamaRuntimeId !== "default"
+              ? null
+              : reconcilePersistedGpuIds(
                 compareLoadKnobs.selectedGpuIds,
                 compareLoadKnobs.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
