@@ -342,8 +342,9 @@ def test_with_a_small_reply_limit_no_message_leaves_earlier(thought, max_tokens,
     assert switched_off or can_reset
 
 
+@pytest.mark.parametrize("max_tokens", [1, None])
 @pytest.mark.parametrize("where", ["running turn", "text"])
-def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where):
+def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where, max_tokens):
     chat = _without_any_thought(60, answer = 1)
     if where == "text":
         for message in chat[2::2]:
@@ -355,7 +356,7 @@ def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where):
             {
                 "role": "assistant",
                 "content": "",
-                "reasoning_content": "r" * 300,
+                "reasoning_content": "r" * (300 if max_tokens else 1500),
                 "tool_calls": [call],
             },
             {"role": "tool", "tool_call_id": "c1", "content": "ok"},
@@ -378,7 +379,7 @@ def test_thoughts_outside_the_earlier_turns_do_not_pass_the_window(where):
             can_reset = False,
             archive_health = {"degraded": False},
             context_length = window,
-            max_tokens = 1,
+            max_tokens = max_tokens,
             headroom_ratio = 0.0,
             checkpoint_source = source,
             count_tokens = lambda rows: len(render(rows)),

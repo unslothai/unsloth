@@ -991,12 +991,14 @@ def fit_old_thoughts_first(
         line = target + (window - target) // 4
         if truncation and not held:
             tags = _EMPTY_TAGS_TOKENS * sum(m.get("role") == "assistant" for m in fitted)
-            # A running turn's thoughts and those inside the text were left out of the count too.
-            thinks = thoughts or any(
-                m.get("reasoning_content") or "</think>" in _text_of(m) for m in fitted
+            # Thoughts of a running turn before a notice, or inside the text, are not in the count either.
+            asked = max((i for i, m in enumerate(fitted) if m.get("role") == "user"), default = 0)
+            hidden = any(
+                m.get("reasoning_content") or "</think>" in _text_of(m) for m in fitted[:asked]
             )
-            if window - target >= window // 4 or (
-                not thinks and truncation["prompt_tokens_after"] + tags <= line
+            if not hidden and (
+                window - target >= window // 4
+                or (not thoughts and truncation["prompt_tokens_after"] + tags <= line)
             ):
                 return fitted, truncation
         best = fitted, count_tokens(fitted)
