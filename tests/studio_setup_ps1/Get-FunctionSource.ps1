@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
-Returns one function of a script as text, without running it.
+Returns a function's text unrun; its braces must balance.
 #>
 function Get-FunctionSource {
     [CmdletBinding()]

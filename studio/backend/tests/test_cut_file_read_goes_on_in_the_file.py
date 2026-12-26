@@ -40,7 +40,7 @@ def test_following_the_hint_reads_every_line_once(run, tmp_path, script, end):
             break
         command = _next(out)
         assert command.endswith(" document.txt")
-        # If named, the saved copy gets the file's numbers
+        # If named, it would be read with FILE's numbers
         assert tools._SPILL_DIR not in out
     assert read == _LINES[806 : None if "$" in script else 1200]
 
