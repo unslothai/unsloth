@@ -64,3 +64,31 @@ def test_large_rows_match_float64(scale, cols, dtype):
     _close(dx, edx, dtype)
     _close(dw, edw, dtype)
     _close(db, edb, dtype)
+
+
+def test_large_row_beside_normal_and_constant_rows():
+    # Only the overflowing row takes the scaled path; a constant large row
+    # still normalizes to the bias, not NaN.
+    from unsloth.kernels.layernorm import fast_layernorm
+
+    torch.manual_seed(0)
+    cols = 512
+    layer = _layer(cols, torch.float32)
+    normal = torch.randn(cols, device = "cuda")
+    inputs = torch.stack(
+        [
+            torch.randn(cols, device = "cuda") * 1e20,
+            normal,
+            torch.full((cols,), 1e20, device = "cuda"),
+        ]
+    )
+    with torch.no_grad():
+        y = fast_layernorm(layer, inputs)
+        alone = fast_layernorm(layer, normal[None])[0]
+    ey = torch.nn.functional.layer_norm(
+        inputs.double(), (cols,), layer.weight.double(), layer.bias.double(), layer.eps
+    )
+    assert torch.isfinite(y).all()
+    _close(y[0], ey[0], torch.float32)
+    assert torch.equal(y[1], alone)
+    torch.testing.assert_close(y[2], layer.bias.detach(), rtol = 0, atol = 1e-6)
