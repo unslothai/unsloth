@@ -41,7 +41,7 @@ import { FolderOpenIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
-import { sandboxRoutePrefix } from "./sandbox-files";
+import { sandboxRoutePrefix, splitSideSession } from "./sandbox-files";
 
 import type { ContextFile } from "./link-context-menu";
 
@@ -213,7 +213,7 @@ export function FileMenuContent({ file }: { file: ContextFile }) {
         <ItemIcon icon={File01Icon} />
         {t("linkMenu.openFile")}
       </ContextMenuItem>
-      {local && sandbox ? (
+      {local && sandbox && !splitSideSession(sandbox.sessionId).chat ? (
         <ContextMenuItem
           onSelect={() => void postSandbox(sandbox.sessionId, "open", sandbox.file).catch(failed("linkMenu.openFailed"))}
         >

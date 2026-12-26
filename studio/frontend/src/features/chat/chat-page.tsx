@@ -31,6 +31,7 @@ import {
   pinnedReasoningEffort,
   useModelReasoningEffortStore,
 } from "@/features/model-picker";
+import { runConfigInbox } from "@/features/model-picker/sharing/inbox";
 import {
   ProjectComposer,
   ReplyReloadUnavailableContext,
@@ -400,6 +401,7 @@ import {
   isExpectedBackgroundChatStorageError,
   listStoredChatMessages,
   listStoredChatThreads,
+  isThreadIncognito,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
@@ -4025,6 +4027,23 @@ export function ChatPage({
       setIncognito(false);
     }
   }, [view, incognito, setIncognito]);
+  useEffect(() => {
+    if (view.mode !== "single" || view.threadId || !activeThreadId) return;
+    // While a new chat opens, the last one's id can still be set.
+    if (view.newThreadNonce && view.newThreadNonce !== newChatRef.current?.nonce) return;
+    if (isThreadIncognito(activeThreadId)) setIncognito(true);
+  }, [activeThreadId, setIncognito, view]);
+  // Once per open: a temporary chat with no address gets a new-chat one, unless a link or preview uses the URL.
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (!active || openedRef.current) return;
+    openedRef.current = true;
+    const { new: draft, thread, compare, project, live } = search;
+    const taken = draft || thread || compare || project || live || runConfigInbox.getSnapshot();
+    if (incognito && !taken) {
+      void navigate({ to: "/chat", search: { new: createThreadNonce() }, replace: true });
+    }
+  }, [active, incognito, navigate, search]);
 
   // A comparison first renders with the last chat's tabs, which must not be drawn in both panels.
   const browserOpen = useBrowserStore(
@@ -4772,9 +4791,11 @@ export function ChatPage({
             selectedExternal?.modelId,
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
+        // Read again: `store` predates the model change, which gives the chat its own Thinking back.
+        const { reasoningEnabled: liveThinking } = useChatRuntimeStore.getState();
         const adoptedThinking = meta?.adoptOnly
-          ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
-          : store.reasoningEnabled;
+          ? (threadScopedOverride("reasoningEnabled") ?? liveThinking)
+          : liveThinking;
         const searchOnByDefault =
           supportsBuiltinWebSearch &&
           (selectedProvider?.providerType === "anthropic" ||
