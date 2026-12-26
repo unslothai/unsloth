@@ -82,6 +82,8 @@ stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
     kept = ep_native.EP_KEPT_STATS, experts = seen, frozen = frozen, stages = getattr(stage, "num_stages", 1), aux = bool(getattr(trainer, "aux_loss_enabled", False)),
     layers = sorted({n.split(".layers.")[1].split(".")[0] for n in seen}),
 )))
+if torch.distributed.is_initialized():
+    torch.distributed.destroy_process_group()  # else a gloo thread still running at exit can abort the process
 """
 
 

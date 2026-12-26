@@ -81,6 +81,8 @@ if rank == 0:
         kinds = {k: sorted(v) for k, v in kinds.items()}, shapes = seen, kept = ep_native.EP_KEPT_STATS,
         optim = type(getattr(trainer.optimizer, "optimizer", trainer.optimizer)).__name__.lower(),
     )))
+if dist.is_initialized():
+    dist.destroy_process_group()  # else a gloo thread still running at exit can abort the process
 """
 
 
