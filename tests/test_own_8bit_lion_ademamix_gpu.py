@@ -216,3 +216,50 @@ def test_routed_lion_ademamix_bitwise_equal_to_bitsandbytes():
         assert paged == plain and out["paged_aliases"] > 0, (paged, plain, out["paged_aliases"])
     else:
         assert paged == 60 * 6 and out["paged_aliases"] == 0, (paged, plain, out["paged_aliases"])
+
+
+MINUS_ZERO = r"""
+import json, os, torch, unsloth
+import bitsandbytes as bnb
+from unsloth.optimizers import own_8bit
+assert not getattr(bnb, "__unsloth_shim__", False), "needs the real bitsandbytes"
+bf16 = torch.cuda.get_device_capability()[0] >= 8
+out = {}
+for switch in ("1", "0"):
+    os.environ["UNSLOTH_8BIT_SECOND_MOMENT_FLOOR"] = switch
+    for cls in (bnb.optim.Lion8bit, bnb.optim.PagedLion8bit):
+        # the small one steps on bitsandbytes' own kernel, the large one on Unsloth's
+        for shape in ((16, 8192), (1024, 1024)):
+            for dtype in (torch.float32, torch.bfloat16 if bf16 else torch.float16):
+                g = torch.Generator("cuda").manual_seed(0)
+                p = torch.nn.Parameter(torch.zeros(shape, device = "cuda", dtype = dtype))
+                still = torch.rand(shape, device = "cuda", generator = g) < 0.5
+                opt, before = cls([p], lr = 1e-3), own_8bit.ROUTED["lion_8bit"]
+                for _ in range(20):
+                    grad = torch.randn(shape, device = "cuda", generator = g)
+                    p.grad = torch.where(still, -0.0, grad).to(dtype)
+                    opt.step()
+                out[f"{switch} {cls.__name__} {shape} {str(dtype)[6:]}"] = [
+                    int((p[still] != 0).sum()), int((p[~still] != 0).sum()), int((~still).sum()),
+                    own_8bit.ROUTED["lion_8bit"] - before]
+print("OUT " + json.dumps(out))
+"""
+
+
+def test_a_gradient_of_minus_zero_moves_no_weight():
+    pytest.importorskip("bitsandbytes")
+    env = {**os.environ, "UNSLOTH_BNB_SHIM": "0"}
+    env.pop("UNSLOTH_OWN_8BIT_MIN_NUMEL", None)
+    proc = subprocess.run(
+        [sys.executable, "-c", MINUS_ZERO],
+        capture_output = True, text = True, env = env, timeout = 900, cwd = REPO,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-8000:]
+    out = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
+    print(json.dumps(out, indent = 1))
+    assert len(out) == 16
+    for name, (moved, trained, busy, own) in out.items():
+        assert (moved == 0) == name.startswith("1"), (name, out)
+        assert trained > 0.9 * busy, (name, out)
+        if "PagedLion" not in name:
+            assert own == (20 if "(1024, 1024)" in name else 0), (name, out)

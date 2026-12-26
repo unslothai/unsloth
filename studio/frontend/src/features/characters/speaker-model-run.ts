@@ -18,7 +18,7 @@ import { getLocale, translate } from "@/i18n";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { toast } from "@/lib/toast";
 import type { CharacterTurn } from "./chat-runtime";
-import { routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
+import { markSpeakerModelFailed, routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
 import type { CharacterModel, CharacterReplyMeta } from "./types";
 
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -217,6 +217,7 @@ export async function speakerModelRun(
     const status = await getInferenceStatus(signal, served).catch(() => null);
     signal.throwIfAborted();
     if (status && servesModel(status, route.checkpoint, route.variant)) {
+      markSpeakerModelFailed(own, false);
       return {
         runtime: withSpeakerStatus({ ...runtime, reasoningEnabled: chatThinking }, route.checkpoint, status),
         meta: { model: speakerModelLabel(own, names) },
@@ -227,6 +228,7 @@ export async function speakerModelRun(
   }
   await restoreChat();
   if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+  markSpeakerModelFailed(own, true);
   noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };
 }

@@ -490,7 +490,7 @@ _START_ATTEMPTS = 3
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
-    r"|(?:winerror|errno|error)\s*:?\s*10048\b",
+    r"|(?:winerror|errno|error)\s*:?\s*100(?:48|13)\b",
     re.IGNORECASE,
 )
 

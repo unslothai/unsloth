@@ -2392,7 +2392,100 @@ def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[
                     if payload:
                         blocked |= _scan_blocked_shell_words(payload, posix = posix)
 
+    git_payloads = _git_exec_payloads(tokens)
+    if git_payloads is None:
+        blocked.add(_BLOCKED_SYNTHESIZED_COMMAND)
+    for payload in git_payloads or ():
+        blocked |= _scan_blocked_shell_words(payload, posix = posix)
+
     return blocked
+
+
+# git runs these values through sh and accepts any unambiguous prefix (`--upload-pa=`).
+_GIT_EXEC_OPTIONS = ("--upload-pack", "--receive-pack", "--exec", "--extcmd")
+_GIT_EXEC_SHORT_OPTIONS = {"clone": "-u", "rebase": "-x", "difftool": "-x"}
+_GIT_RUNNERS = _COMMAND_PREFIXES | {"find", "fd", "export"}
+_GIT_EXEC_SETTING_RE = re.compile(
+    r"(?:(?:alias\.[^=]+|credential\.(?:[^=]+\.)?helper)=!"
+    r"|(?P<ssh>core\.sshcommand|GIT_SSH(?:_COMMAND)?)="
+    r"|(?:core\.(?:pager|editor|askpass|fsmonitor)|pager\.[^=]+|sequence\.editor|diff\.external"
+    r"|remote\.[^=]+\.(?:uploadpack|receivepack)"
+    r"|GIT_(?:PAGER|EDITOR|SEQUENCE_EDITOR|EXTERNAL_DIFF|ASKPASS|PROXY_COMMAND))=)(?P<command>.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+# Everything _git_exec_payloads can return needs one of these, so other commands skip the walk.
+_GIT_EXEC_HINT_RE = re.compile(
+    r"\s-(?:-[ure]|[ux])|ext::|\bGIT_|(?:alias|core|credential|diff|pager|remote|sequence)\.",
+    re.IGNORECASE,
+)
+_LEADING_SSH_RE = re.compile(
+    r"""\s*(?:(?:[\w.:~\\/-]*[\\/])?ssh(?:\.exe)?|"[^"$`]*[\\/]ssh(?:\.exe)?"|'[^']*[\\/]ssh(?:\.exe)?')(?=\s|$)""",
+    re.IGNORECASE,
+)
+
+
+def _git_exec_payloads(tokens: "list[str]") -> "list[str] | None":
+    """None when there are too many to screen."""
+    text = " ".join(tokens)
+    if "git" not in text.lower() or not _GIT_EXEC_HINT_RE.search(text):
+        return []
+    payloads: "dict[str, None]" = {}
+    in_git = inert = wrapped = False
+    subcommand = pending = previous = ""
+    for token in tokens:
+        before, previous = previous, token
+        if _looks_like_separator(token):
+            in_git = inert = wrapped = False
+            subcommand = pending = ""
+            continue
+        option, value = "", None
+        if not in_git:
+            if (
+                inert
+                or token in _SHELL_KEYWORDS_AS_SEP
+                or _REDIR_PREFIX_RE.match(token)
+                or _REDIR_PREFIX_RE.fullmatch(before)
+            ):
+                continue
+            if _ASSIGNMENT_RE.match(token):
+                option, value = "-c", token
+            else:
+                base = _token_command_base(token)
+                in_git = base in ("git", "git.exe")
+                # Before any wrapper, a non-git command makes the rest inert (`echo git --exec=x`).
+                inert = not in_git and not wrapped and base not in _GIT_RUNNERS
+                wrapped = wrapped or base in _GIT_RUNNERS
+                continue
+        elif pending:
+            option, pending, value = pending, "", token
+        elif not subcommand and token in _GIT_GLOBAL_VALUE_FLAGS:
+            pending = token
+        elif subcommand == "clone" and token.partition("=")[0] in ("-c", "--config"):
+            option, attached, text = token.partition("=")
+            option, pending, value = ("-c", "", text) if attached else ("", "-c", None)
+        elif token.startswith("--"):
+            option, attached, text = token.partition("=")
+            if len(option) > 3 and any(name.startswith(option) for name in _GIT_EXEC_OPTIONS):
+                pending, value = ("", text) if attached else (option, None)
+        elif token.startswith("ext::"):
+            value = token[len("ext::") :]
+        elif not token.startswith("-"):
+            subcommand = subcommand or token.lower()
+        elif token[:2] == _GIT_EXEC_SHORT_OPTIONS.get(subcommand):
+            pending, value = ("", token[2:]) if len(token) > 2 else (token, None)
+        if not value or (option != "-c" and option in _GIT_GLOBAL_VALUE_FLAGS):
+            continue
+        if option == "-c":
+            setting = _GIT_EXEC_SETTING_RE.fullmatch(value)
+            if setting is None:
+                continue
+            value = setting["command"]
+            if setting["ssh"]:
+                value = _LEADING_SSH_RE.sub("", value, count = 1)
+        payloads[value] = None
+        if len(payloads) > _MAX_SUBST_SITES:
+            return None
+    return list(payloads)
 
 
 _SANDBOX_SITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site")
@@ -8514,6 +8607,11 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
             return True
         if _LISTENER_PY_MODULE_RE.search(text) or _LISTENER_BIN_AT_CMD_RE.search(text):
             return True
+        git_payloads = _git_exec_payloads(tokens)
+        if git_payloads is None or any(
+            _depth >= 3 or _terminal_is_high_risk(payload, _depth + 1) for payload in git_payloads
+        ):
+            return True
         expect_command = True
         prefix_pending = False
         scan_forward = False
@@ -10250,10 +10348,43 @@ def _memory_watchdog(
         logger.debug("sandbox memory watchdog stopped", exc_info = True)
 
 
+def _end_tool_first(pid) -> None:
+    """Mark the program and its existing descendants for the OOM killer; later forks inherit the mark."""
+    programs = [(pid, os.getpid())]
+    for pid, parent in programs:
+        try:
+            # Pins this process: a reused pid is never marked in its place.
+            program = os.open(f"/proc/{pid}", os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            inside = partial(os.open, dir_fd = program)
+            with open("stat", "rb", opener = inside) as status:
+                if int(status.read().rpartition(b")")[2].split()[1]) != parent:
+                    continue
+            with open("oom_score_adj", "w", encoding = "ascii", opener = inside) as mark:
+                mark.write("1000")
+            with open(f"task/{pid}/children", encoding = "ascii", opener = inside) as children:
+                programs += [(int(child), pid) for child in children.read().split()]
+        except (OSError, ValueError, IndexError):
+            pass
+        finally:
+            os.close(program)
+
+
+def _end_tool_first_again(proc) -> None:
+    """The OS sandbox forks at once, and a program forked just before the first mark has none."""
+    if proc.returncode is None:
+        _end_tool_first(proc.pid)
+
+
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
-    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
-    On Linux it only notes the kernel's count for _killed_note."""
+    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere."""
     if sys.platform == "linux":
+        _end_tool_first(proc.pid)
+        again = threading.Timer(0.1, _end_tool_first_again, (proc,))
+        again.daemon = True
+        again.start()
         proc._unsloth_oom_kills = _oom_kills()
         return
     if not sandboxed:
@@ -11406,6 +11537,19 @@ def _open_script(text: str, workdir: str, prefix: str, suffix: str) -> tuple[int
     with _scratch_lock:
         _active_scratch.add(os.path.basename(path))
     return fd, path
+
+
+_COMMAND_ENV = "UNSLOTH_TERMINAL_COMMAND"
+
+
+def _owner_shell_argv(argv: "list[str]", env: "dict[str, str]") -> "list[str]":
+    """With other accounts present, the owner's command goes through the environment, which their tools cannot read."""
+    from auth import policy
+
+    if sys.platform != "linux" or argv[1] != "-c" or not policy.installation_is_multi_user():
+        return argv
+    env[_COMMAND_ENV] = argv[2]
+    return [argv[0], "-c", f'eval "unset {_COMMAND_ENV}; ${_COMMAND_ENV}"']
 
 
 def _shell_argv(command: str, workdir: str, confinement) -> "tuple[list[str], str | None]":
@@ -21165,7 +21309,10 @@ def _check_signal_escape_patterns(code: str):
             if s is not None:
                 found |= _scan_blocked_shell_words(s)
             strs = _extract_strings_from_list(arg)
-            for s in strs:
+            git_payloads = _git_exec_payloads(strs)
+            if git_payloads is None:
+                found.add(_BLOCKED_SYNTHESIZED_COMMAND)
+            for s in (*strs, *(git_payloads or ())):
                 found |= _scan_blocked_shell_words(s)
         return found
 
@@ -27040,6 +27187,8 @@ def _bash_exec(
             shell_argv, _scratch_name = [_windows_system_cmd(), "/c", command], None
         else:
             shell_argv, _scratch_name = _shell_argv(command, workdir, confinement)
+            if confinement is None:
+                shell_argv = _owner_shell_argv(shell_argv, safe_env)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A project folder in Auto runs cmd with software safeguards unless the project keeps the sandbox.

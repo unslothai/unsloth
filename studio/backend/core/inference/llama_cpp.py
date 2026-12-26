@@ -3583,40 +3583,38 @@ def _single_text(content: Any) -> Optional[str]:
 
 
 @functools.lru_cache(maxsize = 32)
-def _template_replays_past_thought(
-    template: str,
-    preserve_thinking: Optional[bool],
-    tool_turn: bool = False,
-) -> Optional[bool]:
-    """Whether past reasoning reaches the render, or None if unrenderable. Gemma 4 keeps it only on tool-call turns."""
+def _template_shows_thoughts(
+    template: str, preserve_thinking: Optional[bool]
+) -> tuple[Optional[bool], Optional[bool]]:
+    """Whether the past thoughts of an answer and of a tool call reach the render; None if unrenderable."""
     from core.inference.chat_template_helpers import render_template_probe
 
     marker = "unsloth-promoted-thought-probe"
-    messages = [
-        {"role": "user", "content": "q1"},
-        {"role": "assistant", "content": "", "reasoning_content": marker},
-        {"role": "user", "content": "q2"},
+    user = {"role": "user", "content": "q1"}
+    thought = {"role": "assistant", "content": "", "reasoning_content": marker}
+    call = {"name": "probe", "arguments": {"arg": "value"}}
+    run = [
+        {**thought, "tool_calls": [{"id": "probe0001", "type": "function", "function": call}]},
+        {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
+        {"role": "assistant", "content": "a"},
     ]
-    if tool_turn:
-        call = {"name": "probe", "arguments": {"arg": "value"}}
-        messages[1]["tool_calls"] = [{"id": "probe0001", "type": "function", "function": call}]
-        messages[2:2] = [
-            {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
-            {"role": "assistant", "content": "a"},
-        ]
-    try:
-        rendered = render_template_probe(
-            template,
-            messages = messages,
-            bos_token = "",
-            eos_token = "",
-            add_generation_prompt = True,
-            enable_thinking = True,
-            **({} if preserve_thinking is None else {"preserve_thinking": preserve_thinking}),
-        )
-    except Exception:
-        return None
-    return marker in rendered
+    asked = {
+        "bos_token": "",
+        "eos_token": "",
+        "add_generation_prompt": True,
+        "enable_thinking": True,
+    }
+    if preserve_thinking is not None:
+        asked["preserve_thinking"] = preserve_thinking
+
+    def shows(turn: list[dict]) -> Optional[bool]:
+        messages = [user, *turn, {"role": "user", "content": "q2"}]
+        try:
+            return marker in render_template_probe(template, messages = messages, **asked)
+        except Exception:
+            return None
+
+    return shows([thought]), shows(run)
 
 
 def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bool:
@@ -3625,28 +3623,51 @@ def _may_show_earlier_thoughts(backend, preserve_thinking: Optional[bool]) -> bo
         preserve_thinking = None
     elif preserve_thinking is None:
         preserve_thinking = getattr(backend, "_preserve_thinking_default", False)
-    if not template:
-        return True
-    shown = {
-        _template_replays_past_thought(template, preserve_thinking, tool_turn)
-        for tool_turn in (False, True)
-    }
-    if True in shown or shown == {None}:
+    shown = _template_shows_thoughts(template, preserve_thinking) if template else (None, None)
+    if True in shown or shown == (None, None):
         return True
     # Many templates refuse one of the two chats, mostly the tool call, and read no thought at all.
     return None in shown and bool(re.search("reason|think|thought", template, re.IGNORECASE))
 
 
-def _template_preserve_thinking_default(template: str, own: bool = False) -> bool:
-    """Whether the template keeps earlier thoughts by default; without `own`, also true if it does once switched on."""
+def _template_keeps_thoughts(template: str) -> tuple[bool, bool]:
+    """Whether ``template`` keeps earlier thoughts unless told not to, and whether it does once told to."""
+    off = _template_shows_thoughts(template, False)
+    own = any(
+        shown and not off[n] for n, shown in enumerate(_template_shows_thoughts(template, None))
+    )
+    return own, own or bool(_template_shows_thoughts(template, True)[0] and not off[0])
 
-    def keeps(asked: Optional[bool], tool_turn: bool) -> bool:
-        return bool(
-            _template_replays_past_thought(template, asked, tool_turn)
-            and not _template_replays_past_thought(template, False, tool_turn)
-        )
 
-    return keeps(None, False) or keeps(None, True) or (not own and keeps(True, False))
+def _switch_for_thoughts_that_fit(
+    backend, messages, tools, kwargs: Optional[dict]
+) -> Optional[dict]:
+    if (
+        not getattr(backend, "_adds_earlier_thoughts", False)
+        or "preserve_thinking" in (kwargs or {})
+        or not (window := backend._effective_context_length)
+        or not any(message.get("reasoning_content") for message in messages)
+    ):
+        return kwargs
+    from core.inference.checkpoint import _has_image, earlier_thoughts_fit
+
+    kept = {**(kwargs or {}), "preserve_thinking": True}
+    # A picture costs more than its text.
+    prompt = not any(map(_has_image, messages)) and [messages, tools]
+    count = lambda: backend._count_prompt(messages, tools, kept)
+    return {**kept, "preserve_thinking": earlier_thoughts_fit(window // 2, prompt, count)}
+
+
+def _with_thoughts_that_fit(backend, payload: dict) -> dict:
+    messages, asked = payload["messages"], payload.get("chat_template_kwargs")
+    kwargs = _switch_for_thoughts_that_fit(backend, messages, payload.get("tools"), asked)
+    if kwargs is not asked and kwargs["preserve_thinking"]:
+        messages = backend._without_promoted_thought_echo(messages, True)
+    return (
+        payload
+        if kwargs is asked
+        else {**payload, "messages": messages, "chat_template_kwargs": kwargs}
+    )
 
 
 # Below this a real answer can equal its thought by chance ("4", "Yes."), and the copy costs little.
@@ -4832,9 +4853,9 @@ def detect_reasoning_flags(
     # On wherever it works: a model that cannot see its earlier thoughts works them out again.
     if "preserve_thinking" in tpl:
         flags["supports_preserve_thinking"] = True
-        on = isinstance(tpl, str) and _template_preserve_thinking_default(tpl)
+        own, on = _template_keeps_thoughts(tpl) if isinstance(tpl, str) else (False, False)
         flags["preserve_thinking_default"] = on
-        if on and not _template_preserve_thinking_default(tpl, own = True):
+        if on and not own:
             flags["adds_earlier_thoughts"] = True
         _log(f"{prefix}model supports preserve_thinking")
 
@@ -5718,6 +5739,37 @@ def _retry_failed_auto_tensor_split(load: Callable):
             error or "llama-server did not start",
         )
         return load(self, intent, load_cancel_event = load_cancel_event)
+
+    return wrapped
+
+
+class _AssumedLimitPlan(Exception):
+    """Plan again within the assumed share of the RAM after an abort that logged no cause."""
+
+
+_ASSUMED_LIMIT_PLAN = threading.local()
+
+
+def _plan_again_within_assumed_limit(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            except _AssumedLimitPlan:
+                if self._cancel_event.is_set() or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                ):
+                    logger.info("Load cancelled while Auto planned within the RAM share")
+                    return False
+                _ASSUMED_LIMIT_PLAN.active = True
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                _ASSUMED_LIMIT_PLAN.active = False
 
     return wrapped
 
@@ -6920,6 +6972,11 @@ _QWEN4_SMALL_CACHE_MIN_LINK_GBPS = 15.0
 _QWEN4_SMALL_CACHE_FIT_TARGET_MIB = 1280
 _QWEN4_SMALL_CACHE_UBATCH = 1024
 _QWEN4_SMALL_CACHE_DRAFT_UBATCH = 256
+# The same drafts for UD-Q4_K_XL from a 0.2 share on, behind PCIe 4 x16 / 5 x8: 1.14x writing, 1.31x reading or better.
+_QWEN4_MTP_LINK_FLOOR_ENV = "UNSLOTH_QWEN4_MTP_LINK_FLOOR"
+_QWEN4_MTP_LINK_FLOOR_SHARE = 0.2
+_QWEN4_MTP_LINK_FLOOR_GBPS = 30.0
+_QWEN4_MTP_LINK_FLOOR_UBATCH = 1536
 # Auto context stops where KV and MTP would leave the cache under this share of routed expert bytes.
 _QWEN4_SPILL_MIN_CACHE_SHARE = 0.4
 # Measured on CUDA (Auto DFlash and MTP cells); ROCm keeps 0.4 (unmeasured).
@@ -15396,7 +15453,10 @@ def _gemma_lend_fit_target_argv(
 
 # Each new kind of request takes VRAM for CUDA graphs that fit cannot count.
 def _cache_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    user_args: Optional[Sequence[str]] = None,
 ) -> Optional[list[str]]:
     flags = frozenset({"--fit-target", "-fitt"})
     try:
@@ -15418,9 +15478,14 @@ def _cache_fit_target_argv(
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
         want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
-    elif model.startswith(_QWEN4_LONG_CTX_QUANTS[1]) and _last_flag_value(
-        cmd, frozenset({"--spec-draft-n-ubatch"})
-    ) == str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH):
+    elif model.startswith(
+        _QWEN4_LONG_CTX_QUANTS
+        if _moe_switch(_QWEN4_MTP_LINK_FLOOR_ENV) != "off"
+        and not _extra_args_set_any_flag(user_args, {"--spec-draft-n-ubatch"})
+        else _QWEN4_LONG_CTX_QUANTS[1]
+    ) and _last_flag_value(cmd, frozenset({"--spec-draft-n-ubatch"})) == str(
+        _QWEN4_SMALL_CACHE_DRAFT_UBATCH
+    ):
         want = _QWEN4_SMALL_CACHE_FIT_TARGET_MIB
     out[at] = str(want)
     return out
@@ -16632,6 +16697,16 @@ _PROMPT_FREE_FLOORS = (
         launch = (65536, 1024, "f16", "draft-mtp"),
         pinned = True,
         fit_target = 608,
+    ),
+    # A floor of 296 read prompts 2.5% slower.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _KV_LEND_FREE_MIB_16,
+        256,
+        384,
+        launch = (65536, 1024, "f16", "draft-dflash"),
+        pinned = True,
     ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
@@ -18019,6 +18094,25 @@ def _qwen4_small_cache_drafts(
     return link is not None and link >= _QWEN4_SMALL_CACHE_MIN_LINK_GBPS
 
 
+def _qwen4_link_floor_drafts(
+    model_path: Optional[str],
+    caps: Mapping[str, object],
+    share: Optional[float],
+    link_gbps: Callable[[], Optional[float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    if (
+        _moe_switch(_QWEN4_MTP_LINK_FLOOR_ENV, env) == "off"
+        or not sys.platform.startswith("linux")
+        or not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or not caps.get("mtp_token")
+        or not caps.get("supports_spec_draft_n_ubatch")
+        or (share or 0.0) < _QWEN4_MTP_LINK_FLOOR_SHARE
+    ):
+        return False
+    return (link_gbps() or 0.0) >= _QWEN4_MTP_LINK_FLOOR_GBPS
+
+
 # With no expert cache, CPU experts that outgrow RAM page from disk, and each drafted token reads more of them.
 _SPILL_MTP_PAGING_OFF_ENV = "UNSLOTH_SPILL_MTP_PAGING_OFF"
 
@@ -19247,6 +19341,55 @@ _WINDOWS_AMD_SHARED_SHARE = 0.81
 # Measured only on 128 GB PCs with little set aside (86227 MiB ran, 86800 aborted).
 _WINDOWS_AMD_SHARED_OF_RAM = 0.66
 _WINDOWS_AMD_MEASURED_RAM_MIB = range(120_000, 136_000)
+_WINDOWS_AMD_LIMIT_ABORT = 0xC0000409
+_LOGGED_CAUSE_RE = re.compile(
+    r"^\d+\.\d+\.\d+\.\d+ E |GGML_ASSERT|GGML_ABORT|terminate called|what\(\)", re.MULTILINE
+)
+_WINDOWS_AMD_LIMITS_FILE = "windows_gpu_limits.json"
+_WINDOWS_AMD_LIMITS_LOCK = threading.Lock()
+
+
+def _windows_amd_limits() -> dict:
+    try:
+        found = json.loads(
+            (studio_root() / _WINDOWS_AMD_LIMITS_FILE).read_text(encoding = "utf-8-sig")
+        )
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _windows_amd_limit_held_for(model_path: str, binary: Optional[str]) -> str:
+    """A new model file, llama.cpp build, AMD driver or Windows gets today's first start again."""
+    from utils.hardware.hardware import _windows_amd_adapter_records_or_none
+
+    drivers = {
+        str(r.get("driver_version"))
+        for r in (_windows_amd_adapter_records_or_none() or {}).values()
+    }
+    parts = (
+        LlamaCppBackend._binary_stamp(Path(model_path)),
+        LlamaCppBackend._binary_revision(binary),
+        sorted(drivers),
+        platform.version(),
+    )
+    return hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()
+
+
+def _remember_windows_amd_limit(key: str, limit: list) -> None:
+    with _WINDOWS_AMD_LIMITS_LOCK:
+        found = _windows_amd_limits()
+        if found.get(key) == limit:
+            return
+        found[key] = limit
+        path = studio_root() / _WINDOWS_AMD_LIMITS_FILE
+        try:
+            path.parent.mkdir(parents = True, exist_ok = True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(found, indent = 2, sort_keys = True), encoding = "utf-8")
+            tmp.replace(path)
+        except OSError as e:
+            logger.debug("GPU limit of this model not remembered: %s", e)
 
 
 def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]:
@@ -21102,7 +21245,7 @@ class LlamaCppBackend:
         template = getattr(self, "_chat_template_override", None) or getattr(
             self, "_chat_template", None
         )
-        if not template or not _template_replays_past_thought(template, True):
+        if not template or not _template_shows_thoughts(template, True)[0]:
             return messages
         return _drop_promoted_thought_echo(messages)
 
@@ -21143,29 +21286,6 @@ class LlamaCppBackend:
         if not answered:
             return preserve_thinking
         return True if self._empty_think_replays_with_preserve() else preserve_thinking
-
-    def _with_thoughts_that_fit(self, payload: dict) -> dict:
-        kwargs = payload.get("chat_template_kwargs") or {}
-        if not getattr(self, "_adds_earlier_thoughts", False) or "preserve_thinking" in kwargs:
-            return payload
-        from core.inference.checkpoint import _has_image
-
-        window, messages = self._effective_context_length, payload["messages"]
-        if not window or not any(message.get("reasoning_content") for message in messages):
-            return payload
-        kept, tools = {**kwargs, "preserve_thinking": True}, payload.get("tools")
-        # No token of a text is shorter than a character of this, so a short request is not counted.
-        fits = (
-            not any(map(_has_image, messages)) and len(json.dumps([messages, tools])) <= window // 2
-        )
-        try:
-            fits = fits or self._count_prompt(messages, tools, kept) <= window // 2
-        except Exception:
-            logger.debug("Counting a prompt with its earlier thoughts failed", exc_info = True)
-        if fits:
-            messages = self._without_promoted_thought_echo(messages, True)
-            return {**payload, "messages": messages, "chat_template_kwargs": kept}
-        return {**payload, "chat_template_kwargs": {**kwargs, "preserve_thinking": False}}
 
     def _empty_think_probe_key(self) -> tuple:
         return (
@@ -30675,9 +30795,14 @@ class LlamaCppBackend:
         return int(sum(used)) if used else None
 
     def _net_of_windows_amd_others(
-        self, gpu_mem: list[tuple[int, int, int]], binary: Optional[str], is_vulkan_backend: bool
+        self,
+        gpu_mem: list[tuple[int, int, int]],
+        binary: Optional[str],
+        is_vulkan_backend: bool,
+        model: Optional[tuple[str, int]] = None,
     ) -> tuple[list[tuple[int, int, int]], int]:
-        """(rows, MiB taken off): free memory less other processes' share, which llama.cpp's fitter cannot see."""
+        """Free memory less other programs' share, which llama.cpp's fitter cannot see; an assumed RAM share counts only after an abort."""
+        self._windows_amd_assumed = None
         if (
             sys.platform != "win32"
             or len(gpu_mem) != 1
@@ -30714,11 +30839,21 @@ class LlamaCppBackend:
             own_mib = (own or 0) // (1024 * 1024)
             ram_mib = self._total_system_memory_mib()
             shared_mib = max(0, total_mib - own_mib)
+            share_binds = ram_mib is not None and ram_mib * _WINDOWS_AMD_SHARED_OF_RAM < shared_mib
             ram_binds = (
-                ram_mib in _WINDOWS_AMD_MEASURED_RAM_MIB
+                share_binds
+                and ram_mib in _WINDOWS_AMD_MEASURED_RAM_MIB
                 and own_mib + ram_mib < _WINDOWS_AMD_MEASURED_RAM_MIB.stop
-                and ram_mib * _WINDOWS_AMD_SHARED_OF_RAM < shared_mib
             )
+            if share_binds and not ram_binds and own and not beside and model:
+                assumed_mib = own_mib + int(ram_mib * _WINDOWS_AMD_SHARED_OF_RAM)
+                key = f"{Path(model[0]).name}|{model[1]}|{int(ram_mib)}|{total_mib}|{own_mib}"
+                limit = [assumed_mib, _windows_amd_limit_held_for(model[0], binary)]
+                active = getattr(_ASSUMED_LIMIT_PLAN, "active", False)
+                ram_binds = active or _windows_amd_limits().get(key) == limit
+                left_mib = max(0, assumed_mib - reserve_mib - held_mib)
+                if left_mib < free_mib:
+                    self._windows_amd_assumed = (key, limit, left_mib, ram_binds)
             pool_mib = own_mib + int(
                 ram_mib * _WINDOWS_AMD_SHARED_OF_RAM
                 if ram_binds
@@ -30757,6 +30892,19 @@ class LlamaCppBackend:
             _WINDOWS_AMD_COUNTS_OTHERS_ENV,
         )
         return [(idx, left_mib, gpu_mem[0][2])], free_mib - left_mib
+
+    def _aborted_past_assumed_limit(
+        self, returncode: Optional[int], output: str, need_mib: float
+    ) -> bool:
+        assumed = getattr(self, "_windows_amd_assumed", None)
+        return (
+            assumed is not None
+            and not assumed[3]
+            and returncode is not None
+            and returncode & 0xFFFFFFFF == _WINDOWS_AMD_LIMIT_ABORT
+            and need_mib > 0.9 * assumed[2]
+            and not _LOGGED_CAUSE_RE.search(output)
+        )
 
     @staticmethod
     def _margins_with_paged_headroom(
@@ -42034,7 +42182,7 @@ class LlamaCppBackend:
             raised = (
                 _measured_reserve_argv(cmd, env, arch, total_mib)
                 or _card24_fit_target_argv(cmd, env, arch, free_mib)
-                or _cache_fit_target_argv(cmd, env, arch)
+                or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
                 or _prompt_free_floor_argv(cmd, env, arch, free_mib)
             )
@@ -42183,6 +42331,7 @@ class LlamaCppBackend:
     @_with_gguf_load_marker
     @holds_inference
     @_retry_failed_auto_tensor_split
+    @_plan_again_within_assumed_limit
     @_plan_again_with_inkling_mask
     @_plan_again_with_table_in_ram
     @_plan_again_without_unused_head
@@ -42459,6 +42608,7 @@ class LlamaCppBackend:
                 and _unused_head_plan is None
                 and _shared_table_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
+                and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
             ):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
@@ -44010,7 +44160,10 @@ class LlamaCppBackend:
                     # Snapshot before subtracting unallocated budgets from device-wide free.
                     _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
                     _gpu_mem, _amd_others_mib = self._net_of_windows_amd_others(
-                        _gpu_mem, binary, is_vulkan_backend
+                        _gpu_mem,
+                        binary,
+                        is_vulkan_backend,
+                        (model_path, gguf_size) if gpu_memory_mode != "manual" else None,
                     )
                     _held_by_others = self._other_planned_vram_mib()
                     _shared_gpus = frozenset(_held_by_others)
@@ -55402,29 +55555,41 @@ class LlamaCppBackend:
                     and _moe_cache_switch == "auto"
                     and effective_ctx == _REASONING_SLOT_CTX_FLOOR
                     and n_parallel == 1
-                    and n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
                     and not extra_args
                     and not _user_named_batch
                     and not gguf_lora_path
                     and not (launch_mmproj_path and not _mmproj_cpu_pinned)
-                    and _scratch_cache_type_kv in ("f16", "q8_0")
                     and "LLAMA_ARG_SPEC_DRAFT_N_UBATCH" not in os.environ
                     # A target the user set is not raised, and at 512 a draft overruns the card.
                     and fit_target_margin_in((), os.environ) is None
                     and len(_detected_gpus or ()) == 1
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
-                    and _qwen4_small_cache_drafts(
-                        model_path,
-                        server_caps,
-                        _detected_gpus[0][1],
-                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                    and (
+                        n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                        and _scratch_cache_type_kv in ("f16", "q8_0")
+                        and _qwen4_small_cache_drafts(
+                            model_path,
+                            server_caps,
+                            _detected_gpus[0][1],
+                            lambda: self._planned_gpus_host_link(_detected_gpus),
+                        )
+                        or n_ubatch == _QWEN4_MTP_LINK_FLOOR_UBATCH
+                        and _scratch_cache_type_kv == "q8_0"
+                        and _qwen4_link_floor_drafts(
+                            model_path,
+                            server_caps,
+                            _spill_mtp_share,
+                            lambda: self._planned_gpus_host_link(_detected_gpus),
+                        )
                     )
                 )
                 if _small_cache_mtp:
                     _spill_mtp_stands_down = False
                     logger.info(
                         "Auto: drafting after all, this card and link gain from it beside a small expert cache (%s=0 turns it off).",
-                        _QWEN4_MTP_SMALL_CACHE_ENV,
+                        _QWEN4_MTP_SMALL_CACHE_ENV
+                        if n_ubatch == _QWEN4_SMALL_CACHE_UBATCH
+                        else _QWEN4_MTP_LINK_FLOOR_ENV,
                     )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
@@ -55928,22 +56093,17 @@ class LlamaCppBackend:
                     )
                     if _user_template is None:
                         _user_template = chat_template_override
-                    if _user_template is not None:
-                        self._preserve_thinking_default = _template_preserve_thinking_default(
-                            _user_template, own = True
-                        )
-                    _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
-                    if _preserve is not None:
-                        self._preserve_thinking_default = _preserve
-                    self._adds_earlier_thoughts = (
-                        self._preserve_thinking_default
-                        and reasoning_kw is not None
-                        and _user_template is None
-                        and _preserve is None
-                        and not _template_preserve_thinking_default(
-                            _rendered_chat_template(self) or "", own = True
-                        )
+                    _asked = _reasoning_preserve_from_args_or_env(extra_args, env)
+                    _template = (
+                        _rendered_chat_template(self) if _user_template is None else _user_template
                     )
+                    _own, _ = _template_keeps_thoughts(_template or "")
+                    if _asked is not None:
+                        self._preserve_thinking_default = _asked
+                    elif _user_template is not None:
+                        self._preserve_thinking_default = _own
+                    elif reasoning_kw is not None:
+                        self._adds_earlier_thoughts = self._preserve_thinking_default and not _own
                     # An always-on model is told "off" only by the user: left alone, llama.cpp keeps its thoughts.
                     if (
                         reasoning_kw is not None
@@ -58178,7 +58338,8 @@ class LlamaCppBackend:
                     # Every rung that keeps a rollback drafter keeps its micro-batch floor too.
                     run_cmd = self._rs_keep_tail_floor_argv(run_cmd, env)
                     _fit_retry_allowed = self._fit_off_retry_eligible(run_cmd, use_fit)
-                    _did_fit_retry = False
+                    # A start within the assumed limit takes the place of the --fit on retry.
+                    _did_fit_retry = not label and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                     _did_fit_load_mode_retry = False
                     _did_moe_cache_retry = False
                     _did_ubatch_retry = False
@@ -59371,6 +59532,13 @@ class LlamaCppBackend:
                         ):
                             # A later failure (an MTP probe respawn) must not undo a proven runtime.
                             _rocm_signal_undo = None
+                            if (
+                                not label
+                                and not _spawn_attempt
+                                and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
+                                and self._windows_amd_assumed
+                            ):
+                                _remember_windows_amd_limit(*self._windows_amd_assumed[:2])
                             if _did_rocm_retry and not _rocm_retry_undone:
                                 self._remember_bundle_only_rocm(binary)
                             if _grow_plain:
@@ -59569,6 +59737,27 @@ class LlamaCppBackend:
                                 run_cmd = _floored
                                 _did_keep_tail_retry = True
                                 continue
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and _startup_crashed
+                            and not _capability_crash
+                            and self._aborted_past_assumed_limit(
+                                _crashed_proc.returncode,
+                                "\n".join(self._stdout_lines),
+                                (gguf_size + (kv_cache_bytes or 0)) / (1024 * 1024),
+                            )
+                        ):
+                            logger.warning(
+                                "llama-server aborted during startup (exit code %s) without naming a "
+                                "cause. Windows may keep less memory for this GPU than its driver "
+                                "reports: planning again with %d MiB. Crash log: %s",
+                                _crashed_proc.returncode,
+                                self._windows_amd_assumed[2],
+                                self._llama_log_path,
+                            )
+                            self._kill_process()
+                            raise _AssumedLimitPlan
                         if (
                             not _did_ubatch_retry
                             and _startup_crashed
@@ -65536,7 +65725,7 @@ class LlamaCppBackend:
         from core.inference.chat_template_helpers import turns_the_template_takes
 
         if "messages" in payload:
-            payload = self._with_thoughts_that_fit(payload)
+            payload = _with_thoughts_that_fit(self, payload)
             template = getattr(self, "_chat_template_override", None) or getattr(
                 self, "_chat_template", None
             )
@@ -66819,12 +67008,8 @@ class LlamaCppBackend:
         """Streams a chat completion via /v1/chat/completions; yields cumulative text."""
         if not self.is_loaded:
             raise RuntimeError("llama-server is not loaded")
-        if (
-            preserve_thinking is None
-            and context_overflow == "truncate_oldest"
-            and getattr(self, "_adds_earlier_thoughts", False)
-        ):
-            preserve_thinking = True
+        if preserve_thinking is None and context_overflow == "truncate_oldest":
+            preserve_thinking = getattr(self, "_adds_earlier_thoughts", False) or None
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -67813,12 +67998,8 @@ class LlamaCppBackend:
         if _incoming_digests is not None:
             messages = _splice_live_tool_turns(thread_id, messages, _incoming_digests, _model_key)
         _caller_promote_reasoning_only = promote_reasoning_only
-        if (
-            preserve_thinking is None
-            and context_overflow == "truncate_oldest"
-            and getattr(self, "_adds_earlier_thoughts", False)
-        ):
-            preserve_thinking = True
+        if preserve_thinking is None and context_overflow == "truncate_oldest":
+            preserve_thinking = getattr(self, "_adds_earlier_thoughts", False) or None
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
@@ -73340,9 +73521,7 @@ class LlamaCppBackend:
         cancel_event = None,
     ) -> int:
         """The prompt size every fit, recall and size probe uses; raises when it cannot be counted."""
-        reasoning_kw = self._with_thoughts_that_fit(
-            {"messages": messages, "tools": tools, "chat_template_kwargs": reasoning_kw}
-        )["chat_template_kwargs"]
+        reasoning_kw = _switch_for_thoughts_that_fit(self, messages, tools, reasoning_kw)
         return self.count_chat_tokens(
             self._countable_messages(messages),
             None,

@@ -1,18 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Route notebook `%pip` / `%uv` / `python -m pip` installs through the shim.
-
-The PATH shim only intercepts `!pip` shell cells, but `%pip` runs pip in-process and
-`python -m pip` runs it as a module. `%pip` / `%pip3` / `%uv` are re-registered as
-line magics that delegate to the shell -- overriding the MAGIC, not rewriting cell
-text, so a `%pip` inside a string is untouched -- and an input transformer rewrites
-an explicit `!python -m pip` line to `!pip`.
-"""
+"""Route `%pip`, `%uv` and `python -m pip` through the PATH shim."""
 
 import re
 
-# Matches the raw cell (IPython expands {sys.executable} later): braced, quoted, bare paths.
 _PY_M_PIP = re.compile(
     r"""^(\s*)!\s*
     (?:
@@ -28,12 +20,12 @@ _PY_M_PIP = re.compile(
 
 
 def _rewrite_python_dash_m(lines):
-    """`!python -m pip install X` -> `!pip install X`, which hits the PATH shim."""
+    """`!python -m pip install X` -> `!pip install X`"""
     try:
         out = []
         for line in lines:
             body = line.rstrip("\n")
-            tail = line[len(body) :]  # keep the trailing newline(s)
+            tail = line[len(body) :]
             m = _PY_M_PIP.match(body)
             if m:
                 out.append(m.group(1) + "!" + m.group(2) + m.group(3) + tail)
