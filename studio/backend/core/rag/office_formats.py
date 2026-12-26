@@ -470,8 +470,11 @@ _GENERAL = object()
 def _apply_section(value: float, plan) -> str | None:
     if plan is _GENERAL:
         return _number(value)
-    if plan is None or isinstance(plan, str):
-        return plan
+    if plan is None:
+        return None
+    sign = "-" if value < 0 else ""
+    if isinstance(plan, str):
+        return sign + plan
     (
         prefix,
         suffix,
@@ -488,7 +491,7 @@ def _apply_section(value: float, plan) -> str | None:
         exp_digits,
         inserts,
     ) = plan
-    value = _shift(_shown(value), 2 * len(percent) - 3 * thousands)
+    value = _shift(_shown(abs(value)), 2 * len(percent) - 3 * thousands)
     power = 0
     if sign_style:
         if value:
@@ -498,6 +501,9 @@ def _apply_section(value: float, plan) -> str | None:
             power += width if hashed else 1
         value = _shift(value, -power)
     digits = _round(value, places)
+    # Excel omits the automatic minus when the displayed digits round to zero.
+    if sign and not digits.strip("0."):
+        sign = ""
     int_part, _, frac_part = digits.partition(".")
     while len(frac_part) > required and frac_part.endswith("0"):
         frac_part = frac_part[:-1]
@@ -515,7 +521,7 @@ def _apply_section(value: float, plan) -> str | None:
     if sign_style:
         exp_sign = "-" if power < 0 else ("+" if sign_style == "+" else "")
         text += f"E{exp_sign}{str(abs(power)).zfill(exp_digits)}"
-    return prefix + text + percent + suffix
+    return sign + prefix + text + percent + suffix
 
 
 def _number_plan(code: str):
@@ -544,8 +550,7 @@ def _apply_number(value: float, plan) -> str | None:
         return _apply_section(-value, plan[1])
     if value == 0 and len(plan) > 2:
         return _apply_section(0.0, plan[2])
-    text = _apply_section(abs(value), plan[0])
-    return None if text is None else ("-" + text if value < 0 else text)
+    return _apply_section(value, plan[0])
 
 
 _NUMBER_ERRORS = (ArithmeticError, ValueError, decimal.InvalidOperation)
