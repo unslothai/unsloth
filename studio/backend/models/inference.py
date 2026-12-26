@@ -6018,6 +6018,18 @@ class DiffusionGenerateRequest(BaseModel):
         description = "What the gallery lists the image under, when `prompt` also tells the model how to read the "
         "picture (drawn marks, a flat backdrop). The full prompt is then kept as enhanced_prompt.",
     )
+    source_image: Optional[str] = Field(
+        None,
+        max_length = 32 * 1024 * 1024,
+        description = "The picture before notes were drawn on it or its canvas was enlarged, kept as the original "
+        "when init_image is not it. Unused with source_image_id.",
+    )
+    temporary_chat: Optional[str] = Field(
+        None,
+        max_length = 128,
+        description = "Id of the unsaved chat the picture was opened in (empty before its first message). The "
+        "result is listed nowhere until that chat is saved.",
+    )
     live_preview: Optional[bool] = Field(
         None,
         description = "Stream a small live preview of the image while it denoises (generate-progress "
@@ -6572,7 +6584,10 @@ class GalleryFlagsPatch(BaseModel):
 
 class GalleryCopyRequest(BaseModel):
     image: str = Field(
-        ..., max_length = 32 * 1024 * 1024, description = "Base64/data-URL picture to save"
+        # Any 4096 px picture as a PNG: a lossy one would change what the edit left alone.
+        ...,
+        max_length = 96 * 1024 * 1024,
+        description = "Base64/data-URL picture to save",
     )
     workflow: Literal["resize", "cutout", "markup", "erase"] = Field(
         ...,
@@ -6581,6 +6596,16 @@ class GalleryCopyRequest(BaseModel):
     prompt: str = Field("", max_length = 20_000, description = "The title it is listed under")
     source_image_id: Optional[str] = Field(
         None, description = "Gallery id of the picture it was made from"
+    )
+    source_image: Optional[str] = Field(
+        None,
+        max_length = 32 * 1024 * 1024,
+        description = "The picture it was made from, kept as the original when that is not in the gallery",
+    )
+    temporary_chat: Optional[str] = Field(
+        None,
+        max_length = 128,
+        description = "Id of the unsaved chat the picture was opened in (empty before its first message)",
     )
 
 

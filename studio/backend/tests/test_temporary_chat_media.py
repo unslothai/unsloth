@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
+import io
 import json
 import os
 import threading
@@ -133,6 +135,43 @@ def test_an_edit_of_a_temporary_chats_picture_is_that_chats_too(isolated, monkey
 
     save_chat()
     assert set(listed("image")) == {"public", "private", "edited", "edited again"}
+
+
+@pytest.mark.parametrize("chat", ["chat-1", ""])
+def test_an_edit_made_in_the_viewer_of_a_temporary_chat_is_held_with_it(
+    engine, server_loop, isolated, chat
+):
+    def png(color):
+        out = io.BytesIO()
+        Image.new("RGB", (64, 64), color).save(out, format = "PNG")
+        return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
+
+    kept = {"workflow": "markup", "image": png("red"), "source_image": png("blue")}
+    drawn = {"prompt": "drawn", "width": 256, "height": 256}
+
+    async def edit(**where):
+        copy = inference.GalleryCopyRequest(prompt = "marked", **kept, **where)
+        ask = inference.DiffusionGenerateRequest(**drawn, **where)
+        saved = await inference.save_gallery_copy(copy, current_subject = "unsloth")
+        request = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+        made = await inference.generate_diffusion_image(ask, request, current_subject = "unsloth")
+        queue = inference._get_image_queue()
+        job = await inference.enqueue_diffusion_image(ask, current_subject = "unsloth")
+        while queue.get("owner", job.id) is None or not queue.jobs("owner")[-1].finished_at:
+            await asyncio.sleep(0.01)
+        return saved, made.images[0], queue.jobs("owner")[-1]
+
+    saved, _, job = asyncio.run_coroutine_threadsafe(edit(temporary_chat = chat), server_loop).result(
+        30
+    )
+    assert job.error is None
+    assert listed("image") == []
+    original = Image.open(image_gallery.source_image(saved.id, "init"))
+    assert original.getpixel((0, 0)) == (0, 0, 255)
+
+    if chat:
+        save_chat(chat)
+        assert sorted(listed("image")) == ["drawn", "drawn", "marked"]
 
 
 def test_a_normal_chats_picture_is_listed_at_once(

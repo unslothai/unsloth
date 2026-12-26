@@ -208,6 +208,8 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "connection_options",
         "source_image_id",
         "saved_prompt",
+        "source_image",
+        "temporary_chat",
         "snapback",
         "xy",
     }

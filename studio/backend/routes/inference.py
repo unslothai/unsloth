@@ -59224,9 +59224,11 @@ async def generate_diffusion_image(
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    return await _padded_for_page(
-        http_request, _generate_direct_image(request, http_request), label = "Image generation"
-    )
+    from core.inference import temporary_media
+    with temporary_media.made_in(request.temporary_chat):
+        return await _padded_for_page(
+            http_request, _generate_direct_image(request, http_request), label = "Image generation"
+        )
 
 
 async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
@@ -59458,7 +59460,7 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
         return {"init": {"id": source_id}} if source_id else None
     return image_sources.record(
         image_gallery.gallery_dir(),
-        init_image = request.init_image,
+        init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
         marks = request.localized_edit.image if request.localized_edit is not None else None,
@@ -60046,9 +60048,10 @@ async def save_gallery_copy(
     request: GalleryCopyRequest, current_subject: str = Depends(get_current_subject)
 ):
     """Keep a picture the browser finished (cropped, cut out, drawn on, patched). Nothing is generated."""
-    from core.inference import image_gallery
+    from core.inference import image_gallery, image_sources, temporary_media
     from core.inference.diffusion import decode_b64_image
 
+    @image_sources.saving()
     def _save() -> dict:
         image = decode_b64_image(request.image, mode = "RGBA")
         if image.getchannel("A").getextrema() == (255, 255):
@@ -60056,6 +60059,11 @@ async def save_gallery_copy(
         source_id = request.source_image_id
         if source_id and image_gallery.owned_image_path(source_id) is None:
             source_id = None
+        sources = image_sources.record(
+            image_gallery.gallery_dir(),
+            init_image = request.source_image or ("" if source_id else None),
+            init_id = source_id,
+        )
         return image_gallery.save(
             image,
             {
@@ -60068,12 +60076,13 @@ async def save_gallery_copy(
                 "engine": None,
                 "workflow": request.workflow,
                 "created_at": time.time(),
-                **({"sources": {"init": {"id": source_id}}} if source_id else {}),
+                **({"sources": sources} if sources else {}),
             },
         )
 
     try:
-        return GalleryImage(**await asyncio.to_thread(_save))
+        with temporary_media.made_in(request.temporary_chat):
+            return GalleryImage(**await asyncio.to_thread(_save))
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
     except OSError as exc:
@@ -61577,7 +61586,7 @@ async def _run_queued_image_job(job) -> list[str]:
         DiffusionModelReplacedError,
         pin_checkpoint,
     )
-    from core.inference import finished_images, media_keepwarm
+    from core.inference import finished_images, media_keepwarm, temporary_media
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.image_queue import JobCancelled
@@ -61605,6 +61614,7 @@ async def _run_queued_image_job(job) -> list[str]:
                 generation_ticket(job.ticket),
                 pin_checkpoint(job.load[1]),
                 finished_images.ids_kept_in(job.image_ids),
+                temporary_media.made_in(job.request.temporary_chat),
             ):
                 response = await _generate_diffusion_image_core(
                     job.request, job.load[0], queue_job = job if job.pair is not None else None
