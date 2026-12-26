@@ -127,6 +127,39 @@ def test_a_ram_copy_made_during_a_render_changes_too(files, monkeypatch):
     assert all(torch.equal(copies[p], w) and torch.equal(p, w) for p, w in zip(_b(net), want))
 
 
+@pytest.mark.parametrize("policy", ["model", "top"])
+def test_a_denoiser_a_stopped_clip_left_on_the_card(files, policy):
+    from core.inference import diffusion_memory as dm
+
+    net = _fresh([(files[0], 1.0)])
+    if policy == "model":
+        hook = types.SimpleNamespace(init_hook = lambda m: m, pre_forward = lambda m, *a, **k: (a, k))
+        dm._wrap_cpu_offload_hook(hook, net)
+        host = net.__dict__[dm._KEEP_ATTR]["host"]
+    else:
+        group = types.SimpleNamespace(
+            cpu_param_dict = {},
+            stream = None,
+            onload_device = torch.device("cuda"),
+            modules = [net],
+            parameters = [],
+            buffers = [],
+        )
+        hook = types.SimpleNamespace(group = group)
+        net._diffusers_hook = types.SimpleNamespace(get_hook = lambda name: hook)
+        assert dm._skip_top_level_copy_back(net)
+        host = getattr(group, dm.TOP_GROUP_HOST_ATTR)
+    kept = [v for k, v in host.items() if any(v.data_ptr() == p.data_ptr() for p in _b(net))]
+    assert len(kept) == 3
+    for p in _b(net):
+        p.data = p.data.clone()
+    video_lora.rescale_side_branch_(net, [(files[0], 0.4)], family = H3)
+    want = _b(_fresh([(files[0], 0.4)]))
+    assert all(torch.equal(p, w) for p, w in zip(_b(net), want))
+    assert all(any(torch.equal(k, w) for w in want) for k in kept)
+    assert not any(k.data_ptr() == p.data_ptr() for k in kept for p in _b(net))
+
+
 def test_strength_0_is_the_model_without_the_lora_and_comes_back(files):
     start = [(files[0], 0.6), (files[1], 1.0)]
     net = _fresh(start)
@@ -170,7 +203,6 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
     # A merged LoRA has no side branch to change.
     merged = types.SimpleNamespace(transformer = _net())
     assert video_lora.strength_change_files(merged, REQUEST, specs, baked) is None
-    # A GGUF branch records no source, so the page must offer a reload.
     gguf = types.SimpleNamespace(transformer = _fresh(held))
     video_lora.mark_baked(gguf, baked, specs)
     assert video_lora.lora_fuse_status(gguf) == video_lora.LORA_FUSE_SIDE_BRANCH

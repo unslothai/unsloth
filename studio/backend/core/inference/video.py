@@ -925,6 +925,18 @@ def _video_comfy_key_map(fam: Any) -> Any:
     return None
 
 
+def _local_file_mark(repo_id: str, filename: Optional[str]) -> Optional[tuple[int, int]]:
+    """Size and time of a local checkpoint: one exported again is another model. None for a Hub pick."""
+    try:
+        root = Path(repo_id).expanduser()
+        if not (filename or root.is_file()):
+            return None
+        st = (root if root.is_file() else root / str(filename)).stat()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return (st.st_size, st.st_mtime_ns)
+
+
 def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
     if getattr(fam, "name", None) != "minimax-h3" or pipe is None:
         return default_steps
@@ -7995,10 +8007,13 @@ def _memory_levers_key(state: Any) -> dict[str, str]:
         getattr(state, "pipe", None), getattr(state, "offload_policy", None)
     )
     key = {"memory_levers": levers} if levers else {}
-    # Kept beside a GGUF, a LoRA streams with its blocks: a peak covers only loads with the same ones.
-    loras = video_lora.baked_lora_specs(getattr(state, "pipe", None))
+    # Kept beside a GGUF, a LoRA streams with its blocks, switched off too: a peak covers only loads with the same ones.
+    pipe = getattr(state, "pipe", None)
+    loras = video_lora.held_loras(pipe)
     if loras and getattr(state, "kind", None) == "gguf":
-        key["loras"] = "|".join(sorted(str(spec["id"]) for spec in loras))
+        key["loras"] = "|".join(sorted(loras)) + (
+            "" if video_lora.baked_lora_names(pipe) else "|off"
+        )
     return key
 
 
@@ -9362,6 +9377,7 @@ class VideoBackend:
         # Keep the request as asked: auto card and precision can settle differently next to the resident model.
         lora_request = (
             (repo_id, resolve_video_model_kind(gguf_filename, model_kind), family_override),
+            (gguf_filename, base_repo, _local_file_mark(repo_id, gguf_filename)),
             (h3_task, tuple(gpu_ids or ()), memory_mode, speed_mode, bool(allow_oversized_load)),
             (transformer_quant, text_encoder_quant, attention_backend, int8_policy),
             (transformer_cache, transformer_cache_threshold),
@@ -16564,6 +16580,11 @@ class VideoBackend:
                     logger = logger,
                 ),
             )
+            if baked_loras and kind == "gguf":
+                # After the placement and the replica above: both decide whether a strength can change in place.
+                video_lora.record_packed_source(
+                    pipe, _lora_request, lora_specs, [e[1] for e in baked_loras], target = target
+                )
             # Opt-in via UNSLOTH_DIFFUSION_BG_COMPILE=1; off by default so rendering the same seed twice repeats.
             from . import diffusion_bg_compile as bg_compile
 
@@ -16866,7 +16887,7 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes or drops LoRAs to the resident H3 build; False: load as usual."""
+        """Apply a load that only changes LoRA strengths or drops LoRAs to the resident build; False: load as usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None or not video_lora.names_side_branch(state.pipe, loras):
