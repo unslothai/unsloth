@@ -71,7 +71,7 @@ def _fp8(weight, bias):
     quant = pytest.importorskip("torchao.quantization")
     layer = _dense(weight, bias)
     try:
-        quant.quantize_(layer, quant.Float8WeightOnlyConfig(version = 2))
+        quant.quantize_(layer, quant.Float8WeightOnlyConfig(set_inductor_config = False, version = 2))
     except (AttributeError, TypeError) as exc:
         pytest.skip(reason = f"this torchao has no such fp8 weight: {exc}")
     return layer
