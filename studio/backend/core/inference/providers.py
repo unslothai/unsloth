@@ -298,6 +298,9 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "supports_tool_calling": False,
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
+        "extra_headers": {
+            "X-Pplx-Integration": "unsloth-studio",
+        },
         "body_omit": ("presence_penalty",),
     },
     "cohere": {
