@@ -3353,9 +3353,8 @@ def matmul_lora(
     )
     fp8 = isinstance(W, Float8Tensor) or W.dtype == torch.float8_e4m3fn
     if lora_first and fp8 and not _is_compiling() and X.shape[0] <= _FP8_FEW_ROWS:
-        lora_first = (
-            False  # decoding: few rows have faster kernels (compiled: decided in fp8_linear_add)
-        )
+        # Decoding: few rows have faster kernels. A compiled step decides it inside fp8_linear_add.
+        lora_first = False
     if lora_first and fp8:
         XA, Bt = _lora_factors(X, A, B, XA, dtype)
         codes, scale, block_n, block_k = _fp8_add_operands(W, W_quant)

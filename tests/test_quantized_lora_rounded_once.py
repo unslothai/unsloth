@@ -14,17 +14,16 @@ N, K, M = 256, 384, 2048
 KINDS = ["row", "block", "tensor", "torchao_row", "torchao_block"]
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse = True)
 def no_fp8_kernels(monkeypatch):
     # The FP8 backward asks for a Triton kernel unless the card cannot run it.
     from unsloth.kernels import fp8
-
     monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *_a, **_k: True)
 
 
 def _quantize(w, kind):
     if kind.endswith("row"):
-        amax = w.abs().amax(1, keepdim=True)
+        amax = w.abs().amax(1, keepdim = True)
     elif kind == "tensor":
         amax = w.abs().amax().view(1, 1)
     else:
@@ -37,12 +36,12 @@ def _quantize(w, kind):
     return (w / full).to(E4M3), scale
 
 
-def _base(kind, seed=0):
+def _base(kind, seed = 0):
     """(weight, quant state) as the LoRA kernels get them, and the same weight in 16 bit."""
-    w = torch.randn(N, K, generator=torch.Generator().manual_seed(seed)) * 0.02
+    w = torch.randn(N, K, generator = torch.Generator().manual_seed(seed)) * 0.02
     codes, scale = _quantize(w, kind)
     if not kind.startswith("torchao"):
-        dense = U.fast_dequantize(codes, scale, dtype=torch.bfloat16)
+        dense = U.fast_dequantize(codes, scale, dtype = torch.bfloat16)
         return codes, scale, dense
     if U.Float8Tensor is type(None):
         pytest.skip("this torchao has no Float8Tensor")
@@ -55,11 +54,11 @@ def _base(kind, seed=0):
     return base, None, base.dequantize()
 
 
-def _tensors(dense, seed=1):
+def _tensors(dense, seed = 1):
     g = torch.Generator().manual_seed(seed)
-    x = torch.randn(1, M, K, generator=g).to(torch.bfloat16)
-    dy = (torch.randn(1, M, N, generator=g) * 1e-3).to(torch.bfloat16)
-    A, B = torch.randn(8, K, generator=g), torch.randn(N, 8, generator=g)
+    x = torch.randn(1, M, K, generator = g).to(torch.bfloat16)
+    dy = (torch.randn(1, M, N, generator = g) * 1e-3).to(torch.bfloat16)
+    A, B = torch.randn(8, K, generator = g), torch.randn(N, 8, generator = g)
     # LoRA product at 0.02% of the weight's norm: under half a bf16 step of the base output.
     B *= 0.0002 * dense.float().norm() / (B @ A).norm()
     return x, dy, *(t.to(torch.bfloat16).requires_grad_(True) for t in (A, B))
@@ -105,7 +104,7 @@ def test_the_backward_does_not_use_addmm_on_the_fp8_weight(kind, monkeypatch):
     _refuse_addmm_on_fp8(monkeypatch)
     got = _run(W, state, A, B, x, dy)
     want = dy.float() @ dense.float() + (dy.float() @ B.detach().float()) @ A.detach().float()
-    torch.testing.assert_close(got[1].float(), want, rtol=0.02, atol=1e-6)
+    torch.testing.assert_close(got[1].float(), want, rtol = 0.02, atol = 1e-6)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -121,7 +120,7 @@ def test_attention_backward(kind, monkeypatch):
     want = grads(dense, None)
     _refuse_addmm_on_fp8(monkeypatch)
     for a, b in zip(grads(W, state), want):
-        torch.testing.assert_close(a, b, rtol=0.03, atol=1e-4)
+        torch.testing.assert_close(a, b, rtol = 0.03, atol = 1e-4)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -136,24 +135,24 @@ def test_mlp_backward_through_the_down_projection(kind):
         B.t(),
         A.t(),
         1.0,
-        use_global_buffer=False,
+        use_global_buffer = False,
     )
-    want = U.matmul_lora(dy[0], dense.t(), None, B.t(), A.t(), 1.0, use_global_buffer=False)
-    torch.testing.assert_close(got, want, rtol=0.01, atol=1e-6)
+    want = U.matmul_lora(dy[0], dense.t(), None, B.t(), A.t(), 1.0, use_global_buffer = False)
+    torch.testing.assert_close(got, want, rtol = 0.01, atol = 1e-6)
 
 
 def test_what_keeps_the_old_order(monkeypatch):
     W, state, _ = _base("row")
-    assert U._lora_fused_ok(W, state, torch.bfloat16, fp8=True)
-    assert not U._lora_fused_ok(W, state, torch.float16, fp8=True)
+    assert U._lora_fused_ok(W, state, torch.bfloat16, fp8 = True)
+    assert not U._lora_fused_ok(W, state, torch.float16, fp8 = True)
     monkeypatch.setattr(U, "LORA_FUSED_PASSES", False)  # GRPO with vLLM: round like vLLM does
-    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8=True)
+    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8 = True)
     monkeypatch.undo()
     W.input_scale_ub = torch.ones(1)
-    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8=True)
+    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8 = True)
     del W.input_scale_ub
     assert not U._lora_fused_ok(
-        W, state[: N // 2], torch.bfloat16, fp8=True
+        W, state[: N // 2], torch.bfloat16, fp8 = True
     )  # scales of another weight
 
 
@@ -172,7 +171,7 @@ def test_the_block_kernel_adds_the_lora_itself(rank, monkeypatch):
         scale,
         block,
         output_dtype,
-        lora=None,
+        lora = None,
     ):
         seen.append((output_dtype, None if lora is None else lora[1] is not None))
         x = codes.float() * x_scale.repeat_interleave(128, 1)
@@ -198,7 +197,7 @@ def test_the_block_kernel_adds_the_lora_itself(rank, monkeypatch):
     codes, scale, _ = _base("block")
     x = _tensors(codes)[0][0]
     g = torch.Generator().manual_seed(2)
-    XA, Bt = (torch.randn(*shape, generator=g).bfloat16() for shape in ((M, rank), (rank, N)))
+    XA, Bt = (torch.randn(*shape, generator = g).bfloat16() for shape in ((M, rank), (rank, N)))
     codes_x, scale_x = quant(x, 128)
     folded = rank <= 64
     lora = (XA, Bt, 0.5) if folded else (0.5 * XA @ Bt, None, 1.0)
@@ -209,8 +208,8 @@ def test_the_block_kernel_adds_the_lora_itself(rank, monkeypatch):
     torch.testing.assert_close(
         out.as_subclass(torch.Tensor),
         exact.bfloat16(),
-        rtol=0 if folded else 0.01,
-        atol=0 if folded else 0.1,
+        rtol = 0 if folded else 0.01,
+        atol = 0 if folded else 0.1,
     )
 
 
@@ -223,12 +222,12 @@ def test_generation_and_cards_with_a_faster_block_kernel_keep_the_old_order(monk
         U, "fp8_linear_add", lambda X, *rest: calls.append(X.shape[0]) or real(X, *rest)
     )
     for rows in (1, 16, 17, 64, 65):
-        U.matmul_lora(x[0, :rows], W, state, A, B, 1.0, use_global_buffer=False)
+        U.matmul_lora(x[0, :rows], W, state, A, B, 1.0, use_global_buffer = False)
     assert calls == [65]
     monkeypatch.setattr(U, "_FP8_BLOCK_ADD", False)
-    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8=True)
+    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8 = True)
     row, row_state, _ = _base("row")
-    assert U._lora_fused_ok(row, row_state, torch.bfloat16, fp8=True)
+    assert U._lora_fused_ok(row, row_state, torch.bfloat16, fp8 = True)
 
 
 @pytest.mark.parametrize("kind", ["row", "block", "tensor"])
@@ -247,13 +246,13 @@ def test_few_rows_in_a_compiled_step_use_the_kernels_of_decoding(kind, monkeypat
         X, XA, Bt = x[0, :rows], (x[0, :rows] @ A.t()).detach(), B.t().detach()
         out = fp8.fp8_linear_add(X, codes, scale, XA, Bt, 0.5)
         if rows <= 64:
-            assert torch.equal(out, real(X, codes, scale).addmm_(XA, Bt, alpha=0.5))
+            assert torch.equal(out, real(X, codes, scale).addmm_(XA, Bt, alpha = 0.5))
     assert calls == [17, 64]
 
 
 def _int4(monkeypatch):
-    dense = (torch.randn(N, K, generator=torch.Generator().manual_seed(4)) * 0.02).bfloat16()
-    packed = torch.zeros(N, K // 8, dtype=torch.int32)
+    dense = (torch.randn(N, K, generator = torch.Generator().manual_seed(4)) * 0.02).bfloat16()
+    packed = torch.zeros(N, K // 8, dtype = torch.int32)
     state = U.Int4QuantState(None, None, None, (N, K), 4, 32, torch.bfloat16)
     state.training = True
     # The decoder needs a GPU.
@@ -266,10 +265,10 @@ def test_small_lora_on_an_int4_base(monkeypatch):
     W, state, dense = _int4(monkeypatch)
     x, dy, A, B = _tensors(dense)
     for a, b in zip(_run(W, state, A, B, x, dy), _run(dense, None, A, B, x, dy)):
-        torch.testing.assert_close(a, b, rtol=0, atol=0)
+        torch.testing.assert_close(a, b, rtol = 0, atol = 0)
 
 
 def test_int4_outside_training_keeps_its_own_kernel(monkeypatch):
     W, state, _ = _int4(monkeypatch)
     state.training = False
-    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8=True)
+    assert not U._lora_fused_ok(W, state, torch.bfloat16, fp8 = True)
