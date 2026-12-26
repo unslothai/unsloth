@@ -11274,9 +11274,10 @@ def _windows_igpu_spill_maps_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
-_WINDOWS_APU_DIRECT_IO_ENV = "UNSLOTH_WINDOWS_APU_DIRECT_IO"
-# Less free fixed graphics memory than this was not measured.
+# Less fixed graphics memory than this was not measured.
 _WINDOWS_APU_FIXED_MEMORY_MIN_MIB = 16 * 1024
+# Windows and its apps hold about 1.5 GiB of it; more is another model, also not measured.
+_WINDOWS_APU_OTHERS_MAX_MIB = 4 * 1024
 
 
 def _fitter_caps_unified_free(binary: Optional[str]) -> bool:
@@ -31389,51 +31390,56 @@ class LlamaCppBackend:
             logger.debug("Host lock pricing skipped.", exc_info = True)
             return False
 
-    def _windows_apu_stages_past_ram(
+    def _windows_apu_lazy_table_flags(
         self,
         cmd: list,
         env: Optional[Mapping[str, str]],
         *,
         model_path: Optional[str],
         binary: Optional[str],
+        caps: Optional[Mapping[str, object]],
         avail_mib: Optional[int],
-    ) -> bool:
-        """Whether an AMD APU on Windows loads every layer into its fixed graphics memory, where the
-        weights fit, while they are larger than the free RAM.
+    ) -> list[str]:
+        """``--lazy-mode on`` on an AMD APU under Windows when the model is larger than the free RAM
+        but fits its fixed graphics memory: auto is off there and copies the lookup table into RAM.
 
-        Windows keeps what the CPU writes there in RAM first, next to the file cache. Qwen4-35B-A3B
-        (36 GB) on Strix Halo with 32 GB of RAM: ready after 75 to 689 s, 26 s with direct reads,
-        71 to 75 s mapped."""
+        Qwen4-35B-A3B (36 GB, 11 GB of it the table) on Strix Halo with 32 GB of RAM: first answer
+        after 31 s instead of 39 s, with 10 GiB more RAM free."""
         if (
             sys.platform != "win32"
             or not (model_path and avail_mib)
-            or _env_switch_off(_WINDOWS_APU_DIRECT_IO_ENV)
             or not load_mode_left_auto(cmd, env)
-            # Direct reads copy a layer on the CPU into RAM.
             or not self._argv_offloads_every_layer(cmd, env)
         ):
-            return False
+            return []
         try:
             weights_mib = self._gguf_read_bytes(model_path) / 1024**2
-            if weights_mib <= avail_mib or not self._vulkan_targets_are_amd_igpus(binary):
-                return False
-            needed_mib = max(weights_mib, _WINDOWS_APU_FIXED_MEMORY_MIN_MIB)
+            flags = self._paged_lookup_table_flags(model_path, caps, cmd, env)
+            if (
+                not flags
+                or weights_mib <= avail_mib
+                or not self._vulkan_targets_are_amd_igpus(binary)
+            ):
+                return []
             fixed_mib = (self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) / 1024**2
-            if fixed_mib < needed_mib:
-                return False
-            # Windows moves idle models to the RAM, where "Dedicated Usage" no longer counts them.
+            if fixed_mib < _WINDOWS_APU_FIXED_MEMORY_MIN_MIB:
+                return []
+            # "Dedicated Usage" misses an idle model that Windows moved to the RAM.
             held = self._igpu_dedicated_used_bytes("Total Committed")
-            if held is None or fixed_mib - held / 1024**2 < needed_mib:
-                return False
+            if held is None:
+                return []
+            held_mib = held / 1024**2
+            if held_mib > _WINDOWS_APU_OTHERS_MAX_MIB or fixed_mib - held_mib < weights_mib:
+                return []
         except Exception as e:  # noqa: BLE001 -- unread hardware keeps the launch as it is
-            logger.debug("Could not tell whether to read past the file cache on this APU: %s", e)
-            return False
+            logger.debug("Lookup tables: could not price this APU: %s", e)
+            return []
         logger.info(
-            "Load mode: the model is larger than the free RAM but fits the graphics memory, so it "
-            "is read past the file cache (%s=0 turns this off).",
-            _WINDOWS_APU_DIRECT_IO_ENV,
+            "Lookup tables: %s, the model is larger than the free RAM (--lazy-mode off in the "
+            "extra arguments keeps the table in RAM).",
+            " ".join(flags),
         )
-        return True
+        return flags
 
     def _page_an_oversized_unmapped_load(
         self,
@@ -42624,7 +42630,7 @@ class LlamaCppBackend:
         if self._fit_load_mode_flags:
             replay = _without_subsequence(replay, self._fit_load_mode_flags)
             logger.info(
-                "Load mode: dropping Studio's own --load-mode for the CPU "
+                "Load mode: dropping the fit's --load-mode none for the CPU "
                 "fallback; it runs entirely from host RAM."
             )
         replay = self._drop_managed_lazy_mode(replay, "CPU fallback")
@@ -59143,23 +59149,18 @@ class LlamaCppBackend:
                     device_list = False,
                     integrated_gpu_ids = _vulkan_igpu_ids,
                 )
-                if (
-                    _launch_auto_unmapped
-                    and is_vulkan_backend
-                    and self._windows_apu_stages_past_ram(
-                        cmd,
-                        env,
-                        model_path = model_path,
-                        binary = binary,
-                        avail_mib = self._launch_host_reading[0],
-                    )
-                ):
-                    # Every retry that gives up this placement drops these flags.
-                    self._fit_load_mode_flags = list(MANAGED_DIO_FLAGS)
-                    cmd = [*cmd, *MANAGED_DIO_FLAGS]
-                    cmd += self._paged_lookup_table_flags(model_path, server_caps, cmd, env)
-                    self._record_memory_state(cmd, env)
-                    _mem_policy_for_cmd = _snapshot_policy_for_cmd()
+                if _launch_auto_unmapped and is_vulkan_backend:
+                    cmd = [
+                        *cmd,
+                        *self._windows_apu_lazy_table_flags(
+                            cmd,
+                            env,
+                            model_path = model_path,
+                            binary = binary,
+                            caps = server_caps,
+                            avail_mib = self._launch_host_reading[0],
+                        ),
+                    ]
                 _paged_headroom = []
                 _ctx_halve_floor = _CTX_HALVE_FLOOR
                 _paged_headroom_mib = self._paged_fit_headroom_mib(
@@ -59389,7 +59390,7 @@ class LlamaCppBackend:
                         # Tee llama-server output to a log; label and attempt index stop same-second respawns clobbering it.
                         self._record_memory_state(stripped, env)
                         logger.info(
-                            "Load mode: dropping Studio's own --load-mode for the "
+                            "Load mode: dropping the fit's --load-mode none for the "
                             "--flash-attn off retry; the no-flash launch has a "
                             "footprint the fit did not price."
                         )
@@ -61089,7 +61090,7 @@ class LlamaCppBackend:
                                 # them carrying a --load-mode none they can no longer
                                 # name. Stripping an already-stripped argv is a no-op.
                                 logger.info(
-                                    "Load mode: dropping Studio's own --load-mode "
+                                    "Load mode: dropping the fit's --load-mode none "
                                     "for the --fit on retry; the fit it was derived "
                                     "from did not hold."
                                 )
@@ -61961,7 +61962,7 @@ class LlamaCppBackend:
                             cmd = _without_subsequence(cmd, self._fit_load_mode_flags)
                             self._fit_load_mode_flags = []
                             logger.info(
-                                "Load mode: dropping Studio's own --load-mode for "
+                                "Load mode: dropping the fit's --load-mode none for "
                                 "the arch-crash retry; it runs on a different device "
                                 "set than the fit was proved against."
                             )
@@ -62738,7 +62739,7 @@ class LlamaCppBackend:
                                     # stale reserving state forces a reload already satisfied.
                                     self._record_memory_state(_stripped_cpu_projector_cmd, env)
                                     logger.info(
-                                        "Load mode: dropping Studio's own --load-mode "
+                                        "Load mode: dropping the fit's --load-mode none "
                                         "for the CPU-projector retry; it moves the "
                                         "projector into host RAM the fit credited to VRAM."
                                     )
