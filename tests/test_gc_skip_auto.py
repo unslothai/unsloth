@@ -618,6 +618,45 @@ def test_auto_measures_every_mixer_of_a_hybrid_decoder(monkeypatch, names_kind):
     monkeypatch.undo()
 
 
+class _FlagOffInsideLayer(_FakeLayer):
+    """DeepSeek-V4.1: the layer's own checkpoint runs it with its flag off, and puts the flag back after."""
+
+    def __call__(self, hidden):
+        if not self.gradient_checkpointing:
+            return super().__call__(hidden)
+        self.gradient_checkpointing = False
+        held = self.memory["allocated"]
+        try:
+            return super().__call__(hidden)
+        finally:
+            self.gradient_checkpointing = True
+            self.memory["allocated"] = held
+
+
+@pytest.mark.parametrize("checkpointing", [True, False])
+def test_auto_plans_for_layers_whose_flag_is_off_while_they_run(monkeypatch, checkpointing):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 100 * gib)
+    model = _FakeModel([0], memory)
+    model.model.layers = torch.nn.ModuleList(_FlagOffInsideLayer(gib, memory) for _ in range(4))
+    for layer in model.model.layers:
+        layer.gradient_checkpointing = checkpointing
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    model(hidden)
+    for layer in model.model.layers:
+        layer(hidden)
+    model(hidden)
+    if checkpointing:
+        assert planner.non_reentrant and planner.layer_bytes == gib
+        assert planner.kept == [0, 1, 2, 3]
+        assert _checkpointed(model) == [False] * 4
+    else:
+        assert not planner.kept
+    monkeypatch.undo()
+
+
 def _hybrid_planned(
     monkeypatch,
     ns,

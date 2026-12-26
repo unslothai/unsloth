@@ -214,6 +214,7 @@ from ..tokenizer_utils import *
 from ..context_parallel import get_cp_manager
 from .vision import FastBaseModel, _is_text_seq2seq_config
 from .vision import (
+    _pin_device_to_decoder,
     _resolve_offload_embedding,
     gguf_input_embedding_on_host,
     offload_input_embedding,
@@ -5870,6 +5871,7 @@ class FastLlamaModel:
                     _offload_frozen_module_for_training(
                         model.get_input_embeddings(), DEVICE_TYPE_TORCH
                     )
+                    _pin_device_to_decoder(model.get_base_model(), "_unsloth_embedding_on_cpu")
 
                 if "lm_head" in new_target_modules:
                     print("Unsloth: Training lm_head in mixed precision to save VRAM")
@@ -6212,6 +6214,8 @@ class FastLlamaModel:
             if train_embed_tokens:
                 print("Unsloth: Offloading input_embeddings to disk to save VRAM")
                 offload_input_embeddings(model, temporary_location)
+                # The original table stays the first parameter, on the CPU.
+                _pin_device_to_decoder(model, "_unsloth_embedding_on_cpu")
 
             collect_garbage(after = clean_gpu_cache)
 
