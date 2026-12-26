@@ -246,6 +246,8 @@ def _tile(px):
 def test_the_decode_takes_tiles_that_fit_beside_the_image_model(engine_host, monkeypatch):
     assert engine_host(11000, gpu_mib = 5200) == SHARED + _tile(768)
     assert engine_host(7000) == SHARED + _tile(768)
+    # Shorter still: the smallest tiles, not one whole decode.
+    assert engine_host(4000) == SHARED + _tile(256)
 
 
 @pytest.mark.parametrize("ram_gb", [16, 64])

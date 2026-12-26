@@ -3589,7 +3589,7 @@ def _shared_gpu_vae_tile(
     except Exception as exc:  # noqa: BLE001 -- unread: sd.cpp retries a refused decode in tiles
         logger.debug("sd_cpp.vae_tile: shared memory unreadable: %s", exc)
         return ()
-    return ("--vae-tiling", "--vae-tile-size", str(tile)) if tile else ()
+    return ("--vae-tiling", "--vae-tile-size", str(tile or sd_cpp_args_mod.VAE_SMALL_TILE))
 
 
 def _with_mmap_when_ram_short(
