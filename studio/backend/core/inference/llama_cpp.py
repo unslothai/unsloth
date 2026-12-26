@@ -50202,8 +50202,7 @@ class LlamaCppBackend:
                         )
                     ):
                         _gm_with = _moe_resident_share_now()
-                        # A user-selected Q8 cache misses the Auto KV step's context protection.
-                        # Price lending before the prompt batch grows, with the drafter still present.
+                        # A chosen Q8 cache misses the Auto KV step's context protection. Priced with the drafter.
                         _protect_lending = (
                             _requested_kv == "q8_0"
                             and _moe_switch(_GEMMA_KEEP_LENDING_ENV) != "off"
@@ -50956,15 +50955,14 @@ class LlamaCppBackend:
                                         _full_fits,
                                         _all_moe_raise_ok,
                                     ) = _flashnext_q8_gates
-                            # Below twice the lent window the expert cache loses its backing.
-                            # Reuse the normal no-raise path and all later host and pin checks.
-                            _loses_lending = (
+                            # As for an Auto Q8 step: no larger micro-batch at the cost of context.
+                            _keeps_lending = (
                                 _protect_lending
                                 and _mtp_will_engage
                                 and _kept_ctx is not None
-                                and _kept_ctx < 2 * _KV_LEND_CELLS
+                                and _kept_ctx < _searched_ctx
                             )
-                            if _loses_lending:
+                            if _keeps_lending:
                                 _kept_ctx = None
                             if _kept_ctx is not None and _kept_ctx >= _searched_ctx:
                                 effective_ctx = _kept_ctx
@@ -51004,7 +51002,7 @@ class LlamaCppBackend:
                                     _compute_buffer_pipeline,
                                     _compute_buffer_tensor,
                                 ) = _pre_raise
-                                if _loses_lending:
+                                if _keeps_lending:
                                     logger.info(
                                         "Gemma 4: keeping %d tokens at micro-batch %d so the "
                                         "expert cache can borrow unused KV memory.",

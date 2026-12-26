@@ -187,6 +187,10 @@ def test_picked_q8_keeps_gemma_lending(tmp_path):
     profiles = {
         "picked": q8,
         "automatic": {"pin_oi_lib": True},
+        # Here the larger micro-batch still lends, but halves the context.
+        "picked_8000": {**q8, "free_mib": 8000},
+        "automatic_8000": {"pin_oi_lib": True, "free_mib": 8000},
+        "ubatch_on": {**q8, "env": {lc._MOE_SPILL_UBATCH_ENV: "1"}},
         "explicit_ctx": {**q8, "ctx": 32768},
         "slow_link": {**q8, "width": 4},
         "no_lend": {**q8, "env": {LEND: "0"}},
@@ -196,13 +200,19 @@ def test_picked_q8_keeps_gemma_lending(tmp_path):
     cells = [prefix + name for name in profiles] + [CELL.format(4, 32) + "picked"]
     switch = lc._GEMMA_KEEP_LENDING_ENV
     before, after = H.plan_variants(tmp_path, [(cells, {switch: "0"}), (cells, {})], profiles)
-    picked = prefix + "picked"
-    row, _, argv = after[picked]
-    assert int(H.flag(before[picked][2], "-c")) < 2 * lc._KV_LEND_CELLS
-    assert int(H.flag(argv, "-c")) >= 2 * lc._KV_LEND_CELLS
-    assert argv == before[prefix + "automatic"][2]
-    assert H.flag(argv, "--moe-cache-mib") == "auto"
-    assert row["env_added"][LEND] == "8192"
+
+    def ctx(plan):
+        return int(H.flag(plan[2], "-c"))
+
+    assert ctx(before[prefix + "picked"]) < 2 * lc._KV_LEND_CELLS
+    moved = {prefix + "picked": "automatic", prefix + "picked_8000": "automatic_8000"}
     for cell in cells:
-        if cell != picked:
-            assert before[cell][2] == after[cell][2]
+        if cell not in moved:
+            assert before[cell][2] == after[cell][2], cell
+            continue
+        row, _, argv = after[cell]
+        auto_row, _, auto_argv = before[prefix + moved[cell]]
+        assert ctx(before[cell]) < ctx(after[cell]), cell
+        assert argv == auto_argv and row["env_added"] == auto_row["env_added"], cell
+        assert H.flag(argv, "--moe-cache-mib") == "auto"
+        assert row["env_added"][LEND] == "8192"
