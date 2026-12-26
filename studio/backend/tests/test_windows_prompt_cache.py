@@ -218,7 +218,6 @@ def test_the_one_slot_cache_takes_no_rewind_points(launch, radeon, monkeypatch):
     after = win(launch, avail_mib = 9 * 1024, n_ctx = 12288, caps = caps)
     monkeypatch.setenv(SWITCH, "off")
     before = win(launch, avail_mib = 9 * 1024, n_ctx = 12288, caps = caps)
-    # Half of 9 GiB after the 2 GiB reserve and 1 GiB for the server.
     assert cache_ram_flags(after) == ["3072"]
     assert last(before, "--ctx-checkpoints") is not None
     assert last(after, "--ctx-checkpoints") == last(before, "--ctx-checkpoints")
