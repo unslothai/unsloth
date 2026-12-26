@@ -39,6 +39,12 @@ class _DiscreteProps:
     gcnArchName = ""
 
 
+@pytest.fixture(autouse = True)
+def _linux(monkeypatch):
+    """A driver total below the pool on Linux; test_spark_dedicated_memory.py has Windows."""
+    monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
+
+
 def _torch_module(props_by_ordinal) -> types.SimpleNamespace:
     def _get(ordinal):
         try:

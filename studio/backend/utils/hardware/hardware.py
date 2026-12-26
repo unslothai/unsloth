@@ -2790,6 +2790,12 @@ def _context_free_cuda_memory_info(
             # 10% slack for the driver-reserved framebuffer (#18732); partitions differ by GiBs.
             total_tolerance = max(total_bytes // 10, 1024 * 1024**2)
             if abs(driver_total_bytes - total_bytes) > total_tolerance:
+                if not IS_ROCM:
+                    row = dict(device)
+                    _reconcile_cuda_integrated_memory({"devices": [row]}, visible_ids)
+                    if row.get("vram_dedicated_gb") is not None:
+                        free_gb = device_free_vram_gb(row)
+                        return None if free_gb is None else int(free_gb * 1024**3)
                 logger.debug("Skipping whole-GPU VRAM telemetry for a partitioned GPU device")
                 break
             return _free_in_torch_scope(total_bytes, used_gb)
@@ -5670,6 +5676,106 @@ def _integrated_cuda_rows(
     return {k: td for k, td in inventory.items() if td.get("_cuda_integrated")}, key_field
 
 
+_NVIDIA_PCI_VENDOR_ID = 0x10DE
+
+
+def _windows_nvidia_adapter() -> tuple[Optional[int], Optional[float]]:
+    """(LUID, dedicated GiB) of the only NVIDIA adapter Windows counts; a second one cannot be told apart."""
+    if platform.system() != "Windows":
+        return None, None
+    records = _windows_amd_adapter_records_by_luid(_NVIDIA_PCI_VENDOR_ID) or {}
+    if len(records) > 1:
+        # The registry keeps the LUID of an earlier driver start.
+        samples = _windows_gpu_memory_samples("Dedicated Usage") or []
+        live = {_parse_adapter_luid(name) for name, _used in samples}
+        records = {luid: record for luid, record in records.items() if luid in live}
+    if len(records) != 1:
+        return None, None
+    ((luid, record),) = records.items()
+    dedicated = int(record.get("dedicated_memory_bytes") or 0)
+    return luid, round(dedicated / (1024**3), 2) if dedicated > 0 else None
+
+
+def _integrated_dedicated_gb(
+    cli_total_gb: Optional[float], pool_total_gb: Optional[float]
+) -> Optional[float]:
+    """GPU memory an RTX Spark keeps apart from RAM: Windows does not count it as RAM, nor does WSL. None elsewhere."""
+    if not pool_total_gb:
+        return None
+    windows = platform.system() == "Windows"
+    if not windows:
+        from utils.paths.path_utils import _is_wsl
+        if not _is_wsl():
+            return None
+    if windows and cli_total_gb is None:
+        cli_total_gb = _windows_nvidia_adapter()[1]
+    if not cli_total_gb or not _integrated_total_is_understated(cli_total_gb, pool_total_gb):
+        return None
+    return cli_total_gb
+
+
+def _apply_integrated_dedicated_memory(
+    dev: Dict[str, Any], dedicated_gb: float, total_gb: float
+) -> None:
+    """RAM in use is not card memory in use, and an unread card stays unknown."""
+    used_gb = dev.get("vram_used_gb")
+    shared_used_gb = 0.0
+    if platform.system() == "Windows":
+        luid = _windows_nvidia_adapter()[0]
+        if luid is not None:
+            names = (
+                ("Shared Usage",) if used_gb is not None else ("Dedicated Usage", "Shared Usage")
+            )
+            counted = _rocm_windows_adapter_memory_bytes(luid, names)
+            if counted is not None and used_gb is None:
+                used_gb = counted / (1024**3)
+            elif counted is not None:
+                shared_used_gb = counted / (1024**3)
+    dev["vram_total_gb"] = total_gb
+    dev["vram_dedicated_gb"] = dedicated_gb
+    if used_gb is None:
+        dev["vram_used_gb"] = dev["vram_utilization_pct"] = None
+        return
+    used_gb = min(used_gb + shared_used_gb, total_gb)
+    free_gb = total_gb - used_gb
+    # The part beyond the dedicated memory is ordinary RAM, so it is there only while RAM is free.
+    ram_gb = _host_memory_available_gb()
+    if ram_gb is not None:
+        free_gb = min(free_gb, max(dedicated_gb - used_gb, 0.0) + ram_gb)
+    try:
+        from utils import host_memory
+        commit = host_memory.windows_commit_mib()
+    except Exception:  # noqa: BLE001 - no commit reading, no cap
+        commit = None
+    if commit is not None:
+        # Windows charges every GPU allocation to commit, the llama.cpp planner's limit too.
+        free_gb = min(free_gb, commit[0] / 1024)
+    dev["vram_used_gb"] = round(used_gb, 2)
+    dev["vram_free_gb"] = round(free_gb, 2)
+    dev["vram_utilization_pct"] = round(used_gb / total_gb * 100, 1)
+
+
+def device_free_vram_gb(device: Dict[str, Any]) -> Optional[float]:
+    """Free GiB of a utilization row, None when unknown. An RTX Spark's free is less than total minus used."""
+    if device.get("vram_dedicated_gb") is not None:
+        return device.get("vram_free_gb")
+    total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
+    if total_gb is None or used_gb is None:
+        return None
+    return max(float(total_gb) - float(used_gb), 0.0)
+
+
+def _host_memory_available_gb() -> Optional[float]:
+    try:
+        import psutil
+        available_gb = psutil.virtual_memory().available / (1024**3)
+    except Exception as e:  # noqa: BLE001 - an unread RAM sets no limit
+        logger.debug("host memory probe failed while sizing an integrated GPU: %s", e)
+        return None
+    cgroup_gb = _cgroup_available_memory_gb()
+    return available_gb if cgroup_gb is None else min(available_gb, cgroup_gb)
+
+
 def _cgroup_available_memory_gb() -> Optional[float]:
     try:
         from core.inference.llama_cpp import LlamaCppBackend
@@ -5716,6 +5822,17 @@ def _reconcile_cuda_integrated_memory(
         cli_total_gb = dev.get("vram_total_gb")
         cli_used_gb = dev.get("vram_used_gb")
         if not _integrated_total_is_understated(cli_total_gb, total_gb):
+            continue
+        dedicated_gb = _integrated_dedicated_gb(cli_total_gb, total_gb)
+        if dedicated_gb is not None:
+            _apply_integrated_dedicated_memory(dev, dedicated_gb, total_gb)
+            continue
+        if platform.system() == "Windows":
+            # Windows keeps the split to itself here, and the RAM in use says nothing about the card.
+            dev["vram_total_gb"] = total_gb
+            dev["vram_utilization_pct"] = (
+                None if cli_used_gb is None else round(cli_used_gb / total_gb * 100, 1)
+            )
             continue
         cli_free_gb = (
             max(cli_total_gb - cli_used_gb, 0.0)
@@ -7861,11 +7978,9 @@ def auto_select_gpu_ids(
 
     gpu_candidates = []
     for device in devices:
-        total_gb = device.get("vram_total_gb")
-        used_gb = device.get("vram_used_gb")
-        if total_gb is None or used_gb is None:
+        free_gb = device_free_vram_gb(device)
+        if free_gb is None:
             continue
-        free_gb = max(total_gb - used_gb, 0.0)
         gpu_candidates.append(
             {
                 "index": device["index"],
@@ -8669,6 +8784,16 @@ def get_apple_metal_inference_gpu_info() -> Optional[Dict[str, Any]]:
     }
 
 
+def _integrated_host_backed(cli_total_gb: Optional[float], total_gb: float) -> Dict[str, Any]:
+    dedicated_gb = _integrated_dedicated_gb(cli_total_gb, total_gb)
+    if dedicated_gb is None:
+        return {"shared_memory_host_backed_gb": total_gb}
+    return {
+        "vram_dedicated_gb": dedicated_gb,
+        "shared_memory_host_backed_gb": round(total_gb - dedicated_gb, 2),
+    }
+
+
 def _repair_smi_visible_devices(
     devices: list[Dict[str, Any]], parent_visible_ids: Optional[list[int]]
 ) -> bool:
@@ -8683,7 +8808,8 @@ def _repair_smi_visible_devices(
         td = inventory.get(dev.get(key_field))
         if td is None:
             continue
-        if dev.get("memory_total_gb") is None:
+        cli_total_gb = dev.get("memory_total_gb")
+        if cli_total_gb is None:
             dev["memory_total_gb"] = td["total_gb"]
         if not td.get("_cuda_integrated"):
             continue
@@ -8692,7 +8818,7 @@ def _repair_smi_visible_devices(
         dev["unified_memory"] = True
         # gpu-vram.ts splits pools on shared_memory alone; without it the row counts twice.
         dev["shared_memory"] = True
-        dev["shared_memory_host_backed_gb"] = dev["memory_total_gb"]
+        dev.update(_integrated_host_backed(cli_total_gb, dev["memory_total_gb"]))
     return all(dev.get("memory_total_gb") is not None for dev in devices)
 
 
@@ -8858,10 +8984,12 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                     "name": td["name"],
                     "memory_total_gb": td["total_gb"],
                     "shared_memory": bool(td.get("shared_memory") or td.get("_cuda_integrated")),
-                    "shared_memory_host_backed_gb": (
-                        td["total_gb"]
+                    **(
+                        _integrated_host_backed(None, td["total_gb"])
                         if td.get("_cuda_integrated")
-                        else td.get("shared_memory_host_backed_gb")
+                        else {
+                            "shared_memory_host_backed_gb": td.get("shared_memory_host_backed_gb")
+                        }
                     ),
                     # A ROCm APU's total is the GTT pool, not a VRAM ceiling, even where not shared_memory.
                     "unified_memory": bool(

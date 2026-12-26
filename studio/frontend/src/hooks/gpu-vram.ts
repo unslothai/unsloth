@@ -399,6 +399,8 @@ export interface FreeCapacityDevice extends FreeVramDevice {
   index: number;
   indexKind?: string | null;
   memoryFreeKnown?: boolean;
+  /** Its free memory covers the dedicated part too, not only the host's RAM. */
+  dedicatedMemoryReported?: boolean;
 }
 
 export interface FreeCapacityInput {
@@ -433,17 +435,20 @@ export function resolveFreeGpuCapacityGb({
   loadedGpuIds,
   loadedGpuIndexKind,
 }: FreeCapacityInput): FreeCapacityGb {
-  if (unifiedMemory && !unifiedPoolReportedAsGpuMemory) {
+  const pinned =
+    pinnedGpuIds && pinnedGpuIds.length > 0
+      ? devices.filter((device) => pinnedGpuIds.includes(device.index))
+      : devices;
+  const dedicatedReported =
+    pinned.length > 0 &&
+    pinned.every((device) => device.dedicatedMemoryReported && device.memoryFreeKnown);
+  if (unifiedMemory && !unifiedPoolReportedAsGpuMemory && !dedicatedReported) {
     return {
       gb: systemRamAvailableKnown ? usableSystemRamGb : 0,
       known: systemRamAvailableKnown === true,
       reserveDeficitGb: systemRamReserveDeficitGb,
     };
   }
-  const pinned =
-    pinnedGpuIds && pinnedGpuIds.length > 0
-      ? devices.filter((device) => pinnedGpuIds.includes(device.index))
-      : devices;
   const residentDevices = loadedGpuIds?.length
     ? pinned.filter(
         (device) =>

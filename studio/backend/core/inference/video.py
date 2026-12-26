@@ -4690,7 +4690,7 @@ def _h3_read_card_memory_bytes(
     ordinal: Optional[int], *, no_context: bool
 ) -> tuple[Optional[int], Optional[int]]:
     try:
-        from utils.hardware import get_visible_gpu_utilization, gpu_query
+        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization, gpu_query
 
         with gpu_query.fresh_reads():
             devices = get_visible_gpu_utilization(no_context = no_context).get("devices", [])
@@ -4699,11 +4699,11 @@ def _h3_read_card_memory_bytes(
             if entry.get("visible_ordinal") != want:
                 continue
             total = entry.get("vram_total_gb")
-            used = entry.get("vram_used_gb")
-            if total is None or used is None:
+            free = device_free_vram_gb(entry)
+            if total is None or free is None:
                 return None, None
             total_bytes = int(float(total) * 1024**3)
-            free_bytes = int((float(total) - float(used)) * 1024**3)
+            free_bytes = int(free * 1024**3)
             return max(0, free_bytes - _user_reserve_bytes("cuda", total_bytes)), total_bytes
     except Exception:  # noqa: BLE001 -- an unreadable card decides nothing
         return None, None
@@ -4794,7 +4794,7 @@ def _h3_unpinned_multi_card_readings(
     if user_budget_reserve_share() <= 0:
         return None
     try:
-        from utils.hardware import get_visible_gpu_utilization, gpu_query
+        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization, gpu_query
 
         with gpu_query.fresh_reads():
             devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
@@ -4804,16 +4804,9 @@ def _h3_unpinned_multi_card_readings(
             if total is None:
                 return None
             total_bytes = int(float(total) * 1024**3)
-            used = entry.get("vram_used_gb")
-            free = (
-                None
-                if used is None
-                else max(
-                    0,
-                    int((float(total) - float(used)) * 1024**3)
-                    - _user_reserve_bytes("cuda", total_bytes),
-                )
-            )
+            free = device_free_vram_gb(entry)
+            if free is not None:
+                free = max(0, int(free * 1024**3) - _user_reserve_bytes("cuda", total_bytes))
             out.append((free, total_bytes))
     except Exception:  # noqa: BLE001 -- an unreadable card decides nothing
         return None
