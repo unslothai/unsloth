@@ -193,3 +193,40 @@ test("a named validation revision must match the selected profile before load", 
     undefined,
   );
 });
+
+test("resident config comparison uses verified named revision and rejects stock or another named build", async () => {
+  const { residentRuntimeMatchesConfig } = await import(
+    "../src/features/chat/lib/resident-config-match.ts"
+  );
+  const named = {
+    llama_runtime_id: profile,
+    llama_runtime_revision: "a".repeat(64),
+    llama_runtime_stale: false,
+  };
+  const standing = {
+    speculativeType: "auto",
+    gpuMemoryMode: "auto" as const,
+    gpuLayers: -1,
+    nCpuMoe: 0,
+    reconcileGpuIds: (ids: number[] | null) => ids,
+    resolveContextLength: (ctx: number | null) => ctx ?? 0,
+    parallelSlots: 1,
+    splitRatio: null,
+    normalizeSpeculative: (v: string | null | undefined) => v ?? null,
+    expectedRuntimeRevision: "a".repeat(64),
+  };
+  assert.equal(residentRuntimeMatchesConfig(named, cfg, standing), true);
+  assert.equal(
+    residentRuntimeMatchesConfig(named, cfg, {
+      ...standing,
+      expectedRuntimeRevision: "b".repeat(64),
+    }),
+    false,
+  );
+  assert.equal(residentRuntimeMatchesConfig({}, cfg, standing), false);
+  assert.equal(
+    residentRuntimeMatchesConfig(named, DEFAULT_PER_MODEL_CONFIG, standing),
+    false,
+  );
+  assert.equal(residentRuntimeMatchesConfig(named, null, standing), false);
+});

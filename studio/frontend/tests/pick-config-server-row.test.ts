@@ -205,3 +205,18 @@ test("a native file pick counts as a user pick, so an older pick still reading i
   const bump = body.indexOf("userPickCountRef.current += 1;");
   assert.ok(bump > 0 && bump < body.indexOf("await stageOrLoad({"));
 });
+
+
+test("a winning server row cannot inherit this browser’s stale local runtime profile",async()=>{
+  store.clear();
+  const runtime="00000000-0000-4000-8000-000000000001";
+  savePerModelConfig(MODEL,VARIANT,{...DEFAULT_PER_MODEL_CONFIG,llamaRuntimeId:runtime});
+  const winner=await withServer({custom_context_length:16384},pick);
+  assert.equal(winner.result?.llamaRuntimeId,undefined);
+  const flags=await withServer({llama_extra_args:["--no-mmap"]},pick);
+  assert.equal(flags.result?.llamaRuntimeId,undefined);
+  const explicit=await withServer({llama_runtime_id:"default"},pick);
+  assert.equal(explicit.result?.llamaRuntimeId,"default");
+  const noRow=await withServer(null,pick);
+  assert.equal(noRow.result?.llamaRuntimeId,runtime);
+});

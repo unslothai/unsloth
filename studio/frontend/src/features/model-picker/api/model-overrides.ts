@@ -327,12 +327,15 @@ export async function resolvePickConfig(
   const tuning = { ...row };
   delete tuning.llama_extra_args;
   if (!presentOverride(tuning)) {
-    return local;
+    // A winning flags-only row also shadows other launch settings. A missing
+    // runtime field on that row is Default, not a browser's stale local profile.
+    return row && local ? { ...local, llamaRuntimeId: undefined } : local;
   }
   const config = fromApiOverride(tuning, {
     ...DEFAULT_PER_MODEL_CONFIG,
     llamaExtraArgs: local?.llamaExtraArgs,
-    llamaRuntimeId: local?.llamaRuntimeId,
+    // This is the authoritative winning server row, not an omitted-field write.
+    llamaRuntimeId: undefined,
   });
   if (config.llamaExtraArgs) {
     config.llamaExtraArgs = dropShadowedExtraArgs(config.llamaExtraArgs, config);

@@ -20,6 +20,8 @@ import {
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
 import { shouldRestorePreviousModel } from "../lib/restore-previous-model";
 import { llamaServerLoadFields, validatedLlamaRuntimeRevision } from "../lib/load-request";
+import { clearedRuntimeIdentityFields, loadedRuntimeIdentityFields, namedRuntimeRestoreFields } from "../lib/llama-runtime-identity";
+import { loadRuntimeInfo } from "@/features/settings/api/llama-runtime-profiles";
 import {
   type ServerTuningValues,
   clearedServerTuningState,
@@ -819,7 +821,7 @@ export async function syncInferenceStatusToStore(options?: {
       (resolveInferenceCheckpointId(statusRes) !== selectedCheckpoint ||
         (statusRes.gguf_variant ?? null) !== (variantNow ?? null))
     ) {
-      useChatRuntimeStore.setState({ residentCheckpoint: null });
+      useChatRuntimeStore.setState({ residentCheckpoint: null, ...clearedRuntimeIdentityFields() });
       return;
     }
     if (
@@ -883,6 +885,7 @@ export async function syncInferenceStatusToStore(options?: {
       // specFallbackReason survives here; clearing activeModelIsLocal alone mislabels the warning.
       useChatRuntimeStore.setState({
         residentCheckpoint: null,
+        ...clearedRuntimeIdentityFields(),
         modelRequiresTrustRemoteCode: false,
         loadedIsMultimodal: false,
         loadedVisionDisabledByUser: null,
@@ -1664,20 +1667,25 @@ export function useChatModelRuntime() {
               (live.activeGgufVariant ?? null) !== (ggufVariant ?? null)) &&
             !keepSpeculative,
         );
-        const comparedConfig =
-          pendingConfig ??
-          (resetsPerModelSettings
-            ? {
-                ...DEFAULT_PER_MODEL_CONFIG,
-                tensorParallel: live.tensorParallel ?? false,
-                gpuMemoryMode: live.gpuMemoryMode,
-              }
-            : currentRuntimePerModelConfig());
+        const sameRuntimePick = live.params.checkpoint === modelId && (live.activeGgufVariant ?? null) === (ggufVariant ?? null);
+        const storedRuntimeId = resolveInitialConfig(modelId, ggufVariant).config.llamaRuntimeId;
+        const comparedConfig = pendingConfig ?? {
+          ...(resetsPerModelSettings
+            ? { ...DEFAULT_PER_MODEL_CONFIG, tensorParallel: live.tensorParallel ?? false, gpuMemoryMode: live.gpuMemoryMode }
+            : currentRuntimePerModelConfig()),
+          llamaRuntimeId: sameRuntimePick && live.loadedLlamaRuntimeId && live.loadedLlamaRuntimeId !== "default" ? live.loadedLlamaRuntimeId : storedRuntimeId,
+        };
         // Slot count an unset --parallel resolves to; 0 means unknown in the catalog and reads as a reload.
         const managedFlags = residentStatus
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
         const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
+        const namedChoice = comparedConfig.llamaRuntimeId;
+        const readRuntimeRevision = async () =>
+          namedChoice && namedChoice !== "default"
+            ? (await loadRuntimeInfo(namedChoice).catch(() => null))?.revision
+            : undefined;
+        let expectedRuntimeRevision = await readRuntimeRevision();
         // Hoisted to run twice: another tab can swap the resident model during the awaits.
         const adoptable = (status: InferenceStatusResponse) =>
           (status.loading?.length ?? 0) === 0 &&
@@ -1698,6 +1706,7 @@ export function useChatModelRuntime() {
           ) &&
           // Identity alone is not enough: differing launch config is a real reload.
           residentRuntimeMatchesConfig(status, comparedConfig, {
+            expectedRuntimeRevision,
             speculativeType: readPersistedSpeculativeType(),
             gpuMemoryMode: readPersistedGpuMemoryMode(),
             gpuLayers: GPU_LAYERS_AUTO,
@@ -1751,6 +1760,7 @@ export function useChatModelRuntime() {
           !(await readServerWideReloadHints())
         ) {
           // Re-read status: the earlier one may describe a model swapped out during the awaits.
+          expectedRuntimeRevision = await readRuntimeRevision();
           const confirmedStatus = await readPickStatus();
           if (confirmedStatus && adoptable(confirmedStatus)) {
             if (rivalLoadStarted()) return;
@@ -2167,6 +2177,10 @@ export function useChatModelRuntime() {
           const currentCheckpoint =
             useChatRuntimeStore.getState().params.checkpoint;
           const stateBeforeUnload = useChatRuntimeStore.getState();
+          const sameRuntimePick = currentCheckpoint === modelId && (stateBeforeUnload.activeGgufVariant ?? null) === (ggufVariant ?? null);
+          const requestedRuntimeId = pendingLoadConfig ? pendingLoadConfig.llamaRuntimeId :
+            sameRuntimePick && stateBeforeUnload.loadedLlamaRuntimeId && stateBeforeUnload.loadedLlamaRuntimeId !== "default"
+              ? stateBeforeUnload.loadedLlamaRuntimeId : resolveInitialConfig(modelId, ggufVariant).config.llamaRuntimeId;
           const rollbackState = inheritedPendingRollback?.loadedState ?? stateBeforeUnload;
           const platform = usePlatformStore.getState();
           let trustRemoteCode = stateBeforeUnload.params.trustRemoteCode ?? false;
@@ -2546,7 +2560,7 @@ export function useChatModelRuntime() {
                   nBatch: loadNBatch,
                   nUbatch: loadNUbatch,
                   llamaExtraArgs: loadLlamaExtraArgs,
-                  llamaRuntimeId: pendingLoadConfig?.llamaRuntimeId,
+                  llamaRuntimeId: requestedRuntimeId,
                   expectedLlamaRuntimeRevision: loadRuntimeRevision,
                   ...loadServerTuning,
                 },
@@ -3106,6 +3120,7 @@ export function useChatModelRuntime() {
                     cacheRam: rollbackState.loadedCacheRam,
                     engramPrecision: rollbackState.loadedEngramPrecision,
                   }),
+                  ...namedRuntimeRestoreFields(rollbackState),
                   // Explicit: the target is resident now, so an omitted field would inherit across models.
                   ...(rollbackState.loadedLlamaExtraArgs != null
                     ? { llama_extra_args: rollbackState.loadedLlamaExtraArgs }
@@ -3170,6 +3185,7 @@ export function useChatModelRuntime() {
                   cacheRam: previousServerTuning.cacheRam ?? null,
                   loadedCacheRam: rollbackState.loadedCacheRam ?? null,
                   engramPrecision: previousServerTuning.engramPrecision ?? null,
+                  ...loadedRuntimeIdentityFields(rollbackResponse),
                   loadedEngramPrecision:
                     rollbackState.loadedEngramPrecision ?? null,
                   loadedSpeculativeType: rollbackSpeculativeType,

@@ -484,6 +484,8 @@ test("every PerModelConfig field is either compared or deliberately excluded", (
 
   const compared = new Set(FIELDS.map((field) => field.key));
   const excluded = new Set([
+    // Compared before the table, against actual runtime identity and exact named revision.
+    "llamaRuntimeId",
     // A client-side generation cap: no status echoes it, so it cannot force a reload.
     "maxSeqLength",
     "enginePrecision",

@@ -3580,6 +3580,10 @@ type ChatRuntimeStore = {
   nBatch: number | null;
   loadedNBatch: number | null;
   loadedLlamaExtraArgs: string[] | null;
+  /** Successful resident runtime, not a desired or saved profile. */
+  loadedLlamaRuntimeId: string | null;
+  loadedLlamaRuntimeRevision: string | null;
+  loadedLlamaRuntimeStale: boolean | null;
   nUbatch: number | null;
   loadedNUbatch: number | null;
   specDraftCacheDtype: string | null;
@@ -5576,6 +5580,9 @@ function scheduleLegacyQwenDefaultsRetry(
 /** The store with no local model: its initial state, and what clearCheckpoint returns it to. */
 function unloadedModelState() {
   return {
+    loadedLlamaRuntimeId: null,
+    loadedLlamaRuntimeRevision: null,
+    loadedLlamaRuntimeStale: null,
     activeGgufVariant: null,
     // Unknown, not null: null reads as "was evicted".
     residentCheckpoint: undefined,

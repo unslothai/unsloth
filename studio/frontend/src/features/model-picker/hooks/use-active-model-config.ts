@@ -41,6 +41,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
   const loadIn4bit = useChatRuntimeStore((s) => s.params.loadIn4bit !== false);
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const activeLoadId = useChatRuntimeStore((s) => s.activeLoadId);
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
   const loadedIsGguf = useChatRuntimeStore((s) => s.loadedIsGguf);
   const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
   const loadedEngine = useChatRuntimeStore((s) => s.loadedEngine);
@@ -88,6 +89,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
   const chatTemplateOverride = useChatRuntimeStore(
     (s) => s.chatTemplateOverride,
   );
+  const loadedLlamaRuntimeId = useChatRuntimeStore((s) => s.loadedLlamaRuntimeId);
   const loadedLlamaExtraArgs = useChatRuntimeStore(
     (s) => s.loadedLlamaExtraArgs,
   );
@@ -192,6 +194,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       selectedGpuIds,
       selectedGpuIndexKind,
       tensorSplit: splitRatio,
+      ...(loadedLlamaRuntimeId && loadedLlamaRuntimeId !== "default" && residentCheckpoint && (residentCheckpoint === checkpoint || residentCheckpoint === activeLoadId) ? { llamaRuntimeId: loadedLlamaRuntimeId } : {}),
       // Undefined until the runtime reports a list, so the editor can hydrate the stored row.
       ...(loadedLlamaExtraArgs != null
         ? { llamaExtraArgs: [...loadedLlamaExtraArgs] }
@@ -200,6 +203,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
   }, [
     checkpoint,
     activeLoadId,
+    residentCheckpoint,
     isGguf,
     isGgufModel,
     isMlx,
@@ -241,6 +245,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
     engramPrecision,
     chatTemplateOverride,
     loadedLlamaExtraArgs,
+    loadedLlamaRuntimeId,
     gpuMemoryMode,
     gpuLayers,
     nCpuMoe,

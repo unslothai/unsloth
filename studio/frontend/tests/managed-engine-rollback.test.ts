@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
+import { loadedRuntimeIdentityFields } from "../src/features/chat/lib/llama-runtime-identity.ts";
 import { engineLaunchFieldsFrom } from "../src/features/chat/lib/engine-launch-fields.ts";
 import { isGgufEngine } from "../src/lib/managed-engine.ts";
 
@@ -21,10 +22,11 @@ const hydrateBody = new Function(
   "checkpointId",
   "status",
   "engineLaunchFieldsFrom",
+  "loadedRuntimeIdentityFields",
   `return { ${applier.slice(start, end)} };`,
 );
 const hydrate = (checkpointId: string, status: Record<string, unknown>) =>
-  hydrateBody(checkpointId, status, engineLaunchFieldsFrom) as Record<string, unknown>;
+  hydrateBody(checkpointId, status, engineLaunchFieldsFrom, loadedRuntimeIdentityFields) as Record<string, unknown>;
 
 const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
 const rollbackStart = runtime.indexOf("engine: rollbackState.loadedEngine,");

@@ -111,12 +111,15 @@ export function reasoningCapsFromLoad(resp: {
   };
 }
 
+import { loadedRuntimeIdentityFields } from "./llama-runtime-identity";
+
 /** Store fields a load response settles on its own; callers add what depends on their request. */
 export function loadedModelState(resp: LoadModelResponse) {
   const kvCacheDtype = resp.cache_type_kv ?? null;
   const tensorParallel = resp.tensor_parallel ?? false;
   const disableVision = resp.disable_vision ?? false;
   return {
+    ...loadedRuntimeIdentityFields(resp),
     loadedSampling: recommendedSampling(resp.inference, DEFAULT_INFERENCE_PARAMS),
     ...loadedContextFields(resp),
     supportsReasoning: resp.supports_reasoning ?? false,
@@ -264,6 +267,7 @@ export function applyActiveModelStatusToStore(
   // Publish residency here, or a load looks unloaded for up to 10s.
   useChatRuntimeStore.setState({
     residentCheckpoint: checkpointId,
+    ...loadedRuntimeIdentityFields(status),
     loadedEngine: status.engine ?? "auto",
     loadedEnginePrecision: status.engine_precision ?? "auto",
     loadedEngineParallelism: status.engine_parallelism ?? "tensor",

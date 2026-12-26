@@ -23,9 +23,13 @@ import {
 import type { InferenceStatusResponse } from "../types/api";
 import { isGgufEngine, isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 import { isCpuFallbackReason } from "./gpu-placement";
+import { runtimeSelectionMatches } from "./llama-runtime-identity";
 
 type ResidentRuntime = Pick<
   InferenceStatusResponse,
+  | "llama_runtime_id"
+  | "llama_runtime_revision"
+  | "llama_runtime_stale"
   | "engine"
   | "engine_parallelism"
   | "engine_precision"
@@ -99,6 +103,8 @@ function sameGpuPlacement(
 
 /** Unset values the applier fills in; required so callers cannot forget them. */
 export type StandingConfigDefaults = {
+  /** Revision obtained from the current approved profile, not the resident echo. */
+  expectedRuntimeRevision?: string;
   speculativeType: string | null;
   gpuMemoryMode: "auto" | "manual";
   gpuLayers: number;
@@ -589,6 +595,13 @@ export function residentRuntimeMatchesConfig(
   config: PerModelConfig | null | undefined,
   standing: StandingConfigDefaults,
 ): boolean {
+  // A hidden profile choice on a non-llama backend is for a later switch back.
+  // A named resident must still prove its identity even if a legacy status omits is_gguf.
+  const llamaScope = status.is_gguf !== false && status.is_diffusion !== true && (status.engine ?? "auto") === "auto";
+  const desiredRuntime = llamaScope ? config?.llamaRuntimeId : undefined;
+  if (!runtimeSelectionMatches(status, desiredRuntime, standing.expectedRuntimeRevision)) {
+    return false;
+  }
   // No config means the load reads the live runtime, which was hydrated from the resident.
   if (!config) {
     return true;

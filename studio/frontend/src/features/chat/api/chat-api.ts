@@ -35,6 +35,7 @@ import type { AgentsMdRecord } from "../utils/agents-md";
 import { showLoadWarning } from "../utils/load-warning-toast";
 import { readAdvertisedPatchGuards } from "../utils/openapi-support";
 import { validateRequestBody, wireLoadRequest } from "../lib/load-request";
+import { assertLoadedRuntimeSelection } from "../lib/llama-runtime-identity";
 import type {
   MessageRecord,
   ModelType,
@@ -545,6 +546,7 @@ export async function loadModel(
           signal: options?.signal,
         });
         const loaded = await parseJsonOrThrow<LoadModelResponse>(response, "Model load");
+        assertLoadedRuntimeSelection(payload, loaded);
         // Pass both identities: a cached Hub candidate loads by loadId while the runtime keeps `loaded.model`.
         showCarveoutAdvice(loaded.carveout_advice, loaded.model, payload.model_path);
         showLoadWarning(loaded.memory_warning);

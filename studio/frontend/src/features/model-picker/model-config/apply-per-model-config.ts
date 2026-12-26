@@ -151,6 +151,7 @@ export function currentRuntimePerModelConfig(
 ): PerModelConfig {
   const s = useChatRuntimeStore.getState();
   return {
+    ...(s.loadedLlamaRuntimeId && s.loadedLlamaRuntimeId !== "default" && s.residentCheckpoint && (s.residentCheckpoint === s.params.checkpoint || s.residentCheckpoint === s.activeLoadId) ? { llamaRuntimeId: s.loadedLlamaRuntimeId } : {}),
     engine: s.params.engine ?? "auto",
     enginePrecision: s.params.enginePrecision ?? "auto",
     engineParallelism: s.params.engineParallelism ?? "tensor",
@@ -259,7 +260,7 @@ export function perModelConfigsEqual(
     sameEngramPrecision(a.engramPrecision, b.engramPrecision) &&
     cleanTemplate(a.chatTemplateOverride) ===
       cleanTemplate(b.chatTemplateOverride) &&
-    a.llamaRuntimeId === b.llamaRuntimeId &&
+    (followGlobal ? (a.llamaRuntimeId ?? "default") === (b.llamaRuntimeId ?? "default") : a.llamaRuntimeId === b.llamaRuntimeId) &&
     extraArgsSignature(a.llamaExtraArgs) === extraArgsSignature(b.llamaExtraArgs) &&
     gpuFieldsEqual(a, b)
   );

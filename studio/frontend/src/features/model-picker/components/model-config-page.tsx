@@ -3760,6 +3760,7 @@ export function ModelConfigPage({
         const serverConfig = resolvedRow
           ? fromApiOverride(resolvedRow, {
               ...configAtStart,
+              llamaRuntimeId: undefined,
               llamaExtraArgs: sanitizedLocal,
             })
           : null;
@@ -3826,7 +3827,7 @@ export function ModelConfigPage({
           // Unconditionally: savePerModelConfig clears by deleting, so a default merge must still travel.
           const rememberedConfig = fromApiOverride(
             resolvedRow,
-            storedConfig.config,
+            { ...storedConfig.config, llamaRuntimeId: undefined },
           );
           // Eviction is silent, so drop evicted models' mirrored server fields (not a Forget).
           const hydrationEvicted: {

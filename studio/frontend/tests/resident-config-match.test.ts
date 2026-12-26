@@ -1573,17 +1573,17 @@ test("with no saved config the gate compares what the load would send", () => {
   const configCheck = USE_CHAT_MODEL_RUNTIME.search(/residentRuntimeMatchesConfig\(\s*status/);
   assert.ok(
     configCheck > 0 &&
-      /const comparedConfig =\s*\n\s*pendingConfig \?\?/.test(USE_CHAT_MODEL_RUNTIME),
+      /const comparedConfig =\s*pendingConfig \?\?\s*\{/.test(USE_CHAT_MODEL_RUNTIME),
     "the gate takes an absent config as a wildcard again",
   );
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
-    /resetsPerModelSettings\s*\?\s*\{\s*\n\s*\.\.\.DEFAULT_PER_MODEL_CONFIG/,
+    /resetsPerModelSettings\s*\?\s*\{\s*\.\.\.DEFAULT_PER_MODEL_CONFIG/,
     "a model switch no longer compares against the defaults it would send",
   );
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
-    /: currentRuntimePerModelConfig\(\)\)/,
+    /: currentRuntimePerModelConfig\(\)\),\s*llamaRuntimeId: sameRuntimePick/,
     "a re-pick that switches nothing no longer compares against the live runtime",
   );
 });

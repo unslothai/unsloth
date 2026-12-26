@@ -205,3 +205,23 @@ export async function cancelRuntimeJob(id: string) {
     await request(`llama-runtime-installs/${pathId(id)}/cancel`, "POST"),
   );
 }
+
+/** Resolve the current approved build without probing native code or exposing paths. */
+export interface RuntimeInfo {
+  id: string;
+  revision: string;
+  availability: "default" | "missing" | "registered";
+  build: number | null;
+  deviceCount: number | null;
+}
+export async function loadRuntimeInfo(id: string): Promise<RuntimeInfo> {
+  if (!isRuntimeId(id)) { throw new Error("Invalid runtime identifier"); }
+  const epoch = getAuthSessionEpoch();
+  const response = await authFetch(`/api/inference/llama-runtime-info?${new URLSearchParams({llama_runtime_id:id})}`);
+  if (!response.ok) { throw new Error(await readFastApiError(response,"Runtime is unavailable")); }
+  const p = await response.json();
+  if (getAuthSessionEpoch() !== epoch || !p || p.llama_runtime_id !== id || typeof p.llama_runtime_revision !== "string" || !/^[0-9a-f]{64}$/.test(p.llama_runtime_revision) || !["default","missing","registered"].includes(p.availability) || (id !== "default" && p.availability !== "registered")) {
+    throw new Error("Selected runtime changed or is unavailable");
+  }
+  return {id,revision:p.llama_runtime_revision,availability:p.availability,build:Number.isSafeInteger(p.build)&&p.build>0?p.build:null,deviceCount:Number.isSafeInteger(p.device_count)&&p.device_count>=0&&p.device_count<=256?p.device_count:null};
+}
