@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The monitor docks left of the Run settings panel, or yields where there is no room. */
-
 export const FLOATING_MONITOR_EDGE_INSET = 16;
-/** Half the aside's resize handle sits outside it; it scales with --ui-space-scale (index.css). */
 export const FLOATING_MONITOR_HANDLE_HALF_WIDTH = 4;
 
-/** Non-finite or non-positive scales fall back to 1. */
 export function floatingMonitorHandleClearance(uiSpaceScale?: number): number {
   const scale =
     uiSpaceScale !== undefined && Number.isFinite(uiSpaceScale) && uiSpaceScale > 0
@@ -23,10 +19,10 @@ export interface FloatingMonitorDockState {
   isMobile: boolean;
   isChatRoute: boolean;
   settingsPanelOpen: boolean;
-  /** The panel's painted width, which leads the stored one during a drag. */
+  /** Painted width; leads the stored one during a drag. */
   settingsWidth: number;
   sidebarWidth: number;
-  /** Viewport width; 0 or less means unknown, which skips the capacity check. */
+  /** <= 0 is unknown: no capacity check. */
   viewportWidth: number;
   monitorWidth?: number;
   uiSpaceScale?: number;
@@ -34,7 +30,7 @@ export interface FloatingMonitorDockState {
 
 export interface FloatingMonitorLayout {
   visible: boolean;
-  /** Hidden because the settings panel covers the corner; the caller keeps it mounted. */
+  /** The caller keeps a suppressed monitor mounted. */
   suppressed: boolean;
   dockedBesideRunSettings: boolean;
 }
@@ -50,9 +46,8 @@ export function getFloatingMonitorLayout({
   monitorWidth,
   uiSpaceScale,
 }: FloatingMonitorDockState): FloatingMonitorLayout {
-  // The store survives navigation, so a stale open flag on another route must not move the monitor.
+  // Ignore stale open flags off chat routes.
   const runSettingsVisible = isChatRoute && settingsPanelOpen;
-  // Docking needs room for sidebar, monitor and panel; at 768px there is not enough.
   const dockable =
     !isMobile &&
     dockedMonitorFits({
@@ -84,7 +79,6 @@ export function dockedMonitorFits({
   monitorWidth?: number;
   uiSpaceScale?: number;
 }): boolean {
-  // An unmeasured window keeps the dock rather than hiding the monitor on a guess.
   if (!(viewportWidth > 0)) {
     return true;
   }

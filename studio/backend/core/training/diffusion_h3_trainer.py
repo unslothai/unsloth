@@ -1,39 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Joint video + audio LoRA training for MiniMax-H3.
-
-MiniMax-H3 is rectified flow like every family in ``diffusion_dit_trainer``, but three things put it
-outside that trainer's ``_FamilySpec`` seams, so it gets its own loop here and shares
-``diffusion_train_common`` (config, events, stop, trust gate, publishing, EMA, the 8-bit optimizer)
-with everything else:
-1. **One packed sequence, two modalities.** H3 runs a single block stack over one 1-D sequence
-holding ``[text | audio | video]`` rows with full self-attention. There is no cross-attention, no
-per-modality block weights and no ``isolate_modalities`` escape hatch, so a LoRA on the
-attention/MLP projections is applied to the audio rows as well as the video ones, and the audio rows
-are keys and values for every video row. Audio therefore cannot be excluded from the adapter, and
-the only honest objective is the model's own: regress BOTH velocities. That is why the dataset unit
-is a clip with sound (``diffusion_h3_clips``) and why there is no still-image milestone here.
-
-2. **Two coupled schedules.** Video is noised through an exponential shift of 12.0 and audio through
-3.0. At inference both are indexed by the same step, so the pair ``(sigma_video, sigma_audio)``
-traverses one curve; training draws ONE base ``u`` and pushes it through both shifts, which
-reproduces that curve exactly, where drawing the two independently would train pairs the sampler
-never visits. ``MiniMaxH3Scheduler`` is also not a ``FlowMatchEulerDiscreteScheduler`` (reversed
-velocity sign, ``t = 1 - sigma`` in [0, 1], a different sigma grid), so the shared trainer's sigma
-table does not apply.
-
-3. **It is modular-only.** There is no ``MiniMaxH3Pipeline``; the integration is a
-``ModularPipeline`` plus blocks. The trainer never builds one: the two layout builders it needs are
-``@staticmethod``s, and the components load individually, which fits the phased load better than the
-``transformer = None`` trick.
-
-Velocity sign: H3 predicts a DATA-ward velocity (``x0 = x_t + sigma * v``), i.e. the target is
-``latents - noise``, the negation of the convention in ``diffusion_dit_trainer``.
-
-Memory: the Qwen3-VL-32B conditioner is 63 GiB on disk, so captions are encoded once up front and it
-is freed before the VAEs encode and long before the 66 GB transformer loads.
-"""
+"""Joint video + audio LoRA training: one packed sequence, so the adapter always covers the audio rows too."""
 
 from __future__ import annotations
 
@@ -68,6 +36,7 @@ from core.training.diffusion_h3_clips import (
     h3_packed_sequence_length,
     h3_train_canvas,
     h3_video_latent_frames,
+    open_clip,
 )
 from core.training.diffusion_gc_budget import (
     OUT_OF_MEMORY,
@@ -107,8 +76,7 @@ from core.training.diffusion_train_extras import (
     save_ema_adapter,
 )
 
-# adaln_proj inputs have 2-3 rows, so an adapter there learns noise; the projections stay fp32.
-# A REGEX, not a list: PEFT suffix-matches lists and would also adapt token_refiner.
+# A REGEX: PEFT suffix-matches lists and would also adapt token_refiner. adaln_proj has too few rows to train.
 _H3_TARGET_LEAVES = (
     "attn.to_q",
     "attn.to_k",
@@ -126,14 +94,13 @@ _H3_TARGETS = (
 # Params4bit reports uint8 and the model casts activations to weight.dtype, breaking rms_norm.
 _H3_NF4_SKIP_MODULES = ("context_embedder", "adaln_proj", "norm_out")
 
-# The exponential sigma shifts of the two schedules, from the released scheduler configs.
 _H3_VIDEO_SHIFT = 12.0
 _H3_AUDIO_SHIFT = 3.0
 
 # The last Qwen3-VL layer is post-norm and is not what the released weights were trained against.
 _H3_TEXT_ENCODER_LAYER = 50
 
-# Naming the components is what keeps the 66 GB transformer off the device while the 63 GiB conditioner is on it.
+# Loading by name keeps the transformer off the device while the conditioner is on it.
 _H3_TEXT_COMPONENTS = ("text_encoder", "tokenizer", "processor")
 # fp32: both carry modules diffusers refuses to cast, so a later .to(float32) is partial.
 _H3_VAE_COMPONENTS = ("vae", "audio_vae")
@@ -141,7 +108,6 @@ _H3_CONDITIONING_COMPONENTS = _H3_TEXT_COMPONENTS + _H3_VAE_COMPONENTS
 
 
 def _shifted_sigma(u: float, shift: float) -> float:
-    """The exponential shift both H3 schedules apply: ``s*u / (1 + (s - 1) * u)``."""
     return shift * u / (1.0 + (shift - 1.0) * u)
 
 
@@ -177,13 +143,12 @@ def _load_conditioners(
     vaes = True,
     pipe = None,
 ):
-    """Loads only the named halves (text, vaes), not the transformer; omit workflow=, which prunes
-    the block graph and cannot be undone; pipe adds to a pipeline an earlier call opened."""
+    """Do not pass workflow=: it prunes the block graph and cannot be undone."""
     import torch
 
     from core.inference.diffusion import hub_cache_dir
 
-    # Pin the cache dir: diffusers falls back to an import-time hub default, and this subprocess lacks the cache wrapper, so components get re-downloaded.
+    # Pin the cache dir: this subprocess lacks the cache wrapper, so diffusers' default would re-download components.
     cache_dir = hub_cache_dir()
     if pipe is None:
         from diffusers import ModularPipeline
@@ -192,7 +157,7 @@ def _load_conditioners(
         )
     from core.inference.diffusion_component_fetch import load_components_strict
 
-    # load_components swallows per-component failures (a missing token, a full disk); the strict call raises them.
+    # load_components swallows per-component failures; the strict call raises them.
     auth = {"token": cfg.hf_token} if cfg.hf_token else {}
     if text:
         load_components_strict(
@@ -213,7 +178,7 @@ def _load_conditioners(
         )
         if te_config is not None:
             _finish_read_layers(pipe.text_encoder)
-        # Moved before the VAEs load, so the host never holds both; the VAEs move after it is freed (_train_h3).
+        # Moved before the VAEs load so the host never holds both; _train_h3 moves the VAEs after this one is freed.
         pipe.text_encoder.to(device)
     if vaes:
         load_components_strict(
@@ -229,8 +194,7 @@ def _load_conditioners(
 
 
 def _read_layers_config(pipe, cache_dir, auth) -> Any:
-    """The conditioner config cut to the _H3_TEXT_ENCODER_LAYER layers hidden_states[50] reads, so layers 50-63
-    are never loaded. None (load it whole) when the config cannot be read or is not deeper than the read layer."""
+    """Cuts the config to the layers hidden_states[50] reads; None means load the conditioner whole."""
     try:
         import transformers
 
@@ -247,7 +211,6 @@ def _read_layers_config(pipe, cache_dir, auth) -> Any:
         )
         text_config = getattr(config, "text_config", config)
         if int(text_config.num_hidden_layers) <= _H3_TEXT_ENCODER_LAYER:
-            # _encode_prompt names the mismatch.
             return None
         text_config.num_hidden_layers = _H3_TEXT_ENCODER_LAYER
         return config
@@ -256,7 +219,7 @@ def _read_layers_config(pipe, cache_dir, auth) -> Any:
 
 
 def _finish_read_layers(encoder) -> None:
-    """Pass-through 51st slot keeps hidden_states[50] raw; norm and lm_head go before the move."""
+    """A pass-through 51st slot keeps hidden_states[50] raw."""
     import torch
 
     from core.inference.video_minimax_h3_te import _terminator_layer_class
@@ -272,7 +235,6 @@ def _finish_read_layers(encoder) -> None:
     encoder.lm_head = torch.nn.Identity()
 
 
-# The halves of each VAE the cache build never runs: it only encodes.
 _H3_VAE_DECODE_ONLY = {
     "vae": ("decoder", "post_quant_conv"),
     "audio_vae": ("decoder", "dec_in_proj"),
@@ -280,7 +242,6 @@ _H3_VAE_DECODE_ONLY = {
 
 
 def _drop_vae_decoders(pipe) -> None:
-    """Training never decodes, so the decoders (about 2.4B of the video VAE's 2.6B params) never reach the device."""
     for attr, children in _H3_VAE_DECODE_ONLY.items():
         module = getattr(pipe, attr, None)
         if not hasattr(module, "_modules"):
@@ -291,7 +252,6 @@ def _drop_vae_decoders(pipe) -> None:
 
 
 def _encode_prompt(pipe, caption: str, device) -> Any:
-    """Calls text_encoder.model directly: H3 reads hidden_states[50] and never needs the LM head."""
     import torch
 
     token_ids = pipe.tokenizer(caption, add_special_tokens = False)["input_ids"]
@@ -322,7 +282,7 @@ def _encode_prompt(pipe, caption: str, device) -> Any:
         if hidden is None:
             out = encoder.model(**kwargs, output_hidden_states = True)
             hidden = out.hidden_states[_H3_TEXT_ENCODER_LAYER]
-    # The conditioner runs in bf16; keeping its dtype halves the host bytes and is exact after the cast back.
+    # Keeping the conditioner's bf16 halves the host bytes and is exact after the cast back.
     return hidden.to("cpu")
 
 
@@ -331,8 +291,7 @@ class _HiddenStateReached(Exception):
 
 
 def _early_exit_hidden_state(encoder, layer: int, kwargs: dict) -> Any:
-    """hidden_states[layer] is the raw output of decoder layer layer-1 (0 is embeddings), so capture
-    and stop there; text-only, so no deepstack rows; None (full encoder) on any surprise."""
+    """hidden_states[layer] is the raw output of decoder layer layer-1; None means run the full encoder."""
     import torch
 
     text_model = getattr(getattr(encoder, "model", None), "language_model", None)
@@ -358,7 +317,7 @@ def _early_exit_hidden_state(encoder, layer: int, kwargs: dict) -> Any:
 
 
 def _encode_video_stats(vae, frames, device) -> tuple[Any, Any]:
-    """Caches the affine (A, B) pair, not a sample, so each step draws fresh noise; no float16 rounding, which would only drop signal."""
+    """Returns the affine (A, B) pair, not a sample, so each step draws fresh noise."""
     import torch
 
     pixels = torch.from_numpy(frames).to(device)
@@ -378,7 +337,7 @@ def _encode_video_stats(vae, frames, device) -> tuple[Any, Any]:
 
 
 def _encode_audio_latents(audio_vae, waveform, device) -> Any:
-    """Audio VAE is mono, so stereo channels go as two batch items; H3 uses the posterior mean, so the target is deterministic and no affine pair is cached."""
+    """The audio VAE is mono, so stereo channels go as two batch items; H3 uses the posterior mode."""
     import torch
 
     samples = torch.from_numpy(waveform).to(device).unsqueeze(1)
@@ -391,13 +350,11 @@ def _encode_audio_latents(audio_vae, waveform, device) -> Any:
 
 
 def _load_transformer(cfg, device, base_precision):
-    """Load the denoiser alone, in the resolved precision. See ``_H3_NF4_SKIP_MODULES``."""
     import torch
     from diffusers import MiniMaxH3Transformer3DModel
 
     from core.inference.diffusion import hub_cache_dir
 
-    # Pin like the conditioners: the 145 GB denoiser is the costly half to load unpinned.
     cache_dir = hub_cache_dir()
     if base_precision == "nf4":
         from diffusers import BitsAndBytesConfig as DiffusersBnb
@@ -429,7 +386,7 @@ def _load_transformer(cfg, device, base_precision):
 
 
 def _patchify(latents, patch: tuple[int, int, int]):
-    """``(1, C, F, H, W)`` video latents -> the transformer's rows, frame-major then row-major."""
+    """(1, C, F, H, W) video latents -> the transformer's rows, frame-major then row-major."""
     from diffusers.modular_pipelines.minimax_h3.before_denoise import patchify_video_latents
     return patchify_video_latents(latents, patch)
 
@@ -443,7 +400,7 @@ def _build_layout(
     patch: tuple[int, int, int],
     device,
 ):
-    """Uses the pipeline's own staticmethod, since row order and rotary grid are a checkpoint contract."""
+    """Uses the pipeline's own staticmethod: row order and rotary grid are a checkpoint contract."""
     import torch
     from diffusers.modular_pipelines.minimax_h3.before_denoise import MiniMaxH3PrepareLayoutStep
 
@@ -480,9 +437,7 @@ def _build_layout(
 
 
 def _row_timesteps(layout, num_text_tokens: int, t_video: float, t_audio: float, device):
-    """Uses the pipeline's own staticmethod, since one forward serves rows at different noise levels."""
     from diffusers.modular_pipelines.minimax_h3.before_denoise import MiniMaxH3SetTimestepsStep
-
     timestep, timestep_indices = MiniMaxH3SetTimestepsStep.build_row_timesteps(
         layout["video_indices"],
         layout["audio_indices"],
@@ -526,11 +481,9 @@ def run_h3_lora_training(
     on_event: Optional[EventCb] = None,
     should_stop: Optional[StopCb] = None,
 ) -> str:
-    """Train a MiniMax-H3 joint video + audio LoRA from a clip dataset and export it."""
     cfg = config.normalized()
     if cfg.resolved_family != "minimax-h3":
         raise ValueError(f"This trainer is for minimax-h3, not {cfg.resolved_family!r}.")
-    # Also checked in the preflight of the start route, which runs before GPU models are evicted; repeated so a direct call is refused too.
     reason = h3_train_unsupported_reason(cfg)
     if reason:
         raise ValueError(reason)
@@ -601,7 +554,6 @@ _H3_CLIP_CACHE_VERSION = "2"
 
 
 def _open_h3_cache(cfg, on_event):
-    """The persistent conditioning cache for this run, or None (switched off, or unusable: never fatal)."""
     from core.training.diffusion_train_extras import (
         PersistentConditioningCache,
         compact_cache_namespace,
@@ -613,7 +565,7 @@ def _open_h3_cache(cfg, on_event):
     if not root:
         return None
     try:
-        # The conditioner, both VAEs and the tokenizer all come from the base pipeline, so its revision covers them.
+        # The conditioner, VAEs and tokenizer all come from the base pipeline, so its revision covers them.
         namespace = compact_cache_namespace(
             cfg.resolved_family, cfg.base_model, source_revision(cfg.base_model)
         )
@@ -628,8 +580,38 @@ def _open_h3_cache(cfg, on_event):
         return None
 
 
+def _pixel_aspect_key(path) -> tuple[str, ...]:
+    """Empty for square pixels, so their existing cache entries stay valid."""
+    import av
+
+    from core.inference.video_frames import pixel_aspect
+
+    try:
+        with open_clip(av, path) as container:
+            aspect = pixel_aspect(container.streams.video[0])
+    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
+        return ()
+    return () if aspect == 1.0 else (f"par{aspect:.4f}",)
+
+
+def _hdr_key(path) -> tuple[str, ...]:
+    """Empty for SDR clips, so their existing cache entries stay valid."""
+    import av
+
+    from core.inference.video_color import hdr_transfer
+
+    try:
+        with open_clip(av, path) as container:
+            next(
+                container.decode(video = 0), None
+            )  # some HEVC clips carry the HLG tag only in the frame data
+            transfer = hdr_transfer(container.streams.video[0])
+    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
+        return ()
+    return (f"sdr{transfer}",) if transfer else ()
+
+
 def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> Optional[str]:
-    """Covers canvas, frames, fps, audio layout and clip bytes; None if uncached or unreadable."""
     if pcache is None:
         return None
     try:
@@ -643,6 +625,8 @@ def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> 
             f"sr{H3_AUDIO_SAMPLING_RATE}",
             f"ch{H3_AUDIO_CHANNELS}",
             f"a{num_audio_latents}",
+            *_pixel_aspect_key(path),
+            *_hdr_key(path),
         )
     except OSError:
         # decode_clip raises the real error for an unreadable clip.
@@ -698,8 +682,7 @@ def _prepare_h3_conditioning(
     num_frames: int,
     num_audio_latents: int,
 ):
-    """Returns (caption_embeds, per-clip (video_a, video_b, audio)) or None on stop; warm cache
-    skips conditioner/VAE loads, misses written back; RNG-isolated so warm and cold runs match."""
+    """Loads and encodes are RNG-isolated so warm and cold cache runs match."""
     import torch
 
     from core.training.diffusion_samples import isolated_sampling
@@ -718,7 +701,7 @@ def _prepare_h3_conditioning(
             hit = _cache_get(pcache, key)
             if hit is not None:
                 if not clip_entries:
-                    # Every clip shares one canvas, so the first hit sizes the cache: refuse before holding the rest.
+                    # Every clip shares one canvas, so the first hit sizes the cache.
                     _check_h3_cache_budget(hit, len(clip_paths), width, height)
                 clip_entries[i] = tuple(hit)
     warm = len(caption_embeds) == len(to_encode) and len(clip_entries) == len(clip_paths)
@@ -738,8 +721,6 @@ def _prepare_h3_conditioning(
         )
         return caption_embeds, cache
 
-    # Phase 1: conditioning. The 63 GiB Qwen3-VL conditioner is resident here and nowhere else, and only when a
-    # caption missed: a clip-only edit loads the VAE encoders alone, a caption-only edit the conditioner alone.
     text_loaded = len(caption_embeds) < len(to_encode)
     vaes_loaded = len(clip_entries) < len(clip_paths)
     with isolated_sampling(device, False):
@@ -758,7 +739,6 @@ def _prepare_h3_conditioning(
         for cap in to_encode:
             if cap not in caption_embeds:
                 if not text_loaded:
-                    # Only a namespace the load moved to can miss a caption the first lookup served.
                     pipe = _load_conditioners(cfg, device, text = True, vaes = False, pipe = pipe)
                     text_loaded = True
                 caption_embeds[cap] = _encode_prompt(pipe, cap, device)
@@ -779,7 +759,6 @@ def _prepare_h3_conditioning(
         if module is not None:
             module.to(device)
 
-    # Phase 2: clip latents.
     cache: list[tuple[Any, Any, Any]] = []
     for i, path in enumerate(clip_paths):
         key = _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents)
@@ -789,7 +768,6 @@ def _prepare_h3_conditioning(
             hit = _cache_get(pcache, key)
             entry = tuple(hit) if hit is not None else None
         if entry is None and not vaes_loaded:
-            # The VAEs were skipped (every clip hit) until a namespace the load moved to missed one.
             with isolated_sampling(device, False):
                 pipe = _load_conditioners(cfg, device, text = False, vaes = True, pipe = pipe)
             vaes_loaded = True
@@ -803,7 +781,7 @@ def _prepare_h3_conditioning(
                 num_frames = num_frames,
                 width = width,
                 height = height,
-                # Latents are cached from the opening window, so longer sources train only their first seconds.
+                # Only the opening window is cached, so longer sources train only their first seconds.
                 on_note = lambda message: _emit(on_event, "warning", message = message),
             )
             with isolated_sampling(device, False):
@@ -832,7 +810,7 @@ def _prepare_h3_conditioning(
 
 
 def _compile_h3_transformer(transformer, cfg, device, on_event, base_precision) -> bool:
-    """int8 stays eager: this base is torchao weight-only (cannot trace); ``_should_compile`` answers for DiT's W8A8."""
+    """int8 stays eager: this base is torchao weight-only, which cannot trace."""
     if base_precision == "int8":
         return False
     from core.training.diffusion_dit_trainer import _maybe_compile_transformer
@@ -864,7 +842,6 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
     latent_frames = h3_video_latent_frames(num_frames)
     num_audio_latents = h3_audio_latent_count(num_frames)
 
-    # Phases 1-2 use the persistent cache if warm; canvas from first clip, rest cover-cropped.
     width, height = _dataset_canvas(clip_paths[0], cfg.resolution)
     latent_h, latent_w = height // H3_SPATIAL_COMPRESSION, width // H3_SPATIAL_COMPRESSION
     prepared = _prepare_h3_conditioning(
@@ -891,7 +868,6 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
         return str(out_dir)
     caption_embeds, cache = prepared
 
-    # Phase 3: the denoiser.
     base_precision = cfg.base_precision if cfg.base_precision != "auto" else "nf4"
     if base_precision in ("fp8", "mxfp8"):
         raise ValueError(
@@ -919,7 +895,6 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
     )
     gc_budget = None
     if cfg.gradient_checkpointing:
-        # Keeps as many blocks' activations as the card has room for after step 1; None = every block checkpointed.
         gc_budget = enable_budgeted_checkpointing(transformer, device)
         if gc_budget is None:
             enable_diffusion_gradient_checkpointing(transformer)
@@ -931,7 +906,7 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
             f"would train nothing."
         )
     if base_precision == "int8":
-        # WITH the family: it excludes adaln_proj (runs at M = 1) and supplies the pad list.
+        # The family excludes adaln_proj (runs at M = 1) and supplies the pad list.
         _int8_quantize_base(transformer, cfg.resolved_family, device = device)
         lora_params = [p for p in transformer.parameters() if p.requires_grad]
 
@@ -971,7 +946,6 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
 
         cache = [tuple(_pin_or_keep(t) for t in entry) for entry in cache]
         caption_embeds = {cap: _pin_or_keep(t) for cap, t in caption_embeds.items()}
-    # Packed layout depends only on caption length (fixed canvas).
     layouts: dict[int, tuple[dict, dict]] = {}
     index_sampler = PermutationBatchSampler(len(clip_paths), rng)
     autocast = (
@@ -1030,7 +1004,6 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
             video_a, video_b, audio_latents = cache[index]
             video_a = video_a.to(device, non_blocking = True)
             video_b = video_b.to(device, non_blocking = True)
-            # A fresh posterior draw per step, exactly like encoding in the loop would give.
             clean_video = video_a + video_b * torch.randn_like(video_a)
             clean_audio = audio_latents.to(device, non_blocking = True)
 
@@ -1046,7 +1019,7 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
 
             video_rows = _patchify(noisy_video, patch)
             audio_rows = noisy_audio.permute(0, 2, 1).reshape(-1, H3_AUDIO_LATENT_CHANNELS)
-            # DATA-ward velocity: x0 = x_t + sigma * v, so the target is latents - noise.
+            # DATA-ward velocity: x0 = x_t + sigma * v.
             target_video = _patchify(clean_video - noise_video, patch)
             target_audio = (
                 (clean_audio - noise_audio).permute(0, 2, 1).reshape(-1, H3_AUDIO_LATENT_CHANNELS)
@@ -1091,7 +1064,7 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
                 ),
             )
             if out is OUT_OF_MEMORY:
-                # Drop every device reference to the micro-batch first, so the rerun has a clean step's memory.
+                # Drop every device reference first, so the rerun has the memory.
                 out = video_rows = audio_rows = embeds = timestep = timestep_indices = None
                 target_video = target_audio = clean_video = clean_audio = None
                 noise_video = noise_audio = noisy_video = noisy_audio = video_a = video_b = None
@@ -1158,11 +1131,9 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
     catalog_path: Optional[str] = None
     if not (stopped and not _save_on_stop()):
         layers = get_peft_model_state_dict(transformer)
-        # Save the trained config so alpha survives the round trip; 'default' is the add_adapter name.
         adapter_config = dict(transformer.peft_config["default"].to_dict())
         _save_lora(str(out_dir), layers, adapter_config)
         lora_path = str(out_dir / DEFAULT_LORA_FILENAME)
-        # The Video load's ``loras`` resolve through this catalog, family-gated by the sidecar written here.
         catalog_path = _publish_to_lora_catalog(lora_path, cfg, done)
         if ema is not None and ema.updates > 0:
             try:
@@ -1192,14 +1163,14 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
 
 
 def _dataset_canvas(clip_path: str, short_edge: int) -> tuple[int, int]:
-    """The one canvas the run trains on, from the first clip's DISPLAYED aspect ratio."""
     import av
 
-    with av.open(str(clip_path)) as container:
+    from core.inference.video_frames import pixel_aspect
+
+    with open_clip(av, clip_path) as container:
         stream = container.streams.video[0]
-        source_w = int(stream.codec_context.width)
+        source_w = stream.codec_context.width * pixel_aspect(stream)
         source_h = int(stream.codec_context.height)
-        # A rotated clip's coded size differs from its displayed size; the matrix travels per frame.
         theta = 0
         try:
             frame = next(container.decode(video = 0), None)

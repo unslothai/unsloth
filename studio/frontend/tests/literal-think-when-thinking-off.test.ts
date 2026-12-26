@@ -11,6 +11,7 @@ registerBundlerResolver();
 const { extractDeltaText, parseAssistantContent } = await import(
   "../src/features/chat/utils/parse-assistant-content.ts"
 );
+const { reasoningIsOn } = await import("../src/features/chat/provider-capabilities.ts");
 const { createSegmentedAssistantText } = await import(
   "../src/features/chat/utils/incremental-assistant-content.ts"
 );
@@ -161,12 +162,23 @@ test("a local effort dial set to none parses like thinking off", () => {
     "reasoningStyle",
     "reasoningEnabled",
     "localReasoningEffort",
+    "runtime",
+    "reasoningIsOn",
     `return ${adapter.slice(adapter.indexOf("=", at) + 1, adapter.indexOf(";", at)).trim()};`,
   );
-  const parses = (...args: unknown[]) => requestParsesThinkTags(fields(...args));
+  const parses = (...args: unknown[]) =>
+    requestParsesThinkTags(
+      fields(
+        ...args,
+        { reasoningStyle: args[1], reasoningEnabled: args[2], supportsReasoningOff: args[1] !== "reasoning_effort" },
+        reasoningIsOn,
+      ),
+    );
   assert.equal(parses(true, "reasoning_effort", true, "none"), false);
   assert.equal(parses(true, "reasoning_effort", true, "high"), true);
-  assert.equal(parses(true, "reasoning_effort", false, "none"), true);
+  // No off level: the saved "off" of another model is not one, so the picker's level is sent.
+  assert.equal(parses(true, "reasoning_effort", false, "none"), false);
+  assert.equal(parses(true, "reasoning_effort", false, "high"), true);
   assert.equal(parses(true, "enable_thinking", false, "high"), false);
   assert.equal(parses(true, "enable_thinking_effort", false, "high"), false);
   assert.equal(parses(true, "enable_thinking_effort", true, "high"), true);

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Progress and durable results for the Studio transcription screen."""
-
 import asyncio
 import collections
 import contextlib
@@ -17,7 +15,11 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 
-async def stream_transcript(transcribe, title: str):
+async def stream_transcript(
+    transcribe,
+    title: str,
+    persist: bool = True,
+):
     loop = asyncio.get_running_loop()
     # Text progress is latest-wins; phase changes are never replaced, so "loading" is never lost.
     updates = collections.deque()
@@ -44,7 +46,6 @@ async def stream_transcript(transcribe, title: str):
         if closed:
             return
         now = time.monotonic()
-        # A phase change ("loading", "downloading_aligner", "transcribing") is never throttled away.
         if update.get("phase") or now - last_update >= 0.25:
             last_update = now
             loop.call_soon_threadsafe(publish, update)
@@ -52,7 +53,7 @@ async def stream_transcript(transcribe, title: str):
     async def run():
         result = await transcribe(on_progress)
         record = None
-        if result.get("text", "").strip():
+        if persist and result.get("text", "").strip():
             try:
                 record = await asyncio.to_thread(transcript_gallery.save, result, title)
             except Exception as exc:

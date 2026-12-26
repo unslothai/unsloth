@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import type { MessageRecord } from "@/features/chat/types";
+import type { ThreadScopedSettings } from "@/features/chat/utils/thread-scoped-settings";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type {
   Character,
@@ -49,6 +51,15 @@ export async function listCharacters(): Promise<Character[]> {
     "Could not load characters",
   );
   return result.characters;
+}
+
+export async function listCharactersSince(
+  etag: string | null,
+): Promise<{ characters: Character[]; etag: string | null } | null> {
+  const response = await authFetch(CHARACTERS_API, etag ? { headers: { "If-None-Match": etag } } : undefined);
+  if (etag && response.status === 304) return null;
+  const { characters } = await json<{ characters: Character[] }>(response, "Could not load characters");
+  return { characters, etag: response.headers.get("ETag") };
 }
 
 export async function getCharacter(id: string): Promise<Character> {
@@ -154,7 +165,7 @@ export async function removeCharacterAvatar(id: string): Promise<Character> {
 
 export type AvatarKind = "character" | "persona";
 
-// rev is in the URL because the server marks avatars immutable: a new avatar needs a new URL.
+// The server marks avatars immutable, so rev is in the URL to give a new avatar a new URL.
 export async function fetchAvatar(kind: AvatarKind, id: string, rev: number): Promise<Blob> {
   const path =
     kind === "character"
@@ -176,7 +187,6 @@ export async function exportCharacter(id: string, format: "png" | "json"): Promi
   return { blob: await response.blob(), filename };
 }
 
-/** The character's newest chats; `hasMore` when older ones were left out. */
 export async function listCharacterChats(id: string): Promise<{ chats: CharacterChatSummary[]; hasMore: boolean }> {
   return json(await authFetch(`${CHARACTERS_API}/${encodeURIComponent(id)}/chats`), "Could not load chats");
 }
@@ -238,18 +248,33 @@ interface CreatedCharacterChat {
   scene: ChatScene;
 }
 
-export async function createCharacterChat(input: {
+interface CharacterChatInput {
   characterIds: string[];
   personaId?: string | null;
   userName?: string;
   projectId?: string | null;
   settings?: SceneSettings;
   reasoningLevels?: string[];
-  /** Per character, [firstMes, ...alternateGreetings, ...groupOnlyGreetings in a group] with macros resolved. */
+  searchOpensLinks?: boolean;
+  /** Per character: first, alternate, then (in groups) group-only greetings, macros resolved. */
   greetings?: Record<string, string[]>;
-}): Promise<CreatedCharacterChat> {
+}
+
+export async function createCharacterChat(input: CharacterChatInput): Promise<CreatedCharacterChat> {
   return json(
     await authFetch(`${CHARACTERS_API}/chats`, { method: "POST", ...body(input) }),
+    "Could not start the chat",
+  );
+}
+
+export interface TemporaryCharacterChat extends CreatedCharacterChat {
+  chatSettings: ThreadScopedSettings;
+  messages: MessageRecord[];
+}
+
+export async function createTemporaryCharacterChat(input: CharacterChatInput): Promise<TemporaryCharacterChat> {
+  return json(
+    await authFetch(`${CHARACTERS_API}/chats`, { method: "POST", ...body({ ...input, temporary: true }) }),
     "Could not start the chat",
   );
 }
@@ -261,13 +286,13 @@ export async function getChatScene(threadId: string): Promise<ChatScene | null> 
   return json(response, "Could not load the chat's characters");
 }
 
-/** One edit applied on top of the stored scene, so edits from several tabs compose. */
+/** One edit applied over the stored scene, so edits from several tabs compose. */
 export interface ScenePatch {
   add?: string[];
   remove?: string[];
   mute?: Record<string, boolean>;
   personaId?: string | null;
-  /** Merged into the stored settings: null clears a key, and the author's note merges field by field. */
+  /** Merged: null clears a key; the author's note merges field by field. */
   settings?: {
     [K in keyof SceneSettings]?: SceneSettings[K] | null;
   };

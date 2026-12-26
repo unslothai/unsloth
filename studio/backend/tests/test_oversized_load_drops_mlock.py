@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep model in memory page-locks the weights (--load-mode mmap+mlock). A load larger than the RAM
-left cannot be locked: on a host with an unlimited RLIMIT_MEMLOCK (DGX Spark) mlock faults in and
-pins every page until the OOM killer ends llama-server with -9. The oversized override drops the
-lock and maps pageable instead; UNSLOTH_OVERSIZED_KEEP_MLOCK=1 keeps it."""
-
 from __future__ import annotations
 
 import pytest
@@ -63,7 +58,6 @@ def test_drop_lock_leaves_an_unlocked_pageable_launch_alone():
 
 
 def test_without_drop_lock_the_lock_still_survives():
-    """Control: the default keeps the old contract (a lock that maps is left alone)."""
     assert _lsa.force_pageable_load(["--load-mode", "mmap+mlock"], {}) == (
         ["--load-mode", "mmap+mlock"],
         [],
@@ -77,7 +71,7 @@ def test_the_kill_switch_reads_true_values_only():
     assert _lsa.oversized_lock_drop_enabled({_lsa.OVERSIZED_KEEP_MLOCK_ENV: "true"}) is False
 
 
-# The argv tail Studio 2026.12.9 launched on a DGX Spark (discussion 214): Keep model in memory on.
+# The argv tail launched on a DGX Spark with Keep model in memory on (discussion 214).
 _SPARK_TAIL = ["--fit", "on", "--load-mode", "mmap+mlock", "--no-mmproj-offload"]
 
 
@@ -92,7 +86,6 @@ def test_an_oversized_locked_load_is_unlocked():
 
 
 def test_a_silent_preview_unlocks_without_touching_the_backend(caplog):
-    """The estimate's announce=False preview must not log the override or flip the reload hint."""
     backend = LlamaCppBackend()
     backend._memory_mlock_applicable = True
     with caplog.at_level("WARNING"):
@@ -121,7 +114,7 @@ def test_the_kill_switch_keeps_the_lock(monkeypatch):
 
 
 def test_an_unmapped_locked_load_maps_without_the_lock():
-    """--load-mode mlock (a full locked copy) used to become mmap+mlock, still an OOM kill."""
+    """--load-mode mlock must not become mmap+mlock, which is still OOM-killed."""
     backend = LlamaCppBackend()
     out, note = backend._page_an_oversized_unmapped_load(["--load-mode", "mlock"], {}, True)
     assert out == ["--load-mode", "mmap"]
@@ -145,8 +138,7 @@ def test_the_text_only_reprice_keeps_the_lock_note():
 
 
 def _spark_launch(tmp_path, monkeypatch, *, gguf_gib, avail_mib):
-    """A whole load on a GB10-like host: one integrated CUDA SoC, 124544 MiB pool, Keep model in
-    memory on; returns the argv handed to llama-server."""
+    """A GB10-like host: one integrated CUDA SoC with a 124544 MiB pool."""
     import utils.model_memory_settings as mms
 
     monkeypatch.setattr(mms, "get_model_memory_settings", lambda: (True, False))
@@ -169,7 +161,6 @@ def _spark_launch(tmp_path, monkeypatch, *, gguf_gib, avail_mib):
 
 
 def test_a_spark_load_larger_than_ram_launches_unlocked(tmp_path, monkeypatch):
-    """Discussion 214: 281 GB on a 128 GB GB10 launched with --load-mode mmap+mlock and was OOM-killed."""
     cmd, backend = _spark_launch(tmp_path, monkeypatch, gguf_gib = 262, avail_mib = 113 * 1024)
     assert _state(cmd)[0] is False, cmd
     assert "mmap+mlock" not in cmd and "--mlock" not in cmd, cmd

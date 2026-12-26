@@ -3,13 +3,24 @@
 
 from contextvars import ContextVar
 import json
+import os
 import re
 import sqlite3
 import time
 from storage import studio_db
 
-MAX_BYTES = 2048
+DEFAULT_MAX_BYTES = 16 * 1024
+_MAX_BYTES_ENV = "UNSLOTH_STUDIO_MEMORY_MAX_BYTES"
+_MAX_BYTES_LIMIT = 1024 * 1024
 _snapshot = ContextVar("chat_memory_snapshot", default = None)
+
+
+def max_bytes():
+    try:
+        value = int(os.environ.get(_MAX_BYTES_ENV, "").strip())
+    except ValueError:
+        return DEFAULT_MAX_BYTES
+    return min(value, _MAX_BYTES_LIMIT) if value > 0 else DEFAULT_MAX_BYTES
 
 
 def enabled():
@@ -19,9 +30,28 @@ def enabled():
         return False
 
 
+def _caller_may_use():
+    """An inference only API key, or keyless inference access, never reaches saved memory."""
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+    from utils.account_context import current_account
+
+    account = current_account()
+    if not account.via_api_key:
+        return True
+    if current_load_policy() is LoadPolicy.NEVER:
+        return False
+    if account.credential_gen is not None:
+        return True
+    from utils.keyless_api_access import KEYLESS_SCOPE_FULL, get_keyless_api_access_scope
+
+    return get_keyless_api_access_scope() == KEYLESS_SCOPE_FULL
+
+
 def _memory_status(thread_id):
     if not thread_id:
         return "missing_thread", None
+    if not _caller_may_use():
+        return "settings_disabled", None
     if not enabled():
         return "settings_disabled", None
     thread = studio_db.get_chat_thread(thread_id)
@@ -74,8 +104,20 @@ def read(project_id = None):
             revision = row["revision"] if row else 0,
             entries = entries,
             used_bytes = size(entries),
-            max_bytes = MAX_BYTES,
+            max_bytes = max_bytes(),
         )
+    finally:
+        conn.close()
+
+
+def copy_project(source_id, project_id):
+    conn = _connection()
+    try:
+        conn.execute(
+            "INSERT INTO learned_memory SELECT ?, ?, 1, entries FROM learned_memory WHERE scope=?",
+            ("project:" + project_id, project_id, "project:" + source_id),
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -113,6 +155,7 @@ def update(
         entries = json.loads(row["entries"]) if row else {}
         if revision != current:
             raise ValueError("Memory changed. Read the latest memory before editing again.")
+        previous_size = size(entries)
         if value is None:
             if key not in entries:
                 return current
@@ -122,7 +165,8 @@ def update(
             if key in entries and entries[key]["value"] == value:
                 return current
             entries[key] = dict(value = value, updated_at = time.time_ns(), source_thread_id = thread_id)
-        if size(entries) > MAX_BYTES:
+        # A store over a lowered cap can still shrink.
+        if size(entries) > max(max_bytes(), previous_size):
             raise ValueError("Memory is full. Shorten or remove an existing memory.")
         conn.execute(
             "INSERT INTO learned_memory VALUES (?,?,?,?) ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision, entries=excluded.entries",
@@ -132,6 +176,9 @@ def update(
         return current + 1
     finally:
         conn.close()
+
+
+_CLOSING_TAG = re.compile(r"<(\s*)/(?=\s*remembered_facts(?![\w:-]))", re.IGNORECASE)
 
 
 def context(
@@ -163,7 +210,9 @@ def context(
             fact = dict(scope = scope, key = key, value = entry["value"])
             if entry.get("source_thread_id") == thread_id:
                 saved_here.append(fact)
-            line = f'{scope}.{key}: {json.dumps(fact["value"], ensure_ascii=False)}\n'
+            # Escaped, the same JSON: a fact cannot close the block it stands in.
+            value = _CLOSING_TAG.sub(r"<\1\/", json.dumps(fact["value"], ensure_ascii = False))
+            line = f"{scope}.{key}: {value}\n"
             pool.append((fact, line))
         pools.append(pool)
     allowances = [room // len(pools)] * len(pools)

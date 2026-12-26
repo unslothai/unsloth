@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stubs for xformers and torchao must load at module scope, before diffusers imports them on sight."""
-
 from __future__ import annotations
 
 import ast
@@ -42,7 +40,6 @@ _PRE_STUB = frozenset({"utils.cpu_threads"})
 
 
 def _import_roots(node) -> set[str]:
-    """Top-level package names a module-scope import statement pulls in."""
     if isinstance(node, ast.Import):
         return {alias.name.split(".")[0] for alias in node.names}
     if isinstance(node, ast.ImportFrom) and node.module and node.module != _STUB_MODULE:
@@ -57,7 +54,6 @@ def _reaches_torch(root: str) -> bool:
 
 
 def _module_level_installs(tree) -> set[str]:
-    """Names of the stub installers called as bare module-scope statements."""
     found = set()
     for node in tree.body:
         if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
@@ -80,8 +76,7 @@ def test_diffusion_modules_install_both_stubs_at_module_scope(path):
 
 @pytest.mark.parametrize("path", _DIFFUSION_MODULES, ids = lambda p: p.name)
 def test_diffusion_modules_install_before_any_torch_reaching_import(path):
-    """Module scope alone is not the invariant: a sibling imported above the installs can pull
-    torchao in first, and a stub only seeds names nothing has imported yet."""
+    """A sibling imported above the installs can pull torchao in first."""
     installed: set[str] = set()
     for node in ast.parse(path.read_text(encoding = "utf-8")).body:
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
@@ -123,7 +118,6 @@ def _is_stub_key(name: str) -> bool:
 
 @pytest.fixture
 def on_windows_rocm(monkeypatch):
-    """Force the Windows-ROCm probe on, and leave sys.modules / sys.meta_path as found."""
     monkeypatch.setattr(_torchao_stub, "_is_windows_rocm", lambda: True)
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     saved = {k: v for k, v in sys.modules.items() if _is_stub_key(k)}
@@ -185,7 +179,6 @@ print(json.dumps(out))
 
 
 def _fake_xformers(root: Path, torch_requirement: str) -> Path:
-    """An xformers whose ops import fails as 0.0.35's does on torch 2.6, declaring ``torch_requirement``."""
     pkg = root / "xformers"
     (pkg / "ops").mkdir(parents = True)
     (pkg / "__init__.py").write_text("")
@@ -260,13 +253,12 @@ def test_the_finder_is_registered_once(on_windows_rocm):
 
 
 def test_no_stub_survives_this_module():
-    """The fixture must hand sys.modules back clean: a leaked torchao stub is silently accepted by a later importorskip."""
     for name in ("xformers", "torchao", "torchao.quantization"):
         assert not _torchao_stub.is_stubbed(name), name
 
 
 def _target(dtype = None):
-    """A device target. Both guards reject a stub BEFORE looking at the dtype, so the decline tests need no torch."""
+    """Guards reject a stub before reading dtype, so decline tests need no torch."""
     return type("T", (), {"device": "cuda", "dtype": dtype})()
 
 
@@ -276,7 +268,7 @@ def _bf16_target():
 
 
 def test_dense_quant_declines_a_stubbed_torchao(on_windows_rocm):
-    """The stub's quantize_ is a no-op, so the smoke probe passes on a still-dense Linear and the transformer gets MARKED quantised."""
+    """The stub's quantize_ is a no-op, so a dense model would be marked quantised."""
     from core.inference.diffusion_transformer_quant import dense_transformer_supported
 
     install_torchao_windows_rocm_stub()
@@ -284,22 +276,18 @@ def test_dense_quant_declines_a_stubbed_torchao(on_windows_rocm):
 
 
 def test_dense_quant_still_allowed_without_the_stub(on_windows_rocm):
-    """The positive control: the guard must reject the stub, not the whole path."""
     from core.inference.diffusion_transformer_quant import dense_transformer_supported
     assert dense_transformer_supported(_bf16_target()) is True
 
 
 @pytest.mark.parametrize("mode", ["int8", "fp8_dynamic", "nvfp4"])
 def test_te_quant_declines_a_stubbed_torchao(on_windows_rocm, mode):
-    """Same no-op, same false report, on the text encoders. ROCm answers device "cuda" and a capability pair, so nothing else catches it."""
     from core.inference.diffusion_precision import te_quant_supported
-
     install_torchao_windows_rocm_stub()
     assert te_quant_supported(_target(), mode) is False
 
 
 def test_layerwise_fp8_te_still_works_under_the_stub(on_windows_rocm):
-    """Plain fp8 is a torch cast with no torchao in it, so the guard must not take it away."""
     from core.inference.diffusion_precision import te_quant_supported
 
     target = _bf16_target()
@@ -311,7 +299,6 @@ def test_layerwise_fp8_te_still_works_under_the_stub(on_windows_rocm):
 
 @pytest.mark.parametrize("mode", ["fp8", "mxfp8"])
 def test_dit_training_refuses_dense_precision_under_the_stub(on_windows_rocm, mode):
-    """_apply_fp8_training / _apply_mxfp8_training call the stub, get None and return True, so the run would report fp8 while training bf16."""
     pytest.importorskip("torch")
     from core.training.diffusion_dit_trainer import _resolve_base_precision
 
@@ -323,7 +310,7 @@ def test_dit_training_refuses_dense_precision_under_the_stub(on_windows_rocm, mo
 
 @pytest.mark.parametrize("mode", ["fp8", "mxfp8"])
 def test_the_preflight_refuses_the_stub_too(on_windows_rocm, mode, monkeypatch):
-    """The child's guard fires after _free_gpu_for_diffusion_training() has already unloaded residents, so the preflight must reject it first."""
+    """The preflight must reject first: the child's guard fires after residents unload."""
     pytest.importorskip("torch")
     from core.training.diffusion_dit_trainer import _resolve_base_precision
     from core.training import diffusion_train_common as dtc
@@ -334,7 +321,7 @@ def test_the_preflight_refuses_the_stub_too(on_windows_rocm, mode, monkeypatch):
     with pytest.raises(ValueError, match = "Windows-ROCm stub"):
         _resolve_base_precision(cfg, None, "cuda")
 
-    # Pin earlier gates, or on CPU runners they answer first and the stub gate is skipped.
+    # Pin earlier gates, or CPU runners answer first and skip the stub gate.
     import torch
 
     monkeypatch.setattr(dtc, "bf16_unsupported_reason", lambda _f: None)
@@ -362,7 +349,6 @@ def test_the_preflight_refuses_the_stub_too(on_windows_rocm, mode, monkeypatch):
 def test_rocm_is_detected_off_disk_without_importing_torch(
     monkeypatch, tmp_path, dist_version, hip_line, expected
 ):
-    """A rocm tag is sufficient but not necessary, so the version alone cannot decide. The fake torch raises on import, proving none happens."""
     pkg = tmp_path / "torch"
     pkg.mkdir()
     (pkg / "__init__.py").write_text(
@@ -391,9 +377,6 @@ _ROCM_WHEELS = [("7.2.1", "2.9.1+rocm7.2.1"), (None, "2.10.0a0+rocm7.10.0a202511
 
 @pytest.mark.parametrize("hip,version", _ROCM_WHEELS)
 def test_xformers_is_never_selected_on_a_rocm_target(monkeypatch, hip, version):
-    """The one check standing between an API-supplied attention_backend="xformers" and a stub that
-    returns None mid-denoise. diffusers' own probe is metadata-based, so it believes the stub is
-    usable and will not refuse the backend itself."""
     torch = pytest.importorskip("torch")
 
     from core.inference.diffusion_attention import select_attention_backend
@@ -404,8 +387,7 @@ def test_xformers_is_never_selected_on_a_rocm_target(monkeypatch, hip, version):
     for speed in (True, False):
         assert select_attention_backend(rocm, "xformers", speed_active = speed) is None
         assert select_attention_backend(rocm, "auto", speed_active = speed) != "_native_cudnn"
-    # Since #18924 an aiter pick is honoured only where diffusers has a usable local aiter backend; without one it
-    # runs the auto pick. The runner's diffusers decides which, so pin both.
+    # The runner's diffusers decides whether aiter is honoured (#18924), so pin both.
     import core.inference.diffusion_attention as attention
 
     monkeypatch.setattr(attention, "_diffusers_aiter_usable", lambda: True)
@@ -417,7 +399,6 @@ def test_xformers_is_never_selected_on_a_rocm_target(monkeypatch, hip, version):
 
 
 def _metadata_free_version(name: str) -> str:
-    """transformers 5's version for a package with no dist-info."""
     import importlib
     return getattr(importlib.import_module(name), "__version__", "N/A")
 
@@ -430,7 +411,6 @@ def _metadata_free_version(name: str) -> str:
     ],
 )
 def test_a_stub_reports_a_version_every_minimum_rejects(on_windows_rocm, install, name):
-    """Neither package has dist-info on Windows ROCm, so this is the version transformers 5 reads."""
     from packaging.version import Version
 
     install()
@@ -465,3 +445,92 @@ def test_transformers_reads_the_torchao_stub_as_unavailable(on_windows_rocm, mon
         assert probe() is False
     finally:
         clear()
+
+
+_MSLK_XFORMERS_PROBE = """
+import importlib.util, json, sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+mode = sys.argv[3]
+if mode == "absent":
+    # Block any host mslk while still keeping tmp site's xformers discoverable.
+    real_find_spec = importlib.util.find_spec
+    def _find_spec(name, package = None):
+        if name == "mslk" or name.startswith("mslk."):
+            return None
+        return real_find_spec(name, package)
+    importlib.util.find_spec = _find_spec
+elif mode == "disabled":
+    sys.modules["mslk"] = None
+from core._torchao_stub import hide_xformers_built_for_another_torch
+hide_xformers_built_for_another_torch()
+out = {"visible": importlib.util.find_spec("xformers") is not None}
+try:
+    import xformers.ops
+    out["import"] = "ok"
+except Exception as exc:
+    out["import"] = type(exc).__name__
+import os
+from core.inference.diffusion_attention import _ensure_backend_package
+os.environ["UNSLOTH_DIFFUSION_ATTENTION_INSTALL"] = "auto"
+out["refusal"] = _ensure_backend_package("xformers") if not out["visible"] else None
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("mode", ["absent", "disabled", "present"])
+def test_xformers_requiring_mslk_is_hidden_when_mslk_is_unavailable(tmp_path, mode):
+    import json
+    import subprocess
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        version("torch")
+    except PackageNotFoundError:
+        pytest.skip(reason = "needs torch: the check reads the installed torch's version metadata")
+
+    site = _fake_xformers(tmp_path, "torch>=1\nRequires-Dist: mslk")
+    # PyPI's mslk 0.0.0 placeholder has dist-info but no module.
+    mslk_dist = site / "mslk-0.0.0.dist-info"
+    mslk_dist.mkdir()
+    (mslk_dist / "METADATA").write_text("Metadata-Version: 2.1\nName: mslk\nVersion: 0.0.0\n")
+    if mode == "present":
+        (site / "mslk").mkdir()
+        (site / "mslk" / "__init__.py").write_text("__version__ = '1.3.0'\n")
+
+    result = subprocess.run(
+        [sys.executable, "-c", _MSLK_XFORMERS_PROBE, str(site), str(_BACKEND), mode],
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout.strip().splitlines()[-1])
+    if mode in ("absent", "disabled"):
+        assert seen["visible"] is False
+        assert seen["import"] == "ModuleNotFoundError"
+        assert "unsloth install-kernels xformers" in seen["refusal"]
+    else:
+        assert seen["visible"] is True
+        assert seen["import"] == "ImportError"
+    # The hide is silent: a startup line would only replace xFormers' own warning.
+    assert "xformers" not in result.stderr.lower()
+
+
+def test_hiding_xformers_also_tells_a_diffusers_that_is_already_loaded(monkeypatch):
+    import importlib.util
+
+    from utils import wheel_utils
+
+    loaded = types.ModuleType("diffusers.utils.import_utils")
+    loaded._xformers_available = True
+    monkeypatch.setitem(sys.modules, "diffusers.utils.import_utils", loaded)
+    monkeypatch.setattr(_torchao_stub, "_xformers_hidden_reason", None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(
+        wheel_utils, "xformers_torch_requirement_unmet", lambda: ("0.0.1", "==1.0", "2.0")
+    )
+    monkeypatch.setitem(sys.modules, "xformers", None)
+    monkeypatch.delitem(sys.modules, "xformers")
+    hide_xformers_built_for_another_torch()
+    assert sys.modules["xformers"] is None
+    assert loaded._xformers_available is False

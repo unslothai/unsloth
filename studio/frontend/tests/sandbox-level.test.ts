@@ -10,6 +10,7 @@ import type { SandboxCapability } from "../src/features/chat/api/sandbox-capabil
 import type { PersistedChatSettings } from "../src/features/chat/api/chat-settings-api.ts";
 import {
   osSandboxMissing,
+  sandboxOffInFolder,
   sandboxSwitchState,
 } from "../src/features/chat/sandbox-level.ts";
 import { assignSanitizedMirroredSettings } from "../src/features/chat/utils/mirrored-chat-settings.ts";
@@ -102,6 +103,7 @@ function capability(overrides: Partial<SandboxCapability>): SandboxCapability {
     canRunSetup: false,
     setupBlocked: null,
     needsConsent: false,
+    windowsUpdate: null,
     ...overrides,
   };
 }
@@ -123,6 +125,14 @@ test("without an OS sandbox the switch reads Low even with High saved", () => {
   assert.deepEqual(sandboxSwitchState("high", "auto", capability({})), { checked: true, disabled: false });
   assert.deepEqual(sandboxSwitchState("high", "auto", null), { checked: true, disabled: false });
   assert.deepEqual(sandboxSwitchState("high", "full", neither), { checked: false, disabled: true });
+});
+
+test("only a folder the user picked, without its switch, runs outside the sandbox on High", () => {
+  assert.equal(sandboxOffInFolder(undefined), false); // no project
+  assert.equal(sandboxOffInFolder({ workingFolder: null }), false); // Unsloth's own folder
+  assert.equal(sandboxOffInFolder({ workingFolder: "/work/app" }), true);
+  assert.equal(sandboxOffInFolder({ workingFolder: "/work/app", sandboxWorkingFolder: false }), true);
+  assert.equal(sandboxOffInFolder({ workingFolder: "/work/app", sandboxWorkingFolder: true }), false);
 });
 
 test("the switch is on for High and disabled with the saved value under Full access", () => {

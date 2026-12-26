@@ -230,7 +230,7 @@ def test_worker_error_hides_a_password_whose_scheme_the_window_cut_off():
 def test_xet_failure_retries_over_http_for_model_and_dataset(monkeypatch, tmp_path):
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
-    # _ImmediateThread would run the shared Zoo watchdog inline and block; stub the seam.
+    # The real watchdog would run inline in _ImmediateThread and block.
     monkeypatch.setattr(download_lifecycle, "_start_stall_watchdog", lambda *a, **k: None)
     register_worker = download_lifecycle.register_worker
 
@@ -290,7 +290,6 @@ def test_xet_failure_retries_over_http_for_model_and_dataset(monkeypatch, tmp_pa
 
 
 def test_a_stalled_xet_worker_respawns_over_xet_keeping_its_claim(monkeypatch, tmp_path):
-    """A stalled Xet worker respawns over Xet, keeping the .transport marker and blob metadata."""
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
 
@@ -378,8 +377,6 @@ def test_reclaiming_a_run_counts_attempts_and_a_fresh_claim_resets_them():
 
 
 def test_an_unspawnable_xet_retry_falls_through_to_http(monkeypatch, tmp_path):
-    """The extra Xet worker is a bonus rung: if it cannot be spawned at all, the download must
-    still get the HTTP fallback it would have had without the retry, not end in "error"."""
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
 
@@ -420,7 +417,6 @@ def test_an_unspawnable_xet_retry_falls_through_to_http(monkeypatch, tmp_path):
 
 
 def test_a_verdict_carried_onto_the_http_rung_is_still_charged(monkeypatch, tmp_path):
-    """A held Xet stall handed to an HTTP worker stays charged; HTTP completing says nothing about Xet."""
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
     verdict = "Download appears stalled (xet transport) -- no progress for 30s"
@@ -464,7 +460,6 @@ def test_a_verdict_carried_onto_the_http_rung_is_still_charged(monkeypatch, tmp_
         transport = download_registry.TRANSPORT_XET,
         watch_name = "model-watch",
     )
-    # Stale double signatures raise TypeError that still records a verdict; assert spawn ran.
     assert spawned == [True, False], "the HTTP rung never ran, so the verdict proves nothing"
     assert recorded == [verdict], "a real Xet stall was dropped when HTTP finished the download"
 
@@ -472,7 +467,6 @@ def test_a_verdict_carried_onto_the_http_rung_is_still_charged(monkeypatch, tmp_
 def test_http_failure_remains_terminal(monkeypatch, tmp_path):
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
-    # Stub the seam (see above).
     monkeypatch.setattr(download_lifecycle, "_start_stall_watchdog", lambda *a, **k: None)
     register_worker = download_lifecycle.register_worker
     registry = download_registry.DownloadRegistry()
@@ -507,7 +501,6 @@ def test_http_failure_remains_terminal(monkeypatch, tmp_path):
 
 
 def _run_completed_xet_worker(monkeypatch, tmp_path, *, bytes_before, bytes_after):
-    """Drive one successful Xet worker to completion and report whether success was recorded."""
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
     monkeypatch.setattr(download_lifecycle, "_start_stall_watchdog", lambda *a, **k: None)
@@ -549,8 +542,6 @@ def _run_completed_xet_worker(monkeypatch, tmp_path, *, bytes_before, bytes_afte
 
 
 def test_a_cached_xet_job_does_not_clear_the_failure_streak(monkeypatch, tmp_path):
-    """A fully cached repo exits 0 without touching the network (the UI's re-download on an
-    up-to-date model), and recording that as a Xet success wipes a correctly earned demotion."""
     recorded = _run_completed_xet_worker(
         monkeypatch, tmp_path, bytes_before = 5_000, bytes_after = 5_000
     )
@@ -558,13 +549,11 @@ def test_a_cached_xet_job_does_not_clear_the_failure_streak(monkeypatch, tmp_pat
 
 
 def test_a_real_xet_transfer_does_clear_the_failure_streak(monkeypatch, tmp_path):
-    """The streak must still reset on a job that actually moved bytes, or "two in a row" is wrong."""
     recorded = _run_completed_xet_worker(monkeypatch, tmp_path, bytes_before = 0, bytes_after = 5_000)
     assert recorded == [True]
 
 
 def test_a_sibling_variants_bytes_do_not_count_as_this_jobs_progress(monkeypatch, tmp_path):
-    """Progress is measured per job: a sibling variant's bytes in the shared blobs/ dir must not count."""
     seen = []
 
     def _fake_completed(
@@ -629,7 +618,6 @@ def _trip_xet_worker(
     xet_attempt = 2,
     retries = None,
 ):
-    """Run a Xet worker whose watchdog trips with message and return the health failures recorded."""
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
 
@@ -687,7 +675,6 @@ def _trip_xet_worker(
 
 
 def test_a_data_phase_stall_is_recorded_against_the_machine(monkeypatch, tmp_path):
-    """Frozen partial with bytes flowing is real Xet fault; charged once Xet attempts run out."""
     monkeypatch.setattr(
         download_lifecycle, "_REAL_REGISTER", download_lifecycle.register_worker, raising = False
     )
@@ -700,7 +687,6 @@ def test_a_data_phase_stall_is_recorded_against_the_machine(monkeypatch, tmp_pat
 
 
 def test_a_first_stall_buys_another_xet_worker_and_records_nothing(monkeypatch, tmp_path):
-    """First data-phase stall respawns over Xet unrecorded; one download must not reach demotion alone."""
     retries = _shared_setup_2(monkeypatch)
     verdict = "Download appears stalled (xet transport) -- no progress for 30s"
     assert (
@@ -710,7 +696,6 @@ def test_a_first_stall_buys_another_xet_worker_and_records_nothing(monkeypatch, 
 
 
 def test_the_last_xet_stall_falls_back_to_http_and_charges_once(monkeypatch, tmp_path):
-    """Out of Xet attempts: the transport changes, and the single accumulated verdict is reported."""
     retries = _shared_setup_2(monkeypatch)
     recorded = _trip_xet_worker(
         monkeypatch,
@@ -724,7 +709,6 @@ def test_the_last_xet_stall_falls_back_to_http_and_charges_once(monkeypatch, tmp
 
 
 def test_a_pre_byte_trip_never_buys_another_xet_worker(monkeypatch, tmp_path):
-    """A pre-byte trip never buys a retry: it may be slow metadata, not a broken Xet."""
     retries = _shared_setup_2(monkeypatch)
     _trip_xet_worker(
         monkeypatch,
@@ -751,9 +735,6 @@ def test_the_attempts_knob_of_one_restores_the_straight_to_http_ladder(monkeypat
 
 
 def test_a_pre_byte_trip_does_not_poison_the_machines_health_record(monkeypatch, tmp_path):
-    """Two recorded failures pin this machine to HTTP for 24h, and "did not start" means not one
-    byte arrived, as likely slow metadata, a queue of HEADs or a cache lock as a broken Xet. The
-    HTTP retry still happens either way."""
     monkeypatch.setattr(
         download_lifecycle, "_REAL_REGISTER", download_lifecycle.register_worker, raising = False
     )
@@ -768,9 +749,6 @@ def test_a_pre_byte_trip_does_not_poison_the_machines_health_record(monkeypatch,
 
 
 def test_a_post_byte_hang_between_files_is_recorded(monkeypatch, tmp_path):
-    """ "did not resume" fires only after bytes HAVE flowed, so it is real Xet evidence, and it is
-    the shape this worker hangs in most often since snapshot_download owns no partial between
-    files. An earlier allow-list keyed on "no progress" silently dropped it."""
     monkeypatch.setattr(
         download_lifecycle, "_REAL_REGISTER", download_lifecycle.register_worker, raising = False
     )
@@ -782,7 +760,6 @@ def test_a_post_byte_hang_between_files_is_recorded(monkeypatch, tmp_path):
 
 
 def test_the_xet_baseline_is_sampled_before_the_worker_spawns(monkeypatch, tmp_path):
-    """Sample the Xet baseline before spawning, or a fast child's finished blobs hide real growth."""
     monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
     monkeypatch.setattr(download_lifecycle.threading, "Thread", _ImmediateThread)
     monkeypatch.setattr(download_lifecycle, "_start_stall_watchdog", lambda *a, **k: None)
@@ -823,7 +800,6 @@ def test_the_xet_baseline_is_sampled_before_the_worker_spawns(monkeypatch, tmp_p
 
 
 def test_a_stall_verdict_racing_a_completed_worker_is_not_recorded(monkeypatch, tmp_path):
-    """A verdict recorded before the kill lands must not charge a worker that completed in that instant."""
     monkeypatch.setattr(
         download_lifecycle, "_REAL_REGISTER", download_lifecycle.register_worker, raising = False
     )

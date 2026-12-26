@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# setup.sh's final llama.cpp verdict: report in Tauri mode, still fail elsewhere.
-# The trailing block is top-level code, so it is extracted and run with setup_fail stubbed.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -18,7 +16,7 @@ if [ ! -s "$_BLOCK" ]; then
     exit 1
 fi
 
-# degraded, skip_base, tauri_mode -> expected rc, expected substring ("" means no output)
+# degraded, skip_base, tauri_mode -> expected rc, substring ("" = no output)
 run_case() {
     _label="$1"; _degraded="$2"; _skip="$3"; _tauri="$4"; _rc_want="$5"; _want="$6"
     set +e
@@ -43,14 +41,13 @@ run_case() {
 echo "=== llama.cpp degraded verdict ==="
 run_case "tauri mode reports instead of aborting" true 1 1 0 "[TAURI:PROGRESS]"
 run_case "tauri mode names the recovery command" true 1 true 0 "unsloth studio update"
-# Install progress is discarded on close, so the verdict must also reach the support report.
 run_case "tauri mode records the verdict"        true 1 1 0 "[TAURI:DIAG] llama_cpp=unavailable"
 run_case "shell install still fails"             true 1 0 1 "SETUP_FAIL"
 run_case "unset tauri mode still fails"          true 1 "" 1 "SETUP_FAIL"
 run_case "direct 'studio update' stays silent"   true 0 1 0 ""
 run_case "a healthy llama.cpp says nothing"      false 1 1 0 ""
 
-# Notice rides progress detail: a [TAURI:STEP] line would be counted against INSTALL_STEPS.
+# A [TAURI:STEP] line would be counted against INSTALL_STEPS.
 _step_out=$(
     _LLAMA_CPP_DEGRADED=true SKIP_STUDIO_BASE=1 UNSLOTH_TAURI_MODE=1 \
     bash -c 'setup_fail() { exit "$1"; }; . "$1"' _ "$_BLOCK" 2>&1
@@ -62,15 +59,13 @@ case "$_step_out" in
         echo "  PASS: notice does not consume an install step"; PASS=$((PASS + 1)) ;;
 esac
 
-# update.rs sets UNSLOTH_TAURI_UPDATE alone on a repair, so the block above never runs there.
-# Marker only: the update path stays silent and successful for everyone else.
+# update.rs sets UNSLOTH_TAURI_UPDATE alone on a repair.
 _REPAIR=$(mktemp)
 sed -n '/^# A desktop repair runs update\.rs/,/^fi$/p' "$SETUP_SH" > "$_REPAIR"
 if [ ! -s "$_REPAIR" ]; then
     echo "  FAIL: could not find the repair block in setup.sh"; FAIL=$((FAIL + 1))
 fi
 
-# degraded, skip_base, tauri_update -> expected rc, expected substring ("" = none)
 run_repair() {
     _label="$1"; _degraded="$2"; _skip="$3"; _upd="$4"; _rc_want="$5"; _want="$6"
     set +e
@@ -104,7 +99,7 @@ else
     echo "  PASS: the repair block is marker-only"; PASS=$((PASS + 1))
 fi
 
-# install.ps1 fails on any non-zero setup.ps1 status, so setup.ps1 must degrade the same way.
+# install.ps1 fails on non-zero setup.ps1 status, so setup.ps1 must degrade too.
 SETUP_PS1="$SCRIPT_DIR/../../studio/setup.ps1"
 _PS_BLOCK=$(sed -n '/^if (\$script:LlamaCppDegraded -and \$env:SKIP_STUDIO_BASE -eq "1") {/,/^}$/p' "$SETUP_PS1")
 if [ -z "$_PS_BLOCK" ]; then

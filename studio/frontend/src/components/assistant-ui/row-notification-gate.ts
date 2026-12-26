@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Every store write re-runs every row's selectors (#12552), so rows subscribe through a gate: a
-// keystroke reaches no row; a same-length `thread.messages` change reaches rows from one before
-// the first changed one (rows read their own, earlier or the next message); else every row.
-// Assumes scope methods change only with `thread.messages` (assistant-ui 0.12): recheck on upgrade.
+// assistant-ui 0.12: scope methods change only with thread.messages; recheck on upgrade.
 
 import type { AssistantClient } from "@assistant-ui/react";
 
@@ -45,7 +42,7 @@ function pushComposer(out: unknown[], composer: unknown): void {
   for (const key of Object.keys(composer)) {
     if (TYPED_COMPOSER_FIELDS.has(key)) continue;
     const value = composer[key];
-    // The composer state is rebuilt per keystroke with a fresh `queue: []` literal.
+    // Composer state gets a fresh `queue: []` each keystroke.
     out.push(Array.isArray(value) && value.length === 0 ? EMPTY : value);
   }
 }
@@ -93,7 +90,7 @@ function scopeState(client: AssistantClient, key: string): unknown {
   return getState.call(methods);
 }
 
-// Per repository write, hidden branches too; not when only the store rebuilds thread.messages.
+// Changes on each repository write, not on store-only rebuilds.
 function repositoryRevision(client: AssistantClient): unknown {
   const thread = (client as unknown as Record<string, unknown>).thread;
   if (typeof thread !== "function") return UNKNOWN_REPOSITORY;
@@ -111,7 +108,7 @@ function repositoryRevision(client: AssistantClient): unknown {
     : UNKNOWN_REPOSITORY;
 }
 
-export function rowFingerprint(client: AssistantClient): RowFingerprint {
+export function rowFingerprint(client: AssistantClient, skip?: string): RowFingerprint {
   let messages: readonly unknown[] | null = null;
   let repository: unknown = UNKNOWN_REPOSITORY;
   try {
@@ -120,11 +117,11 @@ export function rowFingerprint(client: AssistantClient): RowFingerprint {
       messages = thread.messages;
     repository = repositoryRevision(client);
   } catch {
-    // No thread scope: every change lands in `rest` and reaches every row.
+    // No thread scope.
   }
   const rest: unknown[] = [];
   for (const key in client) {
-    if (key === "subscribe" || key === "on") continue;
+    if (key === "subscribe" || key === "on" || key === skip) continue;
     let state: unknown;
     try {
       state = scopeState(client, key);
@@ -138,7 +135,7 @@ export function rowFingerprint(client: AssistantClient): RowFingerprint {
   return { rest, messages, repository };
 }
 
-function sameValues(a: readonly unknown[], b: readonly unknown[]): boolean {
+export function sameValues(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false;
   for (let index = 0; index < a.length; index += 1) {
     if (!Object.is(a[index], b[index])) return false;
@@ -166,7 +163,7 @@ export function rowsToNotify(
       return Math.max(0, index - 1);
     }
   }
-  // A hidden branch changed: selectors keyed on the array (research reply owners) must hear it.
+  // A hidden branch changed; selectors keyed on the array must hear it.
   return last.repository !== UNKNOWN_REPOSITORY &&
     last.repository === next.repository
     ? "none"
@@ -177,7 +174,7 @@ export interface RowNotificationGate {
   row(index: number): AssistantClient;
 }
 
-function withSubscribe(
+export function withSubscribe(
   parent: AssistantClient,
   subscribe: (listener: Listener) => () => void,
 ): AssistantClient {

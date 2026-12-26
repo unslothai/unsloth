@@ -26,7 +26,7 @@ test("an old torch names both torch versions and no xFormers upgrade", () => {
   );
   assert.ok(text != null && text.startsWith("Repair recommended:"), text ?? "null");
   assert.match(text, /PyTorch 2\.10\.0\+cu130, older than the managed 2\.13/);
-  // On sm_120 the managed xFormers 0.0.35 is not an upgrade over 0.0.34, so no wording offers it.
+  // On sm_120 the managed xFormers 0.0.35 is not an upgrade over 0.0.34.
   assert.doesNotMatch(text, /xFormers|0\.0\.35/);
   assert.doesNotMatch(text, /\{/);
 });

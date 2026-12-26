@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Default serving slots for a MoE whose weights do not fit the discrete GPUs, so its experts spill to
-host RAM.
-
-Measured with Qwen4-35B-A3B UD-Q4_K_XL (MTP, DFlash2, no drafter) and gemma-4-26B-A4B (MTP) on an RTX
-5060 Ti 16 GB and an RTX 4090 24 GB, Studio's own argv per slot count, prebuilt b13075: one chat decodes
-and prefills as fast at 2 slots as at 4, Qwen4 gets 12-19% more context, and 1 slot lost 4-32% on two
-concurrent chats. So a default count above 2 drops to 2, before the context is sized, and the launch is
-the one Studio plans for 2 slots; a count the user chose is never cut."""
-
 from __future__ import annotations
 
 import sys
@@ -21,6 +12,7 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
+import _launch_plan_harness as H  # noqa: E402
 import test_llama_cpp_placement as placement  # noqa: E402
 from core.inference import llama_cpp as lc  # noqa: E402
 
@@ -32,16 +24,12 @@ ENV = lc._MOE_SPILL_SLOTS_ENV
     [
         (4, 0.4, True, {}, 2),
         (8, 0.9, True, {}, 2),
-        # Everything resident: the slots stay.
         (4, 1.0, True, {}, None),
-        # Unpriceable share keeps the slots unless the switch is on.
         (4, None, True, {}, None),
         (4, None, True, {ENV: "on"}, 2),
-        # A chosen count, or one already at or below the target.
         (4, 0.4, False, {}, None),
         (2, 0.4, True, {}, None),
         (1, 0.4, True, {}, None),
-        # The switch: off keeps, a number sets the count.
         (4, 0.4, True, {ENV: "off"}, None),
         (4, 0.4, True, {ENV: "0"}, None),
         (4, 0.4, True, {ENV: "1"}, 1),
@@ -148,7 +136,78 @@ def test_unified_memory_keeps_its_slots(tmp_path, monkeypatch):
 
 
 def test_a_small_card_keeps_its_single_slot(tmp_path, monkeypatch):
-    # The 12 GB small-card rule already serves one slot; this rule never raises it.
     backend, gguf = _spilled(tmp_path, monkeypatch, card_gb = 10)
     result = placement._launch_default_slots(backend, gguf)
     assert _slots(result) == "1"
+
+
+# Free VRAM (MiB) on a 24 GB card where the weights fit and no useful context does, so the experts spill.
+_WEIGHTS_FIT_BUT_SPILL = {
+    "qwen4_35b_a3b_q4kxl": (24130, 24160, 24400, 24560),
+    "qwen4_35b_a3b_iq3xxs": (17080, 17200, 17500),
+    "gemma4_26b_a4b_q4kxl": (17800, 17900, 18800),
+    "qwen36_35b_a3b_q4kxl": (21960, 22000, 22260),
+}
+
+
+def _free_cells(model, frees):
+    return {f: f"cuda-linux|{model}|v24|g4|r64|free_{f}" for f in frees}
+
+
+def _plan(argv):
+    return {
+        "fit": H.flag(argv, "--fit"),
+        "np": int(H.flag(argv, "--parallel", "-np")),
+        "ctx": int(H.flag(argv, "-c", "--ctx-size")),
+        "spec": H.flag(argv, "--spec-type"),
+        "kv": H.flag(argv, "--cache-type-k", "-ctk"),
+    }
+
+
+def test_more_free_vram_never_gives_a_spilled_moe_a_worse_plan(tmp_path):
+    cells = {m: _free_cells(m, frees) for m, frees in _WEIGHTS_FIT_BUT_SPILL.items()}
+    resident = _free_cells("qwen4_35b_a3b_iq3xxs", (18000, 18400))
+    ids = [c for by in (*cells.values(), resident) for c in by.values()]
+    free = {f for by in (*cells.values(), resident) for f in by}
+    (plans,) = H.plan_variants(
+        tmp_path,
+        [(ids, {})],
+        profiles = {f"free_{f}": {"free_mib": f, "total_mib": 24564} for f in free},
+    )
+    for model, by in cells.items():
+        got = [_plan(plans[c][2]) for c in by.values()]
+        assert [p["fit"] for p in got] == ["on"] * len(got), (model, got)
+        # Four slots only with the longer context of the four-slot plan (test_spill_edge_context).
+        slots = [p["np"] for p in got]
+        assert slots == sorted(slots) and slots[0] == 2 and set(slots) <= {2, 4}, (model, got)
+        assert len({p["spec"] for p in got}) == 1, (model, got)
+        for kv in {p["kv"] for p in got}:
+            ctx = [p["ctx"] for p in got if p["kv"] == kv]
+            assert ctx == sorted(ctx), (model, got)
+    for cid in resident.values():
+        p = _plan(plans[cid][2])
+        assert (p["fit"], p["np"]) == ("off", 4), (cid, p)
+        assert p["ctx"] >= lc._REASONING_SLOT_CTX_FLOOR, (cid, p)
+
+
+def test_a_full_second_card_keeps_the_slots_of_a_moe_the_first_card_holds(tmp_path):
+    free = {"qwen36_35b_a3b_q4kxl": (22900, 23700), "gemma4_26b_a4b_q4kxl": (19400, 20000)}
+    second = {
+        "cuda-linux": "NVIDIA GeForce RTX 3060|12288|300|8.6",
+        "rocm-linux": "AMD Radeon RX 7600|8176|300",
+    }
+    profiles = {
+        f"{group}_{f}": {"free_mib": f, "total_mib": 24560, "second_gpu": gpu}
+        for group, gpu in second.items()
+        for by in free.values()
+        for f in by
+    }
+    ids = [
+        f"{group}|{model}|v24|g4|r64|{group}_{f}"
+        for group in second
+        for model, by in free.items()
+        for f in by
+    ]
+    (plans,) = H.plan_variants(tmp_path, [(ids, {})], profiles = profiles)
+    got = {cid: _plan(plans[cid][2]) for cid in ids}
+    assert {cid: (p["fit"], p["np"]) for cid, p in got.items()} == dict.fromkeys(ids, ("off", 4))

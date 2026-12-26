@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 
-// Session only. A round missing here counts as closed, so tools never flash before their block.
+// A missing round is closed, so tools never flash.
 export interface ReasoningRoundState {
   open: Record<string, boolean>;
   setRoundOpen: (key: string, open: boolean) => void;
