@@ -27,8 +27,6 @@ export { DEFAULT_DICTATION_DICTIONARY_WORDS };
 export * from "./stt-context";
 export * from "./stt-vocabulary";
 
-// Adapters read these at call time, so changes apply without reloading the chat runtime.
-
 export interface RecentDictation {
   id: string;
   text: string;
@@ -285,8 +283,6 @@ export function getSttModelRepo(model: SttModel): string {
   return STT_MODEL_REPOS[model as DefaultSttModel] ?? normalizeSttModel(model);
 }
 
-// Custom `.en` checkpoints are treated as English-only.
-
 export function isSttModelLanguageCompatible(
   model: SttModel,
   language: string,
@@ -310,10 +306,9 @@ export function isSttModelLanguageCompatible(
 
 export type DictationEngine = "browser" | "model" | "custom";
 
-/** "model" attaches a clip for an audio-input model, else falls back to "asr". */
+/** "model" attaches audio for an audio-input model, else falls back to "asr". */
 export type MicTarget = "asr" | "model";
 
-/** Mirrors the backend `SttLoadRequest.device`; "gpu" is not offered since it adds nothing. */
 export type SttDevice = "auto" | "cpu";
 
 export const DEFAULT_STT_DEVICE: SttDevice = "auto";
@@ -324,32 +319,27 @@ function normalizeSttDevice(value: unknown): SttDevice {
 
 export type TtsEngine = "system" | "studio" | "custom";
 
-/** Custom repos run safetensors on Transformers. */
 export function isCuratedSttModel(model: SttModel): boolean {
   return (STT_MODELS as readonly string[]).includes(model.trim());
 }
 
 export interface VoiceSettingsState {
-  /** input device; "default" selects the system microphone. */
   micDeviceId: string;
   setMicDeviceId: (value: string) => void;
 
-  /** "browser" uses Web Speech API; "model" chooses the local backend from the model. */
   dictationEngine: DictationEngine;
   setDictationEngine: (value: DictationEngine) => void;
 
   micTarget: MicTarget;
   setMicTarget: (value: MicTarget) => void;
 
-  /** STT model used when dictationEngine is "model". */
   sttModel: SttModel;
   setSttModel: (value: SttModel) => void;
 
-  /** quant for a package folder `sttModel`; "" uses its resident or default quant. */
+  /** Quant for a package folder `sttModel`; "" uses its resident or default quant. */
   sttGgufVariant: string;
   setSttGgufVariant: (value: string) => void;
 
-  /** "cpu" keeps the model in system RAM; loads and transcriptions apply the current value. */
   sttDevice: SttDevice;
   setSttDevice: (value: SttDevice) => void;
 
@@ -362,7 +352,7 @@ export interface VoiceSettingsState {
   sttProviderModel: string;
   setSttProviderModel: (value: string) => void;
 
-  /** BCP 47 tag, or "auto" for engine-specific language detection. */
+  /** BCP 47 tag, or "auto". */
   dictationLanguage: string;
   setDictationLanguage: (value: string) => void;
 
@@ -431,12 +421,9 @@ export interface VoiceSettingsState {
   ttsEnabled: boolean;
   setTtsEnabled: (value: boolean) => void;
 
-  /** Speak each finished assistant reply without a click. Off by default. */
   autoReadAloud: boolean;
   setAutoReadAloud: (value: boolean) => void;
 
-  /** "system": speechSynthesis voices. "studio": the loaded TTS audio model.
-   * "custom": a saved connection's /audio/speech endpoint. */
   ttsEngine: TtsEngine;
   setTtsEngine: (value: TtsEngine) => void;
 
@@ -448,7 +435,7 @@ export interface VoiceSettingsState {
   ttsProviderVoice: string;
   setTtsProviderVoice: (value: string) => void;
 
-  /** Saved Audio voice id the "studio" engine speaks in; "" for the model's own voice. */
+  /** "" means the model's own voice. */
   ttsStudioVoiceId: string;
   setTtsStudioVoiceId: (value: string) => void;
 
@@ -462,7 +449,6 @@ export interface VoiceSettingsState {
   ttsStudioLastModel: string;
   setTtsStudioLastModel: (value: string) => void;
 
-  /** speechSynthesis voiceURI, or "default" for the system voice. */
   ttsVoiceURI: string;
   setTtsVoiceURI: (value: string) => void;
 
@@ -474,7 +460,6 @@ export interface VoiceSettingsState {
   setTtsVolume: (value: number) => void;
 }
 
-/** On quota errors drop the oldest dictations instead of losing the whole save. */
 const quotaSafeLocalStorage = {
   getItem: (key: string) => localStorage.getItem(key),
   removeItem: (key: string) => localStorage.removeItem(key),
@@ -544,7 +529,6 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
           )
             ? normalized
             : DEFAULT_STT_MODEL;
-          // a quant belongs to the model it was selected for.
           return sttModel === state.sttModel
             ? { sttModel }
             : { sttModel, sttGgufVariant: "" };
@@ -1023,7 +1007,7 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
       merge: (persisted, current) => {
         const saved = persisted as Partial<VoiceSettingsState> | undefined;
         const dictationLanguage = asString(saved?.dictationLanguage, "auto");
-        // "gguf" was a short-lived separate engine; both local backends now live under "model".
+        // "gguf" was a short-lived engine, now part of "model".
         const savedEngine = saved?.dictationEngine as string | undefined;
         const dictationEngine: DictationEngine =
           savedEngine === "custom"
@@ -1247,8 +1231,7 @@ export function resolveDictationLanguage(setting?: string): string {
     : "en-US";
 }
 
-// transformers `LANGUAGES` plus stt_sidecar.py `_WHISPER_LANGUAGE_ALIASES`. Keep in sync with
-// `_known_whisper_languages()`.
+// Keep in sync with `_known_whisper_languages()` and stt_sidecar.py aliases.
 const WHISPER_DICTATION_LANGUAGES = new Set([
   "af", "am", "ar", "as", "az", "ba", "be", "bg", "bn", "bo", "br", "bs",
   "ca", "cmn", "cs", "cy", "da", "de", "el", "en", "es", "et", "eu", "fa",
@@ -1261,8 +1244,6 @@ const WHISPER_DICTATION_LANGUAGES = new Set([
   "tr", "tt", "uk", "ur", "uz", "vi", "yi", "yo", "yue", "zh",
 ]);
 
-/** Only literal "auto" resolves, and only to a language both the model and Whisper honor;
- * otherwise it stays auto-detect rather than 422ing every dictation. */
 export function isModelDictationLanguage(
   model: SttModel,
   language: string,

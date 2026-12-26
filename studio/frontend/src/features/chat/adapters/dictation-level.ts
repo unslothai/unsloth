@@ -20,7 +20,6 @@ export function publishDictationLevel(level: number): void {
   }
 }
 
-/** Returns an idempotent cleanup function. */
 export function startDictationLevelMeter(
   source: MediaStream,
   onFrame?: FrameListener,
@@ -80,7 +79,6 @@ export function startDictationLevelMeter(
     };
     levelRaf = requestAnimationFrame(tick);
   } catch {
-    // The waveform is cosmetic; recording can continue without Web Audio.
     stop();
   }
 

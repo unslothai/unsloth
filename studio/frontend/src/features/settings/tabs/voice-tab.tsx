@@ -176,10 +176,6 @@ function sttModelSource(model: SttModel): string {
     : getSttModelRepo(model);
 }
 
-/**
- * Lists curated and other ASR models and searches Hugging Face for Whisper repos (safetensors via
- * Transformers); a plain button trigger keeps the value out of text inputs.
- */
 function SttModelPicker({
   value,
   language,
@@ -198,8 +194,6 @@ function SttModelPicker({
   const t = useT();
   const hfToken = useHfTokenStore((state) => state.token);
   const [open, setOpen] = useState(false);
-  // Folder rows have no curated size: read the default quant's from the same
-  // cached listing the Transcribe picker uses. A row stays blank until it lands.
   const [folderSizes, setFolderSizes] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
@@ -256,7 +250,7 @@ function SttModelPicker({
       }
       return defaults;
     }
-    // Listed models match by name; the Hub search below only finds Whisper repos.
+    // The Hub search only finds Whisper repos, so listed models match by name.
     const needle = debouncedQuery.toLowerCase();
     const ids: string[] = pickerModels.filter(
       (model) =>
@@ -510,7 +504,7 @@ function useAudioInputDevices() {
 
   // Labels are hidden until mic permission; open a short stream to get them.
   const requestAccess = useCallback(async () => {
-    // Insecure contexts (plain http on a LAN address) have no mediaDevices.
+    // Plain http on a LAN address has no mediaDevices.
     if (!navigator.mediaDevices?.getUserMedia) {
       toast.error(t("settings.voice.dictation.micAccessUnsupported"));
       return;
@@ -584,7 +578,6 @@ export function VoiceTab() {
   const setSttGgufVariant = useVoiceSettingsStore((s) => s.setSttGgufVariant);
   // The quant a pinned package folder row runs; null leaves the row's resident or default one.
   const sttVariant = sttModelVariant(sttModel, sttGgufVariant);
-  // Named apart from the `sttDevice` state below, which the sidecar reports back.
   const sttDevicePreference = useVoiceSettingsStore((s) => s.sttDevice);
   const setSttDevicePreference = useVoiceSettingsStore((s) => s.setSttDevice);
   const sttContextLength = useVoiceSettingsStore((s) => s.sttContextLength);
@@ -796,14 +789,12 @@ export function VoiceTab() {
   const effectiveTtsEngine: TtsEngine =
     ttsEngine === "system" && !systemTtsSupported ? "studio" : ttsEngine;
 
-  // Voices saved on the Audio page since the last visit show up without a reload.
   useEffect(() => {
     if (effectiveTtsEngine === "studio") {
       void useAudioVoicesStore.getState().refresh();
     }
   }, [effectiveTtsEngine]);
 
-  // Which speech model read aloud would use, and whether loading one unloads the chat model.
   const [audioModels, setAudioModels] = useState<AudioApiModel[]>([]);
   const [multiModelMode, setMultiModelMode] = useState<MultiModelMode | null>(
     null,
@@ -862,7 +853,7 @@ export function VoiceTab() {
     }
   };
 
-  // A deleted voice would otherwise stay selected and every read aloud would fail on it.
+  // A deleted voice would stay selected and fail every read aloud.
   const hasSelectedStudioVoice = savedVoices.some(
     (voice) => voice.id === ttsStudioVoiceId,
   );
@@ -887,7 +878,7 @@ export function VoiceTab() {
     ttsStudioVoiceId,
   ]);
 
-  // Local STT stays on-demand. Track its phase without fetching model weights.
+  // Track the local STT phase without fetching model weights.
   type SttPhase =
     | "idle"
     | "checking"
@@ -924,8 +915,6 @@ export function VoiceTab() {
   const [audioCppSttModels, setAudioCppSttModels] = useState<
     readonly string[]
   >([]);
-  // Was a bare two-sample delta over ~800ms with no window or stability gate,
-  // so one throttled timer or bursty poll set the displayed speed outright.
   // Model whose download this tab watched; completion auto-loads it.
   const watchedDownloadRef = useRef<string | null>(null);
   // On first open, reflect a model another surface already has resident.
@@ -935,25 +924,21 @@ export function VoiceTab() {
     model: string;
     variant: string | null;
   } | null>(null);
-  // Quant resident for the selected row, so an unpinned Select shows what dictation would run.
+  // Lets an unpinned Select show the quant dictation would run.
   const [sttLoadedVariant, setSttLoadedVariant] = useState<string | null>(null);
-  // The selected package folder's quants, from the same cached listing the Transcribe picker reads.
   const [sttVariantListing, setSttVariantListing] = useState<{
     model: string;
     listing: GgufVariantsResponse;
   } | null>(null);
   const [sttListingNonce, setSttListingNonce] = useState(0);
 
-  // Selecting a model (or finishing its download) loads it without a Load
-  // click. A model that is not downloaded fails quietly and stays on demand.
   const autoLoadSttModel = useCallback(
     async (model: string, variant: string | null = null) => {
       setSttPhase("loading");
       try {
         await loadSttModel(model, undefined, undefined, undefined, variant);
       } catch {
-        // Not downloaded (or the engine is busy): the status poll resets the phase
-        // and the user still sees the Download button.
+        // Not downloaded or engine busy: the status poll resets the phase.
       } finally {
         setStatusNonce((nonce) => nonce + 1);
       }
@@ -1073,10 +1058,7 @@ export function VoiceTab() {
             (model) => sttEngineFor(model) === "audiocpp",
           ),
         );
-        // A curated model prefers the GGUF (whisper.cpp) engine, but without whisper-server the
-        // backend serves it through Transformers instead of failing. Fall back to the Transformers
-        // status here too, or the model shows as unavailable and download is blocked even though it
-        // works. mtmd and audio.cpp models run nowhere else, so they never fall back.
+        // Without whisper-server, curated models run via Transformers; mtmd and audio.cpp never fall back.
         setWhisperCppProblem(whisperCppFallbackReason(status, sttModel));
         const engineStatus = sttEngineStatusFor(status, sttModel);
         if (
@@ -1101,7 +1083,7 @@ export function VoiceTab() {
         setSttLoadedVariant(
           rowLoaded ? (loadedEngine.loaded_variant ?? null) : null,
         );
-        // A pinned quant is ready only when that quant is the resident one.
+        // A pinned quant is ready only when that quant is resident.
         const loaded =
           rowLoaded &&
           (!sttVariant || loadedEngine.loaded_variant === sttVariant);
@@ -1132,8 +1114,7 @@ export function VoiceTab() {
               : "missing",
         });
         if (download.downloading) {
-          // Adopt a transfer that outlived the page that started it, so it
-          // still shows in the download panel.
+          // Adopt a transfer that outlived the page that started it.
           if (
             download.model &&
             !isTrackingSttDownload(
@@ -1175,7 +1156,6 @@ export function VoiceTab() {
             !loaded &&
             landedPinned
           ) {
-            // The download this tab watched just finished; load the model.
             void autoLoadSttModel(sttModel, sttVariant);
             return;
           }
@@ -1199,6 +1179,7 @@ export function VoiceTab() {
         }
         // Merely opening settings or selecting local STT never downloads or
         // loads a model. Loading begins from Load or when recording starts.
+        setSttDevice(null);
         setSttPhase("on-demand");
       } catch {
         if (!cancelled) setSttPhase("error");
@@ -1239,9 +1220,7 @@ export function VoiceTab() {
         downloadId: download.download_id,
       });
       startedDownloadRef.current = { model: sttModel, variant: sttVariant };
-      // The status effect only re-polls while it can see a download. Its last read was before this
-      // one existed, and the on-demand branch schedules nothing, so without a nudge the tab shows
-      // Download for the whole transfer.
+      // Nudge a re-poll, since none is scheduled and the tab would keep showing Download.
       setStatusNonce((nonce) => nonce + 1);
     } catch (error) {
       toast.error(t("settings.voice.dictation.sttDownloadFailed"), {
@@ -1704,8 +1683,7 @@ export function VoiceTab() {
                 </div>
                 {/* A saved key names its own quant, so only package folder rows offer one. */}
                 {sttVariants.length > 1 ? (
-                  // Bound to the pin, not the shown quant: picking the quant that runs now
-                  // must still save it, or an idle unload drops back to another one.
+                  // Bound to the pin: picking the running quant must save it, or an idle unload drops back to another one.
                   <Select
                     value={sttVariant ?? ""}
                     onValueChange={(next) => {
@@ -1728,11 +1706,9 @@ export function VoiceTab() {
                         <SelectItem
                           key={variant.quant}
                           value={variant.quant}
-                          // Size flush right, as in the Agents quant list.
                           className="[&>span:last-child]:w-full [&>span:last-child]:justify-between"
                         >
                           <span className="flex items-center gap-1.5 font-mono text-xs whitespace-nowrap">
-                            {/* The slot stays when empty, so the labels share a column. */}
                             {variant.downloaded ? (
                               <span
                                 role="img"
@@ -1795,6 +1771,7 @@ export function VoiceTab() {
                     wait: false,
                   }).catch(() => {});
                   setSttPhase("on-demand");
+                  setSttDevice(null);
                   setSttDevicePreference(next);
                 }}
               >
@@ -2191,7 +2168,6 @@ export function VoiceTab() {
                       : t("settings.voice.readAloud.modelDescription")
                   }
                 >
-                  {/* The row named the model selector but offered no way to reach it. */}
                   <Button
                     variant="outline"
                     size="sm"
@@ -2211,7 +2187,7 @@ export function VoiceTab() {
                     {t("settings.voice.readAloud.openAudioAction")}
                   </Button>
                 </SettingsRow>
-                {/* Owner only, like Resources: a managed account's save is refused. */}
+                {/* Owner only: a managed account's save is refused. */}
                 {multiModelMode === "off" && isOwner ? (
                   <SettingsRow
                     label={t("settings.voice.readAloud.keepBothLabel")}
@@ -2270,7 +2246,7 @@ export function VoiceTab() {
                           {voice.name}
                         </SelectItem>
                       ))}
-                      {/* Until the list loads, or if it fails, keep the stored choice visible. */}
+                      {/* Keep the stored choice visible until the list loads. */}
                       {ttsStudioVoiceId && !hasSelectedStudioVoice ? (
                         <SelectItem value={`saved:${ttsStudioVoiceId}`}>
                           {t("settings.voice.readAloud.studioVoiceSaved")}

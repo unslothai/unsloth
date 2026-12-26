@@ -31,7 +31,6 @@ from studio_mcp.tools import READ_ONLY, WRITES, as_dict, integer, leaf_name, opt
 
 
 TRAINING_ROUTES = {"llm": "/api/train/start", "diffusion": "/api/train/diffusion/start"}
-# The dataset formats the trainer knows; the route itself accepts any string and fails later.
 FORMAT_TYPES = ("auto", "alpaca", "chatml", "sharegpt", "conversational", "raw")
 
 
@@ -132,7 +131,6 @@ TRAINABLE_TTS = (
     "Trainable text-to-speech models: unsloth/orpheus-3b-0.1-ft, sesame/csm-1b, "
     "unsloth/Spark-TTS-0.5B, unsloth/Llama-OuteTTS-1.0-1B."
 )
-# Never echoed by validate_only: secrets, and the host paths the request validators resolve refs into.
 HIDDEN_CONFIG_KEYS = {
     "llm": frozenset(
         {
@@ -169,7 +167,6 @@ def _shown_scalar(value: Any) -> bool:
     if not isinstance(value, str):
         return isinstance(value, (bool, int, float))
     text = value.strip()
-    # A host path or a ref: handle in any field, such as a model_name given as a local folder.
     return not (
         text.startswith(("/", "\\", "~", "ref:", "file:"))
         or (len(text) > 2 and text[1] == ":" and text[2] in "\\/")
@@ -214,12 +211,10 @@ async def _checked_trainable(
     name = str(validated.model_name or "").strip()
     from utils.datasets.remote_images import is_network_share
 
-    # Probing a share signs Windows in to its host (NTLM); the start route judges the path itself.
     if is_network_share(name):
         return validated, None
     shown = _asked_name(asked, name)
     leaf = re.split(r"[\\/]", name.rstrip("/\\"))[-1].lower()
-    # audio.cpp rows are GGUF folders too; their refusal says more.
     if looks_like_audio_cpp(name):
         raise ToolError(
             f"{shown} runs on audio.cpp, which Unsloth Studio can run but not train. {TRAINABLE_TTS}"
@@ -236,7 +231,6 @@ async def _checked_trainable(
         )
     audio_type = NATIVE_AUDIO_MODEL_IDS.get(name.lower())
     if audio_type is None:
-        # Imported here so a test can patch the module attribute; any failure is no verdict.
         from utils.models import model_config
         try:
             audio_type, _known = await asyncio.to_thread(
@@ -293,19 +287,16 @@ async def start_training(
     The result's ``start_request_id`` cancels a start that has not begun (cancel kind "training_start"); ``job_id`` stops a running job (cancel kind "training", or "diffusion_training" for kind "diffusion", whose progress is studio_status's ``diffusion_training``).
     """
     config = dict(config)
-    # validate_only echoes the config, and an id it made up would cancel nothing.
     if kind == "llm" and not validate_only and not config.get("start_request_id"):
         config["start_request_id"] = f"mcp-{secrets.token_hex(8)}"
     validated = _checked_config(config, kind)
     note = None
     if kind == "llm":
-        # A real start gets the same refusals, and a codec TTS model the audio dataset setting it needs.
         validated, note = await _checked_trainable(
             validated, current_caller(), config.get("model_name")
         )
         if validated.is_dataset_audio:
             config["is_dataset_audio"] = True
-    # The start route reads the Hub token from the body, never from the header.
     header_token = current_caller().hf_token
     if header_token and not config.get("hf_token"):
         config["hf_token"] = header_token
@@ -322,7 +313,6 @@ async def start_training(
     start_request_id = opt_text(config.get("start_request_id"))
     try:
         payload = await route_json("POST", TRAINING_ROUTES[kind], json_body = config)
-        # The route refuses some starts with a 200 and status "error".
         raise_for_status_field(payload)
     except ToolError:
         if start_request_id:
@@ -339,7 +329,6 @@ async def start_training(
 
 
 async def _acknowledge_start(start_request_id: str) -> None:
-    # A refused start hides the real run's status until acknowledged; the ack is best effort.
     try:
         await forward(
             current_caller(),
@@ -350,7 +339,6 @@ async def _acknowledge_start(start_request_id: str) -> None:
         pass
 
 
-# Scalars from a run's saved config worth showing; nothing that names a file or a folder.
 RUN_CONFIG_KEYS = (
     "model_name",
     "dataset",
@@ -447,7 +435,6 @@ async def list_training_runs(
     )
 
 
-# A run outlives the call that started it and keeps using its key.
 FACTS = {"start_training": {profile.OUTLIVES_CALL}}
 
 TOOLS = ((start_training, WRITES), (list_training_runs, READ_ONLY))

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stack dump on backend stall, opt-in via UNSLOTH_STUDIO_STALL_WATCHDOG=1; uses faulthandler's
-process-global dump timer, so it must be the only user of that timer."""
+"""Stack dump on backend stall (UNSLOTH_STUDIO_STALL_WATCHDOG=1); must be faulthandler's only dump-timer user."""
 
 from __future__ import annotations
 
@@ -21,19 +20,16 @@ logger = structlog.get_logger(__name__)
 ENABLE_ENV_VAR = "UNSLOTH_STUDIO_STALL_WATCHDOG"
 
 BEAT_INTERVAL_S = 2.5
-# Healthy mac smoke runs: ~50ms worst latency, single-probe outliers to ~3.4s.
+# Healthy mac runs can spike to ~3.4s on a single probe.
 PROBE_SLOW_S = 1.0
-# 3 slow beats = 6-8.5s unresponsive: dumps before the shortest recorded stall (10.03s) ends.
+# Kept low so the dump happens before a ~10s stall ends.
 SLOW_PROBES_BEFORE_DUMP = 3
 DEAD_MAN_TIMEOUT_S = 8.0
-# Shared by both capture paths.
 DUMP_COOLDOWN_S = 600.0
 
 
 def stand_down_for_the_warm(*, warm_expected: bool = True) -> bool:
-    """Suppresses an expected or active warm (a cold launch has none); a switch armed before the
-    warm's GIL-holding import torch cannot be disarmed and would dump a known stall; capture
-    warm_expected."""
+    """A switch armed before the warm's GIL-holding torch import cannot be disarmed and would dump."""
     from utils.torch_warmup import DISABLE_ENV_VAR as _WARM_DISABLED
     from utils.torch_warmup import warm_status
 
@@ -48,8 +44,6 @@ async def _noop() -> None:
 
 
 class StallWatchdog:
-    """One daemon thread beating against the event loop. start() / stop()."""
-
     def __init__(
         self,
         loop: asyncio.AbstractEventLoop,
@@ -221,7 +215,6 @@ _watchdog_lock = threading.Lock()
 def start_stall_watchdog(
     loop: asyncio.AbstractEventLoop, *, suppress: Optional[Callable[[], bool]] = None
 ) -> Optional[StallWatchdog]:
-    """Start the process-wide watchdog. Returns None unless the env opts in."""
     if os.environ.get(ENABLE_ENV_VAR) != "1":
         return None
     global _watchdog

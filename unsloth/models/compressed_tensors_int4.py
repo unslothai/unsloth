@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Keep compressed-tensors INT4/INT8 packed for LoRA; UNSLOTH_COMPRESSED_TENSORS_INT4=nf4 requantizes."""
 
@@ -233,9 +223,6 @@ def make_int4_packed_linear(
     dtype,
     device = "meta",
 ):
-    """``Int4PackedLinear`` shell for ``module`` whose parameters take the checkpoint tensors as-is.
-
-    ``shapes`` maps suffix (``weight_packed`` ...) to ``(shape, torch dtype)`` read from the header."""
     new = Int4PackedLinear.__new__(Int4PackedLinear)
     nn.Module.__init__(new)
     new.in_features = module.in_features
@@ -289,8 +276,7 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
 
 
 def save_packed_with_checkpoint_config(model, quantization_config) -> None:
-    """A full save writes the packed tensors as loaded, so it must carry the checkpoint's compressed-tensors config
-    (not the runtime bitsandbytes one) for the directory to reload through this route."""
+    """A full save writes the packed tensors as loaded, so it must carry the checkpoint's quantization config."""
     original = model.save_pretrained
     packed = [(name, m) for name, m in model.named_modules() if isinstance(m, Int4PackedLinear)]
 

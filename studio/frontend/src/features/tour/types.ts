@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 export type TourStep = {
   id: string;
-  target: string; // data-tour="<target>"
+  target: string; // data-tour value
   title: string;
   body: ReactNode;
   onEnter?: () => void | Promise<void>;

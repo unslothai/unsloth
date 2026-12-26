@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GET /api/chat/projects backfills a missing workspace, and only that.
-
-The sidebar, the Projects page and every gallery menu list projects, so ensuring each row's
-workspace on every list cost several connections and mkdirs per project per call.
-"""
-
 from routes import chat_history
 
 
@@ -42,7 +36,7 @@ def test_only_a_project_without_a_root_is_ensured(monkeypatch):
     by_id = {project.id: project for project in projects}
     assert by_id["rooted"].rootPath == "/tmp/rooted"
     assert by_id["legacy"].rootPath == "/tmp/backfilled"
-    # Activity comes from the listing, which the ensured record does not carry.
+    # The ensured record does not carry activity.
     assert by_id["legacy"].lastActivityAt == 5
 
 

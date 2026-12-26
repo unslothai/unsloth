@@ -65,7 +65,7 @@ def test_non_128_block_size_reaches_the_kernels(getter, block):
     out = fp8_linear(X, W.t(), W_quant)
     torch.testing.assert_close(out.float(), X.float() @ ref, rtol = 2e-2, atol = 2e-2)
     if device == "cuda":
-        # The block kernel also quantizes X to FP8, so compare relative norms.
+        # X is FP8-quantized too.
         X = torch.randn(4, ref.shape[1], dtype = torch.bfloat16, device = device)
         out = fp8_linear(X, W, W_quant).float()
         expected = X.float() @ ref.t()

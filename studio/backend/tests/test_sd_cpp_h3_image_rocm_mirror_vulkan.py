@@ -103,6 +103,8 @@ def amd_host(monkeypatch, tmp_path, fake_settings):
         tree = _Tree(tmp_path, resident)
         windows = system == "Windows"
         monkeypatch.setattr(sd_backend, "_on_windows", lambda: windows)
+        if not windows:
+            monkeypatch.setattr(sd_backend.sys, "platform", "linux")
         monkeypatch.setattr(
             sd_backend, "windows_hip_runtime_missing_dlls", lambda: [] if windows else None
         )

@@ -17,7 +17,7 @@ class _Experts(nn.Module):
     def __init__(self, transposed, rows, cols):
         super().__init__()
         self.is_transposed = transposed
-        # transformers' transposed stacks are (E, in, out).
+        # Transposed stacks are (E, in, out).
         shape = (4, cols, rows) if transposed else (4, rows, cols)
         self.down_proj = nn.Parameter(torch.empty(shape), requires_grad = False)
 
@@ -39,7 +39,7 @@ def test_cut_follows_the_packed_row_length(cut_everything, transposed):
     model = nn.Module()
     model.experts = _Experts(transposed, rows = 300, cols = 512)
     assert set(gp._expert_parallel_cuts(model, plan, _Kernel())) == {"experts"}
-    # 300 input columns is not whole Q4_K blocks: the stack stays dense, so it is not cut.
+    # 300 columns is not whole Q4_K blocks.
     model.experts = _Experts(transposed, rows = 512, cols = 300)
     assert gp._expert_parallel_cuts(model, plan, _Kernel()) == {}
 

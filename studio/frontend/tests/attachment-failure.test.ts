@@ -10,7 +10,7 @@ import { pdfPassword, rememberPdfPassword } from "../src/lib/pdf-passwords.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { addWhileReading } = await import("../src/features/chat/add-while-reading.ts");
+const { addWhileReading, dropReading } = await import("../src/features/chat/add-while-reading.ts");
 
 test("a failed file is found with its reason", () => {
   const ready: Parameters<typeof failedAttachment>[0] = { id: "a", type: "document", name: "a", contentType: "", file: new File(["x"], "a"), status: { type: "requires-action", reason: "composer-send" } };
@@ -55,4 +55,19 @@ test("a file is shown while it is read, then ready, marked as failed, or gone if
   assert.deepEqual(await add(async () => "text"), ["running", "requires-action", 1]);
   assert.deepEqual(await add(() => Promise.reject(new Error("bad"))), ["running", "incomplete", 0]);
   assert.deepEqual(await add(async () => "text", true), ["running", 0]);
+});
+
+test("removing a file ends its reading", async () => {
+  const texts: Readings = new Map();
+  let signal: AbortSignal | undefined;
+  const states: string[] = [];
+  const read = (given: AbortSignal) => {
+    signal = given;
+    return new Promise<string>((_, reject) => given.addEventListener("abort", () => reject(given.reason)));
+  };
+  for await (const attachment of addWhileReading(new File(["x"], "a.pdf"), texts, read)) {
+    states.push(attachment.status.type);
+    dropReading(texts, attachment.id);
+  }
+  assert.deepEqual([states, texts.size, signal?.aborted], [["running"], 0, true]);
 });

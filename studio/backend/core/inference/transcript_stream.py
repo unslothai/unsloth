@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Progress and durable results for the Studio transcription screen."""
-
 import asyncio
 import collections
 import contextlib
 import json
 import time
+from typing import Optional
 
 from fastapi import HTTPException
 
@@ -20,14 +19,18 @@ logger = get_logger(__name__)
 async def stream_transcript(
     transcribe,
     title: str,
-    save: bool = True,
+    persist: bool = True,
+    *,
+    save: Optional[bool] = None,
 ):
     """Stream progress and the result as NDJSON.
 
-    ``save`` keeps a completed transcript in the Audio gallery. Dictation turns it
-    off: its short segments would otherwise bury the recordings the user chose to
-    transcribe on the Audio page.
+    ``persist`` (alias ``save``) keeps a completed transcript in the Audio gallery.
+    Dictation turns it off: its short segments would otherwise bury the recordings
+    the user chose to transcribe on the Audio page.
     """
+    if save is not None:
+        persist = save
     loop = asyncio.get_running_loop()
     # Text progress is latest-wins; phase changes are never replaced, so "loading" is never lost.
     updates = collections.deque()
@@ -54,7 +57,6 @@ async def stream_transcript(
         if closed:
             return
         now = time.monotonic()
-        # A phase change ("loading", "downloading_aligner", "transcribing") is never throttled away.
         if update.get("phase") or now - last_update >= 0.25:
             last_update = now
             loop.call_soon_threadsafe(publish, update)
@@ -62,7 +64,7 @@ async def stream_transcript(
     async def run():
         result = await transcribe(on_progress)
         record = None
-        if save and result.get("text", "").strip():
+        if persist and result.get("text", "").strip():
             try:
                 record = await asyncio.to_thread(transcript_gallery.save, result, title)
             except Exception as exc:

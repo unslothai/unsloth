@@ -78,9 +78,7 @@ test("movePinned ignores unknown keys and self-moves", () => {
 });
 
 test("movePinned keeps keys not shown in the current view in relative order", () => {
-  // The pinned list is one global order shared by the hub and the model selector; the hub shows
-  // only repo keys, so a hidden quant pin must survive a reorder by keeping its position relative
-  // to untouched pins, not its index.
+  // The hub shows only repo keys, so hidden quant pins must keep their place among untouched pins.
   setPinned(["m1", "hidden", "m2", "m3"]);
   usePinnedModelsStore.getState().movePinned("m3", "m1");
   assert.deepEqual(usePinnedModelsStore.getState().pinned, [
@@ -194,8 +192,6 @@ test("a move persists the new order, and a no-op writes nothing", () => {
   assert.equal(storedPinned(), null, "a rejected move must not touch storage");
 });
 
-// Drags reorder live, so the store commits on drop or rolls back to the dragstart snapshot.
-
 test("a cancelled drag restores the order it started from", () => {
   setPinned(["a", "b", "c", "d"]);
   const store = usePinnedModelsStore.getState();
@@ -304,7 +300,6 @@ test("a pin removed in another window mid-drag stays removed after a cancel", ()
 });
 
 test("a reorder in another window mid-drag survives a cancel", () => {
-  // Same keys, different order: localStorage holds the other window's order, so the snapshot is stale.
   setPinned(["a", "b", "c"]);
   const store = usePinnedModelsStore.getState();
   store.beginPinnedDrag();
@@ -344,7 +339,6 @@ test("a drag cancelled after another window wrote drops its own preview too", ()
 });
 
 test("a drop after another window wrote mid-drag commits what is on screen", () => {
-  // A drop wins, but on top of the other window's list rather than the stale snapshot.
   setPinned(["a", "b", "c"]);
   const store = usePinnedModelsStore.getState();
   store.beginPinnedDrag();
@@ -496,7 +490,7 @@ test("the hub does not rank a dataset by a model pin", async () => {
 });
 
 test("deleting a repo drops its quant pins, not just the repo's own", () => {
-  // Pins are keyed `repoId::quant`, so a whole-repo delete must clear every quant pin.
+  // Pins are keyed `repoId::quant`.
   setPinned([
     "unsloth/Qwen3-8B-GGUF::Q4_K_M",
     "unsloth/Qwen3-8B-GGUF",
@@ -528,7 +522,7 @@ test("unpinning a repo leaves a longer repo id that merely starts the same", () 
 });
 
 test("unpinning a repo that was never pinned writes nothing", () => {
-  // Called on every repo delete; writing on no change would wake every window's listener.
+  // Writing on no change would wake every window's listener.
   setPinned(["unsloth/Gemma-3-4B-GGUF"]);
   usePinnedModelsStore.getState().unpinRepo("unsloth/Nothing-Here");
   assert.deepEqual(usePinnedModelsStore.getState().pinned, [
@@ -538,7 +532,6 @@ test("unpinning a repo that was never pinned writes nothing", () => {
 });
 
 test("both repo-level deletes clear pins through that one action", async () => {
-  // Picker and Hub cache deletes must agree on what a pin outlives.
   const pickers = await readSrcAsync("features/model-picker/components/model-selector/pickers.tsx");
   assert.equal(
     pickers.split("unpinRepo(c.repo_id);").length - 1,

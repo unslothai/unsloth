@@ -131,6 +131,7 @@ function originalsStubs(chatApi: Record<string, unknown>) {
         "./api/chat-api": chatApi,
         "@/lib/audio-utils": loadWithStubs(new URL("../src/lib/audio-utils.ts", import.meta.url), {}),
         "@/lib/base64-bytes": loadWithStubs(new URL("../src/lib/base64-bytes.ts", import.meta.url), {}),
+        "./utils/project-files": {},
       },
     ),
   };
@@ -677,6 +678,29 @@ test("restored messages carry no link to the server run that produced them", asy
   assert.deepEqual(assistant?.content, [{ type: "text", text: "hello" }]);
 });
 
+test("a restored Deep research plan that was stopped is still marked as stopped", async () => {
+  const run = { researchRunId: "r-1", researchStatus: "cancelled", serverManaged: true };
+  const data = {
+    version: 1,
+    threadCount: 1,
+    projects: [],
+    threads: [{ id: "t1", title: "Run", modelType: "base", archived: false, createdAt: 1 }],
+    messages: [
+      message("u1", "t1", null, "user", "May my rent go up?", 1),
+      { ...message("a1", "t1", "u1", "assistant", "", 2), content: [], metadata: run },
+      message("u2", "t1", "a1", "user", "And by how much?", 3),
+      { ...message("a2", "t1", "u2", "assistant", "Research cancelled.", 4), metadata: run },
+    ],
+  };
+  const { module, messages } = harness();
+  await module.importConversationsFromSource(sourceOf("b.json", data));
+  const [records] = [...messages.values()];
+  assert.deepEqual(
+    records.filter(({ role }) => role === "assistant").map(({ metadata }) => metadata),
+    [{ incomplete: { reason: "cancelled" } }, {}],
+  );
+});
+
 test("a chat whose last message was deleted comes back, and so does a project with no chats", async () => {
   const data = backup();
   data.threads.push({
@@ -725,8 +749,7 @@ test("a fork keeps its badge when only the branch-point message is gone", async 
 });
 
 test("a settings snapshot this build rejects costs the settings, not the chat", async () => {
-  // The backend bounds settings with ge/le, so a newer backup's value can 422 this build;
-  // retry without settings rather than drop the chat.
+  // A newer backup's settings can 422 this build.
   const saved: ThreadRecord[] = [];
   const attempts: (ThreadRecord["settings"] | undefined)[] = [];
   const module = loadWithStubs<Module>(
@@ -1128,6 +1151,7 @@ test("a backup embeds only as many originals as the importer can read back as on
     },
     "@/lib/audio-utils": { fileToBase64: async () => "data" },
     "@/lib/base64-bytes": {},
+    "./utils/project-files": {},
   });
   const sizes = [50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 1024];
   const messages = [{

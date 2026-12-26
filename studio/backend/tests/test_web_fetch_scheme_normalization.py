@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bare hosts ("google.com") must be fetched as https, not refused."""
-
 from __future__ import annotations
 
 import sys
@@ -62,7 +60,7 @@ def test_schemeless_urls_are_fetched_as_https(resolved, url, hostname, port):
         "mailto:25",
         "example.com:99999",
         "example.com:0",
-        # ports must match ASCII [0-9]: str.isdigit() is True for digits int() refuses
+        # Ports must be ASCII digits: str.isdigit() is True for digits int() refuses.
         "example.com:²",
         "example.com:²/x",
         "example.com:①",
@@ -111,9 +109,9 @@ def test_redirect_to_out_of_range_port_is_blocked(monkeypatch):
 @pytest.mark.parametrize(
     "url",
     [
-        "//exam／ple.com",  # NFKC-decomposes into "/"
-        "//example.com＠",  # NFKC-decomposes into "@"
-        "//example.com：",  # NFKC-decomposes into ":"
+        "//exam／ple.com",  # NFKC yields "/"
+        "//example.com＠",  # NFKC yields "@"
+        "//example.com：",  # NFKC yields ":"
         "https://[::1",
         "https://::1]",
     ],
@@ -155,7 +153,6 @@ def test_normalization_does_not_bypass_ssrf_guard(url):
 
 
 def test_schemeless_github_repo_still_routes_to_readme_api():
-    # Must run before _github_repo_readme_api_url, else a bare repo URL scrapes HTML.
     normalized = tools._normalize_url_scheme("github.com/unslothai/unsloth")
     assert tools._github_repo_readme_api_url(normalized) == (
         "https://api.github.com/repos/unslothai/unsloth/readme"

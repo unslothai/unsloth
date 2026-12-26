@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The H3 trainer loads only the weights its cache build reads, and keeps caption rows in their bf16 dtype."""
-
 from __future__ import annotations
 
 import sys
@@ -30,12 +28,11 @@ def _needs_tiny_stack():
     if not hasattr(transformers, "Qwen3VLForConditionalGeneration"):
         pytest.skip("transformers has no Qwen3-VL")
     pytest.importorskip("av")
-    # transformers' Qwen2-VL image processor, which the tiny release's processor builds, imports torchvision
+    # The Qwen2-VL image processor that the tiny release's processor builds imports torchvision.
     pytest.importorskip("torchvision")
 
 
 def test_the_tiny_stack_check_skips_without_torchvision(monkeypatch):
-    """A runner without torchvision skips the tiny-release tests instead of erroring in the module fixture."""
     fake_diffusers = types.SimpleNamespace(
         AutoencoderKLMiniMaxH3 = object,
         AutoencoderKLMiniMaxH3Audio = object,
@@ -140,7 +137,6 @@ def _bf16_pipe():
 
 
 def test_caption_rows_stay_bf16_on_the_host(monkeypatch):
-    """fp32 rows doubled the caption bytes for values that are bf16 to begin with."""
     from core.training import diffusion_h3_trainer as h3
 
     produced = torch.randn(1, 3, 8).to(torch.bfloat16)

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""AsyncGRPO packed rows on compiled / vision backbones: enabled only where a packed sequence cannot see the
-previous one (CPU, tiny random transformers models)."""
-
 from __future__ import annotations
 
 import ast
+import copy
 import functools
 import importlib
+import logging
 import os
 import types
 from importlib.metadata import version as importlib_version
@@ -23,6 +22,9 @@ RL_SOURCE_PATH = os.path.join(os.path.dirname(__file__), os.pardir, "unsloth", "
 NAMES = (
     "_packed_seq_lengths_from_position_ids",
     "_text_prepended_position_ids",
+    "_CompiledBlockCheck",
+    "_LayerCheck",
+    "_same_on_every_rank",
     "_packing_honored",
     "_unsloth_async_grpo_lm_head",
     "_async_grpo_unsloth_loaded",
@@ -38,9 +40,14 @@ def _load():
         "importlib": importlib,
         "Version": Version,
         "importlib_version": importlib_version,
+        "copy": copy,
+        "logger": logging.getLogger(__name__),
     }
+    # _packing_honored's helper, a file without imports.
+    helper = os.path.join(os.path.dirname(RL_SOURCE_PATH), "_compute_device.py")
+    exec(open(helper, encoding = "utf-8").read(), ns)
     for node in ast.parse(src).body:
-        if isinstance(node, ast.FunctionDef) and node.name in NAMES:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in NAMES:
             exec(compile(ast.Module([node], []), RL_SOURCE_PATH, "exec"), ns)
     ns["_is_unsloth_fast_backbone"] = lambda backbone: False
     return ns
@@ -143,7 +150,7 @@ def test_compiled_backbone_that_honors_packing_is_enabled_unchanged():
 def test_mrope_vlm_gets_text_prepended_position_ids():
     ns = _load()
     model = _tiny_qwen2_5_vl()
-    # Plain 2D ids reach no packed mask (sequences attend to each other); the text-prepended form does.
+    # Plain 2D ids reach no packed mask; the text-prepended form does.
     assert not ns["_packing_honored"](model.base_model)
     assert ns["_packing_honored"](model.base_model, ns["_text_prepended_position_ids"])
     ns["_unsloth_async_grpo_lm_head"](_fake_fused_head, "fused_lm_head")(model)
@@ -176,13 +183,12 @@ def test_model_trl_tree_routes_is_left_to_trl():
     pos = torch.tensor([[0, 1, 2, 0, 1]])
     out = model.forward(position_ids = pos, fused_lm_head = True)
     assert out["position_ids"] is pos
-    # Without TRL's routing the same backbone is still refused.
     with pytest.raises(ValueError, match = "attend to each other"):
         ns["_unsloth_async_grpo_lm_head"](_fake_fused_head, "fused_lm_head", "tree_fa3")(_LeakyLM())
 
 
 def test_unsloth_loaded_model_keeps_the_self_test_unless_proven():
-    # FastModel's Qwen4-Exp / Qwen4-MoE leak across samples even with TRL's routing; Inkling 2 does not.
+    # FastModel's Qwen4-Exp / Qwen4-MoE leak across samples even with TRL's routing.
     ns = _load()
     for unsloth_loaded_ok, marked in ((False, False), (True, True)):
         model = _LeakyLM()
@@ -215,7 +221,7 @@ def test_self_test_restores_training_mode():
 
 
 class _SyncsOnTrain(torch.nn.Module):
-    """A train() override that keeps its own copy of the mode, as Int4PackedLinear does."""
+    """Keeps its own copy of the mode in train(), as Int4PackedLinear does."""
 
     def __init__(self):
         super().__init__()
