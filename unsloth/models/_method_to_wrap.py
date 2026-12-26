@@ -7,7 +7,7 @@ __all__ = ["method_to_wrap"]
 
 
 def method_to_wrap(cls, name):
-    """Looks inherited methods up per call: Trainer gets wrapped later."""
+    """Gets inherited methods per call: Trainer is wrapped later"""
     found = getattr(cls, name, None)
     if found is None or name in vars(cls):
         return found

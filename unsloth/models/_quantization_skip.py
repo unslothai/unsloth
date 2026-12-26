@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-architecture modules kept out of bitsandbytes 4/8-bit. Stdlib only: the CPU backend loads this file too."""
+"""Per-architecture modules kept out of bitsandbytes 4/8-bit. Stdlib only: the CPU backend loads it too."""
 
 
 def _mamba_ssm_importable():
@@ -29,7 +29,7 @@ def _architecture_skip_modules(model_types):
     if any(mt in ("moonshine", "moonshine_streaming") for mt in model_types):
         skip.append("proj_out")
     if any(mt == "wavlm" for mt in model_types):
-        # On transformers 4.x a bare "attention" also matches BERT decoder attention.
+        # On transformers 4.x bare "attention" also matches BERT decoder attention.
         skip.extend(
             (
                 "attention.q_proj",
@@ -41,7 +41,7 @@ def _architecture_skip_modules(model_types):
         skip.extend(f"encoder.layers.{i}.attention" for i in range(48))
     if any(mt.startswith("deepseek_v41") for mt in model_types):
         skip.append("o_a_proj")
-    # Inkling 2 gates cast inputs to down_proj.weight.dtype; packed uint8 would truncate them.
+    # Inkling 2 gates cast inputs to down_proj.weight.dtype; packed uint8 truncates them.
     if any(mt.startswith("inkling2_loop") for mt in model_types):
         skip.extend(
             f"{gate}_message_gate.{proj}"
