@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batched LoRA runs build their own optimizer and never call get_peft_model, so Core's trainer re-plan for the
-real optimizer (and the adapters) does not run: the load-time Auto offload plan must already be sized for every
-member's adapter under the batch's optimizer."""
+"""Batched LoRA skips Core's re-plan, so the load-time plan must fit every adapter."""
 
 from __future__ import annotations
 

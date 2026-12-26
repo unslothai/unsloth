@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Round-trip tests for POST /v1/audio/translations with _transcribe_audio_result faked; no GPU."""
-
 from __future__ import annotations
 
 import asyncio
@@ -133,7 +131,7 @@ def test_unsupported_fields_are_400(monkeypatch, data, param):
 
 
 def test_sidecar_errors_keep_their_status(monkeypatch):
-    # An English-only checkpoint is the sidecar's SttLanguageError, mapped to 422 by the helper.
+    # An English-only checkpoint raises SttLanguageError, which the helper maps to 422.
     async def _english_only(raw):
         raise HTTPException(status_code = 422, detail = "English-only STT model 'x' cannot translate.")
 
@@ -157,7 +155,6 @@ def test_translation_opens_a_monitor_row(monkeypatch):
 
 
 def test_the_helper_hands_whisper_the_translate_task(monkeypatch):
-    """The real _transcribe_audio_result, with only the sidecar faked."""
     seen = {}
 
     def _transcribe(

@@ -89,7 +89,9 @@ def _try_again(load, error, package, file):
         changed = None
     refused = package, file, changed
     new = package in COMPILED_HERE and changed is not None and time.time() - changed < 60
-    waits = WAITS if new or package in WAIT_FOR else (0.0,)
+    # Left by an earlier start that waited in vain. Not a hash: each build of the helper can have other bytes.
+    marker = f"{file}.refused"
+    waits = WAITS if (new and not os.path.exists(marker)) or package in WAIT_FOR else (0.0,)
     if refused in _still_refused:
         waits = ()
     start = time.monotonic()
@@ -124,6 +126,11 @@ def _try_again(load, error, package, file):
         _spent += time.monotonic() - start
     if refused not in _still_refused:
         _say(f"Windows Smart App Control keeps blocking {file} ({tries} more tries).")
+        if new and tries > 1:
+            try:
+                open(marker, "wb").close()
+            except OSError:
+                pass
     _still_refused.append(refused)
     text = "msg" if isinstance(error, ImportError) else "strerror"
     # Measured: torch_cuda.dll 2.14.1+cu130 stays refused on some PCs under Python 3.12; the 3.13 one never was.

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unauthenticated login guesses must not run PBKDF2 on the event loop, and moving it off the
-loop must not let a concurrent burst slip past the per-account limit."""
+"""PBKDF2 must stay off the event loop without letting a burst pass the per-account limit."""
 
 import asyncio
 import time

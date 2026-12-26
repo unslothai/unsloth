@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""TP-2 for Krea 2 on two real CUDA cards: the split matches one card, and the decode lend moves the first card's
-shards to the second and back without changing a single output bit."""
-
 from __future__ import annotations
 
 import copy
@@ -103,15 +100,14 @@ def test_krea2_tp2_on_two_cards_and_the_decode_lend(monkeypatch, int8):
     restore = tp2.lend_for_decode(SimpleNamespace(transformer = tp))
     assert restore is not None
     assert all(p.device == devs[1] for blk in first for p in blk.parameters())
-    # the first card gave back about one shard
     shard_bytes = sum(p.numel() * p.element_size() for blk in first for p in blk.parameters())
     assert used0 - torch.cuda.memory_allocated(0) >= 0.9 * shard_bytes
-    assert tp2.lend_for_decode(SimpleNamespace(transformer = tp)) is None  # already lent
+    assert tp2.lend_for_decode(SimpleNamespace(transformer = tp)) is None
     restore()
     assert all(p.device == devs[0] for blk in first for p in blk.parameters())
-    assert torch.equal(_run(tp), before)  # bit-identical after the round trip
+    assert torch.equal(_run(tp), before)
 
-    # a lend whose restore never ran is returned by the next denoiser call
+    # A lend never restored is returned by the next denoiser call.
     assert tp2.lend_for_decode(SimpleNamespace(transformer = tp)) is not None
     assert torch.equal(_run(tp), before)
     assert all(p.device == devs[0] for blk in first for p in blk.parameters())
@@ -122,8 +118,6 @@ def test_krea2_tp2_on_two_cards_and_the_decode_lend(monkeypatch, int8):
 
 
 def test_a_lend_that_fails_twice_is_returned_before_the_next_denoiser_call(monkeypatch):
-    """Fault injection on real cards: the lend OOMs after one tensor reached cuda:1, then the rollback OOMs. The
-    lend stays recorded, and the next call brings every tensor home and matches the pre-lend output bit for bit."""
     monkeypatch.delenv(tp2.DECODE_LEND_ENV, raising = False)
     tp = _model()
     devs = [torch.device("cuda", 0), torch.device("cuda", 1)]

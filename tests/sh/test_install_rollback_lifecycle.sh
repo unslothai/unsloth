@@ -10,8 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/../../install.sh"
 INSTALL_PS1="$SCRIPT_DIR/../../install.ps1"
 ROLLBACK_BLOCK=$(sed -n '/^_VENV_ROLLBACK_DIR=""/,/^trap '\''_on_install_signal 143'\'' TERM$/p' "$INSTALL_SH")
-# Splicing without these helpers makes cases exit 127, which satisfies any "marker unchanged"
-# expectation. printf, not $'\n': the workflow runs this file with `sh`.
+# Without these helpers cases exit 127 and pass falsely; printf, not $' ', as CI runs `sh`.
 MARKER_HELPER=$(awk '
     /^(_restore_uv_cache_marker|_record_uv_cache_choice|_absolutize_uv_cache_dir)\(\) \{/ { grab = 1 }
     grab { print }
@@ -256,7 +255,6 @@ write_tail_harness() {  # case dir, login shell, "no-exe" to leave the shim's ta
     } > "$1/harness.sh"
 }
 
-# An unwritable profile costs the PATH entry it would have added, not the install.
 run_readonly_profile_case() {
     _case="$1"
     _case_dir="$WORK/readonly-$_case"
@@ -327,7 +325,6 @@ else
     bad "a refused shim left a rollback copy"
 fi
 
-# An unwritable bin dir only fails the install when its entry is not this run's shim.
 run_readonly_bin_case() {  # name, what the existing entry points at, expected status, [no-exe]
     _bin_dir="$WORK/readonly-bin-$1"
     _bin_home="$_bin_dir/home"
@@ -372,7 +369,7 @@ run_readonly_bin_case dangling-shim \
     "$WORK/readonly-bin-dangling-shim/unsloth_studio/bin/unsloth" 1 no-exe
 
 echo "=== install.ps1 rollback wiring ==="
-# install.ps1 emits a launcher via a here-string with its own functions and `} finally {`.
+# install.ps1's launcher here-string has its own functions and `} finally {`.
 INSTALL_PS1_CODE=$(ps1_code "$INSTALL_PS1")
 if printf '%s\n' "$INSTALL_PS1_CODE" | grep -q '^    function Remove-StaleStudioVenvRollbacks {' \
    && printf '%s\n' "$INSTALL_PS1_CODE" | grep -q '^    Remove-StaleStudioVenvRollbacks$'; then
@@ -396,7 +393,6 @@ else
     bad "Windows rollback deletion still hides failures"
 fi
 
-# The marker must not outlive its attempt even when no venv replacement was in flight.
 marker_case() {  # label, pre-existing marker value or empty, expect, [commit]
     _label="$1"; _pre="$2"; _expect="$3"; _commit="${4:-}"
     _dir="$WORK/marker-$_label"
@@ -473,7 +469,6 @@ echo "=== uv cache marker survives only a successful install ==="
 marker_case "a failed install with no venv replacement restores the previous marker" \
     "/previous/install/cache" "/previous/install/cache"
 marker_case "a failed first install leaves no marker behind" "" "<gone>"
-# A first install takes no rollback branch and must still commit the marker.
 marker_case "a committed first install keeps its marker when a later step fails" \
     "/previous/install/cache" "/tmp/this-attempt-cache" commit
 commit_flag_case
@@ -541,7 +536,6 @@ no_rollback_case() {  # label  flag_line  expect_copy(yes|no)
 }
 no_rollback_case "default keeps the rollback copy" "_NO_ROLLBACK=false" yes
 no_rollback_case "flag drops the rollback copy" "_NO_ROLLBACK=true" no
-# Unset must read as "keep", never as an error under set -e.
 no_rollback_case "an unset flag still keeps the copy" "# no flag set" yes
 
 echo "=== --no-rollback clears the restore state, so a later signal cannot resurrect it ==="
@@ -623,7 +617,6 @@ else
 fi
 
 echo "=== a disk that fills before studio setup is still diagnosed (#11313) ==="
-# The venv and torch installs exit long before studio setup, so disk diagnosis hangs off the exit trap.
 DISK_DIR="$WORK/diskfull"
 mkdir -p "$DISK_DIR"
 DISK_OUT=$(
@@ -678,7 +671,7 @@ else
 fi
 
 echo "=== a diagnostic write that fails must not cost the rollback (#11313) ==="
-# The trap runs under set -e: the restore must happen first and writes must be best-effort.
+# The trap runs under set -e: restore first, and keep diagnostic writes best-effort.
 TRAP_DIR="$WORK/trapsafe"
 mkdir -p "$TRAP_DIR"
 TRAP_OUT=$(
@@ -713,7 +706,6 @@ else
 fi
 
 echo "=== the restore frees space, so the measurement has to precede it (#11313) ==="
-# The restore frees the half-built tree, so free space must be measured before it.
 FREED_DIR="$WORK/freed"
 mkdir -p "$FREED_DIR"
 FREED_OUT=$(
@@ -740,7 +732,6 @@ else
 fi
 
 echo "=== the disk-full remedy describes what happened, not what was asked for (#11313) ==="
-# A failed discard left a tree on disk; deleting it is likely what makes the retry fit.
 remedy_case() {  # label  state_lines  expected_grep  unexpected_grep
     _rc_label="$1"; _rc_state="$2"; _rc_want="$3"; _rc_not="$4"
     _rc_out=$(

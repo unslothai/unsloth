@@ -6,7 +6,6 @@ import { normalizeNonEmptyName } from "@/utils";
 import Dexie from "dexie";
 import { RecipeApiError, recipeRequest } from "./recipes-api";
 
-// One-time copy into studio.db; the server import is insert-only, so retries are safe.
 const RECIPES_DB = "unsloth-data-recipes";
 const EXECUTIONS_DB = "unsloth-data-recipe-executions";
 const BATCH_BYTES = 8 * 1024 * 1024;
@@ -91,7 +90,7 @@ function* batches(rows: Row[]): Generator<Row[]> {
   if (batch.length > 0) yield batch;
 }
 
-// Statuses that describe the records themselves; auth, throttling and server errors retry later.
+// Statuses that reject the records themselves; auth, throttling and server errors retry later.
 const RECORD_REJECTED = new Set([400, 413, 422]);
 
 async function submit(
@@ -99,7 +98,6 @@ async function submit(
   kind: ImportKind,
   rows: Row[],
 ): Promise<void> {
-  // A same-tab account switch must not push one account's browser data into the next.
   if (accountDatabaseName(RECIPES_DB) !== account) {
     throw new Error("Account changed during legacy Data Recipe import");
   }
@@ -135,7 +133,7 @@ async function runImport(): Promise<void> {
         .map(toExecution)
         .filter((row): row is Row => row !== null)
     : [];
-  // Recipes first: the server drops runs whose recipe it does not hold.
+  // Recipes first, or the server drops their runs.
   for (const batch of batches(recipes)) {
     await submit(account, "recipes", batch);
   }

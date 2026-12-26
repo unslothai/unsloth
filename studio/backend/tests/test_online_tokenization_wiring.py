@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wiring of _configure_online_tokenization: all four parts apply or none, never half-applied."""
-
 import contextlib
 import json
 import sys
@@ -22,7 +20,7 @@ _STUBBED: list = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stub a dep the CPU-only job lacks; real module wins, and __spec__ = None quiets the shadow guard."""
+    """The real module wins; __spec__ = None quiets the shadow guard."""
     if name in sys.modules:
         return
     import importlib
@@ -67,7 +65,7 @@ ROWS = MIN_ROWS_FOR_ONLINE + 5
 
 
 def _single_process_launch(monkeypatch):
-    """Clear launcher env vars; must match test_training_preflight.py so both count the same launchers."""
+    """Must match test_training_preflight.py so both count the same launchers."""
     from core.training.dataset_bounds import WORLD_SIZE_ENV_FILES, WORLD_SIZE_ENV_VARS
     for name in WORLD_SIZE_ENV_VARS + WORLD_SIZE_ENV_FILES:
         monkeypatch.delenv(name, raising = False)
@@ -75,7 +73,7 @@ def _single_process_launch(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _no_ambient_launcher(monkeypatch):
-    """Start each case single-process: the pass count reads env vars that earlier tests can leave set."""
+    """Earlier tests can leave launcher env vars set."""
     _single_process_launch(monkeypatch)
 
 
@@ -147,7 +145,7 @@ def _run(
         "utils.datasets.online_tokenization.trl_supports_skip_prepare_dataset",
         lambda: True,
     )
-    # Pin worker count: it sizes from CPU affinity/cgroup and vetoes on small runners.
+    # Worker count follows CPU affinity/cgroup and can veto on small runners.
     monkeypatch.setattr(
         "utils.datasets.online_tokenization.resolve_worker_count",
         lambda desired = None: 4,
@@ -187,16 +185,13 @@ def test_a_qualifying_run_gets_all_four_parts_of_the_mechanism(monkeypatch):
 
 
 def test_the_lazy_view_yields_what_the_eager_map_would_have(monkeypatch):
-    """Same tokenizer, same truncation, same `add_special_tokens`: the rows the
-    collator sees must be identical, or the loss moves."""
     _, config_args, wrapper, trainer = _run(monkeypatch)
     expected = _Tokenizer()(["row 3"], max_length = 2048)["input_ids"][0]
     assert wrapper["dataset"][3]["input_ids"] == expected
 
 
 def test_an_eval_split_is_transformed_with_the_same_settings(monkeypatch):
-    """`skip_prepare_dataset` skips TRL's EVAL preparation too, so an untouched
-    eval split would reach the model as raw strings."""
+    """skip_prepare_dataset skips TRL's eval preparation too."""
     eval_split = _dataset(64)
     decision, _, _, trainer = _run(monkeypatch, eval_dataset = eval_split)
     assert decision.enabled, decision.reason
@@ -205,9 +200,7 @@ def test_an_eval_split_is_transformed_with_the_same_settings(monkeypatch):
 
 
 def test_the_eval_split_gets_its_own_double_bos_probe(monkeypatch):
-    """TRL runs `_prepare_dataset` once per split, so `add_special_tokens` comes
-    from each split's own first row; reusing the train answer would shift every
-    eval sequence by a token whenever the splits disagree about a leading BOS."""
+    """TRL picks add_special_tokens from each split's own first row."""
 
     class _Recording(_Tokenizer):
         def __init__(self):
@@ -294,7 +287,6 @@ def test_an_already_tokenized_split_takes_the_old_path(monkeypatch):
 
 
 def test_a_block_swap_run_takes_the_old_path(monkeypatch):
-    """The trainer's offload setting reaches the gate: Block Swap runs keep their layers in host RAM."""
     original = _dataset()
     decision, config_args, wrapper, trainer = _run(
         monkeypatch, wrapper = {"dataset": original}, self_overrides = {"_offload_layers": 28}
@@ -304,7 +296,6 @@ def test_a_block_swap_run_takes_the_old_path(monkeypatch):
 
 
 def test_an_auto_block_swap_that_offloaded_nothing_still_goes_online(monkeypatch):
-    """Auto offloads no layer when the model fits the card: no swapper, nothing in host RAM to duplicate."""
     decision, *_ = _run(monkeypatch, self_overrides = {"_offload_layers": "auto"})
     assert decision.enabled, decision.reason
 
@@ -324,7 +315,6 @@ def test_an_auto_block_swap_with_a_swapper_takes_the_old_path(monkeypatch):
 
 
 def test_the_gate_reuses_the_reading_the_num_proc_veto_took(monkeypatch):
-    """One host memory reading per run: the num_proc site and this gate cannot disagree near the line."""
     original = _dataset()
     decision, config_args, wrapper, trainer = _run(
         monkeypatch,
@@ -366,8 +356,7 @@ def test_a_custom_collator_takes_the_old_path(monkeypatch):
 
 
 def test_completion_masking_takes_the_old_path(monkeypatch):
-    """`train_on_responses_only` maps and filters the trainer's split, which on
-    a lazy view would materialise the whole thing and can drop rows."""
+    """train_on_responses_only map/filter would materialise a lazy split and can drop rows."""
     original = _dataset()
     decision, config_args, wrapper, trainer = _run(
         monkeypatch,
@@ -392,7 +381,6 @@ def test_raw_text_and_cpt_take_the_old_path(monkeypatch):
 
 
 def test_a_broken_gate_degrades_instead_of_failing_the_run(monkeypatch):
-    """An optimisation: any unexpected failure in it must cost speed, never the run."""
     original = _dataset()
 
     def _explode(**kwargs):
@@ -417,8 +405,6 @@ def test_a_failure_while_attaching_rolls_the_dataset_back(monkeypatch):
 
 
 def test_a_step_cap_is_resolved_into_passes_rather_than_guessed(monkeypatch):
-    """`max_steps` alone reads as "unknown length" in the gate; Unsloth knows the
-    row count and the microbatch size, so it answers the question here."""
     decision, _, _, _ = _run(monkeypatch, config_overrides = {"max_steps": 30, "num_train_epochs": 1})
     assert decision.enabled, decision.reason
 
@@ -435,8 +421,7 @@ def test_a_step_cap_that_exceeds_one_pass_takes_the_old_path(monkeypatch):
 
 
 def test_world_size_scales_the_rows_a_step_consumes(monkeypatch):
-    """DDP consumes `batch x accum x world_size` rows per step, so ignoring the
-    rank count would call a multi-pass run single-pass."""
+    """DDP consumes batch x accum x world_size rows per step."""
     monkeypatch.setenv("WORLD_SIZE", "8")
     original = _dataset()
     decision, config_args, wrapper, trainer = _run(
@@ -448,7 +433,7 @@ def test_world_size_scales_the_rows_a_step_consumes(monkeypatch):
     _assert_untouched(config_args, wrapper, trainer, original)
 
 
-# 0.16 passes on one process, 1.28 on eight; launchers differ only in which env is read.
+# 200 steps is under one pass on one process but over one on eight.
 _EIGHT_RANK_STEPS = 200
 
 
@@ -474,17 +459,16 @@ def _eight_ranks(
 
 
 def test_an_mpirun_launch_scales_the_rows_a_step_consumes(monkeypatch):
-    """mpirun never sets WORLD_SIZE; reading it alone calls an eight-rank run single-process."""
+    """mpirun never sets WORLD_SIZE."""
     _eight_ranks(monkeypatch, OMPI_COMM_WORLD_SIZE = "8")
 
 
 def test_a_per_node_torchrun_scales_the_rows_a_step_consumes(monkeypatch):
-    """Defensive case: a per-node LOCAL_WORLD_SIZE with no WORLD_SIZE must still count the ranks."""
     _eight_ranks(monkeypatch, LOCAL_WORLD_SIZE = "8")
 
 
 def test_an_mlx_hostfile_scales_the_rows_a_step_consumes(monkeypatch, tmp_path):
-    """mlx ring hostfile: one address list per rank, since a peer pair may hold several connections."""
+    """An mlx ring hostfile has one address list per rank, possibly with several addresses."""
     hostfile = tmp_path / "hosts.json"
     hostfile.write_text(
         json.dumps([[f"10.0.0.{i}:9000", f"10.0.0.{i}:9001"] for i in range(8)]),
@@ -494,16 +478,14 @@ def test_an_mlx_hostfile_scales_the_rows_a_step_consumes(monkeypatch, tmp_path):
 
 
 def test_an_inline_hosts_payload_scales_the_rows_a_step_consumes(monkeypatch):
-    """The same variable also carries the payload inline, in the {"hosts": [...]}
-    object form `unsloth_cli/_inference.py` accepts."""
+    """The inline {"hosts": [...]} form is the one unsloth_cli/_inference.py accepts."""
     payload = json.dumps({"hosts": [f"10.0.0.{i}:9000" for i in range(8)]})
     _eight_ranks(monkeypatch, MLX_HOSTFILE = payload)
 
 
-# Only values that RAISE: "0"/"-4" already gave 1 under the old max(1, int(...)).
+# Only values that raise: int() accepts "0" and "-4".
 @pytest.mark.parametrize("junk", ["auto", "", "eight"])
 def test_a_junk_world_size_no_longer_disables_online_tokenization(monkeypatch, junk):
-    """Non-numeric WORLD_SIZE means one process; unresolved, a step-capped run reads as infinite passes."""
     monkeypatch.setenv("WORLD_SIZE", junk)
     original = _dataset()
     decision, config_args, wrapper, trainer = _run(
@@ -517,7 +499,6 @@ def test_a_junk_world_size_no_longer_disables_online_tokenization(monkeypatch, j
 
 
 def test_the_resolved_pass_count_handed_to_the_gate_is_the_arithmetic(monkeypatch):
-    """The veto sees only a number, so assert the number itself; a wrong world size can hide."""
     monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", "8")
     seen: dict = {}
     import utils.datasets.online_tokenization as online_mod
@@ -539,7 +520,6 @@ def test_the_resolved_pass_count_handed_to_the_gate_is_the_arithmetic(monkeypatc
 
 
 def _captured_logger(monkeypatch):
-    """Record what the trainer logs, without depending on the logging config."""
     lines: list = []
 
     class _Recorder:
@@ -555,7 +535,6 @@ def _captured_logger(monkeypatch):
 
 
 def test_a_multi_rank_launch_names_the_variable_that_claimed_the_ranks(monkeypatch):
-    """Log must name the leftover size variable that claimed several ranks on a one-process host."""
     lines = _captured_logger(monkeypatch)
     _eight_ranks(monkeypatch, OMPI_COMM_WORLD_SIZE = "8")
     reported = [line for line in lines if "data-parallel processes" in line]
@@ -565,14 +544,12 @@ def test_a_multi_rank_launch_names_the_variable_that_claimed_the_ranks(monkeypat
 
 
 def test_a_single_process_launch_says_nothing_about_launchers(monkeypatch):
-    """The report is for the surprising case only; a world size of one must stay silent."""
     lines = _captured_logger(monkeypatch)
     _eight_ranks(monkeypatch, expect_enabled = True)
     assert not [line for line in lines if "data-parallel processes" in line], lines
 
 
 def test_a_single_process_launch_still_qualifies(monkeypatch):
-    """Control: no launcher variable; counting a rank that is absent would veto the run."""
     decision = _eight_ranks(monkeypatch, expect_enabled = True)
     assert decision.prewarm_batches > 0
 
@@ -610,7 +587,6 @@ def _preflight_self(loader_calls, batches):
 
 
 def test_the_eager_path_still_pulls_exactly_one_batch():
-    """No prewarm depth means today's behaviour, unchanged."""
     import torch
 
     batch = {"input_ids": torch.ones(1, 4, dtype = torch.long)}
@@ -638,7 +614,7 @@ def test_the_online_preflight_pulls_one_batch_and_keeps_the_loader():
     trainer._online_prewarm_batches = 16
     assert trainer._preflight_first_batch() is None
     assert len(pulled) == 1
-    # transformers rebuilds the train loader each call; without the memo a second worker set forks.
+    # transformers rebuilds the train loader per call; without the memo, workers fork twice.
     assert trainer.trainer._unsloth_online_memoized is True
     assert trainer.trainer.get_train_dataloader() is trainer.trainer.loader
     assert len(calls) == 1

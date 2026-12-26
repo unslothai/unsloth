@@ -13,7 +13,7 @@ def _readers(designer):
 
 
 def test_each_designer_attaches_seeds_on_its_own_readers(tmp_path):
-    # attach() stores the source on the reader: shared readers let one account's validation read another's seed.
+    # attach() puts the seed on the reader; never share readers.
     pytest.importorskip("data_designer")
     from core.data_recipe.service import create_data_designer
     from data_designer.interface.data_designer import DEFAULT_SEED_READERS

@@ -72,13 +72,12 @@ def _install(
 ):
     gdn_op = types.ModuleType(f"{_PKG}._gdn_op")
     gdn_op._causal_depthwise_conv = lambda x, w: x
-    # The real `_gdn_op` surface _prepare_gdn imports: the packed layout is checked first and the
-    # dense check reports done (dense_ok True, nothing pending), as after a dense first batch.
+    # These values mimic the state after a dense first batch.
     gdn_op._fla_ops = lambda make_inputs, packed = False: True
     gdn_op.varlen_ok = lambda: False
     gdn_op.dense_ok = lambda make_inputs = None: True
     gdn_op.dense_pending = lambda: False
-    # A fake behind the real surface makes _prepare_gdn's catch-all turn routing off; say which name instead.
+    # A stale fake would make _prepare_gdn's catch-all turn routing off.
     assert not fake_surface_gaps(gdn_op), fake_surface_gaps(gdn_op)
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = []
@@ -294,7 +293,7 @@ def _packing_probe(namespace, name = "torch_chunk_gated_delta_rule"):
 
 @pytest.mark.parametrize("probe_first", [True, False])
 def test_packing_namespace_probe_counts_as_routed(monkeypatch, capsys, probe_first):
-    # Kwargs mixers (transformers >= 5.16): the routed kernel lives in packing's probe `_fn` default.
+    # transformers >= 5.16 kwargs mixers: the routed kernel is in packing's probe `_fn` default.
     M = _load()
     monkeypatch.setattr(M, "_GDN_OP", [None])
     monkeypatch.setattr(M, "_route_sm_count", lambda: None)
@@ -390,7 +389,6 @@ def test_grpo_tree_wrapper_over_an_unrouted_kernel_is_still_reported():
 
 
 def test_the_fake_surface_check_names_a_stale_fake():
-    """Not vacuous: the pre-#22868 fake (no dense_ok, a one-argument _fla_ops) is reported by name."""
     from gdn_op_fake_surface import routing_imports
 
     assert {"_fla_ops", "dense_ok", "varlen_ok"} <= routing_imports()

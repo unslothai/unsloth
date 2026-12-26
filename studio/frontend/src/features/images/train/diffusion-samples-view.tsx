@@ -63,7 +63,7 @@ function SampleImage({
   );
 }
 
-// Newest round by default (follows a live run until the user picks a step).
+// Follows a live run until the user picks a step.
 export function DiffusionSamples({
   jobId,
   samples,

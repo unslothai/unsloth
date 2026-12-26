@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Helpers that a sliced harness references are resolved and sliced in, not stubbed by hand."""
-
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-# `@/x` means `studio/frontend/src/x`.
 _ALIAS = "@/"
 
 _DECL_RE = re.compile(
@@ -28,10 +25,7 @@ _TYPE_REEXPORT_NAME_RE = re.compile(r"([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\
 _REEXPORT_RE = re.compile(
     r"^export\s+(?P<clause>\{[^}]*\}|\*)\s+from\s+[\"'](?P<spec>[^\"']+)[\"']", re.MULTILINE
 )
-# Initialisers a `const` may carry and still be safe to lift: literals and callables.
-# Anything else (a store built by `create(...)`, a client instantiated at import time) is
-# module setup rather than a helper, so it is refused instead of executed in the harness.
-# A `const` bound to a function expression runs nothing until it is called, like a `function`.
+# A built value such as `create(...)` is module setup, so only literals and callables are lifted.
 _FUNCTION_DECL_RE = re.compile(
     r"^(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*"
     r"(?:async\s+function\b|function\b|(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>)"
@@ -40,7 +34,7 @@ _FUNCTION_KEYWORD_INIT_RE = re.compile(r"=\s*(?:async\s+)?function\b")
 
 
 def _invokes_its_function(text: str) -> bool:
-    """`const v = function () {...}(...)` calls the function on load; `{...} as Fn` and `{...};` do not."""
+    """`const v = function () {...}(...)` calls the function on load."""
     blanked = _blank_noise(text)
     found = _FUNCTION_KEYWORD_INIT_RE.search(blanked)
     if found is None:
@@ -72,7 +66,6 @@ _KEYWORDS = frozenset(
 )
 
 
-# Keywords after which `/` opens a regex, not division.
 _REGEX_MAY_FOLLOW = frozenset(
     """return case typeof instanceof in of delete void yield await throw new do else""".split()
 )
@@ -215,7 +208,6 @@ def _balanced(blanked: str) -> bool:
 
 
 def _block_end(blanked: str, start: int) -> int:
-    """Returns the index past the block's end: the first column-zero } that leaves the slice balanced."""
     at = start
     while True:
         found = blanked.find("\n}", at)
@@ -228,7 +220,7 @@ def _block_end(blanked: str, start: int) -> int:
 
 
 def _assignment(blanked: str, start: int) -> int:
-    """Finds the = that opens the initialiser, not the > of a typed arrow annotation before it."""
+    """Find the initialiser's =, not the > of a typed arrow annotation."""
     depth = 0
     for i in range(start, len(blanked)):
         ch = blanked[i]
@@ -249,7 +241,6 @@ def _assignment(blanked: str, start: int) -> int:
 
 
 def _statement_end(blanked: str, start: int) -> int:
-    """Index just past the `;` that ends the statement beginning at ``start``."""
     depth = 0
     for i in range(start, len(blanked)):
         ch = blanked[i]
@@ -263,8 +254,6 @@ def _statement_end(blanked: str, start: int) -> int:
 
 
 class _Module:
-    """One TypeScript source: its top-level declarations, imports and re-exports."""
-
     def __init__(self, path: Path) -> None:
         self.path = path
         self.text = path.read_text(encoding = "utf-8")
@@ -277,7 +266,7 @@ class _Module:
             )
         self.imports = self._parse(_IMPORT_RE)
         self.reexports = self._parse(_REEXPORT_RE)
-        # Type-only re-exports (`export type { A }`, `export { type A }`) name erased types; never lifted.
+        # Type-only re-exports name erased types; never lifted.
         self.type_reexports = {
             (alias or name): (match.group("spec"), name)
             for match in _TYPE_REEXPORT_RE.finditer(self.uncommented)
@@ -296,7 +285,6 @@ class _Module:
                     )
 
     def _parse(self, pattern: re.Pattern[str]) -> dict[str, tuple[str, str]]:
-        """``local name -> (module specifier, exported name)`` for one statement kind."""
         found: dict[str, tuple[str, str]] = {}
         for match in pattern.finditer(self.uncommented):
             clause = match.group("clause")
@@ -328,7 +316,6 @@ class _Module:
         return entries[-1][0] if entries else None
 
     def declaration_text(self, name: str) -> str | None:
-        """The full source of top-level ``name``, or ``None`` when it is not safe to lift."""
         for kind, start in self.declarations.get(name, ()):
             text = self._one_declaration(kind, start)
             if text is not None:
@@ -362,7 +349,6 @@ class _Module:
         return text
 
     def references(self, source: str) -> list[str]:
-        """Lists names used in source, skipping member accesses and object keys, but not spread operands."""
         blanked = _blank_noise(source)
         names: list[str] = []
         for match in _IDENT_RE.finditer(blanked):
@@ -398,7 +384,7 @@ def _resolve_module(spec: str, importer: Path, root: Path) -> Path | None:
 
 
 def _harness_bindings(harness_source: str) -> set[str]:
-    """Lists the harness's top-level bindings, erring wide: a missed one is a duplicate declaration."""
+    """Errs wide: a missed binding becomes a duplicate declaration."""
     blanked = _blank_noise(harness_source)
     names: set[str] = set()
     for match in _DECL_RE.finditer(blanked):
@@ -413,7 +399,6 @@ def _harness_bindings(harness_source: str) -> set[str]:
 
 
 def _split_declarators(region: str) -> list[str]:
-    """The binding half of each declarator in `a = 1, { b } = c`, so every name is seen."""
     parts, depth, start = [], 0, 0
     for i, ch in enumerate(region):
         if ch in "{([":
@@ -440,7 +425,6 @@ def resolve_dependencies(
     sources: tuple[Path, ...],
     root: Path | None = None,
 ) -> str:
-    """Prepends the declarations the slices reference, never pulling names the harness already defines."""
     sources = tuple(Path(s) for s in sources if Path(s).is_file())
     root = root or _frontend_root(sources)
     if root is None or not sources:
@@ -463,7 +447,6 @@ def resolve_dependencies(
         origin: Path,
         hops: int = 0,
     ) -> bool:
-        """``name`` as seen from ``origin`` is a type or interface, which Node erases."""
         home = module(origin)
         if name in home.declarations:
             return all(kind in {"type", "interface"} for kind, _ in home.declarations[name])
@@ -472,7 +455,7 @@ def resolve_dependencies(
             return False
         path = _resolve_module(target[0], origin, root)
         if path is None and target[0].startswith((".", _ALIAS)):
-            # Lifting never follows into a component file, but a type declared there is still erased.
+            # Lifting skips component files, but a type declared there is still erased.
             base = (
                 root / target[0][len(_ALIAS) :]
                 if target[0].startswith(_ALIAS)
@@ -482,7 +465,6 @@ def resolve_dependencies(
         return path is not None and type_only(target[1], path, hops + 1)
 
     def pull(name: str, origin: Path) -> None:
-        """Emit ``name`` as resolved from ``origin``, dependencies first."""
         if name in defined or (origin, name) in seen:
             return
         seen.add((origin, name))
@@ -531,13 +513,10 @@ def resolve_dependencies(
         for reference in home.references(harness_source):
             pull(reference, source)
 
-    # Eager declarations (const, let, var, class) that reference a refused helper crash the harness
-    # on load, so drop them to a fixed point; functions, types and arrow consts are lazy and cost
-    # nothing; fixtures sit below this block, so reading one here is a TDZ error.
+    # Eager declarations referencing a refused helper crash on load, so drop them to a fixed point.
     eager = {"const", "let", "var", "class"}
     while True:
-        # Any reference to a half-resolved lazy helper dooms an eager declaration: whether it is called on load is
-        # not decided, and a load-time crash costs more than a dropped declaration.
+        # Any reference to a half-resolved lazy helper dooms an eager declaration, called on load or not.
         partial: set[str] = set()
         while True:
             grown = {

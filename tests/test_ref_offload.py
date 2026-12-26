@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_OFFLOAD_REF_MODEL: the GRPO / RLOO reference lives in host memory between scoring calls."""
-
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,7 +34,6 @@ class _Trainer:
 def _wrapped_trainer_cls():
     cls = type("T", (_Trainer,), {})
     assert ref_offload.wrap_reference_offload(cls) == ["_get_per_token_logps_and_entropies"]
-    # Idempotent.
     assert getattr(cls._get_per_token_logps_and_entropies, "_unsloth_ref_offload", False)
     ref_offload.wrap_reference_offload(cls)
     return cls
@@ -63,11 +60,9 @@ def test_reference_scored_from_a_loaded_copy_and_offloaded_after(monkeypatch):
     assert ref.weight.data.data_ptr() == host_ptr and not state.resident
     assert ref_offload.ENGAGED_COUNT == before + 1
 
-    # The policy is never touched.
     trainer._get_per_token_logps_and_entropies(policy, torch.ones(2, 4))
     assert ref_offload.ENGAGED_COUNT == before + 1
 
-    # Resident (loaded by hand): passes straight through and stays loaded.
     state.load()
     loaded_ptr = ref.weight.data.data_ptr()
     trainer._get_per_token_logps_and_entropies(ref, torch.ones(2, 4))

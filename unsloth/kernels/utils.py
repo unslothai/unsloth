@@ -39,7 +39,7 @@ from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # Kill switch for the traced NVFP4 base GEMM routing in matmul_lora (0: the dense-dequantize order).
 _NVFP4_TRACED_OPAQUE = os.environ.get("UNSLOTH_NVFP4_TRACED_OPAQUE", "1") != "0"
-from .nvfp4 import NVFP4QuantState, nvfp4_dequantize, nvfp4_linear
+from .nvfp4 import NVFP4QuantState, nvfp4_dequantize, nvfp4_linear, nvfp4_lora_first
 
 # torch.cuda.amp.custom_fwd is deprecated from 2.4.
 import torch
@@ -3336,9 +3336,19 @@ def matmul_lora(
     ):
         # Traced forward: decode inside the opaque NVFP4 op. A dense weight as a graph intermediate is saved by
         # AOTAutograd for backward in every layer (+2 GB peak at Qwen3-1.7B); the LoRA term is added below.
-        out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
-        if out.dtype != dtype:
-            out = out.to(dtype)
+        if lora_first and not torch.is_grad_enabled() and type(s) in (int, float):
+            # No backward for nvfp4_lora_first: grad-enabled callers take the else branch.
+            if XA is None:
+                XA = torch_matmul(X, A.t() if A.dtype is dtype else A.t().to(dtype))
+            Bt = B.t() if B.dtype is dtype else B.t().to(dtype)
+            out = nvfp4_lora_first(
+                X, W, W_quant.scale, W_quant.global_scale, XA.to(dtype), Bt, float(s)
+            )
+            A = None
+        else:
+            out = nvfp4_linear(X, W, W_quant.scale, W_quant.global_scale)
+            if out.dtype != dtype:
+                out = out.to(dtype)
     elif _is_packed_state(W_quant) and not (
         lora_first and getattr(type(W_quant), "_unsloth_fp8_dgrad", False)
     ):

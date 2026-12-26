@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A new sd.cpp bundle must start before replacing the installed one; Windows ROCm without the HIP SDK uses Vulkan."""
-
 from __future__ import annotations
 
 import io
@@ -36,7 +34,7 @@ def _starting_binary() -> bytes:
 
 
 def _refused_binary() -> bytes:
-    """An executable the loader refuses (Windows: python.exe with its pythonXY.dll import renamed)."""
+    """On Windows, python.exe with its pythonXY.dll import renamed is refused by the loader."""
     if _WIN:
         data = (Path(sys.base_prefix) / "python.exe").read_bytes()
         dll = f"python{sys.version_info[0]}{sys.version_info[1]}".encode()
@@ -99,7 +97,6 @@ def _managed_root(tmp_path, monkeypatch) -> Path:
 
 
 def _working_vulkan_install(root: Path) -> Path:
-    """What the affected host had: the mirror's Vulkan build in its versioned subdirectory."""
     sub = root / "sd-master-982-0518b34-uaba3a1c-bin-win-vulkan-x64"
     sub.mkdir()
     for name in (_CLI, _SERVER):
@@ -197,7 +194,7 @@ def test_probe_reports_a_refused_binary_and_passes_a_starting_one(tmp_path):
 
 
 def test_a_bundle_that_cannot_start_never_replaces_the_working_one(tmp_path, monkeypatch):
-    """Regression: a refused ROCm zip must not sweep the working Vulkan build."""
+    """A refused ROCm zip must not sweep the working Vulkan build."""
     root = _managed_root(tmp_path, monkeypatch)
     old_server = _working_vulkan_install(root)
     before = old_server.read_bytes()
@@ -208,7 +205,6 @@ def test_a_bundle_that_cannot_start_never_replaces_the_working_one(tmp_path, mon
 
     assert old_server.is_file() and old_server.read_bytes() == before
     assert (old_server.parent / _CLI).is_file()
-    # Nothing of the refused bundle reached the tree, and its record still names the working build.
     assert not (root / _CLI).exists() and not (root / _SERVER).exists()
     assert sdmod.read_install_record(root).get("accelerator") == "vulkan"
     assert not list(root.parent.glob(".sd-cpp-verify-*"))
@@ -299,12 +295,9 @@ def test_the_kill_switch_restores_the_unverified_install(tmp_path, monkeypatch):
 
 
 def test_cuda_bundles_are_not_probed(tmp_path):
-    # They load the host / llama.cpp CUDA runtime the backend adds at spawn; a bare probe would refuse them.
+    # CUDA bundles need the runtime the backend adds at spawn; a bare probe would refuse them.
     assert sdmod._should_verify("sd-master-x-bin-win-cuda12-x64.zip") is False
     assert sdmod._should_verify("sd-master-x-bin-win-rocm-10.1.0-x64.zip") is True
-
-
-# --- backend: the Windows ROCm request and the install ladder ---------------------------------
 
 
 @pytest.fixture
@@ -342,7 +335,7 @@ def backend(monkeypatch, fake_settings):
 
 @pytest.fixture
 def windows_host(monkeypatch, backend, tmp_path):
-    """A Windows host whose loader search path is ``dirs``; add hipblas.dll to one to install the HIP SDK."""
+    """Add hipblas.dll to a search dir to simulate the HIP SDK."""
     sdk = tmp_path / "hip-sdk-bin"
     system32 = tmp_path / "System32"
     sdk.mkdir()
@@ -390,7 +383,6 @@ def test_other_hosts_and_accelerators_are_untouched(backend, monkeypatch):
 
 
 def test_an_unstartable_rocm_bundle_falls_to_the_vulkan_build(tmp_path, monkeypatch, backend):
-    """A fresh install with a refused ROCm bundle ends on Vulkan and records the host."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "sd-home" / "studio"))
     sdmod._INSTALLED_ACCELERATOR_MEMO.clear()
     root = sdmod.default_install_dir()
@@ -414,7 +406,6 @@ def test_an_unstartable_rocm_bundle_falls_to_the_vulkan_build(tmp_path, monkeypa
 def test_the_refusal_record_survives_a_fallback_from_another_release(
     tmp_path, monkeypatch, backend
 ):
-    """The record applies even when the Vulkan fallback comes from a non-pinned release."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "sd-home" / "studio"))
     sdmod._INSTALLED_ACCELERATOR_MEMO.clear()
     root = sdmod.default_install_dir()
@@ -443,7 +434,7 @@ def _dll_dir(path: Path, *dlls: str) -> Path:
 
 @pytest.fixture
 def hip_sdk(tmp_path, monkeypatch):
-    """HIP SDK 7.2 as its MSI leaves it: HIP_PATH (with its trailing separator) set, bin dir not on PATH."""
+    """As the HIP SDK MSI leaves it: HIP_PATH has a trailing separator; bin is not on PATH."""
     program_files = tmp_path / "Program Files"
     root = program_files / "AMD" / "ROCm" / "7.2"
     bindir = _dll_dir(root / "bin", "hipblas.dll", "rocblas.dll", "amdhip64_7.dll")
@@ -454,7 +445,7 @@ def hip_sdk(tmp_path, monkeypatch):
 
 
 def _rocm_bundle(tmp_path: Path) -> Path:
-    """The upstream win-rocm layout: amdhip64_7.dll beside sd-cli, hipblas.dll left to the SDK."""
+    """Upstream win-rocm ships amdhip64_7.dll but leaves hipblas.dll to the SDK."""
     return _dll_dir(tmp_path / "bundle", _CLI, "stable-diffusion.dll", "amdhip64_7.dll") / _CLI
 
 
