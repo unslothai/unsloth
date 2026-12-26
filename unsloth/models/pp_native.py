@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import contextlib
 import os
 import dataclasses
 import functools
@@ -3673,15 +3674,20 @@ class PipelineParallel:
         local = {}
         raw = gather = None
         back = {}
+        experts = contextlib.nullcontext()
         if self.composed or self.dp_mesh is not None or self.tp_mesh is not None:
             # Gathering DTensors is collective: every dp / tp rank must visit the same keys in the same order.
             from .tp_native import _full, _is_dtensor, _param_layouts
 
             full = self.model.state_dict(keep_vars = True)
-            # PEFT >= 0.22 gathers DTensors and drops the tp layout; map each selection back.
             if self.expert_parallel > 1:
+                from .ep_expert_lists import remote_experts_for_save
                 from .ep_native import ep_full_adapter_state_dict
+
                 full.update(ep_full_adapter_state_dict(self.model, adapter = True))
+                # PEFT >= 0.22 selects by module: it would drop the experts of the other ranks.
+                experts = remote_experts_for_save(self.model)
+            # PEFT >= 0.22 gathers DTensors and drops the tp layout; map each selection back.
             raw = {k: v.to_local() if _is_dtensor(v) else v for k, v in full.items()}
             back = {id(raw[k]): v for k, v in full.items()}
             layouts = _param_layouts(self.model)
@@ -3690,7 +3696,7 @@ class PipelineParallel:
                 v = back.get(id(v), v)
                 return _full(v, v, layouts.get(id(v)))
 
-        with torch.no_grad():
+        with torch.no_grad(), experts:
             for adapter in self._adapters(kwargs):
                 selected = get_peft_model_state_dict(
                     self.model,

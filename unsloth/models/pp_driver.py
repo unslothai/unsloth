@@ -428,13 +428,15 @@ class PipelineDriver:
         self.tp_group = None if stage.tp_mesh is None else stage.tp_mesh.get_group()
         shard = 0 if self.tp_group is None else dist.get_rank(self.tp_group)
         placed = [None] * dist.get_world_size()
-        dist.all_gather_object(placed, (self.driver_rank, shard))
-        for index in range(max(at for _, at in placed) + 1):
-            drivers = sorted({rank for rank, at in placed if at == index})
+        dist.all_gather_object(placed, (self.driver_rank, shard, stage.expert_parallel))
+        for index in range(max(at for _, at, _ in placed) + 1):
+            drivers = sorted({rank for rank, at, _ in placed if at == index})
             group = dist.new_group(drivers)
             if index == shard:
                 self.drivers, self.replicas = group, len(drivers)
                 self.replica = drivers.index(self.driver_rank)
+        # Of any stage: the last one may hold dense layers only.
+        self.shared_experts = self.replicas > 1 and max(ep for *_, ep in placed) > 1
         self.previous = stage._global_ranks[stage.stage_index - 1] if not stage.is_first else None
         self.next = stage._global_ranks[stage.stage_index + 1] if not stage.is_last else None
 
@@ -696,7 +698,7 @@ class PipelineDriver:
             cuts = cache.cuts
         else:
             cuts = plan_cuts(kwargs, rows, seq, parts)
-            if self.stage.expert_parallel > 1 and self.replicas > 1 and not use_cache:
+            if self.shared_experts and not use_cache:
                 cuts = self._agree_on_cuts(cuts, kwargs, rows, seq)
             if cache is not None:
                 cache.cuts = cuts = cuts if cuts is None or cuts[0] == "rows" else None
@@ -1247,7 +1249,7 @@ class PipelineDriver:
         inner, model = self.parts.inner, self.model
         fast = self.fast_decoder
         plan_len = self._graph_plan(args, kwargs) if fast else None
-        if self.stage.expert_parallel > 1 and self.replicas > 1:
+        if self.shared_experts:
             # A replica that finished first keeps running: the other ranks of its stages need its passes.
             kwargs["synced_gpus"] = True
         self._tell_generation(fast, plan_len)

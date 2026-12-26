@@ -99,7 +99,7 @@ os._exit(0)  # a gloo thread that outlives its group aborts a normal exit: "term
 """
 
 
-def _qwen3_moe(path):
+def _qwen3_moe(path, dense = ()):
     import torch
     import transformers
 
@@ -116,7 +116,7 @@ def _qwen3_moe(path):
         num_experts = 4,
         num_experts_per_tok = 2,
         decoder_sparse_step = 1,
-        mlp_only_layers = [],
+        mlp_only_layers = list(dense),
         pad_token_id = 0,
         bos_token_id = 1,
         eos_token_id = 2,

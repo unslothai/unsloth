@@ -47,12 +47,16 @@ if kind == "grpo":
 """
 
 
-def _model(family, tmp_path):
-    from test_ep_x_pp_gloo import _qwen3_moe, _tokenizer, _wrapper_fixture
+def _model(
+    family,
+    tmp_path,
+    dense = (),
+):
+    from tests.test_ep_x_pp_gloo import _qwen3_moe, _tokenizer, _wrapper_fixture
 
     path = tmp_path / "model"
     if family == "qwen3_moe":
-        _qwen3_moe(path)
+        _qwen3_moe(path, dense)
         _tokenizer(path, 128)
     else:
         _wrapper_fixture(tmp_path, family)
@@ -73,6 +77,7 @@ def _compare(
     trainer,
     limit,
     args = None,
+    dense = (),
     **kw,
 ):
     run = pp_gloo_train.RUN
@@ -83,7 +88,7 @@ def _compare(
         assert run.count(anchor) == 1, anchor
         run = run.replace(anchor, code + anchor)
     monkeypatch.setattr(pp_gloo_train, "RUN", run)
-    path = _model(family, tmp_path)
+    path = _model(family, tmp_path, dense)
     kw = dict(trainer = trainer, save = True, rows = 24, **kw)
     args = args or {}
     [one] = train(str(tmp_path), "one", path, args = dict(args, gradient_accumulation_steps = 2), **kw)
@@ -115,6 +120,15 @@ def test_grpo_matches_one_process(family, bits, tmp_path, monkeypatch):
     assert [[t[:3] for t in r] for r in merged] == [[t[:3] for t in r] for r in one["rollouts"]]
     widths = [[len(r[0]) for r in d["rollouts"]] for d in drivers]
     assert widths[0] != widths[1], widths  # one replica finished first
+
+
+def test_grpo_with_experts_in_the_first_stage_only(tmp_path, monkeypatch):
+    """The last stage samples and cuts the batches: it has to keep step with its replica for the first one's experts."""
+    _, drivers = _compare(
+        tmp_path, monkeypatch, "qwen3_moe", "grpo", 5e-6, GRPO, dense = (2, 3), timeout = 400
+    )
+    widths = [[len(r[0]) for r in d["rollouts"]] for d in drivers]
+    assert widths[0] != widths[1], widths
 
 
 @pytest.mark.parametrize("coef", [0.5, 0.0], ids = ["router-loss", "no-router-loss"])
