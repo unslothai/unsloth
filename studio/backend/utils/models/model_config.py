@@ -1515,7 +1515,8 @@ def local_gguf_projector(
         )
         if found:
             return found
-    return _detect_split_quant_root_mmproj(gguf_file, accept) if companion_roots is None else None
+    found = _detect_split_quant_root_mmproj(gguf_file, accept) if companion_roots is None else None
+    return found or _hf_snapshot_mmproj(gguf_file, accept)
 
 
 def _is_vision_model_or_none(
@@ -2549,8 +2550,9 @@ def detect_mmproj_file(
     search_root: Optional[str] = None,
     allow_disjoint_search_root: bool = False,
     accept: Optional[Callable[[str], bool]] = None,
+    scan_whole_root: bool = False,
 ) -> Optional[str]:
-    """Finds the mmproj GGUF; accept runs before projector metadata is read, so authorization comes first; allow_disjoint_search_root is trusted-cache only."""
+    """Finds the mmproj GGUF; accept runs before projector metadata is read, so authorization comes first; allow_disjoint_search_root is trusted-cache only; scan_whole_root adds subdirs of a search_root holding the weights."""
     p = Path(path)
     start_dir = p.parent if p.is_file() else p
     if not start_dir.is_dir():
@@ -2602,13 +2604,16 @@ def detect_mmproj_file(
             elif allow_disjoint_search_root:
                 _add(root_resolved)
             # Only for a root not holding the weights: rglob there would pick a sibling quant's projector.
-            if allow_disjoint_search_root and not root_contains_start:
+            if (allow_disjoint_search_root and not root_contains_start) or (
+                scan_whole_root and root_contains_start
+            ):
                 recursive_root = root_resolved
         except OSError:
             pass
 
     candidates: list[Path] = []
-    seen_resolved: set[Path] = set()
+    # The name each was found under: an HF cache symlink resolves to a bare hash.
+    names: dict[Path, str] = {}
     for d in scan_order:
         try:
             # Sorted: ties below keep the first candidate, so directory order must not pick it (BF16 vs Q8_0).
@@ -2625,13 +2630,13 @@ def detect_mmproj_file(
                     continue
             except OSError:
                 continue
-            if resolved in seen_resolved:
+            if resolved in names:
                 continue
             # Prefer ``general.type=='mmproj'``, else filename.
             meta = read_gguf_general_metadata(str(resolved))
             by_meta = is_mmproj_by_metadata(meta)
             if by_meta is True or (by_meta is None and _is_mmproj(f.name)):
-                seen_resolved.add(resolved)
+                names[resolved] = f.name
                 candidates.append(resolved)
 
     if not candidates:
@@ -2652,7 +2657,7 @@ def detect_mmproj_file(
         meta_score = pairing_score(weight_meta, cand_meta)
         functional_match, mismatch = mmproj_functional_match(str(p), str(c))
         if functional_match is False:
-            logger.info(f"detect_mmproj_file: dropped {c.name} ({mismatch})")
+            logger.info(f"detect_mmproj_file: dropped {names[c]} ({mismatch})")
             continue
         if functional_match is True:
             meta_score = max(meta_score, 50)
@@ -2667,14 +2672,16 @@ def detect_mmproj_file(
                 )
                 if weight_meta.get(key) != cand_meta.get(key)
             )
-            logger.info(f"detect_mmproj_file: dropped {c.name} (metadata mismatch: {differences})")
+            logger.info(
+                f"detect_mmproj_file: dropped {names[c]} (metadata mismatch: {differences})"
+            )
             continue
         if meta_score == 0 and model_family is not None:
             # Unrecognised candidate family is a wildcard (``mmproj-F16.gguf``).
-            cand_family = _detect_family_token(c.name)
+            cand_family = _detect_family_token(names[c])
             if cand_family is not None and cand_family != model_family:
                 logger.info(
-                    f"detect_mmproj_file: dropped {c.name} "
+                    f"detect_mmproj_file: dropped {names[c]} "
                     f"(filename family {cand_family!r} vs model {model_family!r})"
                 )
                 continue
@@ -2689,11 +2696,13 @@ def detect_mmproj_file(
         scored,
         key = lambda sc: (
             sc[0],
-            mmproj_weight_match(p.name, sc[1].name)
+            mmproj_weight_match(p.name, names[sc[1]])
             if order
-            else _shared_prefix_len(model_stem, _re.sub(r"^mmproj[-_]", "", sc[1].stem.lower())),
-            mmproj_order_rank(sc[1].name, order) if order else 0,
-            -len(sc[1].stem),
+            else _shared_prefix_len(
+                model_stem, _re.sub(r"^mmproj[-_]", "", Path(names[sc[1]]).stem.lower())
+            ),
+            mmproj_order_rank(names[sc[1]], order) if order else 0,
+            -len(Path(names[sc[1]]).stem),
         ),
     )
     return str(best[1])
@@ -3326,6 +3335,30 @@ def _hf_cached_local_mmproj(weight_path: str) -> Optional[str]:
     """A hand-added projector in *weight_path*'s snapshot, ``snapshots/`` or
     ``models--<repo>/``, or None (#9286). Metadata pairing decides between them."""
     return detect_mmproj_file(weight_path, search_root = _hf_cache_repo_dir(weight_path))
+
+
+def _hf_snapshot_mmproj(
+    weight_path: str, accept: Optional[Callable[[str], bool]] = None
+) -> Optional[str]:
+    """A paired projector anywhere in *weight_path*'s HF snapshot, as the repo-id load reuses."""
+    weight_sizes = _model_size_tokens(weight_path)
+
+    def _same_size(candidate: str) -> bool:
+        if accept is not None and not accept(candidate):
+            return False
+        # A repo of several sizes shares one basename, which alone would pair them.
+        sizes = _model_size_tokens(candidate)
+        return not (weight_sizes and sizes and weight_sizes.isdisjoint(sizes))
+
+    for directory in Path(weight_path).parents:
+        parent = directory.parent
+        if parent.name.casefold() == "snapshots" and parent.parent.name.casefold().startswith(
+            "models--"
+        ):
+            return detect_mmproj_file(
+                weight_path, search_root = str(directory), accept = _same_size, scan_whole_root = True
+            )
+    return None
 
 
 def _snapshot_selection_key(snapshot: Path) -> tuple[float, str]:
@@ -5071,8 +5104,10 @@ class ModelConfig:
                     None,
                 )
                 # Not for a native grant: listing the parent opens files before its gate runs.
-                if mmproj_file is None and gguf_companion_roots is None and mmproj_accept is None:
-                    mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
+                if mmproj_file is None and mmproj_accept is None:
+                    if gguf_companion_roots is None:
+                        mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
+                    mmproj_file = mmproj_file or _hf_snapshot_mmproj(gguf_file)
                 if mmproj_file:
                     gguf_is_vision = True
                     logger.info(f"Detected mmproj for vision: {mmproj_file}")
