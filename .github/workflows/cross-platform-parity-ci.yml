@@ -414,6 +414,7 @@ jobs:
       - name: Uninstaller prebuilt parity tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_uninstall_prebuilt_parity.ps1
+      # The runner is an administrator, so this covers symlinks too, not just junctions.
       - name: Uninstaller reparse stop-root tests
         shell: pwsh
         run: pwsh -NoProfile -File tests/studio/test_uninstall_reparse_stop_roots.ps1

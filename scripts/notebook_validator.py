@@ -26,6 +26,7 @@ import urllib.request
 from typing import Any, Iterable, Iterator
 
 
+# A crash must not leave a half-written cache file for later runs.
 def _atomic_write_bytes(path: pathlib.Path, data: bytes) -> None:
     path.parent.mkdir(parents = True, exist_ok = True)
     dirpath = str(path.parent) or "."

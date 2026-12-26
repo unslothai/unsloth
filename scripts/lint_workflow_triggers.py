@@ -987,6 +987,7 @@ def main() -> int:
         publish_triggered.append((action_path, _extract_cache_keys(action_path)))
         publish_restore_prefixes.append((action_path, _extract_restore_key_prefixes(action_path)))
 
+    # Composite keys too: an exact match was the original cache-poisoning shape.
     input_namespaces = _input_namespaces(pr_callers, pr_reachable)
     publish_callers = [pth for pth, _ in publish_triggered]
     publish_reachable = sorted(_pr_reachable_action_dirs(workflows_dir, publish_callers))
@@ -1109,6 +1110,7 @@ def main() -> int:
                             )
                             break
                     continue
+                # Fail closed: an unsettled PR key may still match this publish key.
                 for raw_pr, heads in pr_undecided:
                     fixed = [h for h in heads if h]
                     if not fixed or any(k.startswith(h) for h in fixed):

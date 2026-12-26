@@ -112,6 +112,7 @@ def responding_engines(raw: object) -> set[str]:
     }
 
 
+# ScanStats has no field for some verdicts, so its total is too low.
 def count_all_verdicts(raw: object, stats) -> int:
     if not isinstance(raw, dict):
         return stats.total

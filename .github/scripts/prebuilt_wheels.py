@@ -180,7 +180,7 @@ TRITON_WINDOWS = {
 }
 WINDOWS_SMOKE_EXCLUDE = ("triton", "tilelang", "apache-tvm-ffi", "quack-kernels")
 
-# flash-attn 2.8.4 has no upstream tag; this commit has it and the C++20 switch.
+# flash-attn 2.8.4 has no upstream tag; this commit has it and the C++20 switch (Dao-AILab/flash-attention#2899).
 SPECS = {
     "flash-attn": {
         "dist": "flash_attn",

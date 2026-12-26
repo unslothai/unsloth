@@ -105,12 +105,14 @@ concurrency:
 jobs:
   gate:
     name: gate
+    # Forks never receive the Kaggle secrets.
     if: github.event.pull_request.head.repo.fork != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       should_run: ${{ steps.decide.outputs.should_run }}
       reason: ${{ steps.decide.outputs.reason }}
+      # The NAME of the secret for the GPU job, never a token.
       account: ${{ steps.decide.outputs.account }}
       account_user: ${{ steps.decide.outputs.account_user }}
       head_sha: ${{ steps.ref.outputs.head_sha }}

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch 2.13 headers need C++20; mamba-ssm's CUDA build still passes -std=c++17."""
+"""torch 2.13 headers need C++20; mamba-ssm still passes -std=c++17 (flash-attn: Dao-AILab/flash-attention#2899)."""
 
 from __future__ import annotations
 

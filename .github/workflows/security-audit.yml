@@ -261,6 +261,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: npm audit (oxc-validator runtime + Tauri CLI holder)
+        # No --omit=dev: a malicious dev dependency can still steal CI secrets.
         continue-on-error: true
         run: |
           set +e
