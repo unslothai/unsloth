@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""The registry refuses float8_training under pp before the split, and lets tp and cp run it. CPU only."""
+
 import types
 
 import pytest
@@ -35,7 +37,7 @@ def _config():
     from transformers import AutoConfig
 
     config = AutoConfig.from_pretrained(TINY)
-    # Widths of 8 are below the fp8 GEMM minimum (dims % 16), so nothing would convert.
+    # Tiny widths (8) are below the fp8 GEMM minimum (dims % 16): nothing would convert.
     config.hidden_size, config.intermediate_size, config.head_dim = 64, 128, 16
     return config
 
@@ -81,7 +83,7 @@ def _float8_full():
 
 
 def _float8_subclass():
-    # torchao's own conversion, so the model has no Unsloth markers.
+    # torchao's own conversion (no Unsloth markers), then a renamed Float8Linear subclass.
     from torchao.float8 import Float8LinearConfig, convert_to_float8_training
     from torchao.float8.float8_linear import Float8Linear
 
@@ -103,9 +105,8 @@ BUILDERS = {
     "float8_subclass": _float8_subclass,
 }
 LAYOUTS = {
-    "tp2": (dict(tp = 2, dp = 1, world = 2), "tp / pp x precision"),
-    "pp2": (dict(tp = 1, dp = 1, world = 2, pp = 2), "tp / pp x precision"),
-    "cp2_tp2": (dict(tp = 2, dp = 1, world = 4, cp = 2), "tp / pp x precision"),
+    "pp2": (dict(tp = 1, dp = 1, world = 2, pp = 2), "pp x precision"),
+    "tp2_pp2": (dict(tp = 2, dp = 1, world = 4, pp = 2), "pp x precision"),
 }
 
 
@@ -115,7 +116,7 @@ def _snapshot(model):
 
 @pytest.mark.parametrize("layout", sorted(LAYOUTS))
 @pytest.mark.parametrize("kind", sorted(BUILDERS))
-def test_low_precision_training_is_refused_under_tp_pp_before_the_split(kind, layout):
+def test_low_precision_training_is_refused_under_pp_before_the_split(kind, layout):
     model = BUILDERS[kind]()
     assert caps.query_from(None, None, model).mode == "fp8"
     sizes, axis = LAYOUTS[layout]
@@ -133,11 +134,18 @@ def test_low_precision_training_is_refused_under_tp_pp_before_the_split(kind, la
 
 
 @pytest.mark.parametrize("kind", sorted(BUILDERS))
-def test_low_precision_training_alone_with_dp_or_cp_is_not_refused(kind):
+def test_low_precision_training_with_dp_tp_or_cp_is_not_refused(kind):
     model = BUILDERS[kind]()
-    for cp, fsdp2 in ((1, False), (1, True), (2, False), (2, True)):
+    for tp, cp, fsdp2 in (
+        (1, 1, False),
+        (1, 1, True),
+        (2, 1, False),
+        (2, 1, True),
+        (1, 2, False),
+        (1, 2, True),
+    ):
         caps.check_layout(
-            ParallelLayout(tp = 1, dp = 2, world = 2 * cp, fsdp2 = fsdp2, cp = cp),
+            ParallelLayout(tp = tp, dp = 2, world = 2 * tp * cp, fsdp2 = fsdp2, cp = cp),
             None,
             model,
             types.SimpleNamespace(packing = False),
@@ -146,7 +154,7 @@ def test_low_precision_training_alone_with_dp_or_cp_is_not_refused(kind):
 
 
 def test_a_float8_request_that_converted_nothing_trains_in_16_bit_and_is_not_refused():
-    # Tiny widths are below the fp8 minimum, so enable_fp8_lora converts nothing.
+    # Tiny widths are below the fp8 minimum, so enable_fp8_lora converts nothing and training stays 16 bit.
     from transformers import AutoConfig, AutoModelForCausalLM
 
     from unsloth.models import float8_training as f8
@@ -192,8 +200,9 @@ def test_models_without_a_low_precision_marker_keep_their_mode():
     assert caps.query_from(None, None, TINY).mode == "lora"
 
 
-@pytest.mark.parametrize("env", ["UNSLOTH_PP_SIZE", "UNSLOTH_TP_SIZE"])
+@pytest.mark.parametrize("env", ["UNSLOTH_PP_SIZE"])
 def test_the_trainer_init_check_refuses_before_the_split(clean_env, env):
+    """models/_utils._parallel_capabilities_pre runs before the pp split and tp sharding."""
     from unsloth.models import _utils, tp_env
 
     class SFTTrainer:
@@ -212,7 +221,7 @@ def test_the_trainer_init_check_refuses_before_the_split(clean_env, env):
         before = _snapshot(model)
         trainer = SFTTrainer.__new__(SFTTrainer)
         kwargs = {"model": model, "args": types.SimpleNamespace(packing = False)}
-        with pytest.raises(NotImplementedError, match = r"^Unsloth: tp / pp x precision: "):
+        with pytest.raises(NotImplementedError, match = r"^Unsloth: pp x precision: "):
             _utils._parallel_capabilities_pre(trainer, SFTTrainer.__init__, (), kwargs, model)
         assert _snapshot(model) == before
     finally:
