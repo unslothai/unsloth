@@ -1426,10 +1426,10 @@ KEEP_DECISIONS = {"kept": 0, "released": 0}
 KEEP_RESIDUAL_FRACTION = float(os.environ.get("UNSLOTH_DECODE_GRAPHS_KEEP_RESIDUAL", "0.01"))
 
 
-def _sleepable(model):
+def _sleepable(model, modules = None):
     return any(
         _vmm_buffer(bufs[0]) is not None
-        for module in model.modules()
+        for module in modules or walk_modules(model)
         for bufs in (module.__dict__.get("_unsloth_graph_buffers") or {}).values()
     )
 
@@ -1505,7 +1505,7 @@ def keep_for_training(model, modules = None):
             # FastModel graphs: keeping the StaticCache through the step costs memory, re-capturing costs nothing measurable.
             KEEP_DECISIONS["released"] += 1
             return False
-        if _sleepable(model) and held <= KEEP_RESIDUAL_FRACTION * _total_bytes(device):
+        if _sleepable(model, modules) and held <= KEEP_RESIDUAL_FRACTION * _total_bytes(device):
             # The KV caches sleep (pages back to training); what stays is small: keep from the first round.
             KEEP_DECISIONS["kept"] += 1
             return True

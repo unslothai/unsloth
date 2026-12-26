@@ -27,7 +27,7 @@ def G(monkeypatch):
     monkeypatch.setattr(module, "_optimizer_steps", lambda: 1)
     monkeypatch.setattr(module, "_allocator", lambda device: (2 * GB, 0, 3 * GB))
     monkeypatch.setattr(module, "_free_bytes", lambda device: 40 * GB)
-    monkeypatch.setattr(module, "_sleepable", lambda model: False)
+    monkeypatch.setattr(module, "_sleepable", lambda model, modules = None: False)
     return module
 
 

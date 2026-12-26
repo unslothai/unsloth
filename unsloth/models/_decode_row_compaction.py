@@ -24,6 +24,7 @@ import weakref
 
 import torch
 
+from .._module_walk import walk_modules
 from ._cache_kwarg import get_cache_kwarg
 
 __all__ = ["enabled", "RowCompactor", "STATS"]
@@ -115,7 +116,7 @@ def call_refusal(model, kwargs):
         value = _setting(kwargs, generation_config, name, default)
         if value is not None and value is not default and value != default:
             return name
-    for module in model.modules():
+    for module in walk_modules(model):
         # Per-row rope state kept on the model (Qwen2-VL style) would not follow the compaction.
         if getattr(module, "rope_deltas", None) is not None:
             return "rope state"

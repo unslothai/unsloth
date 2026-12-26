@@ -35,6 +35,7 @@ import weakref
 
 import torch
 
+from .._module_walk import walk_modules
 from . import _decode_graphs as G
 from . import _kv_cache as KV
 from ._cache_kwarg import get_cache_kwarg, output_cache
@@ -2207,7 +2208,7 @@ def _fingerprint(model, state = None):
     items.append(("devices", tuple(sorted(str(d) for d in devices))))
     for b in model.buffers():
         items.append((b.data_ptr(), b.dtype, tuple(b.shape)))
-    for module in model.modules():
+    for module in walk_modules(model):
         # A LoRA layer's scale is a Python float the captured kernels baked in; PEFT's set_scale / scale_layer
         # change it without touching a parameter.
         scaling = module.__dict__.get("scaling")
