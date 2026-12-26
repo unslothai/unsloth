@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { create } from "zustand";
 
-import { sandboxSessionIdFor } from "../src/components/assistant-ui/sandbox-files.ts";
+import { folderSession, sandboxSessionIdFor } from "../src/components/assistant-ui/sandbox-files.ts";
 import * as draftFiles from "../src/features/chat/utils/draft-files.ts";
 import * as projectFiles from "../src/features/chat/utils/project-files.ts";
 import { sameBytes } from "../src/lib/same-bytes.ts";
@@ -52,9 +52,10 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], moves
       "@assistant-ui/react": {
         useAui: () => ({ composer: () => assert.fail("requires an AuiProvider") }),
       },
-      "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor },
+      "@/components/assistant-ui/sandbox-files": { folderSession, sandboxSessionIdFor },
+      "../hooks/use-chat-projects": { projectFolder: () => ({ sessionId: "project-shop@1" }), refreshChatProjects() {} },
       "@/lib/same-bytes": { sameBytes },
-      "../api/project-git-api": { gitOpenWorktree: async () => ({ id: "shop-fix", name: "shop" }) },
+      "../api/project-git-api": { gitOpenWorktree: async () => ({ id: "shop-fix", name: "shop", folder: 2 }) },
       "../api/chat-api": {
         readProjectFile: async (id: string, path: string) => {
           assert.deepEqual([id, path], ["shop-fix", "letters/offer.md"]);
@@ -90,13 +91,14 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], moves
   return { open, unmount: () => cleanups.forEach((run) => run()), summary };
 }
 
-const picked = (name = "offer.md", text = "x") => withProjectPlace(new File([text], name), { sessionId: "project-shop", file: `letters/${name}` });
+const picked = (name = "offer.md", text = "x", sessionId = "project-shop@1") => withProjectPlace(new File([text], name), { sessionId, file: `letters/${name}` });
 
 test("a new worktree opens from the browser overlay, and an unsent chat's project files follow", async () => {
-  const file = picked();
-  const { open, unmount, summary } = worktreeMenu([{}, { file }], []);
+  // One picked now, and one from a draft saved before places named the folder.
+  const files = [picked(), picked("offer.md", "x", "project-shop")];
+  const { open, unmount, summary } = worktreeMenu([{}, ...files.map((file) => ({ file }))], []);
   assert.deepEqual(await open(), ["shop-fix"]);
-  assert.deepEqual(projectPlaceOf(file), { sessionId: "project-shop-fix", file: "letters/offer.md" });
+  for (const file of files) assert.deepEqual(projectPlaceOf(file), { sessionId: "project-shop-fix@2", file: "letters/offer.md" });
   unmount();
   assert.deepEqual(summary.unsentChatFiles(), []);
 });
@@ -104,24 +106,24 @@ test("a new worktree opens from the browser overlay, and an unsent chat's projec
 test("a chat with messages stays in its project, so its files do too", async () => {
   const file = picked();
   assert.deepEqual(await worktreeMenu([{ file }], [{}]).open(), ["shop-fix"]);
-  assert.equal(projectPlaceOf(file)?.sessionId, "project-shop");
+  assert.equal(projectPlaceOf(file)?.sessionId, "project-shop@1");
 });
 
 test("files of a chat that did not move to the new worktree stay in their project", async () => {
   const file = picked();
   await worktreeMenu([{ file }], [], false).open();
-  assert.equal(projectPlaceOf(file)?.sessionId, "project-shop");
+  assert.equal(projectPlaceOf(file)?.sessionId, "project-shop@1");
 });
 
 test("a file the new worktree does not have keeps its copy", async () => {
   const tracked = picked();
   const untracked = picked("data.parquet");
   await worktreeMenu([{ file: untracked }, { file: tracked }], []).open();
-  assert.deepEqual([untracked, tracked].map((file) => projectPlaceOf(file)?.sessionId), ["project-shop", "project-shop-fix"]);
+  assert.deepEqual([untracked, tracked].map((file) => projectPlaceOf(file)?.sessionId), ["project-shop@1", "project-shop-fix@2"]);
 });
 
 test("a file with uncommitted edits keeps its copy", async () => {
   const edited = picked("offer.md", "y");
   await worktreeMenu([{ file: edited }], []).open();
-  assert.equal(projectPlaceOf(edited)?.sessionId, "project-shop");
+  assert.equal(projectPlaceOf(edited)?.sessionId, "project-shop@1");
 });

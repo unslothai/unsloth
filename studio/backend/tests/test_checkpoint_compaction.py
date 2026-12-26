@@ -5029,7 +5029,7 @@ SANDBOX_NOTE = (
         "<attachment_lines name=contract.txt>\nLine 2:\n" + CONTRACT + "\n</attachment_lines>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
         SANDBOX_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "legal")
-        + '; to change the file, edit "legal/contract.pdf" in the project]\n[PDF: contract.pdf]\n'
+        + '; only when the user asks to change this file, edit "legal/contract.pdf" in the project; a new version gets its own file]\n[PDF: contract.pdf]\n'
         + CONTRACT,
         "[t.parquet is saved at data/t.parquet in the python tool's working directory]",
         "[PDF: a.pdf]\n" + CONTRACT + "\n<attachment name=b.txt>\n" + CONTRACT + "\n</attachment>",

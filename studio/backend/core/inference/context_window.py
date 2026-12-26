@@ -1254,10 +1254,17 @@ def fit_rolling_context(
 
 
 # Must match the note withSandboxAttachmentPaths writes (sandbox-attachments.ts).
+_CHANGE_AT = r'(?:edit|save your change to) "(?:[^"\\\n]|\\.)*"(?: in the project)?'
 _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
     r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*?)??'
-    r'(?P<edit>; to change the file, (?:edit|save your change to) "(?:[^"\\\n]|\\.)*" in the project)?\]\n'
+    rf"(?P<edit>; only when the user asks to change this file, {_CHANGE_AT}; a new version gets its own file"
+    r'|; "(?:[^"\\\n]|\\.)*" only says which file is meant'
+    r'; answer a question or a wish for ideas, such as "how about \.\.\.\?", "what if \.\.\.\?", "how would this sound \.\.\.\?", '
+    r'"could this be shorter\?" or "suggest \.\.\.", with a suggestion and without changing the file; only when the user tells you '
+    r'to change this file, such as "shorten this", "translate this" or "can you make this \.\.\.\?", '
+    rf'{_CHANGE_AT}; when in doubt, as with "could this be shorter", only answer; '
+    r"a second version gets its own file)?\]\n"
 )
 _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")

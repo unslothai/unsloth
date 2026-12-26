@@ -246,10 +246,20 @@ def test_an_earlier_oversized_attachment_keeps_only_its_path():
     assert count(fitted) <= 2048 - 512
 
 
+REQUEST_EDITS_NOTE = (
+    '; "Edit docs/notes.txt:" only says which file is meant; answer a question or a wish for ideas, such as '
+    '"how about ...?", "what if ...?", "how would this sound ...?", "could this be shorter?" or "suggest ...", '
+    "with a suggestion and without changing the file; only when the user tells you to change this file, such as "
+    '"shorten this", "translate this" or "can you make this ...?", edit "docs/notes.txt" in the project; '
+    'when in doubt, as with "could this be shorter", only answer; a second version gets its own file'
+)
+
+
 def test_an_earlier_oversized_project_file_still_names_the_file_to_edit():
     for reader, edit in (
-        ("", '; to change the file, edit "docs/notes.txt" in the project'),
-        ("; fitz.open(path)", '; to change the file, save your change to "a.pptx" in the project'),
+        ("", '; only when the user asks to change this file, edit "docs/notes.txt" in the project; a new version gets its own file'),
+        ("; fitz.open(path)", '; only when the user asks to change this file, save your change to "a.pptx"; a new version gets its own file'),
+        ("", REQUEST_EDITS_NOTE),
     ):
         marker = note().replace("]\n", f"{reader}{edit}]\n")
         earlier = _fit(_follow_up(_messages(marker = marker)))[3]["content"]

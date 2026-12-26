@@ -4,7 +4,8 @@
 import { attachmentOriginal } from "./attachment-originals";
 import { isToolOnlyAttachmentName } from "./open-document-accept";
 import { isTextAttachmentName } from "./text-attachment-accept";
-import type { ProjectPlace } from "./utils/project-files";
+import { parseAnnotationsContent } from "./utils/document-annotations";
+import { isPlacedIn, type ProjectPlace, splitProjectPath } from "./utils/project-files";
 
 const NAME_BYTES = 80;
 const encoder = new TextEncoder();
@@ -67,14 +68,62 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
   return { sha256: original.sha256, path: sandboxAttachmentPath(original.sha256, name) };
 }
 
-function editHint(name: string, path: string): string {
-  // Told to "edit" a .docx, small models write plain text over it.
-  const verb = isTextAttachmentName(name) || /\.x?html?$/i.test(name) ? "edit" : "save your change to";
-  return `; to change the file, ${verb} ${JSON.stringify(path)} in the project`;
+/** `above`: for marks, whose requests stand above the note. */
+function editHint({ sessionId, file, edits }: ProjectPlace, above = false): string {
+  // Told to "edit" a .docx, small models write plain text over it. Told only how to change it, they also save a new version over it.
+  const verb = isTextAttachmentName(file) || /\.x?html?$/i.test(file) ? "edit" : "save your change to";
+  const change = `${verb} ${JSON.stringify(file)}${sessionId.startsWith("project-") ? " in the project" : ""}`;
+  if (!edits && !above) return `; only when the user asks to change this file, ${change}; a new version gets its own file`;
+  // Small models take "Edit <file>: <question>" for a change.
+  const label = edits ? `; ${JSON.stringify(edits.trim())} only says which file is meant` : "";
+  const [question, order] = above
+    ? ["a question or a wish for ideas above", "a request above tells you to change something"]
+    : ["a question or a wish for ideas", "the user tells you to change this file"];
+  return `${label}; answer ${question}, such as "how about ...?", "what if ...?", "how would this sound ...?", "could this be shorter?" or "suggest ...", with a suggestion and without changing the file; only when ${order}, such as "shorten this", "translate this" or "can you make this ...?", ${change}; when in doubt, as with "could this be shorter", only answer; a second version gets its own file${above ? '; now handle each "request" above' : ""}`;
+}
+
+function savedNote(name: string, file: string, edit: string): string {
+  const reader = sandboxReader(file);
+  return `[${name} is saved at ${file} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${JSON.stringify(file)}` : ""}${edit}]`;
+}
+
+function withMarkedFile(attachment: unknown, sessionId?: string): unknown {
+  const { content = [], projectPlace } = attachment as Attachment;
+  if (!projectPlace || !isPlacedIn(projectPlace, sessionId)) return attachment;
+  const marks = parseAnnotationsContent((content[0] as { text?: string } | undefined)?.text);
+  if (!marks) return attachment;
+  // Above the marks, small models often only sum up what is asked.
+  const note = { type: "text", text: savedNote(marks.file, projectPlace.file, editHint(projectPlace, true)) };
+  return { ...(attachment as object), content: [...content, note], projectPlace: undefined };
+}
+
+// Small models change whichever file has the path they read. Only what Studio wrote is changed: the user can mean this folder.
+function withNames(text: string, places: readonly ProjectPlace[]): string {
+  // The last pick first, so the others keep their position.
+  for (const { file, at = -1 } of [...places].sort((a, b) => (b.at ?? -1) - (a.at ?? -1))) {
+    const after = text.slice(at + file.length);
+    if (at >= 0 && text.startsWith(file, at) && !/^\.?[\w/\\-]/.test(after)) text = text.slice(0, at) + splitProjectPath(file).name + after;
+  }
+  for (const { file, edits = "" } of places) {
+    const prompt = edits.trim();
+    if (prompt) text = text.replaceAll(prompt, () => prompt.replace(file, () => splitProjectPath(file).name));
+  }
+  return text;
+}
+
+function withoutPathsElsewhere(content: readonly unknown[], attachments: readonly unknown[], sessionId?: string): unknown[] | null {
+  const places = attachments.flatMap((attachment) => (attachment as Attachment).projectPlace ?? []);
+  const here = places.filter((place) => isPlacedIn(place, sessionId)).map(({ file }) => file);
+  const elsewhere = places.filter(({ file }) => !here.includes(file));
+  if (elsewhere.length === 0) return null;
+  return content.map((part) => {
+    const { text } = part as { text?: unknown };
+    return typeof text === "string" ? { ...(part as object), text: withNames(text, elsewhere) } : part;
+  });
 }
 
 export function withSandboxAttachmentPaths<
-  M extends { attachments?: readonly unknown[] },
+  M extends { attachments?: readonly unknown[]; content?: readonly unknown[] },
 >(messages: readonly M[], sessionId?: string) {
   const latest = new Map<string, string>();
   for (const message of messages) {
@@ -92,28 +141,31 @@ export function withSandboxAttachmentPaths<
   }));
   const annotated = messages.map((message) => {
     let changed = false;
-    const attachments = (message.attachments ?? []).map((attachment) => {
+    const attachments = (message.attachments ?? []).map((given) => {
+      const attachment = withMarkedFile(given, sessionId);
+      if (attachment !== given) changed = true;
       const copy = sandboxCopy(attachment);
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
       const { name = "", content = [], projectPlace } = attachment as Attachment;
-      const own = projectPlace && projectPlace.sessionId === sessionId ? projectPlace.file : null;
-      const edit = own ? editHint(name, own) : "";
+      const own = projectPlace && isPlacedIn(projectPlace, sessionId) ? projectPlace : null;
+      const edit = own ? editHint(own) : "";
       // The sandbox copy misses the last change, so read the file being changed.
-      const file = own ?? copy.path;
+      const file = own?.file ?? copy.path;
       const reader = sandboxReader(file);
       const path = JSON.stringify(file);
       const textless =
         isToolOnlyPlaceholder(content, name) || (isToolOnlyAttachmentName(name) && !hasInlineText(content));
       const note = textless
-        ? `[${name} is saved at ${file} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${edit}]`
+        ? savedNote(name, file, edit)
         : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}${edit}]`;
       return {
         ...(attachment as object),
         content: [{ type: "text", text: note }, ...content],
       };
     });
-    return changed ? ({ ...message, attachments } as M) : message;
+    const content = withoutPathsElsewhere(message.content ?? [], message.attachments ?? [], sessionId);
+    return changed || content ? ({ ...message, attachments, ...(content && { content }) } as M) : message;
   });
   return { messages: annotated, sandboxAttachments };
 }

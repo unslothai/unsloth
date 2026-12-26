@@ -3945,7 +3945,7 @@ def _report_then_correction(sent_report):
         f"{_REPORT}\n{_REPORT_LINE}",
         f"{_REPORT_NOTE}\n{_REPORT}\n{_REPORT_LINE}",
         _REPORT_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "ops")
-        + f'; to change the file, edit "ops/report.pdf" in the project]\n{_REPORT}',
+        + f'; only when the user asks to change this file, edit "ops/report.pdf" in the project; a new version gets its own file]\n{_REPORT}',
     ],
     ids = ["python-off", "python-on", "named-line", "python-on-named-line", "from-a-project"],
 )

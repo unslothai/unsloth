@@ -19,7 +19,14 @@ export function splitProjectPath(path: string): { dir: string; name: string } {
     : { dir: trimmed.slice(0, slash), name: trimmed.slice(slash + 1) };
 }
 
-export type ProjectPlace = { sessionId: string; file: string };
+export type ProjectPlace = {
+  sessionId: string;
+  file: string;
+  /** The prompt Request edits wrote. */
+  edits?: string;
+  /** Where an `@` pick wrote the path in the message. */
+  at?: number;
+};
 
 const places = new WeakMap<File, ProjectPlace>();
 
@@ -32,9 +39,14 @@ export function withProjectPlace(file: File, place: ProjectPlace | undefined): F
   return file;
 }
 
+/** Whether the file is in the folder *session* names. An older draft names none, so it goes with the one in use. */
+export function isPlacedIn(place: ProjectPlace | undefined, session: string | undefined): boolean {
+  return place !== undefined && (place.sessionId === session || place.sessionId === session?.replace(/@\d+$/, ""));
+}
+
 export function isAttachedAs(held: File | undefined, file: File | undefined): boolean {
   if (held?.name !== file?.name || held?.size !== file?.size) return false;
-  // A file opened from its own card carries no place.
+  // A file opened from the card of an upload carries no place.
   const place = projectPlaceOf(file);
   const own = projectPlaceOf(held);
   return !place || (own?.sessionId === place.sessionId && own.file === place.file);

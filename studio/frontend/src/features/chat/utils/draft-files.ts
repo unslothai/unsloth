@@ -6,7 +6,7 @@ import { DRAFT_FILES_DATABASE } from "../../../lib/account-transition.ts";
 import { isToolOnlyFile } from "../open-document-accept.ts";
 import { createPastedTextFile, pastedTextOf } from "./pasted-text.ts";
 import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
-import { type ProjectPlace, projectPlaceOf, withProjectPlace } from "./project-files.ts";
+import { type ProjectPlace, isPlacedIn, projectPlaceOf, withProjectPlace } from "./project-files.ts";
 
 type SavedFiles = { key: string; savedAt: number; revision?: string; files: SavedFile[] };
 type SavedFile = { origin?: string; pasted?: string; file?: File; bytes?: ArrayBuffer; name: string; type: string; lastModified: number; annotations?: DocumentAnnotations; projectPlace?: ProjectPlace };
@@ -46,7 +46,7 @@ async function readDraftRecord(key: string) {
     const files = await Promise.all(
       (saved?.files ?? []).map(async ({ pasted, file, bytes, name, type, lastModified, annotations, projectPlace }) => {
         if (pasted !== undefined) return createPastedTextFile(pasted, lastModified);
-        if (annotations) return createAnnotationsFile(annotations);
+        if (annotations) return withProjectPlace(createAnnotationsFile(annotations), projectPlace);
         // A copy: Safari cannot read a stored file once its record is gone.
         const body = bytes ?? (await file?.arrayBuffer()) ?? "";
         return withProjectPlace(new File([body], name, { type, lastModified }), projectPlace);
@@ -208,10 +208,15 @@ export function returnDraftFiles(key: string, files: Promise<readonly File[]>): 
 }
 
 export function moveDraftFiles(files: readonly File[], from: string, to: string): void {
-  const moved = files.filter((file) => projectPlaceOf(file)?.sessionId === from);
+  const moved = files.filter((file) => isPlacedIn(projectPlaceOf(file), from));
   for (const file of moved) withProjectPlace(file, { ...projectPlaceOf(file)!, sessionId: to });
+  saveDraftPlaces(moved);
+}
+
+/** Saves the drafts that hold *files*, which look unchanged when only their place is new. */
+export function saveDraftPlaces(files: readonly File[]): void {
   for (const [key, saved] of [...kept]) {
-    if (!saved.some((file) => moved.includes(file))) continue;
+    if (!saved.some((file) => files.includes(file))) continue;
     kept.delete(key);
     void keepDraftFiles(key, saved);
   }
