@@ -285,6 +285,7 @@ def _plan(
     monkeypatch,
     total,
     training = False,
+    files = (),
 ):
     """The real download-plan route of a dense pick with the Hub, the card and the planner replaced."""
     from types import SimpleNamespace
@@ -301,12 +302,20 @@ def _plan(
     repo = "Tongyi-MAI/Z-Image-Turbo" if image else "Lightricks/LTX-2.5"
     fam = detect_family(repo) if image else detect_video_family(repo)
     assert fam is not None
-    plan = {"entries": [], "total_bytes": total, "required_bytes": total, "checkpoint_bytes": 0}
+    entries = [{"repo_id": repo, "files": list(files), "bytes": total}] if files else []
+    prepared = []
+    plan = {
+        "entries": entries,
+        "total_bytes": total,
+        "required_bytes": total,
+        "checkpoint_bytes": 0,
+    }
     backend = SimpleNamespace(
         validate_load_request = lambda *a, **k: fam,
         assert_precision_available = lambda *a, **k: None,
         download_plan = lambda *a, **k: dict(plan),
         _target_for_ordinal = lambda *a: None,
+        prepare_beside_download = lambda fam, **k: prepared.append((fam.name, k["int8"])),
     )
 
     async def no_card(*a, **k):
@@ -335,6 +344,7 @@ def _plan(
         request = VideoLoadRequest(model_path = repo, model_kind = "pipeline")
     asyncio.run(route(request = request, current_subject = "unsloth"))
     _join()
+    return prepared
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])
@@ -351,3 +361,18 @@ def test_a_pick_that_has_to_download_imports_beside_it(warm, monkeypatch, kind):
     assert warm == []
     _plan(kind, monkeypatch, 8 << 30)
     assert warm == ["dynamo", ("diffusers", False, "media-page-warm")]
+
+
+@pytest.mark.parametrize(
+    "files, int8",
+    [
+        (["Z-Image-Turbo-INT8-ConvRot.safetensors"], True),
+        (["Z-Image-Turbo-text_encoder-INT8-ConvRot.safetensors"], False),
+        (["transformer/diffusion_pytorch_model.safetensors"], False),
+    ],
+)
+def test_the_kernels_wait_for_a_pick_whose_denoiser_is_int8(warm, monkeypatch, files, int8):
+    monkeypatch.setattr(torch_warmup, "_a_local_model_would_load_through_diffusers", lambda: False)
+    torch_warmup.warm_media_imports_on_page_open()
+    _join()
+    assert _plan("image", monkeypatch, 8 << 30, files = files) == [("z-image", int8)]

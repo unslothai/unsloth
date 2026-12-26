@@ -799,8 +799,11 @@ _media_page_opened = False
 _IMPORTS_MIN_DOWNLOAD_BYTES = 256 << 20
 
 
-def warm_media_imports_on_page_open(*, to_download: Optional[int] = None) -> bool:
-    """``to_download``: the open page picked a model that still has to download this many bytes."""
+def warm_media_imports_on_page_open(
+    *, to_download: Optional[int] = None, then: Optional[Callable[[], None]] = None
+) -> bool:
+    """``to_download``: the open page picked a model that still has to download this many bytes; ``then`` runs after
+    the import, on its thread."""
     global _media_page_warm_thread, _media_page_opened
     if to_download is None:
         _media_page_opened = True
@@ -823,7 +826,7 @@ def warm_media_imports_on_page_open(*, to_download: Optional[int] = None) -> boo
         _media_page_warm_thread = threading.Thread(
             # The request's context: local models are listed per account.
             target = contextvars.copy_context().run,
-            args = (_warm_media_page, to_download is not None),
+            args = (_warm_media_page, to_download is not None, then),
             name = "media-page-warm",
             daemon = True,
         )
@@ -892,7 +895,9 @@ def wait_for_media_imports(reason: str, log = None) -> None:
 DOWNLOAD_IMPORTS_ENV_VAR = "UNSLOTH_STUDIO_DOWNLOAD_IMPORTS"
 
 
-def import_beside_download(load_progress: Callable[[], dict]) -> None:
+def import_beside_download(
+    load_progress: Callable[[], dict], then: Optional[Callable[[], None]] = None
+) -> None:
     """Import diffusers while a load waits for the network, not after its last byte (27.6 and 45.1 s on two new
     installations with an RTX 3090 Ti). The load calls ``wait_for_media_imports`` before it imports anything itself.
     UNSLOTH_STUDIO_DOWNLOAD_IMPORTS=0 leaves the import to the load. Never raises."""
@@ -920,9 +925,18 @@ def import_beside_download(load_progress: Callable[[], dict]) -> None:
         with _media_page_warm_lock:
             if _media_page_warm_thread is not None and _media_page_warm_thread.is_alive():
                 return
+
+            def run() -> None:
+                if (
+                    prewarm_diffusers_if_image_models_exist(
+                        warm_quantization = False, load_waits = True
+                    )
+                    and then is not None
+                ):
+                    then()
+
             thread = threading.Thread(
-                target = prewarm_diffusers_if_image_models_exist,
-                kwargs = {"warm_quantization": False, "load_waits": True},
+                target = run,
                 name = "media-download-imports",
                 daemon = True,
             )
@@ -948,7 +962,7 @@ def _early_media_imports_fit() -> bool:
     return True
 
 
-def _warm_media_page(model_comes: bool = False) -> None:
+def _warm_media_page(model_comes: bool = False, then: Optional[Callable[[], None]] = None) -> None:
     try:
         if not _early_media_imports_fit():
             return
@@ -977,6 +991,8 @@ def _warm_media_page(model_comes: bool = False) -> None:
                 warm_ahead(logger = logger)
             if finish_checks is not None:
                 finish_checks()
+            if then is not None:
+                then()
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("media page warm skipped: %r", exc)
 

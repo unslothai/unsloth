@@ -263,3 +263,92 @@ def test_a_source_that_cannot_be_read_asks_the_class(monkeypatch):
     monkeypatch.setattr(diffusion_families, "diffusers_model_source", lambda name: None)
     family = diffusion_families.detect_family("Tongyi-MAI/Z-Image-Turbo")
     assert diffusion_speed.family_compiles_regionally(family) is True
+
+
+@pytest.mark.parametrize("path", ["load", "page"])
+def test_what_the_load_does_next_runs_after_the_import(warm, monkeypatch, path):
+    warm.go_on.set()
+    ran = []
+
+    def then():
+        ran.append((threading.current_thread().name, list(warm.imports)))
+
+    if path == "load":
+        torch_warmup.import_beside_download(lambda: {"bytes_total": 8 * GIB}, then)
+    else:
+        from core.inference import diffusion_rocm_miopen_db, page_checks_ahead
+
+        monkeypatch.setattr(torch_warmup, "_media_load_started", False)
+        monkeypatch.setattr(torch_warmup, "_media_page_opened", True)
+        monkeypatch.setattr(torch_warmup, "join_background_warm", lambda timeout = None: True)
+        monkeypatch.setattr(page_checks_ahead, "start_checks", lambda *a: None)
+        monkeypatch.setattr(diffusion_rocm_miopen_db, "warm_ahead", lambda **k: False)
+        assert torch_warmup.warm_media_imports_on_page_open(to_download = 8 * GIB, then = then)
+    torch_warmup.wait_for_media_imports("test")
+    assert len(ran) == 1 and ran[0][1][-1] == "done"
+    assert ran[0][0] == ("media-download-imports" if path == "load" else "media-page-warm")
+
+
+def test_nothing_follows_an_import_that_failed(warm, monkeypatch):
+    monkeypatch.setattr(
+        torch_warmup, "prewarm_diffusers_if_image_models_exist", lambda **kwargs: False
+    )
+    ran = []
+    torch_warmup.import_beside_download(lambda: {"bytes_total": 8 * GIB}, lambda: ran.append(1))
+    torch_warmup._media_page_warm_thread.join(10)
+    assert ran == []
+
+
+@pytest.fixture
+def beside(monkeypatch):
+    """A backend whose imports and kernels beside the download are only written down."""
+    from core.inference import (
+        diffusion_bg_compile,
+        diffusion_patch_backend,
+        diffusion_speed,
+        page_read_ahead,
+        rocm_bf16,
+    )
+
+    done = []
+    monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
+    monkeypatch.setattr(diffusion_patch_backend, "_helpers", lambda: done.append("zoo"))
+    monkeypatch.setattr(
+        diffusion_bg_compile, "warm_engage_imports", lambda log = None: done.append("fused")
+    )
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
+    monkeypatch.setattr(dmod, "_kick_early_probe_prewarm", lambda fam, target: done.append("int8"))
+    backend = DiffusionBackend()
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda fam, ordinal: SimpleNamespace())
+    return SimpleNamespace(backend = backend, done = done)
+
+
+@pytest.mark.parametrize(
+    "case, want",
+    [
+        ("idle", ["zoo", "fused", "int8"]),
+        ("16 bits", ["zoo", "fused"]),
+        ("speed off", ["int8"]),
+        ("a model is loaded", ["zoo", "fused"]),
+        ("a model loads", ["zoo", "fused"]),
+        ("chat answers", ["zoo", "fused"]),
+        ("radeon", ["zoo", "fused"]),
+    ],
+)
+def test_what_runs_beside_the_download(beside, monkeypatch, case, want):
+    from core.inference import page_read_ahead, rocm_bf16
+
+    if case == "a model is loaded":
+        beside.backend._state = object()
+    elif case == "a model loads":
+        beside.backend._loading = dmod._LoadingState(repo_id = REPO, base_repo = REPO)
+    elif case == "chat answers":
+        monkeypatch.setattr(page_read_ahead, "_busy", lambda: "chat needs the PC")
+    elif case == "radeon":
+        monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch: True)
+    beside.backend.prepare_beside_download(
+        None, int8 = case != "16 bits", speed_mode = "off" if case == "speed off" else None
+    )
+    beside.backend._state = beside.backend._loading = None
+    assert beside.done == want
