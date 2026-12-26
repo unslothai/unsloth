@@ -605,6 +605,56 @@ def activate_candidate(session, root, job_id, release, *, catalog_version, expec
             raise
 
 
+def fail_unstarted_job(session, dispatched):
+    """Release only the exact reservation whose dispatcher failed before transition.
+
+    A credential can expire before native work begins. This terminalization
+    has no installation authority: it neither executes nor deletes files.
+    The account binding, original phase, sequence, OS lock and DB CAS all
+    must remain valid. An active or progressed worker owns its own outcome.
+    """
+    binding = _binding(session)
+    job_id, phase, sequence = (dispatched[k] for k in ("job_id", "phase", "sequence"))
+    if phase not in {"confirmed", "awaiting_approval"} or type(sequence) is not int:
+        raise ValueError("Invalid runtime dispatch state")
+
+    def matches(record):
+        if record["binding"] != binding:
+            raise PermissionError("Runtime install belongs to another UI session")
+        # A cancellation may be the one intervening transition. If the
+        # dispatcher received a cancellation record, its exact sequence owns it.
+        was_cancelled = dispatched.get("cancel_requested", False)
+        return (record["phase"] == phase and (not was_cancelled or record["cancel_requested"]) and
+                record["sequence"] == sequence + int(record["cancel_requested"]) - int(was_cancelled))
+
+    if not matches(_find(_snapshot()[2], job_id)):
+        return None
+    root = prepare_studio_managed_root()
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(worker_lock(root, job_id))
+        except RuntimeError:
+            # Either another worker owns the operation or locking is unprovable.
+            return None
+        stored, _, jobs = _snapshot()
+        record = _find(jobs, job_id)
+        if not matches(record):
+            return None
+        record["phase"] = "cancelled" if record["cancel_requested"] else "failed"
+        record["recovery"] = "cancelled" if record["cancel_requested"] else "abandoned"
+        record["sequence"] += 1
+        _write(stored, jobs)
+        return _public(record)
+
+
+def recover_managed_jobs_on_startup():
+    """Known durable jobs only; stock users do not create a catalog directory."""
+    _, _, jobs = _snapshot()
+    if not any(record["phase"] not in _TERMINAL for record in jobs["jobs"].values()):
+        return {}
+    return recover_abandoned_jobs(prepare_studio_managed_root())
+
+
 def _recover_jobs(root, *, expired_only):
     """Reconcile known records only. Never scan, delete, resume or execute files."""
     _, _, jobs = _snapshot()

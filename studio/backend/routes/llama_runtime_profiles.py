@@ -352,16 +352,48 @@ def _runtime_credential_guard(credential):
         yield
 
 
-def _dispatch_managed_stage(session, record, release, credential):
+def _finish_unstarted_dispatch(session, record):
+    """Best effort; never overwrite a live or advanced worker's outcome."""
+    try:
+        failed = managed_install.fail_unstarted_job(session, record)
+        if failed is not None:
+            return managed_commands.sanitized_job(failed)
+    except Exception:
+        # Do not publish private native paths, credentials or raw exception text.
+        import logging
+        logging.getLogger(__name__).warning("Runtime installer recovery deferred")
+    return None
+
+
+def _start_managed_dispatch(session, record, *, name, work):
     from utils.account_context import account_thread
+    import logging
+
+    def guarded():
+        try:
+            work()
+        except Exception:
+            _finish_unstarted_dispatch(session, record)
+            logging.getLogger(__name__).warning("Runtime installer worker stopped")
+
+    try:
+        account_thread(target = guarded, daemon = True, name = name).start()
+    except Exception:
+        terminal = _finish_unstarted_dispatch(session, record)
+        if terminal is not None:
+            return terminal
+        raise RuntimeError("Runtime installer could not start; recovery is pending") from None
+    return None
+
+
+def _dispatch_managed_stage(session, record, release, credential):
     def work():
         managed_install.stage_install_job(session, record["job_id"], release, catalog_version = record["catalog_version"],
             credential_guard = lambda: current_credential_write(credential), admission_guard = _managed_admission_guard)
-    account_thread(target = work, daemon = True, name = "runtime-install-stage").start()
+    return _start_managed_dispatch(session, record, name = "runtime-install-stage", work = work)
 
 
 def _dispatch_managed_activation(session, record, release, digest, credential):
-    from utils.account_context import account_thread
     def work():
         with _managed_admission_guard():
             pass
@@ -370,7 +402,7 @@ def _dispatch_managed_activation(session, record, release, digest, credential):
             expected_sequence = record["sequence"], approved_digest = digest,
             probe = lambda candidate: _probe_local_candidate(candidate, credential_guard = lambda: current_credential_write(credential)),
             credential_guard = lambda: _runtime_credential_guard(credential))
-    account_thread(target = work, daemon = True, name = "runtime-install-activate").start()
+    return _start_managed_dispatch(session, record, name = "runtime-install-activate", work = work)
 
 
 @owner_router.get("/llama-runtime-catalog")
@@ -396,8 +428,8 @@ def confirm_managed_install(payload: ConfirmPayload, request: Request, via_api_k
         session = _session_binding(request)
         record, release = _managed_approvals.confirm(session, payload.reference, _load_managed_catalog(), _managed_host(),
                                                    lambda: current_credential_write(credential))
-        _dispatch_managed_stage(session, record, release, credential)
-        return managed_commands.sanitized_job(record)
+        terminal = _dispatch_managed_stage(session, record, release, credential)
+        return terminal if terminal is not None else managed_commands.sanitized_job(record)
 
 
 @owner_router.get("/llama-runtime-installs/{job_id}")
@@ -415,13 +447,22 @@ def approve_managed_install(job_id: str, payload: ConfirmPayload, request: Reque
         session = _session_binding(request)
         record, release, digest = _managed_approvals.consume_second(session, job_id, payload.reference,
             _load_managed_catalog(), _managed_host(), lambda: current_credential_write(credential))
-        _dispatch_managed_activation(session, record, release, digest, credential)
-        return record
+        terminal = _dispatch_managed_activation(session, record, release, digest, credential)
+        return terminal if terminal is not None else record
 
 
 @owner_router.post("/llama-runtime-installs/{job_id}/cancel")
 def cancel_managed_install(job_id: str, request: Request, via_api_key: bool = Depends(authenticated_via_api_key),
                            credential: tuple = Depends(get_current_credential)):
     _owner_ui(via_api_key)
-    with _runtime_errors(), current_credential_write(credential):
-        return managed_commands.sanitized_job(managed_install.request_cancel(_session_binding(request), job_id))
+    with _runtime_errors():
+        session = _session_binding(request)
+        with current_credential_write(credential):
+            record = managed_install.request_cancel(session, job_id)
+        # An inactive review has no worker to observe the cancellation. A live
+        # worker holds the OS lock and must finish its own cancellation.
+        if record["phase"] in {"confirmed", "awaiting_approval"}:
+            terminal = _finish_unstarted_dispatch(session, record)
+            if terminal is not None:
+                return terminal
+        return managed_commands.sanitized_job(record)

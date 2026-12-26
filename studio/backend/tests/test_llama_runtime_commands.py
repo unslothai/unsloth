@@ -77,7 +77,7 @@ def test_managed_settings_endpoints_are_owner_only(runtime_client):
         assert runtime_client.post(base + "/unknown/cancel", headers = headers).status_code == 403
 
 
-def test_catalog_preview_confirm_and_second_review_are_session_bound(runtime_client, monkeypatch, registry_db):
+def test_catalog_preview_confirm_and_second_review_are_session_bound(runtime_client, monkeypatch, registry_db, tmp_path):
     from routes import llama_runtime_profiles as routes
     from utils.prebuilt import runtime_commands, runtime_install as jobs
     service = runtime_commands.ManagedRuntimeApprovals()
@@ -123,7 +123,13 @@ def test_catalog_preview_confirm_and_second_review_are_session_bound(runtime_cli
     assert runtime_client.post(base + "/" + job_id + "/approve", headers = headers, json = {"reference": reference}).status_code == 409
     assert [call[0] for call in calls] == ["stage", "activate"]
     assert runtime_client.post(base + "/" + job_id + "/cancel", headers = other).status_code == 403
-    assert runtime_client.post(base + "/" + job_id + "/cancel", headers = headers).status_code == 200
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    root = jobs.prepare_managed_root(studio, [])
+    monkeypatch.setattr(jobs, "prepare_studio_managed_root", lambda: root)
+    response = runtime_client.post(base + "/" + job_id + "/cancel", headers = headers)
+    assert response.status_code == 200
+    assert response.json()["phase"] == "cancelled"
 
 
 def test_managed_routes_remain_disabled_without_release_gate(runtime_client, monkeypatch):

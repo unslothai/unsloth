@@ -1106,6 +1106,14 @@ async def lifespan(app: FastAPI):
 
     from utils.account_context import OWNER as _owner_account, run_as as _run_as
 
+    # Managed runtime recovery only reconciles known jobs with the OS worker lock.
+    # It never resumes a prior approval, launches a binary or scans for orphan files.
+    try:
+        from utils.prebuilt.runtime_install import recover_managed_jobs_on_startup
+        _run_as(_owner_account, recover_managed_jobs_on_startup)
+    except Exception:
+        _lifespan_log.warning("managed runtime job reconciliation deferred")
+
     try:
         from core.training.account_jobs import startup_reconciliation_accounts
         _reconcile_accounts = startup_reconciliation_accounts()
