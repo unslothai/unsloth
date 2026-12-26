@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each queued PDF export holds its whole HTML body; past a small number waiting, new ones are
-turned away with 429 instead of piling up in the shared backend's memory."""
+"""Queued PDF exports hold their HTML; past a cap, new ones get 429."""
 
 import asyncio
 import subprocess

@@ -1200,10 +1200,7 @@ test("a tab that died mid-run still hands the message back", async () => {
   );
 });
 
-/**
- * React runs child effects before parent ones, so the next claim lands before the keeper
- * sees the run end; `release` must name only the message whose run ended.
- */
+/** The next claim precedes the keeper seeing the run end, so `release` names only the ended message. */
 async function sequentialRounds(
   locks: ReturnType<typeof lockManagerFake> | null,
 ) {
@@ -1597,8 +1594,7 @@ test("a hold whose run never starts holds its lease for the life of the tab", as
 });
 
 test("a claim whose run was never issued is left to lapse, not held", async () => {
-  // The claim resolves after the render and aui.thread() follows selection, so the bar must check
-  // the message still exists before holding. Pinned at the source since there is no renderer.
+  // The claim resolves after render, so the message may be gone before holding.
   const claimed = THREAD.indexOf(
     'claimAutoContinue(messageId, runThreadId ?? "")',
   );
@@ -2557,9 +2553,6 @@ test("the gate's pulse is tagged where it is fired and read where it matters", (
     "a deadline here is the arming timeout coming back, which lapses live continuations",
   );
 });
-
-// Streaming publishes must never drop the partial: Stop persists the last streamed yield,
-// so the restart check must stay off while streaming.
 
 const { createContinuationMerger } = await import(
   "../src/features/chat/utils/continuation.ts"

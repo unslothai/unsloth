@@ -1,16 +1,5 @@
 #!/usr/bin/env bash
 # Container startup checks for Unsloth (AMD ROCm build).
-#
-# Fails fast with actionable messages when the host GPU is not reachable, in
-# the order the failures tend to bite:
-#   1. /dev/kfd missing or unreadable   (no --device flags, no --group-add,
-#                                        Docker Desktop, amdgpu not loaded)
-#   2. what rocm-smi sees, as a note    (it does not list every APU)
-#   3. torch is a HIP build and torch.cuda.is_available() is True: the gate
-#   4. the card's gfx arch against what this image's wheels carry
-#
-# Bypass for offline tooling / CI:
-#   docker run -e UNSLOTH_SKIP_GPU_CHECK=1 ...
 set -euo pipefail
 
 # Relink the Studio code into the home before anything reads the venv; fatal on failure.
@@ -21,8 +10,7 @@ if [[ -x /usr/local/bin/unsloth-studio-home ]]; then
     }
 fi
 
-# Hand root:root downloads in a host-owned HF cache mount back to its owner, keeping group root rwX for Studio's
-# capability-less uid 0 tool sandbox; that sandbox writes this cache, hence fd-relative no-follow updates only.
+# Studio's tool sandbox writes this cache, hence fd-relative no-follow updates only.
 hf_cache_uid="$(stat -c '%u' "${HF_HOME:-}" 2>/dev/null || true)"
 hf_hub_uid="$(stat -c '%u' "${HF_HOME:-}/hub" 2>/dev/null || true)"
 if [[ "$(id -u):$(id -g)" == 0:0 && -n "${hf_cache_uid}" && "${hf_cache_uid}${hf_hub_uid}" == *[1-9]* ]] && command -v python3 >/dev/null 2>&1; then
@@ -139,8 +127,6 @@ PY
     done </dev/null >/dev/null 2>&1 &
 fi
 
-# best-effort, gated by UNSLOTH_SKIP_NOTEBOOK_SYNC, never blocks the container;
-# no-op on the base image, which ships no notebooks
 sync_notebooks() {
     if [[ -x /usr/local/bin/unsloth-sync-notebooks ]]; then
         /usr/local/bin/unsloth-sync-notebooks || true
@@ -160,8 +146,7 @@ if [[ -r "$BUILD_INFO" ]]; then
     IMAGE_ROCM="$(sed -n 's/^ROCM_VERSION=//p' "$BUILD_INFO")"
     IMAGE_GFX="$(sed -n 's/^ROCM_GFX=//p' "$BUILD_INFO")"
 fi
-# A per-arch image has native kernels; a leftover HSA_OVERRIDE_GFX_VERSION would present
-# an arch the image lacks.
+# A leftover HSA_OVERRIDE_GFX_VERSION would present an arch that a per-arch image lacks.
 case "$IMAGE_GFX" in
     gfx1150|gfx1151|gfx1152|gfx1200|gfx1201)
         if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
@@ -176,8 +161,7 @@ if [[ "${UNSLOTH_SKIP_GPU_CHECK:-0}" == "1" ]]; then
     exec "$@"
 fi
 
-# Check 1: /dev/kfd (amdgpu), or /dev/dxg on WSL2 via librocdxg with
-# HSA_ENABLE_DXG_DETECTION=1. Check 3 (torch) is the real gate.
+# Check 1: /dev/kfd, or /dev/dxg on WSL2 via librocdxg. Check 3 (torch) is the real gate.
 UNSLOTH_ROCM_DEV_PATH=kfd
 if [[ ! -e "$DEV_ROOT/dev/kfd" && -e "$DEV_ROOT/dev/dxg" ]]; then
     _dxg_lib=""
@@ -269,9 +253,7 @@ else
     rocm-smi --showid 2>/dev/null | grep 'GPU\[' | head -4 >&2
 fi
 
-# RDNA 2 siblings of gfx1030 segfault unless run as gfx1030 (17147); KFD not torch, the override
-# cannot spoof it; never on a mixed host or for gfx1033 (check 4 refuses it); gfx1035/gfx1036 iGPU
-# counts only on an APU-only host.
+# RDNA 2 siblings of gfx1030 segfault unless run as gfx1030 (17147); never override on a mixed host.
 if [[ -z "$IMAGE_GFX" && -z "${HSA_OVERRIDE_GFX_VERSION:-}" && "$UNSLOTH_ROCM_DEV_PATH" == "kfd" ]]; then
     _gfx_all=()
     _gfx103x=()
@@ -327,8 +309,7 @@ PY
     fi
 fi
 
-# Check 3: torch.cuda.is_available() on a HIP build; check torch.version.hip first.
-# Checks 3 and 4 share one interpreter: each `python -` re-imports torch (seconds per start).
+# Checks 3 and 4 share one interpreter: each `python -` re-imports torch.
 IMAGE_ROCM="$IMAGE_ROCM" UNSLOTH_ROCM_DEV_PATH="$UNSLOTH_ROCM_DEV_PATH" IMAGE_GFX="$IMAGE_GFX" python - >&2 <<'PY' || exit 1
 import os
 import sys

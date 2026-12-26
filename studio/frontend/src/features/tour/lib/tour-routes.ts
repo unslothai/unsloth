@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Longest prefix first: the recipe editor sits under the Data Recipes route. */
+/** Longest prefix goes first. */
 export const TOUR_ROUTES: ReadonlyArray<{ prefix: string; id: string }> = [
   { prefix: "/data-recipes/", id: "recipe-editor" },
   { prefix: "/data-recipes", id: "data-recipes" },

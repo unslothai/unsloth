@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""html_to_markdown(main_content=True) tokenizes a page once and replays the tokenizer's handler
-calls to its later scope / scoring passes. Output must equal feeding every pass the HTML again."""
+"""Replaying tokenizer calls must give the same output as feeding every pass the HTML."""
 
 from __future__ import annotations
 
@@ -60,8 +59,6 @@ PAGES = {
 
 
 class _NeverReplay:
-    """Stands in for _TokenLog: every pass feeds the HTML again, as before the replay."""
-
     def __init__(self, armed: bool) -> None:
         pass
 
@@ -126,7 +123,7 @@ def test_a_multi_pass_page_is_tokenized_once(monkeypatch):
 
 
 def test_a_whole_page_pass_known_to_follow_the_main_scope_replays(monkeypatch):
-    # four articles and no <main>: article scope and main scope are fed, the whole-page pass replays
+    # With no <main>, article and main scopes are fed and the whole-page pass replays.
     feeds = _feeds(monkeypatch)
     h2m._TITLE_BUTTON_CACHE.clear()
     html_to_markdown(PAGES["many_articles_no_main"], main_content = True)

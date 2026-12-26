@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The `load_in_fp8` artifact is reused by name and loaded with the caller's trust_remote_code,
-so on a shared /tmp another account could plant it first. Nothing is downloaded or loaded."""
+"""On a shared /tmp another account could plant the artifact, loaded with trust_remote_code."""
 
 from __future__ import annotations
 
@@ -124,8 +123,7 @@ def test_our_own_artifact_is_still_reused(shared_tmp):
 
 
 def test_without_posix_owners_the_root_is_not_in_a_shared_temp(shared_tmp, monkeypatch):
-    # TEMP can be shared on Windows and there is no owner check, so a name derived from
-    # USERNAME there could be pre-created by another account.
+    # TEMP can be shared on Windows and has no owner check, so another account could pre-create the root.
     monkeypatch.delattr(loader_utils.os, "getuid", raising = False)
     monkeypatch.setenv("USERNAME", "victim")
     (shared_tmp / "unsloth-fp8-victim").mkdir()

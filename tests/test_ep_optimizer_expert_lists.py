@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The ep x optimizer refusal (another Muon / torch's Adafactor on sliced expert stacks) spares per-expert list layouts, whose
-ranks hold every local expert tensor whole. CPU."""
-
 import pytest
 import torch
 

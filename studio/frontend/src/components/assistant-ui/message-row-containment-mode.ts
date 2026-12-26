@@ -8,7 +8,6 @@ import {
 
 export type MessageRowContainmentMode = ContainmentMode;
 
-/* Off on WebKitGTK: message-window-controller.ts already parks distant rows there. */
 export const MESSAGE_ROW_CONTAINMENT = defineContainmentFlag({
   attribute: "data-message-row-containment",
   global: "__UNSLOTH_MESSAGE_ROW_CONTAINMENT__",
