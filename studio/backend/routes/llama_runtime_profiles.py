@@ -232,3 +232,116 @@ def unregister_runtime(
     with _runtime_errors(), current_credential_write(credential):
         _approvals.unregister(profile_id, payload.expected_revision)
     return {"id": profile_id}
+
+
+# Managed catalog commands share the same authenticated settings router and
+# disabled release gate as the local profile flow.
+from utils.prebuilt import runtime_catalog as managed_catalog
+from utils.prebuilt import runtime_commands as managed_commands
+from utils.prebuilt import runtime_install as managed_install
+
+_managed_approvals = managed_commands.ManagedRuntimeApprovals()
+_load_managed_catalog = managed_catalog.load_bundled_catalog
+
+
+class ManagedPreviewPayload(_Request):
+    action: StrictStr = Field(min_length = 1, max_length = 16)
+    distribution_id: StrictStr = Field(min_length = 1, max_length = 128)
+    release_key: StrictStr | None = Field(default = None, max_length = 128)
+    target_id: StrictStr | None = Field(default = None, max_length = 36)
+    expected_revision: int = Field(ge = 0, strict = True)
+    expected_generation: int | None = Field(default = None, ge = 1, strict = True)
+    label: StrictStr | None = Field(default = None, min_length = 1, max_length = 64)
+    retained_id: StrictStr | None = Field(default = None, max_length = 36)
+
+
+def _managed_host():
+    import platform
+    import sys
+    system = "windows" if sys.platform == "win32" else "darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else "unknown"
+    machine = platform.machine().lower()
+    architecture = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64", "i386": "x86", "i686": "x86", "x86": "x86"}.get(machine, "unknown")
+    # No native/GPU probes on GET. The selected device adapter must replace
+    # unknowns with already-known hardware eligibility before enabling v1.
+    return system, architecture, None, None
+
+
+@contextmanager
+def _managed_admission_guard():
+    # Fail closed until the existing stock maintenance and model-admission
+    # gates are wired; never invent a separate permissive scheduler.
+    raise RuntimeError("Managed runtime installation is not enabled")
+    yield
+
+
+def _dispatch_managed_stage(session, record, release, credential):
+    from utils.account_context import account_thread
+    def work():
+        managed_install.stage_install_job(session, record["job_id"], release, catalog_version = record["catalog_version"],
+            credential_guard = lambda: current_credential_write(credential), admission_guard = _managed_admission_guard)
+    account_thread(target = work, daemon = True, name = "runtime-install-stage").start()
+
+
+def _dispatch_managed_activation(session, record, release, digest, credential):
+    from utils.account_context import account_thread
+    def work():
+        with _managed_admission_guard():
+            root = managed_install.prepare_studio_managed_root()
+        managed_install.activate_candidate(session, root, record["job_id"], release, catalog_version = record["catalog_version"],
+            expected_sequence = record["sequence"], approved_digest = digest, probe = _probe_local_candidate,
+            credential_guard = lambda: current_credential_write(credential))
+    account_thread(target = work, daemon = True, name = "runtime-install-activate").start()
+
+
+@owner_router.get("/llama-runtime-catalog")
+def private_managed_catalog(request: Request, via_api_key: bool = Depends(authenticated_via_api_key)):
+    _owner_ui(via_api_key)
+    with _runtime_errors():
+        return managed_commands.catalog_view(_session_binding(request), _load_managed_catalog(), _managed_host())
+
+
+@owner_router.post("/llama-runtime-installs/preview")
+def preview_managed_install(payload: ManagedPreviewPayload, request: Request,
+                            via_api_key: bool = Depends(authenticated_via_api_key)):
+    _owner_ui(via_api_key)
+    with _runtime_errors():
+        return _managed_approvals.preview(_session_binding(request), _load_managed_catalog(), _managed_host(), **payload.model_dump())
+
+
+@owner_router.post("/llama-runtime-installs")
+def confirm_managed_install(payload: ConfirmPayload, request: Request, via_api_key: bool = Depends(authenticated_via_api_key),
+                            credential: tuple = Depends(get_current_credential)):
+    _owner_ui(via_api_key)
+    with _runtime_errors():
+        session = _session_binding(request)
+        record, release = _managed_approvals.confirm(session, payload.reference, _load_managed_catalog(), _managed_host(),
+                                                   lambda: current_credential_write(credential))
+        _dispatch_managed_stage(session, record, release, credential)
+        return managed_commands.sanitized_job(record)
+
+
+@owner_router.get("/llama-runtime-installs/{job_id}")
+def private_managed_install_status(job_id: str, request: Request, via_api_key: bool = Depends(authenticated_via_api_key)):
+    _owner_ui(via_api_key)
+    with _runtime_errors():
+        return _managed_approvals.status(_session_binding(request), job_id)
+
+
+@owner_router.post("/llama-runtime-installs/{job_id}/approve")
+def approve_managed_install(job_id: str, payload: ConfirmPayload, request: Request,
+                            via_api_key: bool = Depends(authenticated_via_api_key), credential: tuple = Depends(get_current_credential)):
+    _owner_ui(via_api_key)
+    with _runtime_errors():
+        session = _session_binding(request)
+        record, release, digest = _managed_approvals.consume_second(session, job_id, payload.reference,
+            _load_managed_catalog(), _managed_host(), lambda: current_credential_write(credential))
+        _dispatch_managed_activation(session, record, release, digest, credential)
+        return record
+
+
+@owner_router.post("/llama-runtime-installs/{job_id}/cancel")
+def cancel_managed_install(job_id: str, request: Request, via_api_key: bool = Depends(authenticated_via_api_key),
+                           credential: tuple = Depends(get_current_credential)):
+    _owner_ui(via_api_key)
+    with _runtime_errors(), current_credential_write(credential):
+        return managed_commands.sanitized_job(managed_install.request_cancel(_session_binding(request), job_id))

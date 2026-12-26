@@ -46,7 +46,7 @@ _NEXT = {
 _MAX_BYTES = 4 * 1024**2
 _ACTIONS = frozenset({"add", "update", "repair", "rollback"})
 _FIELDS = frozenset("job_id candidate_id action artifact_key artifact_digest catalog_version "
-                    "expected_revision target_id expected_generation label retained_id "
+                    "expected_revision target_id expected_generation label retained_id distribution_id "
                     "binding phase sequence cancel_requested created_at expires_at review result recovery".split())
 
 
@@ -94,6 +94,8 @@ def _check_record(key, job):
         or not _text(job["created_at"], 64)
     ):
         raise ValueError("Invalid runtime install operation")
+    if job["distribution_id"] is not None and (not isinstance(job["distribution_id"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", job["distribution_id"])):
+        raise ValueError("Invalid runtime distribution")
     created, expires = _timestamp(job["created_at"]), _timestamp(job["expires_at"])
     if expires <= created or job["recovery"] not in (None, "expired", "abandoned", "cancelled"):
         raise ValueError("Invalid runtime job recovery data")
@@ -203,7 +205,7 @@ def _target(registry, job):
 
 
 def reserve_job(session, *, action, artifact_key, artifact_digest, catalog_version,
-                expected_revision, target_id, expected_generation, label, retained_id):
+                expected_revision, target_id, expected_generation, label, retained_id, distribution_id = None):
     """Reserve a server-resolved, already-confirmed request. Competing requests conflict."""
     binding = _binding(session)
     profiles._check_environment_pin()
@@ -214,7 +216,7 @@ def reserve_job(session, *, action, artifact_key, artifact_digest, catalog_versi
                   artifact_key = artifact_key, artifact_digest = artifact_digest,
                   catalog_version = catalog_version, expected_revision = expected_revision,
                   target_id = target_id, expected_generation = expected_generation, label = label,
-                  retained_id = retained_id, binding = binding, phase = "confirmed", sequence = 0,
+                  retained_id = retained_id, distribution_id = distribution_id, binding = binding, phase = "confirmed", sequence = 0,
                   cancel_requested = False, created_at = now.isoformat(), expires_at = (now + _CONFIRMATION_TTL).isoformat(),
                   review = None, result = None, recovery = None)
     _check_record(job_id, record)
@@ -517,7 +519,7 @@ def _publication(registry, record, candidate, release, evidence):
             approved_relative_exe = candidate.relative_executable, bundle_digest = candidate.bundle_digest,
             artifact_key_if_managed = record["artifact_key"],
             validation_record = dict(source = "owner_approved_managed", artifact_digest = record["artifact_digest"],
-                content_digest = release_content_fingerprint(release),
+                content_digest = release_content_fingerprint(release), distribution_id = record["distribution_id"],
                 repository = next(item.repository.casefold() for item in release.artifacts if item.kind == "primary"),
                 catalog_version = record["catalog_version"], source_revision = release.source_revision,
                 reviewed_sequence = release.reviewed_sequence, platform = release.platform,
