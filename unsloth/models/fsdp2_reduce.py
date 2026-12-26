@@ -349,7 +349,6 @@ class _HalfTransportReduceScatter(_Base):
             return self._stock(output_tensor, input_tensor, group, op, async_op)
         rows = input_tensor.view(world, width)  # row r: this rank's contribution to rank r's shard
         out_flat = output_tensor.view(-1)
-        # Pieces bound the 16-bit scratch memory.
         piece = max(1, min(width, self.piece_bytes // (2 * world)))
         send_buffer = torch.empty(world * piece, dtype = dtype, device = input_tensor.device)
         recv_buffer = torch.empty_like(send_buffer)

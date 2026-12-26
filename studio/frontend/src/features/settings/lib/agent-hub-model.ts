@@ -16,7 +16,7 @@ const CHAT_GENERATION_TASKS: ReadonlySet<string> = new Set([
   "any-to-any",
 ]);
 
-// Generic audio tags would also hide chat models.
+// Generic audio tags would hide chat models.
 const SPEECH_ONLY_TAGS: ReadonlySet<string> = new Set([
   "text-to-speech",
   "automatic-speech-recognition",

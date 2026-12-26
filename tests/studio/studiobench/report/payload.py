@@ -171,7 +171,7 @@ ROW_TYPE_SECTIONS: Mapping[str, str] = {
     "surface": "surfaces",
     # Own section: header keeps one row; these identity fields are exempt from the zero ban.
     "comparability": "comparability",
-    # The completed=false cell row already counts the abort, so no exclusion here.
+    # The completed=false cell row already counts the abort; no exclusion here.
     "cell_aborted": "aborted_cells",
 }
 

@@ -108,7 +108,7 @@ def _invoke_run_sh(
 @_posix_shell
 class TestRunShDegradesWithoutNvidia:
     def test_gpus_flag_is_dropped_when_the_host_has_no_nvidia_gpu(self, tmp_path):
-        """Without NVIDIA, --gpus all exits 125 at the daemon, so entrypoint.sh never runs."""
+        """Without NVIDIA, --gpus all exits 125 before entrypoint.sh runs."""
         argv, stderr = _invoke_run_sh(tmp_path, nvidia = False, amd = False)
         assert "--gpus" not in argv, f"run.sh still passed --gpus: {argv}"
         assert "no NVIDIA GPU on this host" in stderr
@@ -132,7 +132,7 @@ class TestRunShDegradesWithoutNvidia:
         assert "up to that image" not in stderr, stderr
 
     def test_the_cpu_only_claim_is_scoped_to_the_published_images(self, tmp_path):
-        """A custom image may carry a HIP or Vulkan build, so run.sh must not claim it runs on the CPU."""
+        """A custom image may carry a HIP or Vulkan build."""
         argv, stderr = _invoke_run_sh(tmp_path, nvidia = False, amd = True, image = "myorg/custom:rocm")
         assert "/dev/kfd" in argv
         assert "runs on the CPU" not in stderr, stderr
@@ -252,7 +252,7 @@ class TestStudioImageAllowsCpu:
         assert inline == ["UNSLOTH_ALLOW_CPU=1 \\"], inline
 
     def test_the_studio_image_bundles_the_entrypoint_that_reads_its_opt_in(self):
-        """The published :core entrypoint predates UNSLOTH_IMAGE_ALLOW_CPU, so this image bundles its own."""
+        """The published :core entrypoint predates UNSLOTH_IMAGE_ALLOW_CPU."""
         body = open(_STUDIO_DF, encoding = "utf-8").read()
         assert re.search(
             r"^COPY\s+entrypoint\.sh\s+/usr/local/bin/unsloth-entrypoint\s*$",
@@ -397,7 +397,7 @@ class TestEntrypointAllowCpu:
 
     @pytest.mark.parametrize("mask", ["", "-1"])
     def test_cuda_masked_to_nothing_counts_as_no_gpu(self, tmp_path, mask):
-        """nvidia-smi -L ignores CUDA_VISIBLE_DEVICES but torch honours it, so a fully masked GPU counts as none."""
+        """torch honours CUDA_VISIBLE_DEVICES, but nvidia-smi -L ignores it."""
         rc, child, stderr = _run_entrypoint(
             tmp_path,
             gpu = True,

@@ -51,7 +51,7 @@ def is_hip():
 
 @functools.cache
 def npu_is_available():
-    """Guarded: importing torch_npu without a driver raises, which would break CUDA, ROCm and XPU too."""
+    """Guarded: importing torch_npu without a driver raises, which would break CUDA, ROCm and XPU."""
     if _IS_MLX:
         return False
     npu = getattr(torch, "npu", None)

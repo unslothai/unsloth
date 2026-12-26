@@ -275,7 +275,7 @@ _index_for_spoofed_host() {
     rm -rf "$_ish_dir"
 }
 
-# The mock must really spoof, or the gate assertion passes vacuously.
+# The mock must really spoof, or the gate assertion is vacuous.
 _spoofed_probe=$( _sp_check=$(_make_spoofing_host)
     PATH="$_sp_check:$_TOOLS_DIR" "$_SH" -c "
         unset UNSLOTH_ROCM_GFX_ARCH

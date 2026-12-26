@@ -2252,6 +2252,10 @@ def h3_native_compute_bytes(width: int, height: int, frames: int) -> int:
     return math.ceil(H3_NATIVE_DIT_COMPUTE_BYTES_H1 * max(1.0, volume / H3_NATIVE_H1_PIXEL_VOLUME))
 
 
+# One attention's scores without flash attention: the engine cuts at 2^29 fp32 values.
+H3_NATIVE_PLAIN_ATTN_BYTES = 2 << 30
+
+
 def h3_native_resident_bytes(file_bytes: int, width: int, height: int, frames: int) -> int:
     return (
         int(file_bytes)
@@ -2702,6 +2706,7 @@ class H3NativeFitInputs:
     uma: bool = False
     pageable_offload: bool = False
     mappable: bool = False
+    plain_attn_bytes: int = 0
     split: Any = field(default = None, compare = False, hash = False)
 
 
@@ -2737,6 +2742,8 @@ def h3_native_live_fit(
     compute_bytes: Optional[int] = None,
 ) -> H3NativeFit:
     """None for compute_bytes leaves activations out."""
+    if compute_bytes:
+        compute_bytes += inputs.plain_attn_bytes
     ram, swap = h3_native_host_budgets()
     gtt_free, gtt_known = (
         amdgpu_gtt_reading(inputs.gtt_pci_slot) if inputs.check_gtt else (None, True)

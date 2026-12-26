@@ -9,7 +9,7 @@ export interface NativeDropTargetHandlers {
   onDragOver?: (over: boolean) => void;
 }
 
-// Tauri drops are window-wide, so targets are hit-tested here.
+// Tauri drops are window-wide, so hit-test targets here.
 const targets = new Map<HTMLElement, NativeDropTargetHandlers>();
 
 let scaleFactor =

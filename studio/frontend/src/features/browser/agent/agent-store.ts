@@ -176,7 +176,7 @@ export function askUser(chat: string, question: Question, signal?: AbortSignal, 
       return;
     }
     signal?.addEventListener("abort", onAbort, { once: true });
-    // A chat's actions run in order, so an older question can only be a leftover.
+    // A chat's actions run in order, so an older question is a leftover.
     const current = agentChat(chat).question;
     if (current) answers.get(current.id)?.(false);
     answers.set(id, finish);

@@ -62,7 +62,7 @@ export interface DiffusionStatus {
   component_files?: Record<string, string> | null;
   gguf_variant?: string | null;
   cpu_offload: boolean;
-  // ENGAGED runtime build, not the load request. null = the GGUF ran as-is.
+  // Engaged runtime build, not the request; null = GGUF ran as-is.
   transformer_quant?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
@@ -188,7 +188,7 @@ export interface DiffusionLoadRequest {
   planned_te_bf16_auto?: boolean;
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
-  // "none"/"off" pin bf16; omitted lets the family choose; 409 if the host cannot run it.
+  // "none"/"off" pin bf16; omitted: family chooses; 409 if the host can't run it.
   text_encoder_quant?:
     | "auto"
     | "none"
@@ -471,7 +471,7 @@ export class VramBudgetSaveError extends Error {
   }
 }
 
-/** Settles a VRAM budget edit first: the backend snapshots the budget for a load and its download plan. */
+/** Settle VRAM budget edits first: a load and its download plan snapshot it. */
 export async function withSettledVramBudget<T>(run: () => Promise<T>): Promise<T> {
   const budgetSave = settleVramBudgetSave();
   if (!budgetSave) return run();
@@ -803,7 +803,7 @@ export interface DiffusionTrainingStartRequest {
   save_total_limit?: number;
   sample_every?: number;
   sample_prompts?: string[];
-  // Resumes from output_dir or one checkpoint-<N> dir; train_steps is then the target total.
+  // Resumes from output_dir or a checkpoint-<N> dir; train_steps is then the total.
   resume_from_checkpoint?: string | null;
   resumed_from_job_id?: string | null;
   hf_token?: string | null;

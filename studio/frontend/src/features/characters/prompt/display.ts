@@ -12,7 +12,7 @@ const HTML_TAGS = new Set([
 
 const STUDIO_TAGS = new Set(["audio-player"]);
 
-/** Display only: drop a card's wrapper-tag lines, which make Markdown swallow the block as raw HTML. */
+/** Display only: drop wrapper-tag lines, which make Markdown swallow the block as raw HTML. */
 export function tidyCharacterDisplay(text: string): string {
   if (!text.includes("<")) return text;
   let fence: string | null = null;
@@ -45,7 +45,6 @@ export function trimIncompleteSentence(text: string): string {
     const mark = trimmed[index];
     if (!SENTENCE_END.has(mark)) continue;
     const next = trimmed[index + 1];
-    // A mark inside a word or number is not an end; CJK (from U+3000) runs on without spaces.
     if (next !== undefined && !/\s/.test(next) && mark.charCodeAt(0) < 0x3000) continue;
     if (!HARD_END.has(mark) && (index === 0 || /\s/.test(trimmed[index - 1]))) continue;
     return trimmed.slice(0, index + 1);

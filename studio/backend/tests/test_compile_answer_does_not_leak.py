@@ -9,7 +9,7 @@ import pytest
 
 from core.inference import diffusion_speed
 
-# Order matters; both need one worker.
+# Order matters: one worker.
 pytestmark = pytest.mark.xdist_group("compile_answer")
 
 

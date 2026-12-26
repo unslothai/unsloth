@@ -33,7 +33,7 @@ function runsCode(name: string): boolean {
   const base = name.replace(/[. ]+$/, "");
   const dot = base.lastIndexOf(".");
   if (dot < 0) return false;
-  // A bare `.exe` runs, and `.m\u017fi` upper-cases to `.MSI`.
+  // A bare `.exe` runs; `.m\u017fi` upper-cases to `.MSI`.
   const extension = base.slice(dot + 1);
   return DANGEROUS.has(extension.toLowerCase()) || DANGEROUS.has(extension.toUpperCase().toLowerCase());
 }

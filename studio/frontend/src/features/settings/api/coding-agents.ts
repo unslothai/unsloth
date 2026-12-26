@@ -14,7 +14,7 @@ type ApiCodingAgentsInfo = {
   detected: string[];
 };
 
-// Dedupes in-flight calls only; PATH can change.
+// Dedupes in-flight calls only: PATH can change
 let inFlightInfo: Promise<CodingAgentsInfo> | null = null;
 
 function fromApi(info: ApiCodingAgentsInfo): CodingAgentsInfo {

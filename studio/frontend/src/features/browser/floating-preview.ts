@@ -303,7 +303,7 @@ export function startFloatingGesture(
   const startY = event.clientY;
   let latest = start;
   let frame = 0;
-  // Added on first real move to keep double-click; native-view.ts treats -overlay slots as covering the page.
+  // Added on first move to keep double-click; native-view.ts treats -overlay slots as cover.
   let sheet: HTMLElement | null = null;
   let cancelled = false;
   dragged = false;

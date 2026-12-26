@@ -123,7 +123,7 @@ def test_our_own_artifact_is_still_reused(shared_tmp):
 
 
 def test_without_posix_owners_the_root_is_not_in_a_shared_temp(shared_tmp, monkeypatch):
-    # TEMP can be shared on Windows and has no owner check, so another account could pre-create the root.
+    # Windows TEMP may be shared, with no owner check: others could pre-create the root.
     monkeypatch.delattr(loader_utils.os, "getuid", raising = False)
     monkeypatch.setenv("USERNAME", "victim")
     (shared_tmp / "unsloth-fp8-victim").mkdir()

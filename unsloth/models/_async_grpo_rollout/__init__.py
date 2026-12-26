@@ -10,7 +10,7 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def load_rollout_module():
-    """Lets the spawned child unpickle without Unsloth."""
+    """Spawned children unpickle without Unsloth."""
     if _DIR not in sys.path:
         sys.path.append(_DIR)
     import _unsloth_async_grpo_rollout

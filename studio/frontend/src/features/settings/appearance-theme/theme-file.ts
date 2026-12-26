@@ -21,7 +21,7 @@ import {
 } from "../stores/appearance-custom-store.ts";
 
 export const THEME_FILE_KIND = "unsloth-studio.appearance";
-/** Bump only for changes older builds would misread. */
+/** Bump only for changes older builds misread. */
 export const THEME_SCHEMA_VERSION = 1;
 export const THEME_FILE_EXTENSION = ".unsloth-theme.json";
 export const MAX_THEME_FILE_CHARS = 8_000_000;

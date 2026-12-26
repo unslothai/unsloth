@@ -52,7 +52,6 @@ async function removeOutputs(ids: string[]): Promise<void> {
 
 export async function endTemporaryChat(id: string | undefined, retryMs = FIRST_RETRY_MS): Promise<void> {
   if (!id || !isThreadIncognito(id)) return;
-  // Until its request arrives, a reply is unknown to the server, and maybe not held here yet.
   if (useChatRuntimeStore.getState().cancelByThreadId[id]) {
     setTimeout(endTemporaryChat, 1000, id, retryMs);
     return;

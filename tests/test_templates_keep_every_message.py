@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Chat templates that dropped text from training rows: DeepSeek R1 Distill, R1-0528-Qwen3, DeepScaleR and Reka cut the
-reasoning out of the last answer too, and Phi-4-reasoning wrote only its system prompt when a chat had a system turn."""
+"""Chat templates that dropped text from training rows (DeepSeek R1, Reka, Phi-4-reasoning)."""
 
 import copy
 

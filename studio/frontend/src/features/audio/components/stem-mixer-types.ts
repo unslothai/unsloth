@@ -14,7 +14,7 @@ export interface StemMixerStem {
   role: string;
   label: string;
   src: string | null;
-  /** Fetch failed: playback skips it. */
+  /** Failed fetch: not played. */
   failed?: boolean;
   durationS: number;
   peaks: readonly number[] | null;

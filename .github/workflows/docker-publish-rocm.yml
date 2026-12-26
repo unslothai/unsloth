@@ -461,9 +461,8 @@ jobs:
               docker buildx imagetools inspect "$tag"
           done
 
-  # Syncs docker/DOCKERHUB-ROCM.md to Hub via the namespace-scoped route; the legacy one 403s org tokens.
+  # Syncs docker/DOCKERHUB-ROCM.md by the namespace-scoped route; the legacy one 403s org tokens.
   hub-readme:
-    # prepare is listed because the `if` reads its outputs.
     needs: [prepare, tag, tag-studio]
     if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.prepare.outputs.stable == 'true' }}
     runs-on: ubuntu-latest
