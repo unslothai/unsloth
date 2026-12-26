@@ -3013,6 +3013,12 @@ function GgufVariantExpander({
   const hostIsMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
   const hostQuantLadder =
     diffusionLoad && imageLoad && (hostIsMac || !((gpuGb ?? 0) > 0));
+  const imageGgufVulkan = useGpuInfo().imageGgufVulkan === true;
+  const vulkanGpu = useInferenceGpuInfo();
+  const vulkanCardGb =
+    hostQuantLadder && !hostIsMac && imageGgufVulkan
+      ? (vulkanGpu.largestCardMemoryGb ?? 0)
+      : undefined;
   const effectiveRecommendedByGroup = useMemo(
     () =>
       recommendedQuantByGroup(variantGroups, defaultVariant, {
@@ -3021,6 +3027,7 @@ function GgufVariantExpander({
         budgetKnown,
         cardGb,
         hostQuantLadder,
+        vulkanCardGb,
         repoId,
         tablesStream: !diffusionLoad && unifiedLoadBudgetGb !== null,
       }),
@@ -3032,6 +3039,7 @@ function GgufVariantExpander({
       getGgufFit,
       cardGb,
       hostQuantLadder,
+      vulkanCardGb,
       repoId,
       diffusionLoad,
       unifiedLoadBudgetGb,

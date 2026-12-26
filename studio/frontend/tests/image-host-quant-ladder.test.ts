@@ -2,8 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { largestCardMemoryGb } from "../src/hooks/gpu-vram.ts";
 import { classifyMediaGgufFit } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { pickerOrderedGgufVariants } from "../src/features/model-picker/components/model-selector/variant-order.ts";
 
@@ -120,4 +122,55 @@ test("a listed download footprint (encoder + VAE included) is the room a rung ne
   assert.deepEqual(recommended(k, KLEIN, cpuHost(16)), ["Q4_K_M"]);
   assert.deepEqual(recommended(z, ZIMAGE, macHost(32)), ["Q6_K"]);
   assert.deepEqual(recommended(k, KLEIN, macHost(32)), ["Q8_0"]);
+});
+
+const FLUX3 = "unsloth/flux-3-image-klein-GGUF";
+const flux3 = [
+  quant("BF16", 10.34),
+  quant("Q8_0", 5.67),
+  quant("Q6_K", 4.47),
+  quant("Q5_K_M", 3.93),
+  quant("Q4_K_M", 3.42),
+];
+const vulkanHost = (freeRamGb: number, cardGb: number) => ({ ...cpuHost(freeRamGb), vulkanCardGb: cardGb });
+
+test("a card that draws through Vulkan gets the accurate file when it has the room", () => {
+  for (const [rows, repo, pick] of [
+    [flux3, FLUX3, "Q6_K"],
+    [zimage, ZIMAGE, "Q6_K"],
+    [q21, Q21, "Q6_K"],
+    [klein, KLEIN, "Q8_0"],
+  ] as const) {
+    assert.deepEqual(recommended(rows, repo, vulkanHost(40, 16)), [pick], repo);
+    assert.deepEqual(recommended(rows, repo, vulkanHost(40, 16)), recommended(rows, repo, cpuHost(40)), repo);
+  }
+});
+
+test("on a Vulkan card the room is the card's, not the system memory's", () => {
+  // 0.7 x 8 GB = 5.6 GB holds Z-Image's 5.02 but not Qwen-Image-2.1's 5.84; system RAM still gates the rung.
+  assert.deepEqual(recommended(zimage, ZIMAGE, vulkanHost(64, 8)), ["Q6_K"]);
+  assert.deepEqual(recommended(q21, Q21, vulkanHost(64, 8)), ["Q4_K_M"]);
+  for (const [rows, repo] of [[flux3, FLUX3], [zimage, ZIMAGE], [q21, Q21], [klein, KLEIN]] as const) {
+    assert.deepEqual(recommended(rows, repo, vulkanHost(64, 4)), ["Q4_K_M"], repo);
+  }
+  assert.deepEqual(recommended(klein, KLEIN, vulkanHost(64, 0)), ["Q4_K_M"]);
+  assert.deepEqual(recommended(flux3, FLUX3, vulkanHost(16, 16)), ["Q4_K_M"]);
+});
+
+test("the list takes the drawing device from the server and the card from the Vulkan inventory", () => {
+  const src = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+  assert.match(src("hooks/use-gpu-info.ts"), /imageGgufVulkan: data\?\.image_gguf_vulkan === true/);
+  const pickers = src("features/model-picker/components/model-selector/pickers.tsx");
+  assert.match(pickers, /hostQuantLadder && !hostIsMac && imageGgufVulkan\s*\?\s*\(vulkanGpu\.largestCardMemoryGb \?\? 0\)/);
+  assert.match(pickers, /hostQuantLadder,\s*vulkanCardGb,\s*repoId,\s*tablesStream/);
+});
+
+test("the room is one real card's, however many GPUs the PC lists", () => {
+  const card = (memory_total_gb?: number) => ({ memory_total_gb });
+  const igpu = { memory_total_gb: 32, shared_memory: true };
+  assert.equal(largestCardMemoryGb([card(4)]), 4);
+  assert.equal(largestCardMemoryGb([card(4), card(8), igpu]), 8);
+  assert.equal(largestCardMemoryGb([igpu]), 32);
+  assert.equal(largestCardMemoryGb([card(), igpu]), 0);
+  assert.equal(largestCardMemoryGb([]), 0);
 });
