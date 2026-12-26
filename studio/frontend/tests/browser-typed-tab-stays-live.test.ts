@@ -7,6 +7,7 @@ import { register } from "node:module";
 import { test } from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { userActionGate } from "../src/features/browser/frame-message.ts";
+import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "../src/features/browser/react-preview-type.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, type StubElement, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -93,7 +94,7 @@ function browserPanel() {
       "react/jsx-runtime": stubJsxRuntime(),
       "zustand/shallow": { useShallow: (selector: unknown) => selector },
       "@tanstack/react-router": { useNavigate: () => (to: unknown) => opened.push(to) },
-      "@/components/ui/alert-dialog": { AlertDialog: "question" },
+      "@/components/ui/alert-dialog": { AlertDialog: "question", AlertDialogAction: "unload" },
       "./editor-preview-tab": { isEditorPreviewTab, threadOfChatKey },
       "./store": { ...browserStore, useBrowserStore: useStore },
       "./tab-view": { TabView: "page" },
@@ -123,6 +124,7 @@ function browserPanel() {
     pages: (props?: object) => render("page", props).map((page) => `${(page.tab as Tab).id}${page.active ? " front" : ""}`),
     shows: (component: string, props?: object) => render(component, props).length > 0,
     question: () => render("question")[0] as { open: boolean; onOpenChange: (open: boolean) => void },
+    unload: () => (render("unload")[0]!.onClick as (event: object) => void)({ preventDefault() {} }),
   };
 }
 
@@ -234,6 +236,38 @@ test("Cancel goes back to the chat whose page would be unloaded", () => {
     openTabs([]);
   }
 });
+
+const file = (name: string, contentType: string, key: string) => useBrowserStore.getState().openFile({ blob: new Blob([name]), name, contentType, key });
+for (const [kind, open] of [
+  ["website", (name) => useBrowserStore.getState().openUrl(`https://${name}.example/`, { newTab: true })],
+  ["HTML", (name) => file(`${name}.html`, "text/html", `html:${name}`)],
+  ["React", (name) => file(`${name}.tsx`, REACT_PREVIEW_TYPE, `${REACT_PREVIEW_KEY_PREFIX}${name}`)],
+] as [string, (name: string) => void][]) {
+  test(`a page unloaded from the question stops until it is opened again (${kind})`, () => {
+    const store = useBrowserStore.getState();
+    store.showChat("single:a");
+    openTabs([]);
+    const panel = browserPanel();
+    const [first, ...rest] = ["1", "2", "3", "4", "5", "6"].map((name) => {
+      open(name);
+      const id = useBrowserStore.getState().activeTabId!;
+      store.updateTab(id, { loading: false });
+      panel.pages();
+      if (name !== "6") type(id);
+      return id;
+    });
+    assert.equal(panel.question().open, true);
+    panel.unload();
+    assert.equal(panel.question().open, false);
+    const running = () => new Set(panel.pages().map((page) => page.replace(" front", "")));
+    assert.deepEqual(running(), new Set(rest));
+    for (const id of rest.slice(2, 4)) store.closeTab(id, true);
+    assert.deepEqual(running(), new Set([rest[0], rest[1], rest[4]]), "nor when there is room again");
+    store.activateTab(first!);
+    assert.ok(panel.pages().includes(`${first} front`));
+    openTabs([]);
+  });
+}
 
 test("a chat that was never saved does not keep its page running", async () => {
   const store = useBrowserStore.getState();

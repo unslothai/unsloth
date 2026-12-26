@@ -2978,6 +2978,7 @@ export const BrowserPanel = memo(function BrowserPanel({
             <AlertDialogCancel>{t("browser.clearData.cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={(event) => {
               event.preventDefault();
+              setMounted(mounted.filter((id) => !pendingDrafts.some((tab) => tab.id === id)));
               for (const tab of pendingDrafts) useBrowserStore.getState().updateTab(tab.id, { typedAt: undefined });
             }}>
               {t("browser.drafts.confirm")}
