@@ -24,6 +24,8 @@ export type ProjectPlace = {
   file: string;
   /** The prompt Request edits wrote. */
   edits?: string;
+  /** Where an `@` pick wrote the path in the message. */
+  at?: number;
 };
 
 const places = new WeakMap<File, ProjectPlace>();

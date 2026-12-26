@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { escapeRegExp } from "@/lib/escape-regexp";
 import { attachmentOriginal } from "./attachment-originals";
 import { isToolOnlyAttachmentName } from "./open-document-accept";
 import { isTextAttachmentName } from "./text-attachment-accept";
@@ -98,16 +97,28 @@ function withMarkedFile(attachment: unknown, sessionId?: string): unknown {
   return { ...(attachment as object), content: [...content, note], projectPlace: undefined };
 }
 
-// Small models change whichever file has the path they read, so a file from another folder goes by its name.
+// Small models change whichever file has the path they read. Only what Studio wrote is changed: the user can mean this folder.
+function withNames(text: string, places: readonly ProjectPlace[]): string {
+  // The last pick first, so the others keep their position.
+  for (const { file, at = -1 } of [...places].sort((a, b) => (b.at ?? -1) - (a.at ?? -1))) {
+    const after = text.slice(at + file.length);
+    if (at >= 0 && text.startsWith(file, at) && !/^\.?[\w/\\-]/.test(after)) text = text.slice(0, at) + splitProjectPath(file).name + after;
+  }
+  for (const { file, edits = "" } of places) {
+    const prompt = edits.trim();
+    if (prompt) text = text.replaceAll(prompt, () => prompt.replace(file, () => splitProjectPath(file).name));
+  }
+  return text;
+}
+
 function withoutPathsElsewhere(content: readonly unknown[], attachments: readonly unknown[], sessionId?: string): unknown[] | null {
   const places = attachments.flatMap((attachment) => (attachment as Attachment).projectPlace ?? []);
   const here = places.filter((place) => isPlacedIn(place, sessionId)).map(({ file }) => file);
-  const elsewhere = places.filter(({ file }) => !here.includes(file)).map(({ file }) => escapeRegExp(file));
+  const elsewhere = places.filter(({ file }) => !here.includes(file));
   if (elsewhere.length === 0) return null;
-  const paths = new RegExp(`(?<![\\w./\\\\-])(?:${elsewhere.join("|")})(?![\\w/\\\\-])`, "g");
   return content.map((part) => {
     const { text } = part as { text?: unknown };
-    return typeof text === "string" ? { ...(part as object), text: text.replace(paths, (path) => splitProjectPath(path).name) } : part;
+    return typeof text === "string" ? { ...(part as object), text: withNames(text, elsewhere) } : part;
   });
 }
 

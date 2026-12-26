@@ -22,11 +22,12 @@ test("Request edits says so on the file it attaches, or on the one already there
   state.requestEdits("Edit offer-miller.md: ", letter());
   assert.deepEqual(added.map(placeOf), [{ ...place, edits: "Edit letters/offer-miller.md: " }, undefined]);
 
-  const held = letter(place);
+  const picked = { ...place, at: 0 };
+  const held = letter(picked);
   const second = await chatHost([{}, { file: held }]);
   second.state.requestEdits("Edit letters/offer-miller.md: ", letter(place));
   assert.equal(second.added.length, 0);
-  assert.deepEqual(placeOf(held), { ...place, edits: "Edit letters/offer-miller.md: " });
+  assert.deepEqual(placeOf(held), { ...picked, edits: "Edit letters/offer-miller.md: " });
 });
 
 test("a draft keeps what Request edits said about a file it already had", async () => {

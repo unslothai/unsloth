@@ -17,7 +17,6 @@ import * as textAccept from "../src/features/chat/text-attachment-accept.ts";
 const accept = await import("../src/features/chat/open-document-accept.ts");
 const projectFiles = await import("../src/features/chat/utils/project-files.ts");
 const annotations = await import("../src/features/chat/utils/document-annotations.ts");
-const escapeRegexp = await import("../src/lib/escape-regexp.ts");
 const { TOOL_ONLY_ATTACHMENT_EXTENSIONS } = accept;
 const uploads: string[] = [];
 const originals = loadWithStubs<typeof import("../src/features/chat/attachment-originals.ts")>(
@@ -44,7 +43,6 @@ const { sandboxAttachmentPath, sandboxReader, withSandboxAttachmentPaths } =
       "./text-attachment-accept": textAccept,
       "./utils/document-annotations": annotations,
       "./utils/project-files": projectFiles,
-      "@/lib/escape-regexp": escapeRegexp,
     },
   );
 
@@ -209,8 +207,8 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
 const answers = (question: string, order: string, change: string, after = "") =>
   `; answer ${question}, such as "how about ...?", "what if ...?", "how would this sound ...?", "could this be shorter?" or "suggest ...", with a suggestion and without changing the file; only when ${order}, such as "shorten this", "translate this" or "can you make this ...?", ${change}; when in doubt, as with "could this be shorter", only answer; a second version gets its own file${after}]`;
 
-async function sentFromProject(path: string, extra = {}) {
-  const { attachProjectFile } = loadWithStubs<typeof import("../src/features/chat/api/project-file.ts")>(
+const projectFile = async () =>
+  loadWithStubs<typeof import("../src/features/chat/api/project-file.ts")>(
     new URL("../src/features/chat/api/project-file.ts", import.meta.url),
     {
       zustand: { create },
@@ -221,11 +219,18 @@ async function sentFromProject(path: string, extra = {}) {
       "../utils/project-files": projectFiles,
     },
   );
+
+async function sentFromProject(path: string, extra = {}) {
+  const { attachProjectFile } = await projectFile();
   let file!: File;
   await attachProjectFile("chat", "shop", path, async (attached) => {
     file = attached;
     return true;
   });
+  return sentAs(file, extra);
+}
+
+async function sentAs(file: File, extra = {}) {
   const { name } = file;
   const text = `<attachment name=${name}>\nx\n</attachment>`;
   const complete = { id: "1", type: "document", name, content: [{ type: "text", text }], ...extra } as never;
@@ -260,24 +265,62 @@ test("a project file is named only while the folder it was picked in is in use, 
   assert.deepEqual([picked, opened].map((sent) => named(sent, "project-shop@2")), [false, false]);
 });
 
-test("a message names a file from another folder without the path a different file can have in this one", async () => {
-  const picked = await sentFromProject("letters/offer.md");
-  const other = await sentFromProject("old/letters/offer.md");
-  const sent = (text: string, sessionId: string, ...attachments: (typeof picked)[]) => {
-    const [message] = withSandboxAttachmentPaths([{ content: [{ type: "text", text }], attachments }], sessionId).messages;
-    return message!.content[0]!.text;
+/** The composer after `@` picks *paths*, each after its text, with what was sent for them. */
+async function pickedInText(...picks: [text: string, path: string][]) {
+  const known: Record<string, unknown> = {
+    "@/features/browser": { useBrowserStore: { getState: () => ({ chat: "chat" }) } },
+    "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ activeProjectId: "shop" }) } },
+    "@/features/chat/api/project-file": await projectFile(),
+    "@/features/chat/utils/project-files": projectFiles,
+    "./skill-mention-token": await import("../src/components/assistant-ui/skill-mention-token.ts"),
   };
-  for (const [text, named] of [
-    ["Edit letters/offer.md: make this 12 euros", "Edit offer.md: make this 12 euros"],
-    ["letters/offer.md bearbeiten: mach 12 Euro daraus", "offer.md bearbeiten: mach 12 Euro daraus"],
-    ["letters/offer.md, like old/letters/offer.md", "offer.md, like old/letters/offer.md"],
-  ] as const) {
-    assert.equal(sent(text, "project-shop@1", picked), text);
-    for (const elsewhere of ["project-shop@2", "project-other@1", "thread-1"]) assert.equal(sent(text, elsewhere, picked), named);
+  const { pickProjectFile } = loadWithStubs<typeof import("../src/components/assistant-ui/plus-menu-files.tsx")>(
+    new URL("../src/components/assistant-ui/plus-menu-files.tsx", import.meta.url),
+    new Proxy(known, { has: () => true, get: (_target, module: string) => known[module] ?? {} }),
+  );
+  Object.assign(globalThis, { requestAnimationFrame: () => 0 });
+  const input = { value: "" };
+  const files: File[] = [];
+  for (const [text, path] of picks) {
+    input.value += text;
+    await pickProjectFile(path, { current: input as never }, (next) => void (input.value = next), async (file) => Boolean(files.push(file)), () => true);
   }
-  assert.equal(sent("letters/offer.md, like old/letters/offer.md", "project-shop@2", picked, other), "offer.md, like offer.md");
-  const again = { ...picked, projectPlace: { sessionId: "project-shop@2", file: "letters/offer.md" } };
-  assert.equal(sent("Edit letters/offer.md: shorten this", "project-shop@2", picked, again), "Edit letters/offer.md: shorten this");
+  return { text: input.value, attachments: await Promise.all(files.map((file) => sentAs(file))) };
+}
+
+const textSent = (text: string, sessionId: string, attachments: { content: Part[] }[]) =>
+  withSandboxAttachmentPaths([{ content: [{ type: "text", text }], attachments }], sessionId).messages[0]!.content[0]!.text;
+const ELSEWHERE = ["project-shop@2", "project-other@1", "thread-1"];
+
+test("what Request edits wrote about a file from another folder has only its name", async () => {
+  const picked = await sentFromProject("letters/offer.md");
+  const edited = (edits: string, sessionId = "project-shop@1") => ({ ...picked, projectPlace: { sessionId, file: "letters/offer.md", edits } });
+  for (const [edits, asked, named] of [
+    ["Edit letters/offer.md: ", "Edit letters/offer.md: make this 12 euros", "Edit offer.md: make this 12 euros"],
+    ["letters/offer.md bearbeiten: ", "Kurz bitte.\n\nletters/offer.md bearbeiten: 12 Euro", "Kurz bitte.\n\noffer.md bearbeiten: 12 Euro"],
+    ["Edit letters/offer.md: ", "Edit letters/offer.md: save it to letters/offer.md here", "Edit offer.md: save it to letters/offer.md here"],
+  ] as const) {
+    assert.equal(textSent(asked, "project-shop@1", [edited(edits)]), asked);
+    for (const elsewhere of ELSEWHERE) assert.equal(textSent(asked, elsewhere, [edited(edits)]), named);
+  }
+  const again = "Edit letters/offer.md: shorten this";
+  assert.equal(textSent(again, "project-shop@2", [edited("Edit letters/offer.md: "), edited("Edit letters/offer.md: ", "project-shop@2")]), again);
+});
+
+test("a path that an @ pick wrote becomes the name of a file from another folder, and typed ones stay", async () => {
+  const one = await pickedInText(["", "letters/offer.md"]);
+  const asked = `${one.text}Copy it to letters/offer.md in this folder, as Path("letters/offer.md") does`;
+  assert.equal(textSent(asked, "project-shop@1", one.attachments), asked);
+  for (const elsewhere of ELSEWHERE) {
+    assert.equal(textSent(asked, elsewhere, one.attachments), `offer.md ${asked.slice(one.text.length)}`);
+    // The pick's own words were changed, so nothing says which of these the user typed.
+    for (const typed of ["Copy the attachment to letters/offer.md in this new folder", 'print(Path("letters/offer.md").read_text())', "letters/offer.md.bak", ""]) {
+      assert.equal(textSent(typed, elsewhere, one.attachments), typed);
+    }
+  }
+  const two = await pickedInText(["Compare letters/offer.md with", "letters/offer.md"], ["and", "old/letters/offer.md"]);
+  assert.equal(two.text, "Compare letters/offer.md with letters/offer.md and old/letters/offer.md ");
+  assert.equal(textSent(two.text, "project-shop@2", two.attachments), "Compare letters/offer.md with offer.md and offer.md ");
 });
 
 test("a file attached by Request edits is changed only when the user says so", async () => {

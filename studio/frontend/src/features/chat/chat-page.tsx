@@ -515,7 +515,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
         const composer = aui.composer();
         const held = composer.getState().attachments.map((held) => (held as { file?: File }).file).find((held) => isAttachedAs(held, file));
         const place = projectPlaceOf(file);
-        if (file) withProjectPlace(held ?? file, place && { ...place, edits: prompt });
+        if (file) withProjectPlace(held ?? file, place && { ...projectPlaceOf(held), ...place, edits: prompt });
         if (held) saveDraftPlaces([held]);
         else if (file) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);

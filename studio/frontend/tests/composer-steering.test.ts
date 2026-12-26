@@ -721,7 +721,7 @@ for (const upload of ["fails", "works", "waits for Tools", "scan without Tools",
     );
     const sandbox = loadWithStubs<typeof import("../src/features/chat/sandbox-attachments.ts")>(
       new URL("../src/features/chat/sandbox-attachments.ts", import.meta.url),
-      { "./attachment-originals": originals, "./open-document-accept": {}, "./text-attachment-accept": {}, "./utils/document-annotations": {}, "./utils/project-files": {}, "@/lib/escape-regexp": {} },
+      { "./attachment-originals": originals, "./open-document-accept": {}, "./text-attachment-accept": {}, "./utils/document-annotations": {}, "./utils/project-files": {} },
     );
     const deps = {
       ...queuedAttachments,
