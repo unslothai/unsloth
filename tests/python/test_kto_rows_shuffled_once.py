@@ -84,7 +84,6 @@ def test_kl_pairs_are_not_the_training_rows(source, batch_size):
 
 @pytest.mark.parametrize("source", [TRL_0_23, TRL_1_9], ids = ["trl-0.23", "trl-1.9"])
 def test_first_steps_see_good_and_bad_answers(source):
-    # How TRL unpairs chosen / rejected rows: every good answer, then every bad one.
     train, _ = _run(source, _rows(240, side_by_side = False), _rows(4, side_by_side = False), 2)
     assert 0.3 < sum(train["label"][:120]) / 120 < 0.7
 
