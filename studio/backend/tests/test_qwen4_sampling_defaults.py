@@ -86,22 +86,6 @@ def test_unrelated_families_are_untouched():
     assert get_family_inference_params("org/qwq-test")["temperature"] == 0.6
 
 
-@pytest.mark.parametrize(
-    "model_id",
-    [
-        "org/qwen4-test-gguf",
-        "org/qwen4_moe-test",
-        "/data/models/qwen4-test-gguf/qwen4-test.gguf",
-    ],
-)
-def test_qwen4_defaults_preserve_thinking_on(model_id):
-    from core.inference.llama_cpp import detect_reasoning_flags
-
-    flags = detect_reasoning_flags(PRESERVE_TEMPLATE, model_id)
-    assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is True
-
-
 def test_preserve_thinking_default_follows_the_template_not_the_name():
     from core.inference.llama_cpp import detect_reasoning_flags
 
