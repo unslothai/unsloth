@@ -182,7 +182,6 @@ def test_every_family_with_a_hosted_encoder_has_its_exact_size():
         if not families.family_sd_cpp_supported(fam) or fam.native_transformer_files_only:
             continue
         mode, _auto = resolve_te_quant_request(None, fam.te_quant_auto)
-        # Radeons also take the FP8 encoders that Macs skip.
         for target in (_target(), _target("rocm")):
             if te_prequant_sources_for_base(fam, fam.base_repo, te_quant_mode = mode, target = target):
                 hosted.add(fam.name)

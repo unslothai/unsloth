@@ -120,7 +120,6 @@ def test_the_rule_per_pc(ryzen, ram_gib, pick, native, windows):
 
 
 def _real_windows_pc(ryzen, monkeypatch, gb):
-    """RAM and GPU share as Windows and the driver report them, not round halves."""
     ram = gb * 1024 - 820
     shared = int(min(0.8 * ram, max(ram - 16384, ram / 2)))
     pool = int(0.75 * shared) + 512
@@ -135,7 +134,6 @@ def _real_windows_pc(ryzen, monkeypatch, gb):
     "gb, repo, name, mib, native",
     [
         (24, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q3_K_M.gguf", 5736, True),
-        # 280 MiB more than HIP lets a program use there.
         (24, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q4_K_M.gguf", 7139, False),
         (16, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q3_K_M.gguf", 5736, False),
         (32, "vantagewithai/Krea-2-Turbo-GGUF", "krea2_turbo-Q4_K_M.gguf", 7139, False),
@@ -164,7 +162,6 @@ def test_every_family_the_engine_may_take_over_has_its_encoder_size(monkeypatch)
     small = lambda tag: monkeypatch.setattr(route, "sd_cpp_text_encoder_quant", lambda: tag)  # noqa: E731
     sizes = {}
     for fam in families._FAMILIES:
-        # A GGUF of these always runs on the engine, whatever fits PyTorch.
         if not families.family_sd_cpp_supported(fam) or fam.native_transformer_files_only:
             continue
         if fam.single_file_is_pipeline:
@@ -348,7 +345,6 @@ def test_windows_counts_a_mapped_file_as_used(engine_host, monkeypatch, ram_gb):
         assert engine_host(13000) == WINDOWS + _tile(256)
         assert engine_host(16466) == WINDOWS + _tile(1024)
     else:
-        # Mapped only when the weights would not fit without it.
         assert engine_host(13000) == SHARED + _tile(256)
         assert engine_host(13500) == WINDOWS + _tile(512)
         assert engine_host(16466) == ()

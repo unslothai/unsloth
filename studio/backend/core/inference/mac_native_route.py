@@ -43,7 +43,6 @@ _HOSTED_COMPANIONS_MIB = {
 }
 _TABLE_ROUNDING_MIB = 64
 
-# The engine's text encoder files on the Hub: (Q4_K_M, default) where the PC decides, else one size.
 _ENGINE_ENCODER_MIB = {
     "flux.1": (9318,),
     "flux.1-kontext": (9318,),
