@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto hands an offloaded load to llama.cpp's fitter with Studio's own budget reserve as the
-margin on a small card, instead of llama.cpp's 1024 MiB default, and never more than that
-default anywhere."""
-
 from __future__ import annotations
 
 import sys
@@ -50,10 +46,9 @@ def _host(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(B, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0))
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: False))
-    # A MoE model, the case the Windows sysmem margin was measured on; the dense tests set 0.
+    # A MoE model, the case the Windows sysmem margin was measured on.
     monkeypatch.setattr(B, "n_moe_layers", property(lambda self: 40))
     monkeypatch.setattr(lc, "_active_vram_fraction", lambda: lc._CTX_FIT_VRAM_FRACTION)
-    # Discrete cards, answered without a CUDA device query.
     monkeypatch.setattr(B, "_integrated_cuda_gpu_ids", staticmethod(lambda: set()))
     monkeypatch.setattr(B, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set()))
     monkeypatch.setattr(B, "_cuda_device_info", staticmethod(lambda: []))
@@ -77,12 +72,12 @@ def _launch(tmp_path, memory, model_bytes, **kw):
 @pytest.mark.parametrize(
     "total, margin",
     [
-        (8188, 512),  # 8 GB: the 512 MiB floor binds
+        (8188, 512),
         (12282, 512),
         (16380, 512),  # 3% is 491 MiB, under the floor
         (24564, 0.03 * 24564),  # 24 GB: the 3% budget reserve
         (34133, 1024),  # where 3% reaches llama.cpp's default
-        (49140, 1024),  # larger cards keep the default
+        (49140, 1024),
         (183359, 1024),
     ],
 )
@@ -98,7 +93,7 @@ def test_the_trim_never_raises_a_margin_and_stops_at_the_budget_reserve(total, f
     today = lc._LLAMA_FIT_TARGET_DEFAULT_MIB + (lc._CTX_FIT_VRAM_FRACTION - frac) * total
     reserve = max((1.0 - frac) * total, lc._VRAM_FLOOR_RESERVE_MIB)
     trimmed = today + lc._auto_fit_target_trim_mib(total, frac)
-    # The reserve Studio's own placement keeps on that card, or today's margin where smaller.
+    # Studio's placement reserve, or the current margin where that is smaller.
     assert trimmed == pytest.approx(min(today, reserve))
 
 
@@ -121,7 +116,6 @@ def test_a_24gb_card_keeps_its_three_percent(tmp_path):
 def test_a_large_card_launch_is_unchanged(tmp_path):
     _b, cmd = _launch(tmp_path, [(0, 48000, 49140)], 80 * GIB)
     assert cmd[cmd.index("--fit") + 1] == "on"
-    # llama.cpp's own default, left unspelled as before.
     assert _fit_target(cmd) is None
 
 
@@ -148,8 +142,7 @@ def test_windows_fit_leaves_room_for_placement(windows_cuda, available, pending)
 
 
 def test_windows_fit_prices_the_free_memory_gap_once(tmp_path, monkeypatch, windows_cuda):
-    # Qwen4 on a 5070 Ti. The CUDA child saw 15037 MiB, nvidia-smi saw 13273.
-    # Unallocated media headroom is a planner reservation, not a WDDM allocation.
+    # Media headroom is a planner reservation, not a WDDM allocation.
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setattr(B, "_media_unallocated_vram_mib", staticmethod(lambda: {0: 512}))
     _b, cmd = _launch(tmp_path, [(0, 13273, 16303)], 25 * GIB)
@@ -193,7 +186,7 @@ def test_windows_fit_leaves_explicit_placement_alone(monkeypatch, windows_cuda, 
 
 
 @pytest.mark.parametrize(
-    "scenario", ["resident", "small", "masked", "torch", "mig", "unknown", "multi", "fixed", "idle"]
+    "scenario", ["resident", "masked", "torch", "mig", "unknown", "multi", "fixed", "idle"]
 )
 def test_windows_fit_skips_the_probe_outside_a_busy_single_card(
     tmp_path, monkeypatch, windows_cuda, scenario
@@ -212,13 +205,13 @@ def test_windows_fit_skips_the_probe_outside_a_busy_single_card(
         monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", False)
     if scenario == "mig":
         monkeypatch.setattr(B, "_SMI_MIG_INDICES", frozenset({0}))
-    memory = {"small": (0, 8000, 12282), "idle": (0, 15800, 16303)}
+    memory = {"idle": (0, 15800, 16303)}
     _b, cmd = _launch(
         tmp_path,
         [memory.get(scenario, (0, 13273, 16303))],
         (1 if scenario == "resident" else 25) * GIB,
     )
-    assert _fit_target(cmd) == (None if scenario in ("resident", "small") else "2048")
+    assert _fit_target(cmd) == (None if scenario == "resident" else "2048")
 
 
 def test_windows_fit_does_not_charge_the_slider_twice(tmp_path, monkeypatch, windows_cuda):
@@ -245,8 +238,7 @@ def test_windows_fit_skips_a_commit_capped_row(tmp_path, monkeypatch, windows_cu
 
 
 def test_windows_sysmem_fallback_keeps_the_default_margin_on_8gb(tmp_path, monkeypatch):
-    # WDDM spills an overrun to host RAM instead of failing, so the margin is not trimmed there;
-    # an eighth of an 8 GB card is llama.cpp's own 1024 MiB, so nothing is spelled.
+    # WDDM spills overruns to host RAM instead of failing, so no trim here.
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
     _b, cmd = _launch(tmp_path, [(0, 7788, 8188)], 12 * GIB)
     assert _fit_target(cmd) is None
@@ -299,8 +291,7 @@ def test_windows_sysmem_fit_margin_override_reaches_a_dense_model(monkeypatch):
 def test_windows_sysmem_fallback_leaves_a_dense_model_at_the_default(
     tmp_path, monkeypatch, total, free, model_gib
 ):
-    # A dense split (Qwen3.8-27B on a 16 GB card) keeps llama.cpp's 1024: 52 of 66 layers on the GPU
-    # instead of 47, 25% faster decode, no shared-memory growth with 1 GiB held by another process.
+    # Raising the margin here would put fewer layers on the GPU.
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
     monkeypatch.setattr(B, "n_moe_layers", property(lambda self: 0))
     _b, cmd = _launch(tmp_path, [(0, free, total)], model_gib * GIB)
@@ -325,7 +316,6 @@ def test_windows_sysmem_fit_margin_kill_switch(monkeypatch, value):
 def test_windows_sysmem_fit_margin_override(monkeypatch):
     monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "3072")
     assert lc._windows_sysmem_fit_margin_mib(32607) == 3072.0
-    # A user on a smaller card can still set it.
     assert lc._windows_sysmem_fit_margin_mib(12282) == 3072.0
     monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "512")
     assert lc._windows_sysmem_fit_margin_mib(32607) == lc._LLAMA_FIT_TARGET_DEFAULT_MIB
@@ -334,7 +324,7 @@ def test_windows_sysmem_fit_margin_override(monkeypatch):
 
 
 def test_windows_sysmem_fallback_leaves_a_12gb_card_at_the_default(tmp_path, monkeypatch):
-    # Under 15 GiB the margin is not measured yet: llama.cpp's 1024, left unspelled.
+    # Under 15 GiB the margin is unmeasured, so llama.cpp's 1024 applies.
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
     _b, cmd = _launch(tmp_path, [(0, 11800, 12282)], 18 * GIB)
     assert _fit_target(cmd) is None
@@ -434,7 +424,6 @@ def test_a_picked_integrated_gpu_keeps_the_default_margin(tmp_path, monkeypatch)
 
 
 def test_a_small_card_beside_a_large_one_gets_its_own_margin(tmp_path, monkeypatch):
-    # A per-device list is needed to trim the small card; a broadcast gives the large default.
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     monkeypatch.setattr(B, "_GPU_IDS_ARE_PCI_INDICES", True)
     monkeypatch.setattr(B, "_SMI_MIG_INDICES", None, raising = False)

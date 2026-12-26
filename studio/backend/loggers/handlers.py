@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Logging middleware and get_logger; filter_sensitive_data is a structlog sanitizing processor."""
-
 from __future__ import annotations
 
 import logging
@@ -30,37 +28,29 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-# Dedupe GET/2xx within the window (SPA fan-out); mutations and errors always log.
 _ACCESS_LOG_DEDUP_MS = _env_int("UNSLOTH_STUDIO_ACCESS_LOG_DEDUP_MS", 300)
-# Polls meaning only 'still polling' get a longer heartbeat; first hit and errors log; 0 disables.
 _QUIET_POLL_DEDUP_MS = _env_int("UNSLOTH_STUDIO_ACCESS_LOG_POLL_DEDUP_MS", 10000)
-# Watchdog probes are ~19s apart, so they need a window wider than the 10s quiet one.
+# Watchdog probes are ~19s apart, wider than the 10s quiet window.
 _WATCHDOG_POLL_DEDUP_MS = _env_int("UNSLOTH_STUDIO_ACCESS_LOG_WATCHDOG_DEDUP_MS", 60000)
-# --verbose sets both windows to off; the drop-the-2xx suppressor reads the same signal.
 _VERBOSE_ACCESS_LOG = _ACCESS_LOG_DEDUP_MS <= 0 and _QUIET_POLL_DEDUP_MS <= 0
 _QUIET_POLL_PATHS = {
     "/api/health",
     "/api/auth/status",
     "/api/inference/status",
     "/api/inference/monitor",
-    # Loaded-models indicator polls four runtimes every 5s; desktop mirrors each line into tauri.log.
     "/api/inference/images/status",
     "/api/inference/video/status",
     "/api/inference/audio/stt/status",
-    # Re-read while settings or remote-access is open; a plain toggle read, safe to suppress.
     "/api/settings/remote-access",
-    # List polls the tabs refetch on a timer and on every tab switch.
     "/api/train/runs",
     "/api/models/checkpoints",
     "/api/models/local",
     "/api/rag/knowledge-bases",
-    # Legacy download polls emit no progress events (unlike /api/hub/*), so heartbeat them.
     "/api/models/download-progress",
     "/api/models/gguf-download-progress",
     "/api/datasets/download-progress",
-    # Polled every 1.5s while the train UI is open.
     "/api/train/diffusion/status",
-    # Templated; matched through normalize_poll_path. See _TEMPLATED_POLL_PATHS.
+    # Templated; matched through normalize_poll_path.
     "/api/chat/threads/{id}",
     "/api/chat/threads/{id}/forks",
 }
@@ -74,11 +64,9 @@ _LIVENESS_POLL_PATHS = frozenset(
         "/api/inference/audio/stt/status",
     }
 )
-# Loaded-models card's speech poll: names no model, so it is plain too.
 _LIVENESS_POLL_QUERIES = frozenset({b"", b"check_transformers=false"})
-# Watchdog probe is out of _QUIET_POLL_PATHS: that window is narrower than the poll interval.
 _WATCHDOG_POLL_PATHS = {"/api/liveness"}
-# Bucket key for the group above; not a real (method, path, query, status), so it can never collide with one.
+# Liveness bucket key; not a real (method, path, query, status), so it can never collide with one.
 _LIVENESS_DEDUP_KEY = ("GET", "\x00liveness", b"", 200)
 _DEDUP_MAP_MAX = 4096
 _NATIVE_PATH_LEASE_RE = re.compile(
@@ -102,25 +90,19 @@ _EXCLUDED_SUFFIXES = (
     ".woff2",
     ".ttf",
 )
-# 2xx GET polls carry no signal and are dropped; media and /api/hub progress log structured events.
 _QUIET_SUCCESS_PATHS = {
     "/api/settings/cors-origins",
     "/api/inference/load-progress",
-    # Their route handlers publish structured phase and 10 percent milestones.
     "/api/inference/images/load-progress",
     "/api/inference/video/load-progress",
     "/api/inference/images/generate-progress",
     "/api/inference/video/generate-progress",
-    # The Images queue panel's list; enqueue, move, cancel and clear are not GETs and still log.
     "/api/inference/images/queue",
-    # Polled by the Images page while the FLUX.3 prompt upsampler downloads.
     "/api/inference/images/prompt-upsampler/status",
     "/api/llama/update-status",
-    # UI shows answers; install jobs log their own progress; failed (non-2xx) reads still log.
     "/api/engines",
     "/api/export/logs",
     "/api/export/status",
-    # The Settings > Logs viewer polls are suppressed in _SELF_READ_PATHS below.
     "/api/hub/download-status",
     "/api/hub/download-progress",
     "/api/hub/gguf-download-progress",
@@ -130,34 +112,29 @@ _QUIET_SUCCESS_PATHS = {
     "/api/hub/datasets/download-progress",
     "/api/hub/datasets/active-downloads",
     "/api/hub/datasets/transport-status",
-    # Catalog reads refetched on auth change and dialog open; the UI already shows each outcome.
     "/api/providers/registry",
     "/api/providers/",
-    # Same Promise.all as two routes that keep their access line, so the resync stays traceable.
     "/api/models/loras",
-    # Suppression is GET-only, so the PUT that actually writes a profile change still logs.
+    # Suppression is GET-only, so the PUT that writes a profile change still logs.
     "/api/settings/personalization",
-    # Cross-device chat sync reads one revision number every 4s; a changed thread is then fetched and logged.
     "/api/chat/revision",
     "/api/chat/sidebar-sections",
 }
 # After its first 2xx, chat list 401s are real failures, not the bootstrap race.
 _AUTH_REFRESH_PATH = "/api/auth/refresh"
-# Exact paths only, so detail and message reads keep their logs; the pre-auth 401 race also fires on these polls.
+# Exact paths only, so detail and message reads keep their logs.
 _CHAT_LIST_PATHS = {
     "/api/chat/threads",
     "/api/chat/projects",
 }
-# Streaming loops _TEMPLATED_POLL_PATHS, so they get a heartbeat; exact detail reads stay logged.
 _CHAT_THREAD_DETAIL = "/api/chat/threads/{id}"
 _CHAT_THREAD_FORKS = "/api/chat/threads/{id}/forks"
 _TEMPLATED_POLL_PATHS = frozenset({_CHAT_THREAD_DETAIL, _CHAT_THREAD_FORKS})
-# One id segment: deeper paths (/threads/{id}/messages/...) must NOT join the detail bucket.
+# One id segment: /threads/{id}/messages/... must not join the detail bucket.
 _CHAT_THREAD_PATH_RE = re.compile(r"^/api/chat/threads/(?!$)[^/]+(/forks)?$")
 
 
 def normalize_poll_path(path: str) -> str:
-    """Collapse per-resource ids into one bucket; the emitted line still carries the real path."""
     m = _CHAT_THREAD_PATH_RE.match(path)
     if m is None:
         return path
@@ -175,8 +152,6 @@ _CHAT_LIST_POST_READ_PATHS = frozenset({"/api/chat/sidebar/rows"})
 
 
 def _is_quiet_success(method: str, path: str, status_code: int, pre_auth: bool) -> bool:
-    """Quiet 2xx polls and pre-refresh 401s of chat list POSTs; mutations always log; --verbose
-    disables this, except the log viewer's own reads."""
     if method == "POST" and path in _CHAT_LIST_POST_READ_PATHS:
         if _VERBOSE_ACCESS_LOG:
             return False
@@ -192,15 +167,13 @@ def _is_quiet_success(method: str, path: str, status_code: int, pre_auth: bool) 
     return pre_auth and status_code == 401 and path in _CHAT_LIST_PATHS
 
 
-# uvicorn re-logs exceptions already logged here as request_failed; keep only the structured copy.
+# uvicorn re-logs exceptions already logged here as request_failed.
 _UVICORN_ASGI_EXC_MSG = "Exception in ASGI application"
 # Marked on the exception itself so the match cannot go stale or hit a recycled id.
 _LOGGED_EXC_ATTR = "_unsloth_request_failed_logged"
 
 
 def _mark_exception_logged(exc: BaseException) -> None:
-    """Flag exc as already reported by request_failed. Best effort: an exception type
-    that refuses attributes just means both copies are logged, as before."""
     try:
         setattr(exc, _LOGGED_EXC_ATTR, True)
     except Exception:
@@ -208,9 +181,7 @@ def _mark_exception_logged(exc: BaseException) -> None:
 
 
 class _DropDuplicateAsgiException(logging.Filter):
-    """Drop uvicorn's "Exception in ASGI application" record when request_failed has already logged that same
-    exception. Anything else, including a failure that never reached this middleware, passes through untouched.
-    --verbose keeps both copies."""
+    """A failure that never reached this middleware still passes through."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if _VERBOSE_ACCESS_LOG:
@@ -227,33 +198,29 @@ class _DropDuplicateAsgiException(logging.Filter):
 
 
 def install_uvicorn_duplicate_exception_filter() -> None:
-    """Safe to call more than once: a second install only re-checks the same records."""
     logging.getLogger("uvicorn.error").addFilter(_DropDuplicateAsgiException())
 
 
 class LoggingMiddleware:
-    """ASGI request logger that avoids BaseHTTPMiddleware streaming wrappers."""
+    """Avoids BaseHTTPMiddleware, which wraps streaming responses."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
         # (method, path, query, status_code) -> monotonic ts of the last EMITTED log.
         self._last_log: dict[tuple[str, str, bytes, int], float] = {}
-        # Before the first /api/auth/refresh succeeds, chat list-poll 401s are a bootstrap race to suppress.
+        # Before the first refresh succeeds, chat list 401s are a bootstrap race.
         self._auth_refreshed = False
 
     def _is_redundant_repeat(
         self, method: str, path: str, query: bytes, status_code: int, now: float
     ) -> bool:
-        """True if an identical GET/2xx log fired < window ago (query string is part of the identity). Non-GET/non-2xx
-        never dedup; quiet-poll paths use the longer heartbeat. Stamps only on emit, so steady polls still log."""
+        """Stamps only on emit, so steady polls still log."""
         if method != "GET" or not (200 <= status_code < 300):
             return False
-        # A query makes the request more than the background poll, so it keeps its own bucket key.
         is_liveness = path in _LIVENESS_POLL_PATHS and query in _LIVENESS_POLL_QUERIES
-        # Bucketed by template, so four tabs polling four threads share one heartbeat.
         norm = normalize_poll_path(path) if not query else path
         if path in _WATCHDOG_POLL_PATHS:
-            # Zeroed along with the quiet window, so --verbose still logs every probe.
+            # Zeroed with the quiet window, so --verbose still logs every probe.
             window_ms = _WATCHDOG_POLL_DEDUP_MS if _QUIET_POLL_DEDUP_MS > 0 else 0
         elif is_liveness or norm in _QUIET_POLL_PATHS:
             window_ms = _QUIET_POLL_DEDUP_MS
@@ -261,7 +228,6 @@ class LoggingMiddleware:
             window_ms = _ACCESS_LOG_DEDUP_MS
         if window_ms <= 0:
             return False
-        # Liveness paths share one bucket; only query-less calls join, so parameterized calls keep a line.
         key = _LIVENESS_DEDUP_KEY if is_liveness else (method, norm, query, status_code)
         last = self._last_log.get(key)
         if last is not None and (now - last) * 1000.0 < window_ms:
@@ -362,5 +328,4 @@ def filter_sensitive_data(logger, method_name, event_dict):
 
 
 def get_logger(name: str) -> structlog.BoundLogger:
-    """Get a bound structured logger for a module (name is usually __name__)."""
     return structlog.get_logger(name)

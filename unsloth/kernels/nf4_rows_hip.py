@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""4-bit linear on AMD Radeon (RDNA 3, 3.5 and 4) in one pass over the packed weight: out[M, N] = X[M, K] @ dequant(W).T,
-for the few rows of a decode step up to a few hundred. Unsloth's bitsandbytes stand-in uses it, where the alternative
-writes the whole weight in 16 bit first.
-
-The 16-bit NF4 levels go into the matrix instructions unscaled, and each block's scale multiplies its fp32 sum, so the
-weight is never rounded after scaling: a little nearer to an fp32 product than dequantize + matmul."""
+"""4-bit linear on AMD RDNA 3, 3.5 and 4 in one pass over the packed weight."""
 
 import ctypes
 import os
@@ -186,8 +181,7 @@ def _config(
     gfx,
     bf16 = True,
 ):
-    """(row tiles, column tiles, splits of K) of one work group; the fastest on gfx1151 for 1 to 512 rows and weights of
-    1.4 to 25 million values."""
+    """(row tiles, column tiles, splits of K) of one work group, tuned on gfx1151."""
     if _FORCED is not None:
         return _FORCED
     units = K // 64
@@ -220,8 +214,7 @@ def nf4_rows(
     N,
     bias = None,
 ):
-    """X [M, K] (bf16 / fp16, contiguous), W the packed bytes, absmax fp32 or, with code2 / absmax2 / offset, its 8-bit
-    codes; blocks of 64. bias: [N] in X's dtype. None where the kernel does not apply."""
+    """absmax: fp32, or 8-bit codes with code2 / absmax2 / offset; blocks of 64. None where it does not apply."""
     M, K = X.shape
     index = X.device.index
     if not 0 < M <= most_rows(index) or K % 64 or N < 1:
@@ -295,8 +288,7 @@ def applies(X, quant_state):
     K = int(quant_state.shape[1])
     if quant_state.nested and quant_state.state2.blocksize != 256:
         return False
-    # Up to the cap even where decoding a large weight once is as fast: for a power of two size (Llama's 2048 x 8192) the
-    # plain matmul after it takes three times as long.
+    # Up to the cap even where a decode is as fast: for power of two sizes the matmul after it takes 3x as long.
     return K % 64 == 0 and X.shape[-1] == K and 0 < X.numel() // K <= most_rows(X.device.index)
 
 

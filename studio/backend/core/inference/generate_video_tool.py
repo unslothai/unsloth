@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat tool: a clip on the loaded video model, as POST /v1/videos does (queued behind other videos
-while busy); never loads/switches/unloads"""
+"""Chat tool: a clip on the loaded video model; never loads, switches or unloads one."""
 
 from __future__ import annotations
 
@@ -108,7 +107,6 @@ def run_generate_video(
     cancel_event = None,
     timeout: Optional[float] = None,
 ) -> str:
-    """Render one clip; always returns the tool result text, never raises."""
     try:
         return _run(
             arguments if isinstance(arguments, dict) else {}, workdir, cancel_event, timeout
@@ -164,7 +162,6 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
         created = False
         try:
             # No model named: the auto-switch returns at once, so the subject is never consulted.
-            # A busy engine queues the clip, in the same queue as the Video page and /v1/videos.
             job = await _create_or_queue_chat_video(body, acct.username or "", None)
             created = True
             return job
@@ -172,14 +169,12 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
             media_keepwarm.end_request(VIDEO, counted = created)
 
     future = asyncio.run_coroutine_threadsafe(arun_as(acct, _create()), loop)
-    # Never cancel a create in flight: past the backend's begin_generate the job already runs,
-    # and a cancel there would leave it rendering with no record on the Video page.
+    # Never cancel a create in flight: the job may already run and would render with no record.
     create_by = time.monotonic() + min(_CREATE_TIMEOUT_S, max(cap, 1.0))
     while not future.done():
         if cancel_event is not None and cancel_event.is_set():
             concurrent.futures.wait([future], timeout = _STOP_WAIT_S)
             if not future.done():
-                # Stop the job as soon as the create hands one back.
                 future.add_done_callback(lambda f: _cancel_created_job(acct, f, loop))
                 return STOPPED_MSG
             break
@@ -206,7 +201,6 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
 
 
 def _stop_job(acct, video_id: str, loop) -> None:
-    """Stop this account's clip wherever it is: still queued (removed), starting or rendering."""
     from routes.video import _cancel_queued_or_running
     from utils.account_context import arun_as
 
@@ -235,7 +229,6 @@ def _cancel_created_job(
     future,
     loop = None,
 ) -> None:
-    """Done-callback (server loop): stop the job a create finished after the user pressed Stop."""
     if future.cancelled() or future.exception() is not None:
         return
     if loop is None:

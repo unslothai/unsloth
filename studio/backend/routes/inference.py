@@ -2054,6 +2054,7 @@ try:
         detect_dflash_file,
         detect_dspark_file,
         detect_mtp_file,
+        keep_commit_listings,
         load_model_defaults,
         shared_hub_model_info,
     )
@@ -2119,6 +2120,7 @@ except ImportError:
         detect_dflash_file,
         detect_dspark_file,
         detect_mtp_file,
+        keep_commit_listings,
         load_model_defaults,
         shared_hub_model_info,
     )
@@ -15868,6 +15870,13 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
     return load_in_4bit
 
 
+def _lora_base_precision(config: ModelConfig, requested_4bit: bool) -> Optional[str]:
+    if not requested_4bit or not getattr(config, "is_lora", False):
+        return None
+    from core.training.low_precision import base_precision_for_chat
+    return base_precision_for_chat(config, requested_4bit)
+
+
 def _projector_survives_vision_off(mmproj_path: str) -> bool:
     """Whether the Vision switch leaves *mmproj_path* loaded (audio-only projectors
     stay). Unreadable reads as image-capable, hence suppressed, matching the loader."""
@@ -20510,6 +20519,7 @@ def _guard_chat_load_against_training(
     placement: _LoadPlacement,
     llama_extra_args: Optional[list[str]] = None,
     n_parallel: int = 1,
+    lora_base_precision: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Guards automatic chat loads against training; manual GGUF placement is not estimated, but diffusion and unclassified GGUFs are."""
     from core.training import get_training_backend
@@ -20733,6 +20743,7 @@ def _guard_chat_load_against_training(
         model_name = getattr(config, "identifier", request.model_path),
         hf_token = request.hf_token,
         load_in_4bit = load_in_4bit,
+        lora_base_precision = lora_base_precision,
         max_seq_length = request.max_seq_length,
         requested_gpu_ids = guard_gpu_ids,
         is_gguf = is_gguf,
@@ -23941,6 +23952,7 @@ async def _load_model_impl(
                 )
 
         _caller_is_owner = _owner_session(fastapi_request) and _load_warnings_reach_user.get()
+        keep_commit_listings()
 
         # Offline guard skips soft-failed network checks before the worker starts; off-loop, as its DNS/HEAD can take seconds.
 
@@ -24107,6 +24119,9 @@ async def _load_model_impl(
         effective_load_in_4bit = await asyncio.to_thread(
             _effective_load_in_4bit, config, request.load_in_4bit and not preserve_mlx_dtype
         )
+        lora_base_precision = await asyncio.to_thread(
+            _lora_base_precision, config, request.load_in_4bit
+        )
         if not preserve_mlx_dtype and effective_load_in_4bit != request.load_in_4bit:
             logger.info(
                 f"Resolved load_in_4bit={effective_load_in_4bit} for '{model_log_label}' "
@@ -24142,6 +24157,7 @@ async def _load_model_impl(
                 placement = guard_placement,
                 llama_extra_args = extra_llama_args,
                 n_parallel = _n_parallel,
+                lora_base_precision = lora_base_precision,
             )
 
         # Apply the training coexistence policy before the unload below frees the resident model.
@@ -24610,6 +24626,7 @@ async def _load_model_impl(
             {"audio_codec_path": speech_codec_path} if speech_codec_path is not None else {}
         )
         mlx_dtype_kw = {"preserve_mlx_dtype": True} if preserve_mlx_dtype else {}
+        precision_kw = {"lora_base_precision": lora_base_precision} if lora_base_precision else {}
         # The inference worker is not bound to the account, so refuse here.
         if request.trust_remote_code and managed_remote_code_refused():
             raise HTTPException(status_code = 403, detail = MANAGED_REMOTE_CODE_REFUSAL)
@@ -24634,6 +24651,7 @@ async def _load_model_impl(
                 config = config,
                 max_seq_length = request.max_seq_length,
                 load_in_4bit = load_in_4bit,
+                **precision_kw,
                 **mlx_dtype_kw,
                 hf_token = request.hf_token,
                 trust_remote_code = request.trust_remote_code,
@@ -25211,6 +25229,7 @@ async def validate_model(
 
         # The frontend validates before loading, so this needs /load's offline guard; off-loop.
         _caller_is_owner = _owner_session(fastapi_request)
+        keep_commit_listings()
 
         def _resolve_config():
             with _hf_offline_if_unreachable_for(model_identifier), shared_hub_model_info():
@@ -25343,6 +25362,9 @@ async def validate_model(
         effective_load_in_4bit = await asyncio.to_thread(
             _effective_load_in_4bit, config, request.load_in_4bit and not preserve_mlx_dtype
         )
+        lora_base_precision = await asyncio.to_thread(
+            _lora_base_precision, config, request.load_in_4bit
+        )
         placement = await _preflight_native_audio_placement(config, request, placement)
 
         # Cover [adapter, base]: either repo can ship auto_map code or a poisoned pickle.
@@ -25449,6 +25471,7 @@ async def validate_model(
                 placement = placement,
                 llama_extra_args = effective_extra_args,
                 n_parallel = _resolve_parallel_slots(request, fastapi_request),
+                lora_base_precision = lora_base_precision,
             )
 
         # GGUF loads ignore auto_map/pickles, so the security preflight is non-GGUF only.
@@ -34669,6 +34692,15 @@ def _extend_checkpoint_fit(state: dict, messages: list[dict]) -> Optional[list[d
     return fitted[:-1] + [last] + messages[n:]
 
 
+def _without_thoughts(messages: list[dict], thoughts: set[str]) -> list[dict]:
+    return [
+        {key: value for key, value in m.items() if key != "reasoning_content"}
+        if m.get("reasoning_content") in thoughts
+        else m
+        for m in messages
+    ]
+
+
 def _external_token_counter(
     payload,
     tools: Optional[list[dict]],
@@ -36829,6 +36861,61 @@ async def _proxy_to_external_provider(
         payload = payload.model_copy(
             update = {"compaction_threshold": _fit_length_for_trigger(payload)}
         )
+    _earlier_thoughts = set()
+    # The page and a rolling chat; another caller who asks for them gets them as asked.
+    if (
+        payload.preserve_thinking
+        and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
+        and (_rolling or _ui_events)
+    ):
+        _earlier_thoughts = {
+            m["reasoning_content"] for m in chat_messages if m.get("reasoning_content")
+        }
+    _thought_window = _earlier_thoughts and min(
+        filter(None, (payload.context_window, await client.served_context_window(model))),
+        default = None,
+    )
+
+    def _drop_earlier_thoughts(messages):
+        nonlocal _request_branch
+        client.earlier_thoughts_left = True
+        _request_branch = _without_thoughts(_request_branch, _earlier_thoughts)
+        return _without_thoughts(messages, _earlier_thoughts)
+
+    def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
+        """Thoughts go for the rest of the request once the prompt passes half the window (less when
+        compacting); no message leaves earlier for them."""
+        if not _earlier_thoughts:
+            return messages
+        if not client.earlier_thoughts_left:
+            size = _external_token_counter(payload, tools, _usage_anchor)(messages)
+            line = (_thought_window or 0) // 2
+            if payload.compaction_threshold:
+                from core.inference.context_window import prompt_budget
+                line = min(line, prompt_budget(*_external_fit_limits(payload, size)))
+            if size <= line:
+                return messages
+        return _drop_earlier_thoughts(messages)
+
+    chat_messages = _with_earlier_thoughts_that_fit(chat_messages)
+    if _earlier_thoughts and not client.earlier_thoughts_left:
+        from core.inference.cloud_compaction import stream_with_overflow_retry
+
+        _stream_chat = client.stream_chat_completion
+
+        def _stream_chat_or_without_thoughts(messages, **options):
+            async def drop_thoughts():
+                if client.earlier_thoughts_left:
+                    return None
+                bare = _drop_earlier_thoughts(messages)
+                return lambda: _stream_chat(messages = bare, **options)
+
+            return stream_with_overflow_retry(
+                lambda: _stream_chat(messages = messages, **options), drop_thoughts
+            )
+
+        # Every send, with or without tools or compaction: a refused prompt first loses its thoughts.
+        client.stream_chat_completion = _stream_chat_or_without_thoughts
     # No summary call; dropped turns go to the archive. "rolling" is the pre-summary cloud fit.
     _evict_only = managed is None and payload.compaction_mode in ("rolling", "checkpoint")
     _rolling_only = _evict_only and payload.compaction_mode == "rolling"
@@ -36935,12 +37022,14 @@ async def _proxy_to_external_provider(
         nonlocal _evicting_payload, _first_payload, _last_fit, _overflow_shrunk
         from core.inference import cloud_compaction
 
+        messages = _with_earlier_thoughts_that_fit(messages, tools)
         if force is None and _manual_summary_pending:
             force = "manual"
         _manual_summary_pending = False
         if force == "overflow":
             # Unfitted rounds send the live conversation; _last_fit is then a stale earlier fit.
             refused = _last_fit if _fit_active and _last_fit is not None else messages
+            refused = _with_earlier_thoughts_that_fit(refused, tools)
             refused_tokens = _external_token_counter(payload, tools)(refused)
         if _evict_only and force == "overflow":
             # Half the refused prompt first, looser only when what the fit keeps is larger; kept for
@@ -37014,6 +37103,9 @@ async def _proxy_to_external_provider(
                 f"chatcmpl-{uuid.uuid4().hex}", model, truncation
             ).rstrip("\n")
         yield fitted, fallback_max_tokens, truncation_line
+
+    async def _only_earlier_thoughts(messages, tools):
+        return _with_earlier_thoughts_that_fit(messages, tools), _external_max_tokens, None
 
     async def _external_context_fitter(
         messages,
@@ -37207,7 +37299,11 @@ async def _proxy_to_external_provider(
                     client,
                     model = model,
                     continue_final_message = _continue_final_message(payload),
-                    message_fitter = _external_fit_steps if _fit_active else None,
+                    message_fitter = _external_fit_steps
+                    if _fit_active
+                    else _only_earlier_thoughts
+                    if _earlier_thoughts
+                    else None,
                     prompt_usage = _usage_anchor,
                     overflow_refitter = _external_overflow_refit if _overflow_recovery else None,
                     tools_refused_refitter = _recall_refused_refit if _recall_only_loop else None,
@@ -43747,7 +43843,13 @@ async def produce_openai_chat_completions(
                     )
                 return full_text, prefilled
 
-            content_text, _sf_drain_prefilled = await asyncio.to_thread(_drain_to_text)
+            disconnect_watcher = asyncio.create_task(
+                _await_disconnect_then_cancel(request, cancel_event)
+            )
+            try:
+                content_text, _sf_drain_prefilled = await asyncio.to_thread(_drain_to_text)
+            finally:
+                await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
             # Split prefilled <think> out of the visible answer (GGUF parity); the monitor gets visible text only.
             _reasoning_text, _visible_text = _extract_responses_reasoning(
                 content_text,
@@ -44176,6 +44278,8 @@ async def produce_openai_chat_completions(
                 "messages": fitted["messages"],
                 "system_prompt": fitted["system_prompt"],
             }
+            if fitted.get("thoughts_off"):
+                fitted_kwargs["preserve_thinking"] = False
             if fitted.get("dropped_images"):
                 fitted_kwargs["image"] = None
             if fitted.get("dropped_audio"):
@@ -44478,6 +44582,9 @@ async def produce_openai_chat_completions(
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
         _tracker.__enter__()
+        disconnect_watcher = asyncio.create_task(
+            _await_disconnect_then_cancel(request, cancel_event)
+        )
         try:
             _n = payload.n or 1
             _choices = []
@@ -44874,6 +44981,7 @@ async def produce_openai_chat_completions(
         finally:
             # Nested under the except arms too: reset_generation_state() can throw, and a leaked entry 409s swaps.
             _tracker.__exit__(None, None, None)
+            await _stop_local_disconnect_cancel_watcher(disconnect_watcher)
 
 
 # =====================================================================
@@ -52695,6 +52803,8 @@ def _count_chat_context_tokens(
             )
             if truncation is not None and not payload.breakdown:
                 return int(truncation["prompt_tokens_after"]), None, None
+            if truncation and truncation.get("thoughts_off"):
+                template_kwargs = {**(template_kwargs or {}), "preserve_thinking": False}
             messages = fitted
     if not payload.breakdown:
         return count_tokens(messages), None, None
@@ -60493,6 +60603,12 @@ _GENERATE_OOM_NEEDLES = (
 # Failure classes worth naming in the UI, as FIXED text: the engine's own message can embed local paths and argv, so only the class is reported.
 _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
     (_GENERATE_OOM_NEEDLES, _GENERATE_OOM_DETAIL),
+    (
+        # MiniMax-H3-Image with part of the model in system memory: input images or a larger size move more of it there.
+        ("system memory cannot take them",),
+        "This request needs more system memory than is free. Try a smaller size or fewer input images, or free "
+        "system memory and load the model again.",
+    ),
     (
         ("decoded image contains nan",),
         "The model or VAE overflowed at this resolution and precision. Try a smaller resolution or another "

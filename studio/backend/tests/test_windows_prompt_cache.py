@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows, model whole on the card: the host-RAM prompt cache is sized as on Linux (UNSLOTH_WINDOWS_PROMPT_CACHE)."""
-
 from __future__ import annotations
 
 import sys
@@ -73,7 +71,6 @@ def test_windows_and_linux_size_the_same_cache(launch):
 
 
 def test_a_default_that_fits_is_stated(launch):
-    # Linux leaves llama.cpp's default unstated; here the flag replaces the 0 that was emitted before.
     assert "--cache-ram" not in launch(n_ctx = 16384)
     assert cache_ram_flags(win(launch, n_ctx = 16384)) == [str(lc._LLAMA_CACHE_RAM_DEFAULT_MIB)]
 
@@ -87,7 +84,7 @@ def test_commit_bounds_the_cache(launch, monkeypatch):
     full = SINGLE_SLOT_MIB
     commit(monkeypatch, 256 * 1024)
     assert cache_ram_flags(win(launch)) == [str(full)]
-    # The whole load, VRAM included, is charged to commit: less commit, a smaller cache, then none.
+    # The whole load, VRAM included, is charged to commit.
     sizes = []
     for free in range(64 * 1024, 0, -4096):
         commit(monkeypatch, free)
@@ -104,10 +101,9 @@ def test_commit_bounds_the_cache(launch, monkeypatch):
 
 
 def test_the_commit_rule_charges_what_the_kit_measured(monkeypatch):
-    """RTX 5090, Windows: the server committed 46,045 MiB (Qwen4 Q4, table in RAM) and 27,830 MiB (Gemma 4)
-    before any chat was cached, then 1 MiB per MiB of cache. The sizing keeps that and 1 GB more."""
+    """Loop pairs are (footprint, measured Windows server commit) in MiB."""
     backend = lc.LlamaCppBackend()
-    # Commit is under test: the machine's own free RAM, which bounds the cache too, must not decide.
+    # The machine's own free RAM also bounds the cache and must not decide here.
     monkeypatch.setattr(backend, "_host_ram_budget_mib", lambda: 256 * 1024)
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
     for footprint, measured in ((44_910, 46_045), (27_977, 27_830)):

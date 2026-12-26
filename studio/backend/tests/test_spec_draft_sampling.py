@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MTP launches sample their drafts (--spec-draft-sampling probabilistic) when the build offers it:
-at T > 0 the target verifies by rejection sampling (output distribution unchanged, more drafts
-accepted); at T = 0 llama-server keeps the greedy match. A user choice is never overridden."""
+"""At T > 0 probabilistic drafts keep the output distribution (rejection sampling)."""
 
 from __future__ import annotations
 
@@ -197,5 +195,5 @@ def test_extras_that_pick_greedy_win(monkeypatch):
         "unsloth/Qwen3.8-27B-GGUF",
         extra_args = ["--spec-draft-sampling", "greedy"],
     )
-    # Studio adds nothing; the user's own flag is passed through with the extras.
+    # Studio adds nothing; the user's flag passes through with the extras.
     assert "probabilistic" not in flags

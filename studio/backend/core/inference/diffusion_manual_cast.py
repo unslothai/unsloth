@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linear / Embedding weights stay at stored half dtype and upcast exactly per call. UNSLOTH_STUDIO_MANUAL_CAST=0
-disables. LoRA adapters on them stay at compute dtype, unfused (UNSLOTH_STUDIO_MANUAL_CAST_LORA=0 disables)."""
+"""Linear / Embedding weights stay at stored half dtype, upcast per call unless UNSLOTH_STUDIO_MANUAL_CAST=0."""
 
 from __future__ import annotations
 
@@ -14,7 +13,6 @@ MANUAL_CAST_ATTR = "_unsloth_manual_cast"
 MANUAL_CAST_LORA_ENV = "UNSLOTH_STUDIO_MANUAL_CAST_LORA"
 # "0": device-resident same-width weights (bf16 stored, fp16 compute) keep casting on every call.
 MANUAL_CAST_RESIDENT_ENV = "UNSLOTH_STUDIO_MANUAL_CAST_RESIDENT"
-# Set on a manual-cast module whose resident copy was converted to the compute dtype: it still computes as one.
 _STORED_ATTR = "_unsloth_manual_cast_stored"
 _PEFT_PATCHED = "_unsloth_manual_cast_lora"
 
@@ -57,7 +55,7 @@ def lora_compute_dtype(base: Any) -> Any:
 
 
 def _patch_peft_adapter_dtype() -> None:
-    """PEFT casts adapters to the base weight dtype (bf16 GEMMs, rounded fp32 files); use compute dtype instead."""
+    """PEFT casts adapters to the base weight dtype, which rounds fp32 files; use the compute dtype instead."""
     try:
         from peft.tuners.tuners_utils import BaseTunerLayer
     except Exception:  # noqa: BLE001 -- no PEFT, no adapters to place
@@ -149,8 +147,7 @@ def _first_float_owner(module: Any, keep: tuple[str, ...]) -> Optional[str]:
 
 
 def apply_manual_cast_(module: Any, compute_dtype: Any) -> int:
-    """Swap plain half Linear / Embedding for manual-cast twins, convert other half tensors; returns bytes kept.
-    Subclasses (quantised, GGUF, LoRA) are left alone: they do their own cast."""
+    """Subclasses (quantised, GGUF, LoRA) are left alone: they do their own cast. Returns bytes kept."""
     import torch
 
     linear_cls, embedding_cls = _classes()
@@ -194,8 +191,7 @@ def apply_manual_cast_(module: Any, compute_dtype: Any) -> int:
 
 
 def undo_same_width_manual_cast_(module: Any) -> int:
-    """Revert same-width manual-cast Linear / Embedding (bf16 for fp16 compute) to plain compute-dtype modules,
-    since that cast saves no memory; returns bytes converted. Call after a quant rebuilt the big Linears."""
+    """Call after a quant rebuilt the big Linears; a same-width cast saves no memory. Returns bytes converted."""
     import torch
 
     if not _CLASSES:
@@ -235,9 +231,7 @@ def undo_same_width_manual_cast_(module: Any) -> int:
 
 
 def resident_cast_targets(module: Any) -> dict:
-    """``{id(tensor): compute dtype}`` for the weight / bias of every same-width manual-cast module (bf16 stored for
-    fp16 compute): a copy placed on the device can hold the compute dtype, since both are 2 bytes. Marks those modules
-    so LoRA keeps treating them as manual cast. Empty when disabled or nothing is same-width."""
+    """{id(tensor): compute dtype} for same-width manual-cast modules, marked so LoRA still treats them as such."""
     if not _CLASSES or manual_cast_resident_disabled() or manual_cast_info(module) is None:
         return {}
     import torch
@@ -272,10 +266,7 @@ def _on_device(t: Any) -> bool:
 
 
 def convert_resident_(module: Any) -> int:
-    """Convert the device-resident weight / bias of same-width manual-cast modules to the compute dtype in place,
-    once: their forward then skips the per-call ``weight.to(compute)`` (the same rounding, done once). Host and meta
-    tensors are never touched, the module keeps its manual-cast class (a later host copy still casts per call).
-    Returns bytes converted."""
+    """Host and meta tensors are never touched; the class stays, so a later host copy still casts per call."""
     targets = resident_cast_targets(module)
     if not targets:
         return 0
@@ -298,7 +289,7 @@ def convert_resident_(module: Any) -> int:
 
 
 def _hooked(module: Any) -> bool:
-    """Accelerate hooks or diffusers group offloading move this module's weights: its copies are not resident."""
+    """True when Accelerate hooks or diffusers group offloading move this module's weights."""
     try:
         from .diffusion_memory import _has_offload_groups
         if _has_offload_groups(module):
@@ -309,8 +300,7 @@ def _hooked(module: Any) -> bool:
 
 
 def convert_resident_pipe_(pipe: Any, logger: Any = None) -> int:
-    """``convert_resident_`` on each unhooked pipeline component once it is placed; returns bytes converted.
-    Group-offloaded components convert their resident groups in ``_keep_groups_resident`` instead."""
+    """Call once placed; group-offloaded components convert their resident groups in ``_keep_groups_resident``."""
     if pipe is None or not _CLASSES or manual_cast_resident_disabled():
         return 0
     import torch

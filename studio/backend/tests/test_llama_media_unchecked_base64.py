@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Media reaching llama-server must be the bytes Studio checked: its own base64 decoder reads
-unpadded, prefixed and bare payloads that Python's would skip, and its FFmpeg opens playlists."""
+"""llama-server's base64 decoder accepts payloads Python's would skip; its FFmpeg opens playlists."""
 
 from __future__ import annotations
 
@@ -92,7 +91,6 @@ def test_an_id3_tag_does_not_hide_a_playlist():
     tag = b"ID3\x04\x00\x00\x00\x00\x00\x00"
     with pytest.raises(PlaylistRefused):
         refuse_playlist(tag + body)
-    # A tag holding the words is still just a tag.
     refuse_playlist(b"ID3\x04\x00\x00\x00\x00\x00\x10TIT2 <MPD> notes")
 
 

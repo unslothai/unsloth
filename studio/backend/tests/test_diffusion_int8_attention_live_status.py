@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A sink race that finds torch's attention faster hands every strided processor its stock one back: the status and
-the log then name the attention that runs, not the INT8 kernel the install logged (CPU, fakes only)."""
-
 import logging
 from types import SimpleNamespace
 
@@ -57,7 +54,6 @@ def test_lost_sink_race_reports_the_incumbent(caplog):
         I8._drop_routes({"shape": (1, 4176, 4176, 24, 128), "index": 0})
     assert all(isinstance(m.processor, _Stock) for m in dit)
     assert I8.int8_attention_count(dit) == 0
-    # native (None) runs now, not the kernel the install logged
     assert I8.live_backend(pipe, I8.BACKEND) is None
     text = caplog.text
     assert (

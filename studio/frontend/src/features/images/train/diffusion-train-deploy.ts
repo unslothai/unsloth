@@ -52,7 +52,7 @@ export function diffusionDeployRequest(
   };
 }
 
-// The job's own trigger, since the form may be edited or empty after a reload or resume; older backends omit it.
+// Prefer the job's trigger: the form may be edited or empty.
 export function liveDeployRun(
   status: Pick<DiffusionTrainingStatus, "base_model" | "family" | "catalog_path" | "instance_prompt">,
   record: DiffusionDeployRun | null,
@@ -69,10 +69,7 @@ export function liveDeployRun(
   };
 }
 
-/**
- * Training base paired with a loaded inference checkpoint, or null. Distilled variants are not
- * trainable, so an exact match would fall back to the wrong base (Klein 4B).
- */
+/** Distilled variants are not trainable. */
 export function resolveDiffusionTrainingBase(
   family: DiffusionTrainableFamily | undefined,
   loadedBase: string,
@@ -88,7 +85,6 @@ export function resolveDiffusionTrainingBase(
     (repo) => normalizedRepo(repo) === normalizedRepo(trainingRepo),
   );
   if (exact) return exact;
-  // A mirror keeps the upstream repo NAME, so fold to it; only an offered base is returned.
   const name = normalizedRepo(trainingRepo.split("/").pop() ?? "");
   if (!name) return null;
   return (
@@ -98,12 +94,11 @@ export function resolveDiffusionTrainingBase(
   );
 }
 
-// The catalog id is the file stem, or the full name when a same-stem file of the other format exists.
 export function catalogFileName(catalogPath: string): string {
   return catalogPath.split(/[\\/]/).pop() ?? catalogPath;
 }
 
-// Same format only (a stale run must not pick a same-stem GGUF), stem before full name (`x.safetensors.safetensors`).
+// Match format too: a stale run must not pick a same-stem GGUF.
 export function matchCatalogId(
   loras: { id: string; format: string }[],
   fileName: string,

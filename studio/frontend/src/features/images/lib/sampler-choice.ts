@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Backend ids: core/inference/diffusion_sampler.py. Labels follow AUTOMATIC1111. */
+/** Ids match core/inference/diffusion_sampler.py. */
 export const DEFAULT_SAMPLER = "default";
 export const AUTOMATIC_SCHEDULE = "automatic";
 
@@ -50,7 +50,7 @@ export function normalizeSamplerChoice(
   return { sampler: option.id, scheduleType };
 }
 
-/** Request fields: omitted for the shipped scheduler, so the request is what it was before the control. */
+/** Default values are omitted, so the request matches one from before the control. */
 export function samplerRequestFields(
   options: SamplerOption[],
   choice: SamplerChoice,
