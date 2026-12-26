@@ -2498,14 +2498,14 @@ _RESUME_HOPS = 8
 _RESUME_SIBLINGS = 16
 
 
-def _max_tokens_cut(message: dict) -> bool:
+def _continuable_cut(message: dict) -> bool:
     metadata = message.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
     custom = metadata.get("custom")
     custom = custom if isinstance(custom, dict) else {}
     incomplete = metadata.get("incomplete") or custom.get("incomplete")
     reason = incomplete.get("reason") if isinstance(incomplete, dict) else incomplete
-    return reason == "length"
+    return reason in ("length", "repeating")
 
 
 def _row_key(row: dict):
@@ -2513,10 +2513,10 @@ def _row_key(row: dict):
 
 
 def _resumable_cuts(stored: list[dict]) -> dict:
-    """Max Tokens cuts per parent: ([positions], [rows]) in creation order."""
+    """Replies Continue can resume, per parent: ([positions], [rows]) in creation order."""
     cuts: dict = {}
     for position, row in enumerate(stored):
-        if row.get("role") == "assistant" and _max_tokens_cut(row):
+        if row.get("role") == "assistant" and _continuable_cut(row):
             at, rows = cuts.setdefault(row.get("parentId", row.get("parent_id")), ([], []))
             at.append(position)
             rows.append(row)
