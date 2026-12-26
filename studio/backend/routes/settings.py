@@ -4445,6 +4445,7 @@ def update_embedding_device(
         )
     if set_embedding_device(payload.device):
         from core.rag import embeddings
+
         embeddings.release_backend()
         from core.rag import reranker
 
