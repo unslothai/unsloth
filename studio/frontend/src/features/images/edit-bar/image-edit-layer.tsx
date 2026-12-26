@@ -222,7 +222,15 @@ function Pins({ active }: { active: boolean }) {
   );
 }
 
+const NUDGE: Record<string, Point> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
+};
+
 function ResizeSurface({ size }: { size: Size }) {
+  const t = useT();
   const shape = useEditSession((state) => state.shape);
   const extend = useEditSession((state) => state.extend);
   const center = useEditSession((state) => state.center);
@@ -240,18 +248,31 @@ function ResizeSurface({ size }: { size: Size }) {
     );
   }
   const box = cropBox(size.width, size.height, ratio, center);
+  const middle = { x: (box.left + box.width / 2) / size.width, y: (box.top + box.height / 2) / size.height };
   return (
     <div className="absolute inset-0 touch-none overflow-hidden">
+      {/* biome-ignore lint/a11y/useSemanticElements: a frame to move, not a form field */}
       <div
-        className="absolute cursor-move shadow-[0_0_0_9999px_rgba(0,0,0,0.6)] outline-2 -outline-offset-2 outline-white"
+        role="group"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the arrow keys move it
+        tabIndex={0}
+        aria-label={t("imageEdit.cropHint")}
+        className="absolute cursor-move shadow-[0_0_0_9999px_rgba(0,0,0,0.6)] outline-2 -outline-offset-2 outline-white focus-visible:outline-4 focus-visible:-outline-offset-4"
         style={share(box, size)}
+        onKeyDown={(event) => {
+          const by = NUDGE[event.key];
+          if (!by) return;
+          event.preventDefault();
+          const step = event.shiftKey ? 0.1 : 0.02;
+          set({ center: { x: middle.x + by.x * step, y: middle.y + by.y * step } });
+        }}
         onPointerDown={(event) => {
           event.stopPropagation();
           if (event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           grab.current = {
             from: { x: event.clientX, y: event.clientY },
-            center: { x: (box.left + box.width / 2) / size.width, y: (box.top + box.height / 2) / size.height },
+            center: middle,
           };
         }}
         onPointerMove={(event) => {

@@ -288,6 +288,7 @@ export function MediaViewer({
       fitScale={fitScale}
       onChange={setZoom}
       floating={lightbox}
+      className={lightbox ? "max-[359px]:hidden" : undefined}
     />
   );
   const editButton = actions.onEdit && (

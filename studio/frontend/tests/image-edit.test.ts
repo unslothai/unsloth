@@ -272,7 +272,7 @@ test("Stop while the result is being finished saves nothing and removes the mode
 });
 
 test("leaving a tool drops what was painted for it and keeps the written notes", () => {
-  const { useEditSession } = loadWithStubs<{ useEditSession: zustand.StoreApi<Record<string, unknown> & { set: (patch: object) => void; leaveTool: () => void }> }>(
+  const { useEditSession } = loadWithStubs<{ useEditSession: zustand.StoreApi<Record<string, unknown> & { set: (patch: object) => void; leaveTool: () => void; clear: () => void }> }>(
     new URL("../src/features/images/edit-bar/edit-session.ts", import.meta.url),
     { zustand, "./edit-geometry": edit },
   );
@@ -282,4 +282,7 @@ test("leaving a tool drops what was painted for it and keeps the written notes",
   leaveTool();
   const { mode, erased, pins, openPin } = useEditSession.getState();
   assert.deepEqual({ mode, erased, pins, openPin }, { mode: null, erased: [], pins: [{ id: 1, at, text: "red" }], openPin: null });
+  set({ shrink: 0.4 });
+  useEditSession.getState().clear();
+  assert.deepEqual([useEditSession.getState().shrink, useEditSession.getState().pins], [0.4, []], "the layer of the shown picture sets the scale");
 });

@@ -134,7 +134,7 @@ function BrushSize() {
       step={2}
       value={[Math.round(thickness * 1000)]}
       onValueChange={([value]) => useEditSession.getState().set({ thickness: value / 1000 })}
-      className="mx-2 w-24 shrink-0 max-sm:w-12"
+      className="mx-2 w-24 shrink-0 max-sm:w-12 max-[359px]:hidden"
     />
   );
 }
@@ -738,7 +738,7 @@ export default function ImageEditBar({
     <>
       {TOOLS.map(({ id, label, icon }) => (
         <ToolButton key={id} icon={icon} label={t(label)} disabled={busy} onClick={() => openTool(id)}>
-          <span className="max-sm:hidden">{t(label)}</span>
+          <span className="whitespace-nowrap max-[859px]:hidden">{t(label)}</span>
         </ToolButton>
       ))}
       {editor.before && (
@@ -774,7 +774,7 @@ export default function ImageEditBar({
           ref={toolbar}
           role="toolbar"
           aria-label={t("imageEdit.tools")}
-          className={cn("pointer-events-auto flex max-w-full items-center rounded-2xl p-1 ", SURFACE)}
+          className={cn("pointer-events-auto flex max-w-full items-center rounded-2xl p-1 md:max-w-none", SURFACE)}
           style={{ transform: `translate(${moved.x}px, ${moved.y}px)` }}
         >
           <span
