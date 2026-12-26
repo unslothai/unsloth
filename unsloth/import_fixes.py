@@ -12098,6 +12098,74 @@ def patch_peft_lora_only_bias():
             module.get_peft_model_state_dict = patched
 
 
+def patch_peft_normed_embeddings():
+    """Muse Glimmer and Inkling normalize inside their embedding class, but PEFT reads or adds rows around that norm."""
+    try:
+        import torch
+        from peft.tuners.lora.layer import Embedding as LoraEmbedding
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
+    except ImportError:
+        return
+
+    def input_norm(layer):
+        base = layer.get_base_layer()
+        norm = getattr(base, "embed_norm", None)
+        if (
+            norm is None
+            or not isinstance(base, torch.nn.Embedding)
+            or layer.disable_adapters
+            or layer.merged
+        ):
+            return None
+        return norm
+
+    rows_forward = getattr(TrainableTokensLayer, "forward_adapters", None)
+    names = getattr(getattr(rows_forward, "__code__", None), "co_names", ())
+    if "get_merged_weights" in names and "embed_norm" not in names:
+
+        @functools.wraps(rows_forward)
+        def forward_adapters(self, x, active_adapters, *args, **kwargs):
+            out = rows_forward(self, x, active_adapters, *args, **kwargs)
+            norm = input_norm(self) if active_adapters else None
+            return out if norm is None else norm(out)
+
+        TrainableTokensLayer.forward_adapters = forward_adapters
+
+    lora_forward = LoraEmbedding.forward
+    names = getattr(getattr(lora_forward, "__code__", None), "co_names", ())
+    if (
+        "lora_embedding_A" not in names
+        or "embed_norm" in names
+        or not hasattr(LoraEmbedding, "_embed")
+    ):
+        return
+
+    @functools.wraps(lora_forward)
+    def forward(self, x, *args, **kwargs):
+        norm = input_norm(self)
+        active = (
+            [a for a in self.active_adapters if a in self.lora_embedding_A]
+            if norm is not None
+            else ()
+        )
+        if not active or kwargs.get("adapter_names") is not None:
+            return lora_forward(self, x, *args, **kwargs)
+        # As after a merge: the LoRA changes the stored row, and the norm sees the sum.
+        base = self.get_base_layer()
+        out = torch.nn.Embedding.forward(base, x)
+        dtype = out.dtype
+        variants = getattr(self, "lora_variant", {})
+        for name in active:
+            if name in variants:
+                out = variants[name].forward(self, active_adapter = name, x = x, result = out)
+            else:
+                rows = self._embed(x, self.lora_embedding_A[name].T)
+                out = out + (rows @ self.lora_embedding_B[name].T) * self.scaling[name]
+        return norm(out.to(dtype))
+
+    LoraEmbedding.forward = forward
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
