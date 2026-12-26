@@ -42,10 +42,6 @@ def manual_cast_resident_disabled() -> bool:
 
 
 def lora_compute_dtype(base: Any) -> Any:
-    # scaled fp16 storage of a bf16 layer (diffusion_dense_short_sums): never an adapter dtype, never fused into
-    scaled = getattr(base, "_unsloth_short_sums_dtype", None)
-    if scaled is not None:
-        return scaled
     if not _CLASSES or type(base) not in (_CLASSES["linear"], _CLASSES["embedding"]):
         return None
     dtype = getattr(base, "_unsloth_compute_dtype", None)

@@ -1,19 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""16-bit matrix products of a denoiser with short fp16 sums on RTX 40 cards (``diffusion_dense_short_sums_cuda``).
+"""16-bit matrix products of an image denoiser with short fp16 sums on RTX 40 cards (``diffusion_dense_short_sums_cuda``).
 
-cuBLAS adds bf16 products up in fp32, which an RTX 40 card does at half its fp16 rate. Here the weight rows are scaled
-by powers of two and kept as fp16 IN PLACE (no second copy), the input rows are scaled per call, and only 64 products
-at a time are added in fp16. A layer's weight dtype decides its path: fp16 = this kernel, bf16 = the stock product, so
-weights that streaming brings back from their untouched host copies run as before.
-
-Used with the speed tiers that compile (never with Speed off, whose pictures stay bit-identical), on a card that
-passed ``verify``: bit-exact on integers, an error close to one bf16 rounding, and faster than cuBLAS as measured
-there. The verdict is kept on disk. ``UNSLOTH_DIFFUSION_DENSE_SHORT_SUMS=0`` switches it off."""
+cuBLAS adds bf16 products up in fp32, which an RTX 40 card does at half its fp16 rate. The kernel wants the weight rows
+scaled by powers of two, as fp16. ``arm`` puts the op into the layers before the deferred compile (weights untouched,
+stock product); ``serve_when_idle`` checks the card and later rewrites the weights in place while nobody renders, so
+neither a load nor a picture waits and nothing is traced again. ``give_back`` restores the exact bf16 bits; every move,
+cast, copy and state dict goes through it. ``UNSLOTH_DIFFUSION_DENSE_SHORT_SUMS=0`` switches it off."""
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 import threading
@@ -29,15 +27,17 @@ _OFF_WORDS = ("0", "off", "false", "no", "none")
 # The one architecture it was measured on.
 _CAPS = frozenset({(8, 9)})
 _DEVICE = "cuda"
+WRITES_ATTR = "_unsloth_short_sums_writes"
 _NAMES = ("transformer", "transformer_2", "unconditional_transformer")
 # Layers that see one row per picture or are too small to matter.
 _SKIP = re.compile(r"norm|modul|mod_|_mod|adaln|embed|time|lora_", re.IGNORECASE)
 _MIN_ELEMS = 1 << 20
 _CHUNK = 1 << 24
-_COMPUTE_ATTR = "_unsloth_short_sums_dtype"
+# Entries that scaled fp16 cannot hold are kept beside the weight; a layer with more than this share stays as it is.
+_MAX_KEPT_SHARE = 1e-3
 _SCALE_ATTR = "_unsloth_short_sums_scale"
-_MARK = "_unsloth_short_sums"
-_WRITES_ATTR = "_unsloth_short_sums_writes"
+_FLAG_ATTR = "_unsloth_short_sums_flag"
+_GROUP_ATTR = "_unsloth_short_sums_group"
 _OP_NAME = "unsloth_studio::bf16_short_sums_rt"
 
 # verify(): the kernel's error over that of one clean bf16 rounding, and the least gain over cuBLAS.
@@ -49,6 +49,7 @@ _AWAKE_S = 0.4
 _ROUNDS = 4
 _ROUND_S = 0.02
 IDLE_S = 1.0
+_POLL_S = 0.25
 
 _LOCK = threading.RLock()
 _CLASS: list = []
@@ -173,10 +174,12 @@ def unpacked(w: Any, scale: Any) -> Any:
     return out
 
 
-def _run(x: Any, w: Any, scale: Any, bias: Optional[Any]) -> Any:
-    import torch
+def _run(x: Any, w: Any, bias: Optional[Any], scale: Any, flag: Any) -> Any:
     import torch.nn.functional as F
 
+    # another address: the weight was replaced by a plain bf16 one
+    if int(flag) == 0 or int(flag) != w.data_ptr():
+        return F.linear(x, w, bias)
     flat = x.reshape(-1, x.shape[-1])
     if x.is_cuda and flat.shape[0] and not _STATE["failed"].get(x.device.index):
         try:
@@ -187,7 +190,7 @@ def _run(x: Any, w: Any, scale: Any, bias: Optional[Any]) -> Any:
             if _is_oom(exc):
                 raise
             _STATE["failed"][x.device.index] = f"{type(exc).__name__}: {exc}"[:500]
-    return F.linear(x, unpacked(w, scale), bias)
+    return F.linear(x, unpacked(_as_fp16(w), scale), bias)
 
 
 def _op() -> Any:
@@ -200,13 +203,13 @@ def _op() -> Any:
                 @torch.library.custom_op(
                     _OP_NAME,
                     mutates_args = (),
-                    schema = "(Tensor x, Tensor w, Tensor scale, Tensor? bias) -> Tensor",
+                    schema = "(Tensor x, Tensor w, Tensor? bias, Tensor scale, Tensor flag) -> Tensor",
                 )
-                def _bf16_short_sums_rt(x, w, scale, bias):
-                    return _run(x, w, scale, bias)
+                def _bf16_short_sums_rt(x, w, bias, scale, flag):
+                    return _run(x, w, bias, scale, flag)
 
                 @_bf16_short_sums_rt.register_fake
-                def _(x, w, scale, bias):
+                def _(x, w, bias, scale, flag):
                     return x.new_empty((*x.shape[:-1], w.shape[0]), dtype = torch.bfloat16)
 
                 _STATE["op"] = torch.ops.unsloth_studio.bf16_short_sums_rt.default
@@ -219,22 +222,20 @@ def _op() -> Any:
 def linear_class() -> Any:
     if not _CLASS:
         import torch
-        import torch.nn.functional as F
 
         op = _op()
 
         class ShortSumLinear(torch.nn.Linear):
-            """A Linear whose fp16 weight is scaled by row; with a bf16 weight it is a stock Linear."""
+            """A bf16 Linear behind the op. Its weight keeps dtype and address when its bits become scaled fp16: the
+            flag (that address, or 0) says which they are, so compiled code stays valid."""
 
             def forward(self, x):
-                weight = self.weight
-                if weight.dtype is not torch.float16:
-                    return F.linear(x, weight, self.bias)
                 return op(
                     x if x.dtype is torch.bfloat16 else x.to(torch.bfloat16),
-                    weight,
-                    self._unsloth_short_sums_scale,
+                    self.weight,
                     self.bias,
+                    self._unsloth_short_sums_scale,
+                    self._unsloth_short_sums_flag,
                 )
 
             def _apply(
@@ -242,33 +243,162 @@ def linear_class() -> Any:
                 fn,
                 recurse = True,
             ):
-                # a cast (.float(), .to(bf16)) must see the real weight, and the scales follow a move
-                if self.weight.dtype is torch.float16:
-                    probe = torch.empty(0, dtype = torch.float16, device = self.weight.device)
-                    if fn(probe).dtype is not torch.float16:
-                        restore_(self)
-                setattr(self, _SCALE_ATTR, _moved(fn, getattr(self, _SCALE_ATTR)))
-                return super()._apply(fn, recurse)
+                # moves and casts see the real weight; the scales follow, the flag stays on the host
+                getattr(self, _GROUP_ATTR).give_back()
+                super()._apply(fn, recurse)
+                scale = getattr(self, _SCALE_ATTR)
+                setattr(self, _SCALE_ATTR, scale.to(self.weight.device))
+                return self
 
             def _save_to_state_dict(self, destination, prefix, keep_vars):
                 super()._save_to_state_dict(destination, prefix, keep_vars)
-                if self.weight.dtype is torch.float16:
-                    destination[prefix + "weight"] = unpacked(
-                        self.weight.detach(), getattr(self, _SCALE_ATTR)
+                if _flipped(self):
+                    destination[prefix + "weight"] = getattr(self, _GROUP_ATTR).exact(self)
+
+            def __deepcopy__(self, memo):
+                group = getattr(self, _GROUP_ATTR)
+                plain = torch.nn.Linear.__new__(torch.nn.Linear)
+                state = {
+                    k: v
+                    for k, v in self.__dict__.items()
+                    if k not in (_SCALE_ATTR, _FLAG_ATTR, _GROUP_ATTR)
+                }
+                if _flipped(self):
+                    weight = torch.nn.Parameter(
+                        group.exact(self), requires_grad = self.weight.requires_grad
                     )
+                    state["_parameters"] = {**state["_parameters"], "weight": weight}
+                memo[id(self)] = plain
+                plain.__dict__.update(copy.deepcopy(state, memo))
+                return plain
 
         _CLASS.append(ShortSumLinear)
     return _CLASS[0]
 
 
-def _moved(fn: Callable[[Any], Any], scale: Any) -> Any:
-    """``scale`` where ``fn`` puts tensors, still fp32."""
-    out = fn(scale)
-    return out if out.dtype == scale.dtype else scale.to(out.device)
-
-
 def is_short_sum_linear(module: Any) -> bool:
     return bool(_CLASS) and type(module) is _CLASS[0]
+
+
+def _flipped(linear: Any) -> bool:
+    return int(getattr(linear, _FLAG_ATTR)) != 0
+
+
+def _as_fp16(w: Any) -> Any:
+    import torch
+    return w if w.dtype is torch.float16 else w.view(torch.float16)
+
+
+def _retry_smaller(rows: int, step: Callable[[int], Any]) -> Any:
+    """``step(rows)`` with fewer rows at a time while the card has no room: weights must come back even then."""
+    while True:
+        try:
+            return step(rows)
+        except Exception as exc:  # noqa: BLE001 - only out of memory is tried again
+            if rows <= 1 or not _is_oom(exc):
+                raise
+        rows = max(1, rows // 8)
+
+
+class _Group:
+    """One weight storage: the linear that owns it and the linears that are row views of it."""
+
+    def __init__(self, whole: Any, parts: list) -> None:
+        import torch
+
+        weight = whole.weight.data
+        self.members = [(weakref.ref(whole), 0)] + [(weakref.ref(m), row) for m, row in parts]
+        self.kept: Optional[tuple] = (
+            None  # (flat places, their bf16 values) while the weight is scaled
+        )
+        scale = torch.zeros(weight.shape[0], dtype = torch.float32, device = weight.device)
+        cls = linear_class()
+        for linear, first in ((whole, 0), *parts):
+            setattr(linear, _SCALE_ATTR, scale[first : first + linear.weight.shape[0]])
+            setattr(linear, _FLAG_ATTR, torch.zeros((), dtype = torch.int64, device = "cpu"))
+            setattr(linear, _GROUP_ATTR, self)
+            linear.__class__ = cls
+
+    def linears(self) -> list:
+        return [(ref(), first) for ref, first in self.members if ref() is not None]
+
+    def flip(self, exponents: Any) -> bool:
+        """bf16 -> scaled fp16 in the same storage. False: too many entries would change, nothing written."""
+        whole = self.members[0][0]()
+        if self.kept is not None or whole is None:
+            return False
+        w = whole.weight.data
+        kept = _lossy_entries(w, exponents)
+        if kept[0].numel() > _MAX_KEPT_SHARE * w.numel():
+            return False
+        _w16, scale = _scale_in_place(w, exponents)
+        self.kept = kept
+        for linear, first in self.linears():
+            getattr(linear, _SCALE_ATTR).copy_(scale[first : first + linear.weight.shape[0]])
+            getattr(linear, _FLAG_ATTR).fill_(linear.weight.data_ptr())
+        return True
+
+    def give_back(self) -> bool:
+        """The exact bf16 bits again, in the same storage."""
+        import torch
+        with _LOCK:
+            whole = self.members[0][0]()
+            if self.kept is None or whole is None:
+                return False
+            with torch.inference_mode():
+                w = whole.weight.data
+                scale = getattr(whole, _SCALE_ATTR)
+                w16 = _as_fp16(w)
+
+                def buffer(rows: int) -> Any:
+                    # before the first write: from here on nothing allocates
+                    return torch.empty(
+                        (min(rows, w.shape[0]), w.shape[1]), dtype = torch.float32, device = w.device
+                    )
+
+                wide = _retry_smaller(max(1, _CHUNK // w.shape[1]), buffer)
+                rows = wide.shape[0]
+                for part, part16, up in zip(w.split(rows), w16.split(rows), scale.split(rows)):
+                    part.copy_(
+                        torch.mul(
+                            wide[: part.shape[0]].copy_(part16),
+                            up[:, None],
+                            out = wide[: part.shape[0]],
+                        )
+                    )
+                places, values = self.kept
+                w.view(-1).index_copy_(0, places, values)
+                for linear, _first in self.linears():
+                    getattr(linear, _FLAG_ATTR).zero_()
+            self.kept = None
+            return True
+
+    def exact(self, linear: Any) -> Any:
+        """A copy of ``linear``'s bf16 weight."""
+        first = next(row for m, row in self.linears() if m is linear)
+        out = unpacked(_as_fp16(linear.weight.detach()), getattr(linear, _SCALE_ATTR))
+        places, values = self.kept
+        begin = first * out.shape[1]
+        mine = (places >= begin) & (places < begin + out.numel())
+        out.view(-1)[places[mine] - begin] = values[mine]
+        return out
+
+
+def _lossy_entries(w: Any, exponents: Any) -> tuple:
+    """(flat places, bf16 values) of the entries that scaled fp16 does not give back bit for bit. Reads only."""
+    import torch
+
+    one = torch.ones(exponents.shape, dtype = torch.float32, device = w.device)
+    up, down = torch.ldexp(one, exponents), torch.ldexp(one, -exponents)
+    rows = max(1, _CHUNK // w.shape[1])
+    places = []
+    for i, (part, a, b) in enumerate(zip(w.split(rows), down.split(rows), up.split(rows))):
+        wide = part.to(torch.float32).mul_(a[:, None])
+        back = wide.copy_(wide.to(torch.float16)).mul_(b[:, None]).to(torch.bfloat16)
+        lost = (back.view(torch.int16) != part.view(torch.int16)).view(-1).nonzero().view(-1)
+        places.append(lost + i * rows * w.shape[1])
+    where = torch.cat(places)
+    return where, w.view(-1)[where].clone()
 
 
 def _row_exponents(w: Any) -> Any:
@@ -297,14 +427,6 @@ def _scale_in_place(w: Any, exponents: Any) -> tuple:
         torch.mul(buffer.copy_(part), factor[:, None], out = buffer)
         part16.copy_(buffer)
     return w16, scale
-
-
-def restore_(linear: Any) -> None:
-    """Back to a stock bf16 weight, in storage of its own."""
-    import torch
-    if linear.weight.dtype is torch.float16:
-        with torch.no_grad():
-            linear.weight.data = unpacked(linear.weight.data, getattr(linear, _SCALE_ATTR))
 
 
 def _plain(linear: Any) -> bool:
@@ -445,45 +567,21 @@ def _groups(root: Any, index: int) -> list:
 
 
 def _resident(module: Any) -> bool:
-    """No hook moves this denoiser, or every offload group of it is pinned on the card."""
+    """The whole denoiser lies on the card and no hook moves it."""
     from .diffusion_memory import _offload_groups
 
     if any(getattr(sub, "_hf_hook", None) is not None for sub in module.modules()):
         return False
-    groups = _offload_groups(module)
-    if groups:
-        return all(getattr(g, "_unsloth_resident", False) for g in groups)
     registry = getattr(module, "_diffusers_hook", None)
-    return not any("offload" in str(key) for key in (getattr(registry, "hooks", None) or {}))
+    return not _offload_groups(module) and not any(
+        "offload" in str(key) for key in (getattr(registry, "hooks", None) or {})
+    )
 
 
-def _convert(groups: list) -> int:
-    import torch
-
-    if not groups:
-        return 0
-    cls = linear_class()
-    from .diffusion_manual_cast import _patch_peft_adapter_dtype
-
-    # PEFT would give new adapters the storage dtype
-    _patch_peft_adapter_dtype()
-    done = 0
-    with torch.no_grad():
-        exponents = [_row_exponents(whole.weight.data) for whole, _parts in groups]
-        # one sync for the whole model
-        usable = torch.stack([(e.abs() < 100).all() for e in exponents]).tolist()
-        for (whole, parts), exponent, ok in zip(groups, exponents, usable):
-            if not ok:
-                continue
-            w16, scale = _scale_in_place(whole.weight.data, exponent)
-            for linear, first in ((whole, 0), *parts):
-                n = linear.weight.shape[0]
-                linear.weight.data = w16[first : first + n]
-                setattr(linear, _SCALE_ATTR, scale[first : first + n])
-                setattr(linear, _COMPUTE_ATTR, torch.bfloat16)
-                linear.__class__ = cls
-            done += 1
-    return done
+def _has_adapters(pipe: Any, module: Any) -> bool:
+    return bool(getattr(pipe, "_unsloth_loras", ())) or any(
+        "lora_" in name for name, _child in module.named_modules()
+    )
 
 
 def denoisers(pipe: Any) -> list:
@@ -499,93 +597,86 @@ def denoisers(pipe: Any) -> list:
 
 def _writer_busy(pipe: Any) -> bool:
     """A cache write of the freshly cast denoiser reads its live tensors: they must keep their values until it ends."""
-    for attr in (_WRITES_ATTR, "_unsloth_cast_writes"):
-        writes = getattr(pipe, attr, None)
-        if writes is None or writes._finished.is_set():
-            continue
-        if any(c.component in _NAMES for c in writes._cands):
-            return True
-    return False
+    writes = getattr(pipe, WRITES_ATTR, None)
+    return (
+        writes is not None
+        and not writes._finished.is_set()
+        and any(c.component in _NAMES for c in writes._cands)
+    )
 
 
-def engage(
+def arm(
     pipe: Any,
     target: Any,
     logger: Any = None,
-    *,
-    active: bool = True,
-    measure: bool = False,
-    writes: Any = None,
 ) -> int:
-    """Move the denoiser's bf16 products to the kernel; returns how many. After placement and after every pass that
-    joins or swaps layers, before the first trace or graph capture. ``active``: the load runs a speed tier now (False
-    only remembers ``writes``, the pending cache write of its cast weights). ``measure``: check the card now if no
-    verdict is known (else this load keeps the stock product and ``check_when_idle`` prepares the next). Never raises."""
+    """Puts the op into the denoiser's large bf16 layers, weights untouched; returns how many. After every pass that
+    joins or swaps layers, before the first trace. Never raises."""
     index = card_index(target)
-    if index is None:
+    if index is None or verdict(index) is False:
         return 0
     n = 0
-    if writes is not None:
-        try:
-            setattr(pipe, _WRITES_ATTR, writes)
-        except Exception:  # noqa: BLE001 - unknown later on: this load stays as it is
-            return 0
-    if not active:
-        return 0
     try:
         from .diffusion_transformer_quant import transformer_is_quantised
-
-        if verdict(index, measure = measure) is not True:
-            return 0
-        if _writer_busy(pipe):
-            if logger is not None:
-                logger.info(
-                    "diffusion.dense_short_sums: this load keeps cuBLAS (its weights are being cached)"
-                )
-            return 0
         for module in denoisers(pipe):
-            # dense denoisers only: a quantised one has kernels of its own and caches that read its live tensors
-            if transformer_is_quantised(module) or not _resident(module):
+            # dense denoisers only: a quantised one has kernels of its own; adapters fold into the weights
+            if (
+                transformer_is_quantised(module)
+                or not _resident(module)
+                or _has_adapters(pipe, module)
+            ):
                 continue
-            count = _convert(_groups(module, index))
-            if count:
-                setattr(module, _MARK, True)
-            n += count
-    except Exception as exc:  # noqa: BLE001 - a layer is either converted or untouched
+            for whole, parts in _groups(module, index):
+                _Group(whole, parts)
+                n += 1
+    except Exception as exc:  # noqa: BLE001 - an armed layer runs the stock product
         if logger is not None:
             logger.warning("diffusion.dense_short_sums: stopped after %d layer(s): %s", n, exc)
-        return n
-    if n and logger is not None:
-        logger.info(
-            "diffusion.dense_short_sums: %d 16-bit layer(s) multiply with short fp16 sums", n
-        )
     return n
 
 
-def repinned(module: Any, logger: Any = None) -> int:
-    """Offload groups came back to the card from their bf16 host copies: scale the converted layers again."""
-    if not getattr(module, _MARK, False):
-        return 0
+def armed(pipe: Any) -> list:
+    found = {}
+    for module in denoisers(pipe):
+        for sub in module.modules():
+            for item in (sub, *(v for k, v in sub.__dict__.items() if k != "_modules")):
+                for linear in _held(item):
+                    if is_short_sum_linear(linear):
+                        group = getattr(linear, _GROUP_ATTR)
+                        found[id(group)] = group
+    return list(found.values())
+
+
+def flip(pipe: Any) -> int:
+    """Rewrites the armed weights for the kernel; returns how many layers. The caller holds the render lock and has
+    dropped recorded CUDA graphs. Each layer is either rewritten or untouched."""
     import torch
 
     n = 0
-    try:
-        with torch.no_grad():
-            for sub in module.modules():
-                if (
-                    is_short_sum_linear(sub)
-                    and sub.weight.dtype is torch.bfloat16
-                    and sub.weight.device.type == _DEVICE
-                ):
-                    exponent = _row_exponents(sub.weight.data)
-                    w16, scale = _scale_in_place(sub.weight.data, exponent)
-                    # in place: a compiled block or a recorded graph holds these addresses
-                    getattr(sub, _SCALE_ATTR).copy_(scale)
-                    sub.weight.data = w16
-                    n += 1
-    except Exception as exc:  # noqa: BLE001 - a layer still in bf16 runs the stock product
-        if logger is not None:
-            logger.warning("diffusion.dense_short_sums: %d layer(s) scaled again, then: %s", n, exc)
+    with torch.inference_mode():
+        groups = [g for g in armed(pipe) if g.kept is None]
+        if not groups:
+            return 0
+        exponents = [_row_exponents(g.members[0][0]().weight.data) for g in groups]
+        # one sync for the whole model
+        usable = torch.stack([(e.abs() < 100).all() for e in exponents]).tolist()
+        for group, exponent, ok in zip(groups, exponents, usable):
+            n += bool(ok and group.flip(exponent))
+    return n
+
+
+def give_back(pipe: Any, disarm: bool = True) -> int:
+    """The exact bf16 weights again; ``disarm``: and stock Linear layers. The caller has dropped recorded CUDA graphs."""
+    import torch
+
+    groups = armed(pipe)
+    n = sum(group.give_back() for group in groups)
+    if disarm:
+        for group in groups:
+            for linear, _first in group.linears():
+                for attr in (_SCALE_ATTR, _FLAG_ATTR, _GROUP_ATTR):
+                    linear.__dict__.pop(attr, None)
+                linear.__class__ = torch.nn.Linear
     return n
 
 
@@ -605,7 +696,7 @@ def _store() -> Any:
     return _STORE[0]
 
 
-def verdict(index: int, measure: bool = False) -> Optional[bool]:
+def verdict(index: int) -> Optional[bool]:
     """Whether the kernel serves card ``index``; None = not checked yet."""
     if _STATE["failed"].get(index):
         return False
@@ -617,21 +708,14 @@ def verdict(index: int, measure: bool = False) -> Optional[bool]:
             stored = None
         if isinstance(stored, dict) and isinstance(stored.get("ok"), bool):
             known = _STATE["verdict"][index] = dict(stored, stored = True)
-        elif measure:
-            known = verify(index)
     return None if known is None else bool(known["ok"])
 
 
-def cache_fields(
-    target: Any,
-    *,
-    dense: bool,
-    measure: bool = False,
-) -> dict:
-    """What a compile-cache key gains when a dense load will run the kernel: its graphs are other graphs, and a bundle
-    saved without them would be found, not fit, and never be replaced. Empty otherwise, so other keys hold."""
+def cache_fields(target: Any, *, dense: bool) -> dict:
+    """What a compile-cache key gains when a dense load gets the op: its graphs are other graphs, and a bundle saved
+    without them would be found, not fit, and never be replaced. Empty otherwise, so other keys hold."""
     index = card_index(target) if dense else None
-    if index is None or verdict(index, measure = measure) is not True:
+    if index is None or verdict(index) is False:
         return {}
     return {SPEED_OPTIM: True}
 
@@ -773,56 +857,92 @@ def verify(index: int) -> Optional[dict]:
         return info
 
 
-def check_when_idle(
+def serve_when_idle(
     pipe: Any,
     target: Any,
     lock: Any,
+    *,
     renders: Callable[[], Optional[int]],
+    compiled: Callable[[], bool],
+    before: Callable[[], None],
+    engaged: Callable[[], None],
     logger: Any = None,
 ) -> Optional[threading.Thread]:
-    """Checks the card on a thread once the first picture is out and nobody works, so no load or picture waits for it.
-    ``renders``: pictures made with this load, None once it is gone."""
+    """A thread that works only while nobody does: checks the card after the first picture, rewrites the weights once
+    the deferred profile runs. ``renders``: pictures made with this load, None once it is gone. ``compiled``: the
+    profile is on and its compile over. ``before`` / ``engaged``: around the rewriting."""
     index = card_index(target)
-    if index is None or verdict(index) is not None:
+    if index is None or verdict(index) is False:
         return None
     held = weakref.ref(pipe)
     del pipe
 
+    def step() -> bool:
+        """One piece of work under the render lock; True = nothing is left to do."""
+        from .diffusion_cuda_graph import hold_device_off_capture
+        with hold_device_off_capture(index) as safe:
+            if not safe:
+                return False
+            if verdict(index) is None:
+                info = verify(index)
+                if info is not None:
+                    import torch
+                    torch.cuda.empty_cache()
+                    if logger is not None:
+                        logger.info("diffusion.dense_short_sums: card check %s", info)
+                return verdict(index) is False
+            pipe = held()
+            if pipe is None or not armed(pipe):
+                return True
+            if _writer_busy(pipe):
+                return False
+            _kernels(index)
+            before()
+            n = flip(pipe)
+            if n:
+                engaged()
+                if logger is not None:
+                    logger.info(
+                        "diffusion.dense_short_sums: %d 16-bit layer(s) multiply with short fp16 sums",
+                        n,
+                    )
+            return True
+
     def body() -> None:
-        from .diffusion_cuda_graph import hold_device_off_capture, run_if_capture_idle
+        from core.rag.conversation_archive import inference_holders
+
+        from .diffusion_gguf_int8 import _training
         from .diffusion_vae_fold_race import _last_request, _lower_thread_priority, studio_busy
 
         _lower_thread_priority()
         quiet = time.monotonic()
-        while held() is not None and verdict(index) is None:
-            time.sleep(0.25)
+        while held() is not None:
+            time.sleep(_POLL_S)
             made = renders()
             if made is None:
                 return
-            if made < 1 or studio_busy():
+            if made < 1 or inference_holders() > 0 or studio_busy() or _training():
                 quiet = time.monotonic()
                 continue
             if time.monotonic() - max(quiet, _last_request()) < IDLE_S:
                 continue
+            if verdict(index) is not None and not compiled():
+                continue
             if not lock.acquire(blocking = False):
                 continue
             try:
-                with hold_device_off_capture(index) as safe:
-                    info = verify(index) if safe else None
-                if info is not None:
-                    import torch
-                    run_if_capture_idle(torch.cuda.empty_cache)
-                    if logger is not None:
-                        logger.info("diffusion.dense_short_sums: card check %s", info)
-            except Exception as exc:  # noqa: BLE001 - checked again by the next load
+                # the profile may have changed since
+                if (verdict(index) is None or compiled()) and step():
+                    return
+            except Exception as exc:  # noqa: BLE001 - the stock product stays
                 if logger is not None:
-                    logger.warning("diffusion.dense_short_sums: card check failed: %s", exc)
+                    logger.warning("diffusion.dense_short_sums: stopped: %s", exc)
                 return
             finally:
                 lock.release()
             quiet = time.monotonic()
 
-    thread = threading.Thread(target = body, name = "dense-short-sums-check", daemon = True)
+    thread = threading.Thread(target = body, name = "dense-short-sums", daemon = True)
     thread.start()
     return thread
 

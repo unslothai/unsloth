@@ -16603,10 +16603,6 @@ class DiffusionBackend:
                                 and not cache_may_toggle
                                 and not speed_offload,
                                 offload_below_hooks = speed_offload and compile_below_hooks_enabled(),
-                            )
-                            | dense_short_sums.cache_fields(
-                                target,
-                                dense = transformer_quant_engaged is None and not gguf_transformer,
                             ),
                             logger = logger,
                             reduction_filter = family_filters_reductions(fam),
@@ -17053,14 +17049,6 @@ class DiffusionBackend:
                     from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
 
                     shift_weights_for_short_sums(pipe, logger)
-                    if dense_short_sums.engage(
-                        pipe,
-                        target,
-                        logger,
-                        active = effective_speed != SPEED_OFF and not speed_deferred,
-                        writes = pending_cast_write,
-                    ):
-                        speed_applied[dense_short_sums.SPEED_OPTIM] = True
                     # Placed, not yet compiled or captured: a later LoRA weight / subset change then writes in place.
                     pinned_scales = _pin_baked_lora_scales(pipe, target.device)
                     if pinned_scales:
@@ -17406,8 +17394,9 @@ class DiffusionBackend:
                         commit_load_budget_fraction("image")
                     if gguf_int8.waits_for_check(pipe):
                         self._check_gguf_int8_on_idle(state, target)
-                    if speed_mode is None or effective_speed != SPEED_OFF:
-                        self._check_dense_short_sums_on_idle(state, target)
+                    if speed_deferred and not gguf_transformer:
+                        setattr(pipe, dense_short_sums.WRITES_ATTR, pending_cast_write)
+                        self._serve_dense_short_sums_on_idle(state, target)
                     try:
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
@@ -20609,6 +20598,10 @@ class DiffusionBackend:
             hf_token = state.hf_token,
             cancel = cancel,
         )
+        # adapters read, fold into and hook stock bf16 layers
+        if dense_short_sums.armed(pipe):
+            cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            dense_short_sums.give_back(pipe)
         _adaln_before_loras(state, pipe, desired, logger)
         if desired == current:
             # the same set as the last render: fold it into the weights (no-op once folded)
@@ -21030,9 +21023,7 @@ class DiffusionBackend:
                     and compile_below_hooks_enabled(),
                 )
                 | dense_short_sums.cache_fields(
-                    target,
-                    dense = state.transformer_quant is None and not gguf_transformer,
-                    measure = True,
+                    target, dense = state.transformer_quant is None and not gguf_transformer
                 ),
                 logger = logger,
                 reduction_filter = family_filters_reductions(state.family),
@@ -21070,8 +21061,7 @@ class DiffusionBackend:
         elif gguf_int8.waits_for_check(state.pipe):
             self._check_gguf_int8_on_idle(state, target)
         # after the passes that join Q / K / V, before the first trace
-        if dense_short_sums.engage(state.pipe, target, logger, measure = True):
-            speed_applied[dense_short_sums.SPEED_OPTIM] = True
+        dense_short_sums.arm(state.pipe, target, logger)
         if denoisers_pinned_resident(state.pipe):
             engage_pinned_denoisers(state.pipe, speed_applied, logger)
         if _denoiser_hooked(state.pipe):
@@ -21233,16 +21223,34 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 - no seeds, main's compile
             return None
 
-    def _check_dense_short_sums_on_idle(self, state: Any, target: Any) -> None:
+    def _serve_dense_short_sums_on_idle(self, state: Any, target: Any) -> None:
         held = weakref.ref(state.pipe)
 
-        def renders() -> Optional[int]:
+        def current() -> Any:
             now = self._state
-            if now is None or now.pipe is not held():
-                return None
-            return getattr(now, "generation_count", 0)
+            return now if now is not None and now.pipe is held() else None
 
-        dense_short_sums.check_when_idle(state.pipe, target, self._generate_lock, renders, logger)
+        def compiled() -> bool:
+            now = current()
+            bg = getattr(now, "bg_compile", None)
+            return now is not None and not now.speed_deferred and not (bg and bg.compiling())
+
+        def engaged() -> None:
+            now = current()
+            optims = tuple(getattr(now, "speed_optims", ()) or ())
+            object.__setattr__(now, "speed_optims", (*optims, dense_short_sums.SPEED_OPTIM))
+
+        dense_short_sums.serve_when_idle(
+            state.pipe,
+            target,
+            self._generate_lock,
+            renders = lambda: getattr(current(), "generation_count", None),
+            compiled = compiled,
+            # the recorded graphs replay the stock multiply
+            before = lambda: cuda_graph.reset_all(getattr(current(), "cuda_graphs", ())),
+            engaged = engaged,
+            logger = logger,
+        )
 
     def _check_gguf_int8_on_idle(self, state: Any, target: Any) -> None:
         held = weakref.ref(state.pipe)

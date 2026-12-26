@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import inspect
 import threading
+import time
 import types
 
 import pytest
@@ -96,12 +97,46 @@ def net(bias = False, seed = 0):
     return Net(bias).to(BF16).requires_grad_(False)
 
 
-def pipe_of(module):
-    return types.SimpleNamespace(transformer = module, components = {"transformer": module})
+class Pipe:
+    def __init__(self, module):
+        self.transformer, self.components = module, {"transformer": module}
+
+
+pipe_of = Pipe
 
 
 def converted(root):
     return sorted(n for n, m in root.named_modules() if ds.is_short_sum_linear(m))
+
+
+def bits(t):
+    return t.detach().view(torch.int16).clone()
+
+
+def weights(root):
+    return {n: bits(m.weight.data) for n, m in root.named_modules() if isinstance(m, nn.Linear)}
+
+
+def same(a, b):
+    return a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
+
+
+def engage(root):
+    """arm + flip: (layers with the op, layers whose weights were rewritten)."""
+    pipe = pipe_of(root)
+    return ds.arm(pipe, None), ds.flip(pipe)
+
+
+def spread(root):
+    """Entries far below their row's largest one, signed zeros and tiny values: what scaled fp16 cannot all hold."""
+    for i, m in enumerate(m for m in root.modules() if isinstance(m, nn.Linear)):
+        g = torch.Generator().manual_seed(i)
+        w = m.weight.data
+        at = torch.randint(0, w.numel(), (40,), generator = g)
+        w.view(-1)[at] = (torch.randn(40, generator = g) * 1e-9).to(BF16)
+        w.view(-1)[at[:4]] = -0.0
+        w[3] = 0
+    return root
 
 
 def tokens(rows = 77, seed = 3):
@@ -127,17 +162,15 @@ def test_weight_rows_are_scaled_by_powers_of_two_in_the_same_storage():
     assert torch.equal(torch.where(small, 0, back), torch.where(small, 0, before))
 
 
-def test_rows_with_inf_or_nan_leave_the_layer_alone():
+def test_rows_with_inf_or_nan_leave_the_layer_alone(card):
     root = net()
     root.blocks[0].up.weight.data[3, 4] = float("inf")
     root.blocks[1].down.weight.data[0, 0] = float("nan")
     keep = root.blocks[0].up.weight.data.clone()
-    ds._convert(ds._groups(root, 0))
-    assert not ds.is_short_sum_linear(root.blocks[0].up) and not ds.is_short_sum_linear(
-        root.blocks[1].down
-    )
+    assert engage(root) == (10, 8)
+    assert not ds._flipped(root.blocks[0].up) and not ds._flipped(root.blocks[1].down)
     assert torch.equal(root.blocks[0].up.weight.data, keep)
-    assert ds.is_short_sum_linear(root.blocks[0].down)
+    assert ds._flipped(root.blocks[0].down)
 
 
 @pytest.mark.parametrize("bias", [False, True])
@@ -155,7 +188,10 @@ def test_short_sums_are_as_close_as_one_clean_rounding(bias):
 
 def test_only_large_block_layers_are_served(card):
     root = net()
-    assert ds.engage(pipe_of(root), None) == 10
+    before = weights(root)
+    assert ds.arm(pipe_of(root), None) == 10
+    # armed only: the weights and the products are the stock ones until nobody renders
+    assert same(weights(root), before) and torch.equal(root(tokens()), net()(tokens()))
     assert converted(root) == sorted(f"blocks.{i}.{n}" for i in range(2) for n in SERVED)
     # the model still reports its own dtype
     assert next(root.parameters()).dtype is BF16
@@ -167,15 +203,13 @@ def test_layers_take_the_kernel_and_agree_with_the_stock_product(card, monkeypat
     want = root(x)
     seen = []
 
-    def run(x, w, scale, b):
+    def run(x, w, b, scale, flag):
         seen.append(w.shape)
-        assert w.dtype is FP16 and (b is not None) == bias
-        return reference(x.reshape(-1, K if w.shape[1] == K else 2 * K), w, scale, b).view(
-            *x.shape[:-1], -1
-        )
+        assert int(flag) == w.data_ptr() and (b is not None) == bias
+        return reference(x.reshape(-1, w.shape[1]), w.view(FP16), scale, b).view(*x.shape[:-1], -1)
 
     monkeypatch.setattr(ds, "_run", run)
-    ds.engage(pipe_of(root), None)
+    assert engage(root) == (10, 10)
     got = root(x)
     assert len(seen) == 10 and got.dtype is BF16 and got.shape == want.shape
     assert ((got - want).float().norm() / want.float().norm()) < 0.02
@@ -192,12 +226,18 @@ def test_joined_qkv_and_its_parts_share_one_scaled_weight(card):
     joined = _fuse_linears(parts)
     assert _share_storage(joined, parts)
     attn.__dict__[_QKV_ATTR] = (joined, *parts)
-    assert ds.engage(pipe_of(root), None) == 8
+    before = [bits(p.weight.data) for p in parts]
+    assert engage(root) == (8, 8)
     assert all(ds.is_short_sum_linear(m) for m in (joined, *parts))
     assert parts[1].weight.data_ptr() == joined.weight.data_ptr() + K * K * 2
     for got, single, stock in zip(joined(x).chunk(3, dim = -1), (p(x) for p in parts), want):
         assert torch.equal(got, single)
         assert ((got - stock).float().norm() / stock.float().norm()) < 0.01
+    # a move of one part gives the shared weight back for all of them
+    assert torch.equal(bits(parts[1]._unsloth_short_sums_group.exact(parts[1])), before[1])
+    parts[1].to("cpu")
+    assert all(torch.equal(bits(p.weight.data), b) for p, b in zip(parts, before))
+    assert torch.equal(joined(x), torch.cat(want, -1)) and not ds._flipped(joined)
 
 
 def test_a_weight_somebody_else_reads_is_not_touched(card):
@@ -211,7 +251,7 @@ def test_a_weight_somebody_else_reads_is_not_touched(card):
     )  # tied by storage
     block.attn.to_k.weight = block.attn.to_v.weight  # tied by parameter
     kept = {n: m.weight.data.clone() for n, m in root.named_modules() if isinstance(m, nn.Linear)}
-    ds.engage(pipe_of(root), None)
+    engage(root)
     names = converted(root)
     for name in ("blocks.0.attn.to_q", "blocks.1.attn.to_k", "blocks.1.attn.to_v"):
         assert name not in names
@@ -219,59 +259,104 @@ def test_a_weight_somebody_else_reads_is_not_touched(card):
     assert ("blocks.0.up" in names) == ("blocks.1.up" in names)
 
 
-def test_a_bf16_weight_runs_the_stock_product(card, monkeypatch):
-    """Streaming hands a layer its untouched host copy back."""
+def test_a_replaced_weight_runs_the_stock_product(card):
+    """A plain bf16 weight put in place of a rewritten one must not be read as scaled fp16."""
     root, x = net(), tokens()
     up = root.blocks[0].up
     host, want = up.weight.data.clone(), up(x)
-    ds.engage(pipe_of(root), None)
+    engage(root)
     up.weight.data = host
-    monkeypatch.setattr(ds, "_run", None)
     assert torch.equal(up(x), want)
 
 
-def test_layers_pinned_back_from_the_host_are_scaled_again(card):
-    root, x = net(), tokens()
-    host = {n: m.weight.data.clone() for n, m in root.named_modules() if isinstance(m, nn.Linear)}
-    ds.engage(pipe_of(root), None)
-    want, scale = root(x), root.blocks[0].up._unsloth_short_sums_scale
-    for name in converted(root):
-        root.get_submodule(name).weight.data = host[name].clone()
-    assert ds.repinned(root) == 10
-    assert torch.equal(root(x), want) and root.blocks[0].up._unsloth_short_sums_scale is scale
-    assert ds.repinned(net()) == 0
+@pytest.mark.parametrize("disarm", [True, False])
+def test_give_back_restores_every_bit(card, monkeypatch, disarm):
+    monkeypatch.setattr(ds, "_CHUNK", 100 * K)  # several pieces with a shorter last one
+    root, x = spread(net()), tokens()
+    before, want = weights(root), root(x)
+    where = root.blocks[0].up.weight.data_ptr()
+    assert engage(root) == (10, 10)
+    assert not same(weights(root), before)
+    group = root.blocks[0].up._unsloth_short_sums_group
+    assert group.kept[0].numel() > 0  # some entries really needed keeping
+    assert ds.give_back(pipe_of(root), disarm = disarm) == 10
+    assert same(weights(root), before) and torch.equal(root(x), want)
+    assert root.blocks[0].up.weight.data_ptr() == where
+    assert converted(root) == (
+        [] if disarm else sorted(f"blocks.{i}.{n}" for i in range(2) for n in SERVED)
+    )
+    assert ds.give_back(pipe_of(root)) == 0
+    if disarm:
+        assert not any("short_sums" in k for m in root.modules() for k in m.__dict__)
+        assert engage(root) == (10, 10)  # and once more
 
 
-def test_casts_copies_and_state_dicts_see_the_real_weight(card):
+def test_weights_come_back_when_the_card_is_full(card, monkeypatch):
+    """After a memory shortage the denoiser moves to the host: there may be no room for the usual buffer."""
+    root = spread(net())
+    before = weights(root)
+    engage(root)
+    real, asked = torch.empty, []
+
+    def empty(size, *a, **k):
+        if isinstance(size, tuple) and len(size) == 2 and k.get("dtype") is torch.float32:
+            asked.append(size[0])
+            if size[0] > 40:
+                raise torch.OutOfMemoryError("CUDA out of memory.")
+        return real(size, *a, **k)
+
+    monkeypatch.setattr(torch, "empty", empty)
+    root.to("cpu")
+    monkeypatch.undo()
+    assert min(asked) <= 40 < max(asked) and same(weights(root), before)
+
+
+def test_a_layer_that_would_change_too_much_stays_as_it_is(card):
     root = net()
-    stock = root.blocks[0].up.weight.data.clone()
-    ds.engage(pipe_of(root), None)
-    close = lambda t: (t.float() - stock.float()).abs().max() < 1e-6  # noqa: E731
-    saved = root.state_dict()["blocks.0.up.weight"]
-    assert saved.dtype is BF16 and close(saved)
-    twin, x = copy.deepcopy(root), tokens()
-    assert torch.equal(twin(x), root(x))
-    twin.to("cpu")
-    assert twin.blocks[0].up.weight.dtype is FP16
-    twin.float()
-    assert twin.blocks[0].up.weight.dtype is torch.float32 and close(twin.blocks[0].up.weight)
-    root.to(BF16)
-    assert root.blocks[0].up.weight.dtype is BF16 and close(root.blocks[0].up.weight)
+    w = root.blocks[0].up.weight.data
+    w[:, 1:] *= 1e-7
+    before = weights(root)
+    assert engage(root) == (10, 9)
+    assert torch.equal(bits(w), before["blocks.0.up"]) and not ds._flipped(root.blocks[0].up)
 
 
-def test_a_lora_keeps_its_own_precision_and_is_never_folded(card):
+def test_casts_moves_copies_and_state_dicts_see_the_real_weight(card):
+    root, x = spread(net()), tokens()
+    stock, before = net(), weights(root)
+    stock.load_state_dict(root.state_dict())
+    engage(root)
+    saved = root.state_dict()
+    assert not any("short_sums" in k for k in saved)
+    assert all(torch.equal(bits(saved[k + ".weight"]), v) for k, v in before.items())
+    twin = copy.deepcopy(root)
+    assert converted(twin) == [] and same(weights(twin), before)
+    assert torch.equal(twin(x), stock(x))
+    assert ds._flipped(root.blocks[0].up)  # reading it changed nothing
+    root.float()
+    assert root.blocks[0].up.weight.dtype is torch.float32
+    assert torch.equal(root.blocks[0].up.weight, stock.blocks[0].up.weight.float())
+
+
+def test_a_lora_added_later_gets_stock_layers(card):
+    """What ``_apply_loras`` does before an adapter: exact bf16 weights in plain Linears, which can fold."""
     peft = pytest.importorskip("peft")
-    from core.inference.diffusion_lora_fuse import _plan
+    from core.inference import diffusion as dmod
 
-    root = net()
-    ds.engage(pipe_of(root), None)
+    root = spread(net())
+    before = weights(root)
+    engage(root)
+    source = inspect.getsource(dmod.DiffusionBackend._apply_loras)
+    assert (
+        source.index("if unavailable:")
+        < source.index("dense_short_sums.give_back(pipe)")
+        < source.index("self._fuse_constant_loras(")
+    )
+    ds.give_back(pipe_of(root))
     model = peft.inject_adapter_in_model(peft.LoraConfig(r = 4, target_modules = ["up"]), root)
-    layer = model.blocks[0].up
-    assert ds.is_short_sum_linear(layer.get_base_layer())
-    assert layer.lora_A["default"].weight.dtype is not FP16
-    assert _plan([model]) is None
-    layer.lora_B["default"].weight.data.fill_(0.01)
-    assert torch.isfinite(model(tokens())).all()
+    base = model.blocks[0].up.get_base_layer()
+    assert type(base) is nn.Linear and torch.equal(bits(base.weight.data), before["blocks.0.up"])
+    # and with an adapter in place nothing is armed
+    assert ds.arm(pipe_of(root), None) == 0
 
 
 def test_compiled_blocks_keep_the_product_as_one_call(card, monkeypatch):
@@ -279,34 +364,40 @@ def test_compiled_blocks_keep_the_product_as_one_call(card, monkeypatch):
     calls = []
     real = ds._run
     monkeypatch.setattr(ds, "_run", lambda *a: calls.append(1) or real(*a))
-    ds.engage(pipe_of(root), None)
+    pipe = pipe_of(root)
+    ds.arm(pipe, None)
     want = root.blocks[0].attn(x)
     n = len(calls)
     block = torch.compile(root.blocks[0].attn, fullgraph = True, dynamic = True)
     with torch.no_grad():
-        got = block(x)
+        first = block(x)
         assert len(calls) == 2 * n == 6
         block(tokens(rows = 91))
-    assert ((got - want).float().norm() / want.float().norm()) < 0.01
+        # rewriting the weights and giving them back asks for no new trace
+        with torch.compiler.set_stance("fail_on_recompile"):
+            assert ds.flip(pipe) == 10
+            got = block(x)
+            assert ds.give_back(pipe, disarm = False) == 10
+            assert torch.equal(block(x), first)
+    for out in (first, got):
+        assert ((out - want).float().norm() / want.float().norm()) < 0.01
 
 
-@pytest.mark.parametrize(
-    "case", ["env", "inactive", "slow", "unchecked", "hooked", "quantised", "caching"]
-)
+@pytest.mark.parametrize("case", ["env", "slow", "hooked", "offloaded", "quantised", "lora"])
 def test_what_keeps_cublas(card, monkeypatch, case):
     root = net()
-    pipe, kwargs = pipe_of(root), {}
+    pipe = pipe_of(root)
     if case == "env":
         monkeypatch.setenv(ds.ENV, "0")
-    elif case == "inactive":
-        kwargs["active"] = False
     elif case == "slow":
         ds._STATE["verdict"][0] = {"ok": False, "gain": 0.98}
-    elif case == "unchecked":
-        ds._STATE["verdict"].clear()
     elif case == "hooked":
         root.blocks[0]._hf_hook = object()
-    elif case == "quantised":
+    elif case == "offloaded":
+        root._diffusers_hook = types.SimpleNamespace(hooks = {"group_offloading": object()})
+    elif case == "lora":
+        pipe._unsloth_loras = (("a", "/a", 1.0),)
+    else:
 
         class Packed(torch.Tensor):
             pass
@@ -314,39 +405,14 @@ def test_what_keeps_cublas(card, monkeypatch, case):
         root.proj_out.weight = nn.Parameter(
             torch.zeros(4, 4).as_subclass(Packed), requires_grad = False
         )
-    else:
-        kwargs["writes"] = types.SimpleNamespace(
-            _finished = threading.Event(), _cands = [types.SimpleNamespace(component = "transformer")]
-        )
-    want = root(tokens()) if case != "quantised" else None
-    assert ds.engage(pipe, None, **kwargs) == 0 and converted(root) == []
-    if want is not None:
-        assert torch.equal(root(tokens()), want)
-    if case == "caching":
-        # remembered: the third picture asks again, and gets it once the write is done
-        assert ds.engage(pipe, None) == 0
-        kwargs["writes"]._finished.set()
-        assert ds.engage(pipe, None) == 10
-
-
-def test_a_card_without_a_verdict_is_measured_only_when_asked(card, monkeypatch):
-    ds._STATE["verdict"].clear()
-    asked = []
-
-    def verify(index):
-        asked.append(index)
-        ds._STATE["verdict"][index] = {"ok": True}
-        return ds._STATE["verdict"][index]
-
-    monkeypatch.setattr(ds, "verify", verify)
-    root = net()
-    assert ds.engage(pipe_of(root), None) == 0 and asked == []
-    assert ds.engage(pipe_of(root), None, measure = True) == 10 and asked == [0]
+    assert ds.arm(pipe, None) == 0 and converted(root) == [] and ds.flip(pipe) == 0
 
 
 def test_only_served_loads_get_their_own_compile_cache_key(card):
     assert ds.cache_fields(None, dense = True) == {ds.SPEED_OPTIM: True}
     assert ds.cache_fields(None, dense = False) == {}
+    ds._STATE["verdict"].clear()  # not checked yet: the op is in the graphs already
+    assert ds.cache_fields(None, dense = True) == {ds.SPEED_OPTIM: True}
     ds._STATE["verdict"][0] = {"ok": False}
     assert ds.cache_fields(None, dense = True) == {}
 
@@ -356,7 +422,8 @@ def test_a_failed_launch_falls_back_to_the_same_product(card, monkeypatch):
     monkeypatch.setattr(torch.Tensor, "is_cuda", True, raising = False)
     monkeypatch.setattr(ds, "_launch", lambda *a: (_ for _ in ()).throw(RuntimeError("no")))
     monkeypatch.setattr(ds, "_STATE", dict(ds._STATE, failed = {None: None}))
-    got = ds._run(x, *ds._scaled(w), None)
+    w16, scale = ds._scaled(w)
+    got = ds._run(x, w16.view(BF16), None, scale, torch.tensor(w16.data_ptr()))
     assert torch.allclose(
         got.float(), F.linear(x, w).float(), rtol = 0.02, atol = 0.02 * float(got.abs().max())
     )
@@ -387,51 +454,127 @@ def test_cards(monkeypatch, target, caps, cards, want):
     assert ds.card_index(types.SimpleNamespace(device = target[0], dtype = target[1])) == want
 
 
-def test_idle_check_waits_for_the_first_picture(card, monkeypatch):
+@pytest.fixture
+def idle(card, monkeypatch):
+    """serve_when_idle on a machine that is idle at once; returns the load it watches."""
+    from core.inference import diffusion_gguf_int8 as gguf
     from core.inference import diffusion_vae_fold_race as race
+    from core.rag import conversation_archive
 
     ds._STATE["verdict"].clear()
-    made, checked = [0], threading.Event()
     monkeypatch.setattr(ds, "IDLE_S", 0.0)
+    monkeypatch.setattr(ds, "_POLL_S", 0.01)
     monkeypatch.setattr(race, "studio_busy", lambda: False)
     monkeypatch.setattr(race, "_last_request", lambda: 0.0)
     monkeypatch.setattr(race, "_lower_thread_priority", lambda: None)
+    monkeypatch.setattr(gguf, "_training", lambda: False)
+    monkeypatch.setattr(conversation_archive, "inference_holders", lambda: 0)
+    monkeypatch.setattr(ds, "_kernels", lambda index: load.steps.append("kernels"))
+    load = types.SimpleNamespace(
+        root = net(), made = 0, compiled = False, ok = True, steps = [], lock = threading.Lock()
+    )
+    load.pipe = pipe_of(load.root)
 
     def verify(index):
-        ds._STATE["verdict"][index] = {"ok": True}
-        checked.set()
+        assert load.lock.locked()
+        load.steps.append("check")
+        ds._STATE["verdict"][index] = {"ok": load.ok}
         return ds._STATE["verdict"][index]
 
     monkeypatch.setattr(ds, "verify", verify)
-    pipe = net()
-    thread = ds.check_when_idle(pipe, None, threading.Lock(), lambda: made[0])
-    assert not checked.wait(0.8)
-    made[0] = 1
-    assert checked.wait(5)
-    thread.join(5)
-    assert not thread.is_alive()
-    assert ds.check_when_idle(pipe, None, threading.Lock(), lambda: 1) is None  # known by now
+
+    def start():
+        load.thread = ds.serve_when_idle(
+            load.pipe,
+            None,
+            load.lock,
+            renders = lambda: load.made,
+            compiled = lambda: load.compiled,
+            before = lambda: load.steps.append("graphs dropped"),
+            engaged = lambda: load.steps.append("engaged"),
+        )
+        return load.thread
+
+    load.start = start
+    yield load
+    load.made = None
+    if getattr(load, "thread", None) is not None:
+        load.thread.join(5)
+        assert not load.thread.is_alive()
 
 
-def test_where_the_loads_switch_it_on():
-    """Never for Speed off or for the exact first pictures; after the passes that join layers, before any trace."""
-    from core.inference import diffusion as dmod
-    from core.inference import diffusion_memory as mem
-    from core.inference import video as vmod
+def until(check, seconds = 10):
+    end = time.monotonic() + seconds
+    while not check() and time.monotonic() < end:
+        time.sleep(0.01)
+    return check()
 
-    load = inspect.getsource(dmod.DiffusionBackend.load_pipeline)
-    at = load.index("dense_short_sums.engage(")
-    assert (
-        load.index("shift_weights_for_short_sums(pipe, logger)")
-        < at
-        < load.index("cuda_graph.arm_block_graphs(")
+
+def test_all_work_waits_for_idle_time(idle):
+    """Nothing before the first picture; the weights only after the compile; never while a picture holds the lock."""
+    before = weights(idle.root)
+    idle.start()
+    time.sleep(0.2)
+    assert idle.steps == []
+    idle.made = 1
+    assert until(lambda: idle.steps == ["check"])
+    idle.made = 3
+    ds.arm(idle.pipe, None)
+    time.sleep(0.2)
+    assert idle.steps == ["check"] and same(weights(idle.root), before)
+    with idle.lock:
+        idle.compiled = True
+        time.sleep(0.2)
+        assert idle.steps == ["check"] and same(weights(idle.root), before)
+    idle.thread.join(10)
+    assert not idle.thread.is_alive()
+    assert idle.steps == ["check", "kernels", "graphs dropped", "engaged"]
+    assert all(ds._flipped(m) for m in idle.root.modules() if ds.is_short_sum_linear(m))
+
+
+def test_weights_wait_for_the_cache_writer(idle):
+    writes = types.SimpleNamespace(
+        _finished = threading.Event(), _cands = [types.SimpleNamespace(component = "transformer")]
     )
-    assert "active = effective_speed != SPEED_OFF and not speed_deferred" in load[at : at + 300]
+    setattr(idle.pipe, ds.WRITES_ATTR, writes)
+    ds._STATE["verdict"][0] = {"ok": True}
+    ds.arm(idle.pipe, None)
+    idle.made, idle.compiled = 3, True
+    idle.start()
+    time.sleep(0.2)
+    assert idle.steps == [] and idle.thread.is_alive()
+    writes._finished.set()
+    assert until(lambda: idle.steps == ["kernels", "graphs dropped", "engaged"])
+
+
+def test_a_slow_card_ends_the_watch_and_the_next_load_starts_none(idle):
+    idle.ok, idle.made = False, 1
+    before = weights(idle.root)
+    idle.start()
+    idle.thread.join(10)
+    assert idle.steps == ["check"] and same(weights(idle.root), before)
+    assert idle.start() is None
+
+
+def test_a_second_load_of_the_same_files_starts_from_the_exact_weights(card):
+    first = spread(net())
+    files = {k: v.clone() for k, v in first.state_dict().items()}
+    engage(first)
+    second = net(seed = 9)
+    second.load_state_dict(first.state_dict())
+    assert all(torch.equal(bits(second.state_dict()[k]), bits(v)) for k, v in files.items())
+    assert converted(second) == [] and engage(second) == (10, 10)
+
+
+def test_speed_off_and_explicit_tiers_never_get_the_op():
+    """Only the deferred profile arms layers: Speed off never runs it, and pictures 1 and 2 come before it."""
+    from core.inference import diffusion as dmod
+
+    whole = inspect.getsource(dmod)
+    assert whole.count("dense_short_sums.arm(") == 1
     late = inspect.getsource(dmod.DiffusionBackend._engage_deferred_profile)
-    at = late.index("dense_short_sums.engage(")
+    at = late.index("dense_short_sums.arm(")
     assert late.index("autoopt.run_speed_layer(") < at < late.index("arm_graphs_after_placement(")
-    clip = inspect.getsource(vmod)
-    at = clip.index("dense_short_sums.engage(")
-    assert at < clip.index("arm_graphs_after_placement(", at)
-    assert "active = effective_speed != SPEED_OFF" in clip[at : at + 200]
-    assert "scale_repinned_layers(module, logger)" in inspect.getsource(mem._keep_groups_resident)
+    load = inspect.getsource(dmod.DiffusionBackend.load_pipeline)
+    at = load.index("self._serve_dense_short_sums_on_idle(state, target)")
+    assert "if speed_deferred and not gguf_transformer:" in load[at - 300 : at]

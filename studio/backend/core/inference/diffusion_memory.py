@@ -7569,9 +7569,6 @@ def _keep_groups_resident(
         staging[0] = None
         uploaded.clear()
         state["streamed"] = _streamed_group_count(ordered)
-        if kept and onload.type == "cuda":
-            from .diffusion_dense_short_sums import repinned as scale_repinned_layers
-            scale_repinned_layers(module, logger)
         if kept:
             _bump_placement_epoch()
         if kept and onload.type == "cuda":
