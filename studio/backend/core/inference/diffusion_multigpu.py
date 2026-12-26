@@ -2420,6 +2420,12 @@ def _cut_reaches_a_faster_card(selection: Any) -> bool:
         return True
 
 
+def _cut_refuses_edits(pipe: Any) -> bool:
+    """Qwen-Image-2.1 fits its large edits by keeping the pictures in system memory, which a cut denoiser cannot."""
+    denoiser = getattr(pipe, "transformer", None)
+    return type(denoiser).__name__ == "QwenImage21Transformer2DModel"
+
+
 def refine_plan_for_multigpu(
     pipe: Any,
     plan: Any,
@@ -2611,7 +2617,11 @@ def refine_plan_for_multigpu(
             if logger is not None:
                 logger.info("diffusion.multigpu: layer split not used (%s)", hidden)
             return offload_or_park(plan, hidden)
-        if whole is not None and not layer_force and not _cut_reaches_a_faster_card(selection):
+        if (
+            whole is not None
+            and not layer_force
+            and (_cut_refuses_edits(pipe) or not _cut_reaches_a_faster_card(selection))
+        ):
             stays = f"the whole denoiser stays on cuda:{primary}, so a cut would only add the hop between the cards"
             rejected.append(PlacementCandidate("layer_split", stays))
             if logger is not None:

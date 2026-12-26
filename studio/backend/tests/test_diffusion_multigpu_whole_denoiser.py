@@ -32,6 +32,16 @@ KLEIN3 = {
     "vae": (160, "other"),
 }
 
+QWEN21 = {
+    "transformer": (6922, "dit"),
+    "text_encoder": (8917, "text_encoder"),
+    "vae": (240, "other"),
+}
+
+
+class QwenImage21Transformer2DModel(torch.nn.Linear):
+    """The planner knows the model by its class name."""
+
 
 def _card(
     index,
@@ -69,8 +79,10 @@ def _place(
     reserve = None,
     automatic = True,
     seen = None,
+    model = torch.nn.Linear,
+    peak = 3072,
 ):
-    """(one-card plan, two-card plan, decision) of an INT8 load with a measured 3072 MiB peak."""
+    """(one-card plan, two-card plan, decision) of an INT8 load with a measured ``peak`` in MiB."""
     Host(cards).install(monkeypatch)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda _: dict(sizes))
     dit = sizes["transformer"][0]
@@ -80,7 +92,7 @@ def _place(
         lambda _: {"transformer": lsp.DenoiserLayout(dit % 30, (dit // 30,) * 30)},
     )
     pipe = _Pipe()
-    pipe.transformer = torch.nn.Linear(2, 2, dtype = torch.bfloat16)
+    pipe.transformer = model(2, 2, dtype = torch.bfloat16)
     pipe.components = {"transformer": pipe.transformer}
     memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", cards[0].free_mib, cards[0].total_mib)
     encoders = sizes["text_encoder"][0]
@@ -94,7 +106,7 @@ def _place(
         runtime_headroom_mib = 6963,
     )
     if resident is None:
-        fits = dm._resident_dit_fits(memory, dit, 3072, other + lora_mib)
+        fits = dm._resident_dit_fits(memory, dit, peak, other + lora_mib)
         resident = dit if fits else dit // 2
     one = dataclasses.replace(
         plan,
@@ -104,7 +116,7 @@ def _place(
         resident_transformer_mib = resident,
         estimates = {
             **plan.estimates,
-            "measured_runtime_headroom_mib": 3072,
+            "measured_runtime_headroom_mib": peak,
             "lora_activation_mib": lora_mib,
         },
     )
@@ -239,6 +251,33 @@ def test_only_a_clearly_faster_second_card_earns_a_cut(monkeypatch, speeds, cut)
         assert two.layer_split is not None and decision.chosen == "layer_split"
     else:
         _assert_whole_with_parked_encoder(one, two, decision)
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+@pytest.mark.parametrize("used0", [300, 700], ids = ["idle", "display-on-card-0"])
+def test_qwen_image_21_stays_whole_on_two_12_gb_cards(monkeypatch, used0, policy):
+    # measured on two RTX 3060: cut over both, every 2048 px edit was refused; one card makes them
+    one, two, decision = _place(
+        monkeypatch,
+        _pair(12288, used0 = used0),
+        QWEN21,
+        policy,
+        model = QwenImage21Transformer2DModel,
+        peak = 2304,
+    )
+    assert one.resident_transformer_mib == 6922
+    _assert_whole_with_parked_encoder(one, two, decision)
+
+
+def test_qwen_image_21_is_not_cut_for_a_faster_card(monkeypatch):
+    # a cut denoiser cannot keep the pictures of an edit in system memory, so the edit would be refused
+    monkeypatch.setattr(mg, "_cut_reaches_a_faster_card", lambda _: True, raising = False)
+    cards = [_card(0, 12288), _card(1, 16380, name = "NVIDIA GeForce RTX 4060 Ti")]
+    qwen = dict(model = QwenImage21Transformer2DModel, peak = 2304)
+    one, two, decision = _place(monkeypatch, cards, QWEN21, **qwen)
+    _assert_whole_with_parked_encoder(one, two, decision)
+    _, other, _ = _place(monkeypatch, cards, QWEN21, peak = 2304)
+    assert other.layer_split is not None
 
 
 def test_a_radeon_pair_takes_the_same_rule(monkeypatch):
