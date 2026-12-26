@@ -3,7 +3,8 @@
 
 """Replaces bitsandbytes NF4 Linear4bit.forward with Unsloth's Triton dequant + F.linear and
 fast_gemv; from bnb 0.50 fused 4-bit GEMM shapes stay with bnb. On before 0.50, and from 0.50
-only on sm100/sm120; UNSLOTH_BNB_NF4_LINEAR=1/0 forces it, UNSLOTH_BNB_TRITON=0 disables it."""
+only on sm100/sm120, while the LoRA add (_nf4_lora_add) is on for every sm75+ card.
+UNSLOTH_BNB_NF4_LINEAR=1/0 forces it, UNSLOTH_BNB_TRITON=0 disables it."""
 
 import os
 
@@ -300,8 +301,8 @@ def _forward(self, x):
 _forward_opaque = torch._dynamo.disable(_forward)
 
 
-# From here a whole training step takes as long as with bitsandbytes' fused GEMM, which rounds before the LoRA term is
-# added (128 to 1024 rows on RTX 3090 and RTX 5060 Ti). Fewer rows are decode steps: there it is faster.
+# Fewer rows stay with bitsandbytes' faster fused GEMM, which rounds before the LoRA term is added. From here on a
+# training step takes as long without it (RTX 3090, RTX 5060 Ti).
 _LORA_ADD_MIN_ROWS = 128
 
 
@@ -353,7 +354,7 @@ _nf4_forward._unsloth_nf4_override = True
 
 
 def _lora_add_wanted():
-    """Also where bitsandbytes keeps its own forward: that one rounds the base product before the LoRA term is added."""
+    """Also on cards where bitsandbytes keeps its own forward."""
     if _LINEAR == "0" or _ROCM:
         return False
     n = torch.cuda.device_count()
