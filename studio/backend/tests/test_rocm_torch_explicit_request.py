@@ -180,6 +180,7 @@ def _wheel_route_defs(*, arch_family: bool = True, rocminfo: str = _rocminfo_stu
         _shell_function("_amd_runtime_gfx_target"),
         _shell_function("_amd_gfx_is_shadowing_integrated"),
         _shell_function("_amd_prefer_discrete_gfx"),
+        _shell_function("_amd_forced_igpu_refused"),
         _shell_function("_rocminfo_gpu_records"),
         _shell_function("_amd_ordered_gfx_devices"),
         "_ensure_rocm_probe_env() { :; }",
@@ -215,6 +216,10 @@ def _fake_rocminfo(devices: "list[str]") -> str:
 
 def _index_url(env: str, stubs: str) -> str:
     """get_torch_index_url() under a stubbed host, returning the wheel index it picks."""
+    return _index_url_run(env, stubs).stdout
+
+
+def _index_url_run(env: str, stubs: str) -> "subprocess.CompletedProcess[str]":
     script = "\n".join(
         [
             # Pin Linux x86_64: other `uname -m` values return the cpu index outright.
@@ -234,7 +239,7 @@ def _index_url(env: str, stubs: str) -> str:
         capture_output = True,
         text = True,
         env = _clean_env(),
-    ).stdout
+    )
 
 
 # Bash function definitions must be newline separated.
@@ -826,6 +831,8 @@ def _mixed_host(stack, monkeypatch, **over):
         "_probe_torch_runtime",
         lambda *a, **k: (True, True, o["torch"], "rocm" in o["torch"], ""),
     )
+    monkeypatch.setattr(stack, "_installed_torch_version_label", lambda: o["torch"])
+    monkeypatch.setattr(stack, "_torch_hip_version_on_disk", lambda: "")
     # Pin readers deliberately NOT stubbed: the env is cleared, and pin cases need the real reader.
     return o
 
@@ -1561,8 +1568,8 @@ def test_the_same_arch_on_a_version_with_a_wheel_family_is_viable(stack, monkeyp
 
 
 def test_an_arch_the_generic_wheel_lacks_still_routes_on_an_old_version(stack, monkeypatch):
-    """gfx1103 has no generic kernels at any tag, so _ensure_rocm_torch reroutes it per-arch."""
-    assert _viable_masked(stack, monkeypatch, devices = ["gfx1103"], rocm = (5, 7)) is True
+    """gfx1032 has no generic kernels at any tag, so _ensure_rocm_torch reroutes it per-arch."""
+    assert _viable_masked(stack, monkeypatch, devices = ["gfx1032"], rocm = (5, 7)) is True
 
 
 def test_the_route_test_does_not_read_the_hosts_rocm_version(stack, monkeypatch):
@@ -2168,7 +2175,7 @@ def test_an_unreadable_version_is_judged_as_the_installer_judges_it(stack, monke
     assert stack._forced_rocm_route_is_viable() is False
 
 
-@pytest.mark.parametrize("gfx", ["gfx1151", "gfx1103", "gfx1200", "gfx1201"])
+@pytest.mark.parametrize("gfx", ["gfx1151", "gfx1032", "gfx1200", "gfx1201"])
 def test_an_unreadable_version_still_serves_the_arches_that_do_install(stack, monkeypatch, gfx):
     """The narrowing control."""
     _unreadable_version_host(stack, monkeypatch, gfx)
@@ -2479,3 +2486,76 @@ def test_the_shell_probe_hides_the_amd_card_until_it_is_asked(request_set, sees_
         ]
     )
     assert _bash(script, env = _clean_env()) == ("yes" if sees_amd else "no")
+
+
+def _igpu_host(archs: "list[str]", *, nvidia: bool = True) -> str:
+    listed = " ".join(archs)
+    return "\n".join(
+        [
+            f"_has_usable_nvidia_gpu() {{ return {0 if nvidia else 1}; }}",
+            "_has_amd_rocm_gpu() { return 0; }",
+            f"_probe_amd_gfx_arch() {{ printf '%s\\n' {listed}; }}",
+            '_amd_arch_index_family_for_gfx() { case "$1" in'
+            " gfx1201) echo gfx120X-all ;; gfx1036) echo gfx103X-all ;; *) return 1 ;; esac; }",
+            f"_kfd_gfx_targets() {{ printf '%s\\n' {listed}; }}",
+            "_infer_linux_amd_gfx_arch() { :; }",
+            "_amd_gpu_present_via_pci() { return 0; }",
+            "_detect_rocm_version_tag() { echo rocm7.0; }",
+            "_amd_sole_index_arch() { :; }",
+            "_amd_agreed_index_family() { :; }",
+            "_rocm_sdk_install_hint() { echo ''; }",
+            "nvidia-smi() { echo 'CUDA Version: 13.0'; }",
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "archs, env, torch, nvidia, refused",
+    [
+        (["gfx1036"], {}, "2.13.0+cu130", True, True),
+        (["gfx1036", "gfx1201"], {"CUDA_VISIBLE_DEVICES": "0"}, "2.13.0+cu130", True, True),
+        (["gfx1036", "gfx1201"], {}, "2.13.0+cu130", True, False),
+        (["gfx1036", "gfx1201"], {"CUDA_VISIBLE_DEVICES": "1"}, "2.13.0+cu130", True, False),
+        (["gfx1036"], {"HIP_VISIBLE_DEVICES": "0"}, "2.13.0+cu130", True, False),
+        (["gfx1036"], {"ROCR_VISIBLE_DEVICES": "0"}, "2.13.0+cu130", True, False),
+        (["gfx1036"], {"UNSLOTH_ROCM_GFX_ARCH": "gfx1036"}, "2.13.0+cu130", True, False),
+        (["gfx1036"], {}, "2.11.0+rocm7.1", True, False),
+        (["gfx1036"], {}, "2.13.0+cpu", False, False),
+    ],
+    ids = [
+        "lone-igpu",
+        "cuda-mask-on-igpu",
+        "igpu-beside-dgpu",
+        "cuda-mask-on-dgpu",
+        "hip-mask",
+        "rocr-mask",
+        "declared-arch",
+        "already-rocm",
+        "apu-only",
+    ],
+)
+def test_a_forced_swap_is_refused_only_for_an_unnamed_igpu(
+    stack, monkeypatch, capsys, archs, env, torch, nvidia, refused
+):
+    """install.sh and install_python_stack.py answer alike on every host shape (#12248)."""
+    exports = " ".join(f"{k}={v}" for k, v in {"UNSLOTH_FORCE_ROCM_TORCH": "1", **env}.items())
+    shell = _index_url_run(
+        f"export {exports}; _PREV_TORCH_VER='{torch}';", _igpu_host(archs, nvidia = nvidia)
+    )
+    assert ("/whl/cu" in shell.stdout) is refused, shell.stdout
+    assert shell.stderr.count("integrated GPU gfx1036") == int(refused), shell.stderr
+
+    monkeypatch.setattr(stack, "_FORCE_IGPU_NOTED", False)
+    declared = env.get("UNSLOTH_ROCM_GFX_ARCH")
+    masks = {k: v for k, v in env.items() if k != "UNSLOTH_ROCM_GFX_ARCH"}
+    _mixed_host(
+        stack, monkeypatch, archs = archs, masks = masks, declared = declared, torch = torch, nvidia = nvidia
+    )
+    assert stack._forced_rocm_route_is_viable() is not refused
+    assert ("integrated GPU gfx1036" in capsys.readouterr().out) is refused
+
+
+def test_an_update_repairs_a_rocm_torch_that_cannot_import(stack, monkeypatch):
+    _mixed_host(stack, monkeypatch, archs = ["gfx1036"], torch = "2.11.0+rocm7.1")
+    monkeypatch.setattr(stack, "_probe_torch_runtime", lambda: (True, False, None, "", ""))
+    assert stack._forced_rocm_route_is_viable() is True

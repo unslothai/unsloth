@@ -477,16 +477,19 @@ def test_auto_keeps_cuda_when_only_the_old_marker_names_an_amd_gpu(monkeypatch, 
     assert host.has_physical_nvidia is True
 
 
-def test_force_rocm_torch_env_makes_auto_prefer_rocm(monkeypatch):
-    monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: False)
+@pytest.mark.parametrize("torch_is_rocm, follows", [(None, True), (True, True), (False, False)])
+def test_the_rocm_request_only_decides_without_an_installed_torch(
+    monkeypatch, torch_is_rocm, follows
+):
+    """The torch installers can refuse the request; llama.cpp then stays on CUDA with torch (#12248)."""
+    monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: torch_is_rocm)
     monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", " Yes ")
-    probes = _stub_amd_probe(monkeypatch, amd_present = True)
+    _stub_amd_probe(monkeypatch, amd_present = True)
 
     route = _route("auto")
 
-    assert probes == [True]
-    assert route.host.has_rocm is True
-    assert route.host.has_usable_nvidia is False
+    assert route.host.has_rocm is follows
+    assert route.host.has_usable_nvidia is not follows
 
 
 def test_explicit_cuda_ignores_rocm_torch(monkeypatch):

@@ -91,8 +91,9 @@ def _build_backend(
 FORCE = {"UNSLOTH_FORCE_ROCM_TORCH": "1"}
 
 
-def test_mixed_host_with_force_builds_hip(tmp_path):
-    assert _build_backend(tmp_path, nvidia = True, amd = True, env = FORCE) == "rocm"
+@pytest.mark.parametrize("torch, expected", [("rocm", "rocm"), ("cuda", "cuda")])
+def test_mixed_host_with_force_builds_for_the_installed_torch(tmp_path, torch, expected):
+    assert _build_backend(tmp_path, nvidia = True, amd = True, torch = torch, env = FORCE) == expected
 
 
 def test_mixed_host_with_rocm_torch_installed_builds_hip(tmp_path):
@@ -114,16 +115,20 @@ def test_mixed_host_without_force_builds_cuda(tmp_path, value):
     ],
 )
 def test_an_explicit_backend_keeps_the_rocm_torch_rule_out(tmp_path, extra):
-    assert _build_backend(tmp_path, nvidia = True, amd = True, env = {**FORCE, **extra}) == "cuda"
+    env = {**FORCE, **extra}
+    assert _build_backend(tmp_path, nvidia = True, amd = True, torch = "rocm", env = env) == "cuda"
 
 
 def test_auto_backend_still_follows_rocm_torch(tmp_path):
     env = {**FORCE, "UNSLOTH_LLAMA_CPP_BACKEND": "auto"}
-    assert _build_backend(tmp_path, nvidia = True, amd = True, env = env) == "rocm"
+    assert _build_backend(tmp_path, nvidia = True, amd = True, torch = "rocm", env = env) == "rocm"
 
 
 def test_mixed_host_without_hipcc_falls_back_to_cuda_not_cpu(tmp_path):
-    assert _build_backend(tmp_path, nvidia = True, amd = True, hipcc = False, env = FORCE) == "cuda"
+    assert (
+        _build_backend(tmp_path, nvidia = True, amd = True, torch = "rocm", hipcc = False, env = FORCE)
+        == "cuda"
+    )
 
 
 @pytest.mark.parametrize(
@@ -136,4 +141,4 @@ def test_mixed_host_without_hipcc_falls_back_to_cuda_not_cpu(tmp_path):
 )
 @pytest.mark.parametrize("env", [{}, FORCE])
 def test_single_vendor_hosts_are_unchanged(tmp_path, nvidia, amd, expected, env):
-    assert _build_backend(tmp_path, nvidia = nvidia, amd = amd, env = env) == expected
+    assert _build_backend(tmp_path, nvidia = nvidia, amd = amd, torch = "rocm", env = env) == expected

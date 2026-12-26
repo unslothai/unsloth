@@ -3197,6 +3197,31 @@ def _amd_hardware_is_corroborated() -> bool:
     return _linux_amd_display_device_present()
 
 
+_FORCE_IGPU_NOTED = False
+
+
+def _forced_rocm_target_is_refused(target: str) -> bool:
+    """No forced swap off CUDA onto an integrated GPU nobody named (#12248); torch that is already ROCm stays."""
+    global _FORCE_IGPU_NOTED
+    if target not in _SHADOWING_INTEGRATED_GFX or not _has_usable_nvidia_gpu():
+        return False
+    _names = ("UNSLOTH_ROCM_GFX_ARCH", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+    if any((os.environ.get(_name) or "").strip() for _name in _names):
+        return False
+    # Off disk: a ROCm torch that cannot import still needs the ROCm repair.
+    if _torch_hip_version_on_disk() or "rocm" in _installed_torch_version_label().lower():
+        return False
+    if not _FORCE_IGPU_NOTED:
+        _FORCE_IGPU_NOTED = True
+        _safe_print(
+            f"   UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU {target}, "
+            f"so CUDA PyTorch stays for the NVIDIA GPU. Set HIP_VISIBLE_DEVICES to the AMD GPU to "
+            f"use (it also has to be set at launch), or UNSLOTH_ROCM_GFX_ARCH={target} for the "
+            f"integrated one."
+        )
+    return True
+
+
 def _forced_rocm_route_is_viable() -> bool:
     """Forced ROCm swap needs a wheel route (_gfx_has_a_wheel_route), not presence/rocminfo:
     runtime-less AMD cards get per-arch wheels on pure-AMD hosts; rocminfo differs beside NVIDIA."""
@@ -3222,7 +3247,7 @@ def _forced_rocm_route_is_viable() -> bool:
         return False
     if _target is not None:
         # Keyed on the SELECTED target: _miscomputing_arch_host needs every arch bad, a mask can pick one.
-        if _target in _ROCM_MISCOMPUTING_GFX:
+        if _target in _ROCM_MISCOMPUTING_GFX or _forced_rocm_target_is_refused(_target):
             return False
         # Below ROCm 6.0 no generic tag resolves; ask _ensure_rocm_torch's version-independent arms.
         _raw_ver = _detect_rocm_version()

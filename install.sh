@@ -4882,8 +4882,18 @@ _amd_prefer_discrete_gfx() {
     printf '%s' "$_apdg_pick"
 }
 
+# No forced swap off CUDA onto an integrated GPU nobody named (#12248); torch that is already ROCm stays.
+# Mirrors _forced_rocm_target_is_refused in install_python_stack.py.
+_amd_forced_igpu_refused() {
+    _amd_gfx_is_shadowing_integrated "$1" && _rocm_torch_explicitly_requested || return 1
+    [ -z "${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}" ] || return 1
+    case "${_PREV_TORCH_VER:-}" in *rocm*) return 1 ;; esac
+    _has_usable_nvidia_gpu
+}
+
 _amd_request_has_a_wheel_route() {
     _AMD_REQUEST_TARGET_GFX=""
+    _AMD_REFUSED_IGPU=""
     # Only a probe-resolved target may clear a safety gate; a declared one just routes.
     _AMD_REQUEST_TARGET_SOURCE=""
     _amd_visible_masks_select_no_gpu && return 1
@@ -4945,6 +4955,10 @@ _amd_request_has_a_wheel_route() {
     _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
     [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
+    if _amd_forced_igpu_refused "$_arwr_sel"; then
+        _AMD_REFUSED_IGPU="$_arwr_sel"
+        return 1
+    fi
     _AMD_REQUEST_TARGET_GFX="$_arwr_sel"
     _AMD_REQUEST_TARGET_SOURCE=probe
     return 0
@@ -5877,6 +5891,9 @@ get_torch_index_url() {
         echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
         echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
+    elif [ -n "${_AMD_REFUSED_IGPU:-}" ]; then
+        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU $_AMD_REFUSED_IGPU, so CUDA PyTorch stays for the NVIDIA GPU." >&2
+        echo "[INFO] Set HIP_VISIBLE_DEVICES to the AMD GPU to use (it also has to be set at launch), or UNSLOTH_ROCM_GFX_ARCH=$_AMD_REFUSED_IGPU for the integrated one." >&2
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
         case "$(uname -m)" in
