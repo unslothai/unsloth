@@ -12779,8 +12779,9 @@ def _get_workdir(session_id: str | None = None) -> str:
                 os.chmod(workdir, 0o700)
             except OSError:
                 pass
-        _workdirs[key] = workdir
-    return _workdirs[key]
+        # Returned from here, as another call of this chat may drop the entry again.
+        _workdirs[key] = cached = workdir
+    return cached
 
 
 def get_sandbox_workdir(session_id: str | None = None) -> str:
