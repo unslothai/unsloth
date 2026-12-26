@@ -3030,6 +3030,22 @@ def _convert_into_gguf_directory(
     return moved_files, is_vlm_update
 
 
+_MMPROJ_SUFFIX = re.compile(r"-mmproj(-\d{5}-of-\d{5})?\.gguf$", re.IGNORECASE)
+
+
+def _prefix_mmproj_names(files):
+    """`X-mmproj.gguf` -> `mmproj-X.gguf`: LM Studio only pairs a projector whose name starts with `mmproj`."""
+    renamed = []
+    for path in files:
+        head, name = os.path.split(path)
+        if _MMPROJ_SUFFIX.search(name) and os.path.isfile(path):
+            dst = os.path.join(head, "mmproj-" + _MMPROJ_SUFFIX.sub(r"\1.gguf", name))
+            _place_gguf_output(path, dst)
+            path = dst
+        renamed.append(path)
+    return renamed
+
+
 def _transient_gguf_names(text_files, gguf_directory):
     """Unused names in `gguf_directory` for a throwaway intermediate whose own name is taken. One
     marker for every shard, ahead of the `-0000k-of-0000n` suffix llama-quantize finds the rest by."""
@@ -3627,6 +3643,9 @@ def save_to_gguf(
     else:
         print("Unsloth: GPT-OSS model - skipping additional quantizations")
         want_full_precision = True
+
+    if is_vlm:
+        all_saved_locations = _prefix_mmproj_names(all_saved_locations)
 
     print(f"Unsloth: All GGUF conversions completed successfully!")
     print(f"Generated files: {all_saved_locations}")
@@ -7104,7 +7123,8 @@ def unsloth_push_to_hub_gguf(
                 quant_suffix = (
                     original_name.split(".", 1)[1] if "." in original_name else original_name
                 )
-                proper_name = f"{model_name}.{quant_suffix}"
+                prefix = "mmproj-" if original_name.startswith("mmproj-") else ""
+                proper_name = f"{prefix}{model_name}.{quant_suffix}"
             else:
                 proper_name = original_name.replace(os.path.basename(save_directory), model_name)
             operations.append(
