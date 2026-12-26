@@ -147,6 +147,28 @@ def test_a_slow_encode_that_reaches_layers_is_not_cut_short(loaded, monkeypatch)
     assert len(embeddings._st_encode(["x"], model_name = "org/embedder")) == 1
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_each_layer_is_a_sign_of_life(monkeypatch, device):
+    torch = pytest.importorskip("torch")
+
+    class _Encoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.device = torch.device(device)
+            self.layers = torch.nn.ModuleList([torch.nn.Identity(), torch.nn.Identity()])
+
+        def forward(self, x):
+            for layer in self.layers:
+                x = layer(x)
+            return x
+
+    model = _Encoder()
+    embeddings._let_forks_wait(model)
+    monkeypatch.setattr(embeddings, "_encode_alive_at", 0.0)
+    model.forward(torch.zeros(1))
+    assert embeddings._encode_alive_at > 0.0
+
+
 def test_an_encode_waits_for_a_load_ahead_of_it(loaded, monkeypatch):
     monkeypatch.setattr(embeddings.config, "EMBED_REQUEST_TIMEOUT_S", 0.2)
     loading = threading.Event()

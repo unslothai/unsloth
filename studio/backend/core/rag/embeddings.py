@@ -616,6 +616,10 @@ def _before_layer(*_) -> None:
 
 
 def _let_forks_wait(model) -> None:
+    for module in model.modules() if hasattr(model, "modules") else ():
+        if type(module).__name__ == "ModuleList":
+            for layer in module:
+                layer.register_forward_pre_hook(_before_layer)
     forward = getattr(model, "forward", None)
     if forward is None or getattr(getattr(model, "device", None), "type", "cpu") != "cpu":
         return
@@ -626,10 +630,6 @@ def _let_forks_wait(model) -> None:
             return forward(*args, **kwargs)
 
     model.forward = gated
-    for module in model.modules() if hasattr(model, "modules") else ():
-        if type(module).__name__ == "ModuleList":
-            for layer in module:
-                layer.register_forward_pre_hook(_before_layer)
 
 
 def _get(model_name: str | None = None):
