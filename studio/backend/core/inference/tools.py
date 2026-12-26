@@ -10251,12 +10251,11 @@ def _memory_watchdog(
 
 
 def _end_tool_first(pid) -> None:
-    """Out of memory, the Linux kernel ends the program with the highest score: make that the tool's, not Studio or the
-    model server. What it starts later inherits the mark, what it has already started gets its own."""
+    """Mark the program and its existing descendants for the OOM killer; later forks inherit the mark."""
     programs = [(pid, os.getpid())]
     for pid, parent in programs:
         try:
-            # Stays with this program: once it is gone its files fail, even if its id is used again.
+            # Pins this process: a reused pid is never marked in its place.
             program = os.open(f"/proc/{pid}", os.O_RDONLY)
         except OSError:
             continue
@@ -10282,8 +10281,7 @@ def _end_tool_first_again(proc) -> None:
 
 
 def _cap_tool_memory(proc, pgid, sandboxed: bool) -> None:
-    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere.
-    On Linux it marks the program for the kernel and notes the kernel's count for _killed_note."""
+    """The sandbox memory limit where RLIMIT_AS does not work: a job memory limit on Windows, a watchdog elsewhere."""
     if sys.platform == "linux":
         _end_tool_first(proc.pid)
         again = threading.Timer(0.1, _end_tool_first_again, (proc,))

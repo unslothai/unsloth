@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Out of memory, the Linux kernel must end a tool's program, not Studio or the model server."""
-
 import builtins
 import os
 from pathlib import Path
@@ -21,7 +19,7 @@ from core.inference import tool_tasks, tools
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason = "a mark for the Linux kernel")
 
-# The program itself, then one it starts. The sleep: Studio writes the mark after the start.
+# Sleeps so Studio's mark is written before the program reads it.
 SHELL = "sleep 1; read a < /proc/self/oom_score_adj; echo own $a; sh -c 'read a < /proc/self/oom_score_adj; echo child $a'"
 PYTHON = f"import subprocess, time\ntime.sleep(1)\nprint('own', open('/proc/self/oom_score_adj').read(), flush = True)\nsubprocess.run(['sh', '-c', {SHELL.split('echo own $a; ')[1]!r}])"
 
@@ -81,7 +79,6 @@ def test_what_has_already_started_ends_first():
 
 @linux_only
 def test_a_program_studio_did_not_start_is_not_marked():
-    # What /proc shows when an id was used again, or belongs to another container.
     proc = subprocess.Popen(
         ["sh", "-c", "sleep 60 & echo $!; wait"], stdout = subprocess.PIPE, text = True
     )
