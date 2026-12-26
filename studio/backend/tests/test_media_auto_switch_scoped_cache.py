@@ -71,7 +71,7 @@ def planner(monkeypatch):
     monkeypatch.setattr(locality, "_SEARCHES", {})
     dit = {None: 20, "int8": 20, "fp8": 0}
     te = {None: 67, "int8": 0}
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *a: None)
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner(dit, te, seen)])
     return dit, te, seen
 
