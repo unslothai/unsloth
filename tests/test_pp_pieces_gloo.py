@@ -131,7 +131,7 @@ def _stage(**more):
 def test_later_batches_keep_the_rows_of_a_micro_batch():
     from unsloth.models.pp_env import resolve_microbatches
 
-    stage = _stage(_unsloth_pieces = (2, 2, 100))
+    stage = _stage(_unsloth_pieces = (2, 2, 100, 200))
     assert [resolve_microbatches(stage, rows)[0] for rows in (4, 2, 1, 3, 8)] == [2, 1, 1, 3, 4]
     stage.env_layout.microbatches = 4
     assert resolve_microbatches(stage, 4) == (4, 0)
@@ -168,6 +168,57 @@ def test_the_longest_row_of_the_dataset_must_fit(lengths, max_length, want, monk
     monkeypatch.setattr(pp_pieces, "_tokens_that_fit", lambda stage, config: 1 << 40)
     pp_pieces.plan_pieces(trainer, stage, 9000)  # decided once
     assert pp_env.resolve_microbatches(stage, 4)[0] == want
+
+
+def test_a_second_trainer_on_the_model_plans_for_its_own_rows(monkeypatch):
+    import torch.distributed as dist
+    from datasets import Dataset
+    from unsloth.models import pp_env, pp_pieces
+
+    monkeypatch.setattr(dist, "all_reduce", lambda *a, **k: None)
+    monkeypatch.setattr(pp_pieces, "_applies", lambda stage: True)
+    monkeypatch.setattr(pp_pieces, "_tokens_that_fit", lambda stage, config: 900)
+    monkeypatch.setattr(pp_env, "_comm_device", lambda stage: torch.device("cpu"))
+    parts = types.SimpleNamespace(decoder = None, layers = [torch.nn.Linear(8, 8)])
+    stage = _stage(parts = parts, start = 0, end = 1, group = None)
+
+    def trainer(tokens):
+        data = Dataset.from_dict({"input_ids": [[1] * tokens] * 8})
+        args = types.SimpleNamespace(per_device_train_batch_size = 4, max_length = 2048)
+        return types.SimpleNamespace(args = args, model = None, train_dataset = data, eval_dataset = None)
+
+    short, long = trainer(100), trainer(800)
+    for one, want in ((short, 1), (long, 4), (short, 1)):
+        pp_pieces.plan_pieces(one, stage, 100)
+        assert pp_env.resolve_microbatches(stage, 4)[0] == want
+
+
+@pytest.mark.parametrize("one_step", [True, False])
+@pytest.mark.parametrize("packs", [True, False])
+@pytest.mark.parametrize("pieces, rows", [(1, 2), (2, 1)])
+def test_documents_stay_within_the_memory_that_was_checked(
+    pieces, rows, packs, one_step, monkeypatch
+):
+    """Two packed rows of 2048 tokens. Documents that cannot be packed are padded to the longest of them."""
+    from unsloth.models import pp_env
+
+    monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: packs)
+    ids = torch.ones(1, 1500, dtype = torch.long)
+    lengths = [1500, 1500] + [109] * 10
+    documents = [(n, ids[:, :n], ids[:, :n], {}) for n in lengths]
+
+    def largest(stage):
+        _, per_mb, plan, packed = pp_env._window_rows(stage, [documents], one_step = one_step)
+        if packed is not None:
+            return packed[1], packed[0]
+        return max(per_mb * lengths[start] for start, _, _ in plan), None
+
+    held = rows * 2048
+    tokens, m = largest(_stage(_unsloth_pieces = (pieces, rows, 10**6, held)))
+    if packs:
+        assert m == pieces and tokens <= held  # still as few as planned
+    else:
+        assert tokens <= max(held, largest(_stage())[0])
 
 
 def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():

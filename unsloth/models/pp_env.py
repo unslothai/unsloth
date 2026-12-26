@@ -14,7 +14,7 @@ import types
 import torch
 import torch.nn as nn
 
-from .pp_pieces import launch_tokens, plan_pieces, planned_pieces
+from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
     "pipeline_parallel_env_apply",
@@ -1532,6 +1532,7 @@ def _window_rows(
             )
     rows.sort(key = lambda r: -r[0])  # stable: equal lengths keep the window's order
     lengths = [r[0] for r in rows]
+    width = None
     dp, _, mesh = _dp_info(stage)
     if documents:
         # Replicas pack different numbers of documents: all plan with the largest.
@@ -1540,9 +1541,13 @@ def _window_rows(
             dist.all_reduce(most, op = dist.ReduceOp.MAX, group = mesh.get_group())
             documents = int(most[0])
         layout = getattr(stage, "env_layout", None)
-        m0 = int((layout.microbatches if layout is not None else None) or stage.n_microbatches)
-        m0 = planned_pieces(stage, None, m0)
+        default = int((layout.microbatches if layout is not None else None) or stage.n_microbatches)
+        m0 = planned_pieces(stage, None, default)
         per_mb = -(-documents // m0)
+        held = planned_tokens(stage)
+        if held:  # documents that cannot be packed are all padded to the longest
+            width = min(per_mb * lengths[0], held)
+            per_mb = max(min(per_mb, held // lengths[0]), -(-documents // default))
     else:
         first = window[0][0].shape[0]
         m0, pad0 = resolve_microbatches(stage, first)
@@ -1586,7 +1591,7 @@ def _window_rows(
         and _dp_agree(stage, _plain_rows(rows), 0)
     ):
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
-        best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch)
+        best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
         if best is not None and best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
@@ -1745,13 +1750,14 @@ def _pack_plan(
     floor,
     cap,
     launch = 0,
+    limit = None,
 ):
     """(cost, m, width, bin of each length) or None; cost is (max(m, floor) + p - 1) x (width + launch) as in
-    _fold_plan."""
+    _fold_plan. limit: the largest width (default: per_mb documents of the longest)."""
     if not lengths:
         return None
     total, longest = sum(lengths), lengths[0]
-    limit = max(per_mb * longest, longest)
+    limit = max(limit or per_mb * longest, longest)
     best = None
     for m in range(1, len(lengths) + 1):
         if cap is not None and m > max(cap, floor):
@@ -2435,6 +2441,7 @@ def pp_trainer_setup(trainer):
     )
 
     stage = _stage_of(trainer.model)
+    forget_pieces(stage)
     dp, dp_rank, _ = _dp_info(stage)
     accelerator = trainer.accelerator
     if not trainer.__dict__.get("_unsloth_tensor_parallel"):

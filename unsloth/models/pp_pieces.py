@@ -3,10 +3,9 @@
 
 """How many micro-batches a pipeline parallel step runs as (UNSLOTH_PP_MICROBATCHES unset).
 
-More micro-batches let the stages overlap, but each one launches every layer again. Measured on two RTX 3090, 4 rows:
-Qwen4 takes 0.27 s with one micro-batch and 0.42 s with four (up to 600 tokens), 0.48 / 0.46 / 0.52 s with 1 / 2 / 4
-(up to 1900). The count is chosen once, before the first step, because a change later compiles the layers again: from
-the usual row length of the dataset, and only if a micro-batch of its longest rows fits the free memory of every stage."""
+More micro-batches let the stages overlap, but each one launches every layer again. Chosen once per trainer, before its
+first step (a later change compiles the layers again), from the usual row length of the dataset; a micro-batch of its
+longest rows must fit the free memory of every stage."""
 
 import torch
 
@@ -72,7 +71,7 @@ def _usable_bytes(stage):
 
 def _tokens_that_fit(stage, config):
     """Tokens of one micro-batch the free memory takes for sure: 256 values of the hidden size per token in one layer
-    (the copies above needed up to 200), the logits where the loss needs them whole, gradients and optimizer state."""
+    (measured: up to 200), the logits where the loss needs them whole, gradients and optimizer state."""
     from .pp_native import _is_causal_lm_loss
 
     inner = stage.parts.inner
@@ -104,11 +103,12 @@ def plan_pieces(
     length,
     batches = 1,
 ):
-    """Before the first training step, alike on every stage: the micro-batches of each batch from now on. `batches` of
+    """Before a trainer's first step, alike on every stage: the micro-batches of each batch from now on. `batches` of
     them make one step (gradient accumulation)."""
-    if _PLAN in stage.__dict__:
+    stage.__dict__[_PLAN] = trainer.__dict__.get(_PLAN)
+    if _PLAN in trainer.__dict__:
         return
-    stage.__dict__[_PLAN] = None
+    trainer.__dict__[_PLAN] = None
     if not _applies(stage):
         return
     import torch.distributed as dist
@@ -134,7 +134,8 @@ def plan_pieces(
     ]
     if each and usual and longest and counts:
         m = pieces_worth(each * usual * rows, counts, stage.num_stages, batches)
-        stage.__dict__[_PLAN] = (m, rows // m, int(1 / each))
+        plan = (m, rows // m, int(1 / each), int(rows // m * longest))
+        stage.__dict__[_PLAN] = trainer.__dict__[_PLAN] = plan
 
 
 def planned_pieces(stage, rows, default):
@@ -143,7 +144,7 @@ def planned_pieces(stage, rows, default):
     plan = stage.__dict__.get(_PLAN)
     if not plan:
         return default
-    count, most, _ = plan
+    count, most = plan[:2]
     if rows is None:
         return min(count, default)
     return next((m for m in range(1, default + 1) if rows % m == 0 and rows // m <= most), default)
@@ -154,3 +155,14 @@ def launch_tokens(stage):
     batches (0: the default count stays)."""
     plan = stage.__dict__.get(_PLAN)
     return plan[2] if plan else 0
+
+
+def planned_tokens(stage):
+    """Tokens one micro-batch was checked to hold (0: nothing was planned)."""
+    plan = stage.__dict__.get(_PLAN)
+    return plan[3] if plan else 0
+
+
+def forget_pieces(stage):
+    """A new trainer brings its own rows."""
+    stage.__dict__.pop(_PLAN, None)
