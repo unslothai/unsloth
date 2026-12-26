@@ -35,6 +35,7 @@ class _Pushes:
         token = None,
         tags = None,
     ):
+        """patch_saving_functions copies this docstring."""
         self.uploads.append(repo_id)
 
 
