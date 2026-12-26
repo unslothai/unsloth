@@ -3919,6 +3919,9 @@ const Composer: FC<{
   const composerAttachmentSignature = useAuiState(({ composer }) =>
     composer.attachments.map((attachment) => attachment.id).join(","),
   );
+  const composerHasFiles = useAuiState(({ composer }) =>
+    composer.attachments.some(({ file }) => draftPasteOf(file) === undefined),
+  );
   const hasPendingAudio = useChatRuntimeStore((s) =>
     Boolean(s.pendingAudioName),
   );
@@ -4485,6 +4488,7 @@ const Composer: FC<{
     incognito || threadListItemRemoteId ? null : draftThreadId,
     shareDraft,
     composerText + composerAttachmentSignature,
+    composerHasFiles,
   );
   useSentDraftMemoryOff(
     incognito || !threadListItemRemoteId ? null : draftKey,

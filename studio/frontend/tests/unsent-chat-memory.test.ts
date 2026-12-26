@@ -47,7 +47,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
         "../utils/draft-files": { draftFiles: async () => (await reading, savedFiles) },
       })
     : {};
-  const box = { incognito: false, threadListItemRemoteId: undefined as string | undefined, draftThreadId: "", composerText: "", composerAttachmentSignature: "" };
+  const box = { incognito: false, threadListItemRemoteId: undefined as string | undefined, draftThreadId: "", composerText: "", composerAttachmentSignature: "", composerHasFiles: false };
   let compare = false;
   const Box = () => {
     const draftKey = compare && !share ? drafts.composerDraftKey(drafts.NEW_COMPARE_DRAFT_ID) : key();
@@ -80,11 +80,13 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
     chat.getState().setIncognito(temporary);
     if (!thread && !back) chat.getState().setActiveThreadId(null);
     chat.getState().setActiveProjectId(project);
+    if ((thread ?? link ?? drafts.NEW_CHAT_DRAFT_ID) !== box.draftThreadId) box.composerHasFiles = false;
     Object.assign(box, { incognito: temporary, threadListItemRemoteId: thread, draftThreadId: thread ?? link ?? drafts.NEW_CHAT_DRAFT_ID });
     await settle();
     // The text of the chat before stays on screen for a moment.
     box.composerText = temporary ? "" : drafts.latestDraft(key());
     box.composerAttachmentSignature = temporary || (thread && !share) ? "" : drafts.latestPasteDraft(pasteKey()).join() + savedFiles.map((file) => file.name).join();
+    box.composerHasFiles = !temporary && !thread && !link && savedFiles.length > 0;
     await settle();
     if (thread) chat.getState().setActiveThreadId(thread);
     await settle();
@@ -103,6 +105,16 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
       await settle();
       box.composerText = drafts.latestDraft(key());
       await settle();
+    },
+    // The box is emptied right after the switch, unless the draft goes along into a project.
+    leaveLink: async (fileStays: boolean) => {
+      box.draftThreadId = drafts.NEW_CHAT_DRAFT_ID;
+      const settled = settle();
+      chat.getState().setActiveThreadId(null);
+      box.composerText = drafts.latestDraft(key());
+      box.composerHasFiles = fileStays;
+      if (!fileStays) box.composerAttachmentSignature = "";
+      await settled;
     },
     settle,
     store: chat.getState,
@@ -147,6 +159,7 @@ async function openTab({ share = false, ...start }: { link?: string; thread?: st
       savedFiles = file ? [new File(["x"], file)] : [];
       box.composerText = text;
       box.composerAttachmentSignature = `${paste ?? ""}${file ?? ""}`;
+      box.composerHasFiles = file !== undefined;
       await settle();
     },
   };
@@ -883,3 +896,50 @@ for (const closed of [false, true]) {
     assert.equal((await openTab()).isOff(), true);
   });
 }
+
+for (const on of [true, false]) {
+  test(`a file added with Memory off keeps it off when sharing is switched ${on ? "on" : "off"} and other text comes in`, async () => {
+    for (const off of [true, false]) {
+      installLocalStorageFake();
+      const tab = await openTab({ share: !on });
+      await tab.setShare(on);
+      await tab.write({ text: "Written with Memory on" });
+      const other = await openTab({ share: !on });
+      await other.switchMemory(off);
+      await other.write({ file: "lease.pdf" });
+      await other.setShare(on);
+      assert.deepEqual([other.text(), other.isOff()], ["Written with Memory on", off]);
+      await other.type("Written with Memory on, and more");
+      assert.equal(other.isOff(), off);
+      assert.equal((await openTab({ share: on })).isOff(), off);
+    }
+  });
+}
+
+test("text and pastes that stay behind when sharing is switched leave their choice there", async () => {
+  for (const waiting of [{ text: "Something private" }, { paste: "A private page" }] satisfies Waiting[]) {
+    installLocalStorageFake();
+    const tab = await openTab();
+    await tab.write({ text: "Written with Memory on" });
+    const other = await openTab({ share: true });
+    await other.switchMemory(true);
+    await other.write(waiting);
+    await other.setShare(false);
+    assert.deepEqual([other.text(), other.isOff()], ["Written with Memory on", false]);
+    await other.setShare(true);
+    assert.equal(other.isOff(), true);
+  }
+});
+
+test("a file goes along with Memory off from a link's chat into a project, but not when the box is emptied", async () => {
+  for (const stays of [true, false]) {
+    installLocalStorageFake();
+    const tab = await openTab();
+    await tab.write({ text: "Written with Memory on" });
+    await tab.show({ link: "query-1" });
+    await tab.switchMemory(true);
+    await tab.write({ file: "lease.pdf" });
+    await tab.leaveLink(stays);
+    assert.equal(tab.isOff(), stays);
+  }
+});

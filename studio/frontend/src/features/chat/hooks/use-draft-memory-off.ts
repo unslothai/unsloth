@@ -20,12 +20,13 @@ export function returnDraftMemoryOff(key: string): void {
 }
 
 /** Memory turned off for an unsent chat comes back with the text, pastes or files that wait in it. */
-export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, content: string): void {
+export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, content: string, hasFiles: boolean): void {
   const choices = useChatRuntimeStore((s) => s.draftMemoryOff);
   // Each opened chat ends the choice in the store.
   const opened = useChatRuntimeStore((s) => s.activeThreadEpoch);
   const shown = useRef<string | null>(null);
   const reading = useRef<Reading | null>(null);
+  const filesOffBefore = useRef(false);
   useEffect(
     () => () => {
       shown.current = null;
@@ -46,6 +47,14 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     const same = shown.current === chat;
     shown.current = chat;
     const run = reading.current;
+    // Another slot brings its own text and pastes, but the box keeps its files unless another chat opened.
+    const filesStayed = filesOffBefore.current && hasFiles;
+    filesOffBefore.current = !same && !filesStayed && hasFiles && choices.includes("");
+    if (key && filesStayed) {
+      reading.current = null;
+      returnDraftMemoryOff(key);
+      return;
+    }
     if (same) {
       const off = choices.includes("");
       if (run && choices !== run.choices) reading.current = null;
@@ -81,7 +90,7 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
       keepDraftMemoryOff(key, left);
       restore(left);
     });
-  }, [draftId, key, content, choices, opened]);
+  }, [draftId, key, content, hasFiles, choices, opened]);
 }
 
 /** A saved chat or Compare can send a draft that keeps its choice for a new chat, which ends the choice. */
