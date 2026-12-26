@@ -6,6 +6,7 @@ from ._utils import (
     is_bfloat16_supported,
     is_vLLM_available,
     HAS_FLASH_ATTENTION,
+    block_swap_takes_torchao,
     HAS_FLASH_ATTENTION_SOFTCAPPING,
     USE_MODELSCOPE,
     get_transformers_model_type,
@@ -2157,16 +2158,19 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        # The llama path reads offloaded layers as dense or bnb 4-bit; FastModel keeps packed GGUF and FP4 formats.
+        # The llama path reads offloaded layers as dense or bnb 4-bit; FastModel keeps packed GGUF, FP4 and torchao FP8.
         _offload_requested = bool(kwargs.get("offload_layers") or kwargs.get("block_swap_layers"))
         _gguf_packed_offload = _gguf_packed and _offload_requested
         _onthefly_fp4_offload = bool(onthefly_fp4_active()) and _offload_requested
+        _torchao_offload = _offload_requested and not fast_inference and block_swap_takes_torchao()
+        _fp8_offload = _torchao_offload and load_in_fp8 not in (None, False)
         if (
             load_in_8bit
             or full_finetuning
             or qat_scheme is not None
             or _gguf_packed_offload
             or _onthefly_fp4_offload
+            or _fp8_offload
         ):
             delegated, tokenizer = FastModel.from_pretrained(
                 on_model_resolved = on_model_resolved,
@@ -2205,7 +2209,7 @@ class FastLanguageModel(FastLlamaModel):
                 **_gguf_dense,
                 **kwargs,
             )
-            if (_gguf_packed_offload or _onthefly_fp4_offload) and not (
+            if (_gguf_packed_offload or _onthefly_fp4_offload or _fp8_offload) and not (
                 load_in_8bit or full_finetuning or qat_scheme is not None
             ):
                 # FastBaseModel.get_peft_model would leave the tokenizer left padded.
@@ -2808,6 +2812,9 @@ class FastLanguageModel(FastLlamaModel):
         if modelscope_pending_download is not None:
             snapshot_download(modelscope_pending_download)
 
+        _torchao_offload = _torchao_offload and _loaded_quant_method(model_config) == "torchao"
+        if _torchao_offload:
+            model_type = None
         if model_type == "llama":
             scaling_type = None
             if getattr(model_config, "rope_scaling", None) is not None:
@@ -2911,6 +2918,8 @@ class FastLanguageModel(FastLlamaModel):
                 **_gguf_dense,
                 **kwargs,
             )
+            if _torchao_offload:
+                delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
 
         use_gradient_checkpointing = apply_unsloth_gradient_checkpointing(
@@ -5061,6 +5070,9 @@ class FastModel(FastBaseModel):
         from .moe_router_aux import install_statistics_load_balancing_loss
 
         install_statistics_load_balancing_loss(model)
+        if text_only and not (text_only_decoder or fast_inference or full_finetuning):
+            from .media_towers import keep_media_towers_in_ram
+            keep_media_towers_in_ram(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 

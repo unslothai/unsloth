@@ -8,18 +8,27 @@ import type {
   PendingAttachment,
 } from "@assistant-ui/react";
 
+type ReadableAdapter = AttachmentAdapter & { read?: AttachmentAdapter["send"] };
+type ReadableAttachment = PendingAttachment & { read?: () => Promise<CompleteAttachment> | undefined };
+
 const cancelledAdds = new WeakSet<File>();
+
+export async function readAttachment(attachment: PendingAttachment): Promise<CompleteAttachment> {
+  const complete = await (attachment as ReadableAttachment).read?.();
+  if (!complete?.content.length) throw new Error(attachment.name);
+  return { ...complete, original: undefined } as CompleteAttachment;
+}
 
 export function wasAttachmentAddCancelled(file: File): boolean {
   return cancelledAdds.has(file);
 }
 
 export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
-  private readonly delegate: AttachmentAdapter;
+  private readonly delegate: ReadableAdapter;
   private readonly captureCurrent: () => () => boolean;
 
   constructor(
-    delegate: AttachmentAdapter,
+    delegate: ReadableAdapter,
     captureCurrent: () => () => boolean,
   ) {
     this.delegate = delegate;
@@ -60,7 +69,7 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
             cancel();
             return;
           }
-          yield attachment;
+          yield this.readable(attachment);
         }
       } else {
         last = await result;
@@ -68,7 +77,7 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
           cancel();
           return;
         }
-        yield last;
+        yield this.readable(last);
       }
       if (!isCurrent()) cancel();
     } catch (error) {
@@ -86,11 +95,18 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
     }
   }
 
+  // Carried by the attachment: its file can sit in several chats, each with an adapter that read its own copy.
+  private readable(attachment: PendingAttachment): ReadableAttachment {
+    return this.delegate.read ? { ...attachment, read: () => this.delegate.read?.(attachment) } : attachment;
+  }
+
   remove(attachment: Attachment): Promise<void> {
     return this.delegate.remove(attachment);
   }
 
   send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    return this.delegate.send(attachment);
+    const sent: ReadableAttachment = { ...attachment };
+    delete sent.read;
+    return this.delegate.send(sent);
   }
 }

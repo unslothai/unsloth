@@ -711,6 +711,16 @@ def test_training_moves_the_server_only_when_its_placement_changes(
     assert len(fake.starts) == (3 if gpu_visible else 1)
 
 
+def test_dictation_starts_on_the_cpu_when_the_vulkan_build_finds_no_gpu(fake, side, monkeypatch):
+    monkeypatch.setattr(
+        srv, "select_backend", lambda binary, force_cpu: "cpu" if force_cpu else "vulkan"
+    )
+    monkeypatch.setattr(stt, "runtime_runs_on_cpu", lambda: True)
+    side.transcribe(wav_bytes(), QWEN3, "en")
+    side.transcribe(wav_bytes(), QWEN3, "en")
+    assert [s["backend"] for s in fake.starts] == ["cpu"] and side.device == "cpu"
+
+
 def test_a_device_less_load_follows_the_saved_voice_setting(fake, side, monkeypatch, tmp_path):
     from storage import studio_db
 

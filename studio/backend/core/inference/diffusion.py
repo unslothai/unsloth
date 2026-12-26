@@ -428,6 +428,7 @@ from .diffusion_speed import (
     settle_compile_fallback,
     snapshot_backend_flags,
 )
+from .diffusion_load_stop import stops_between_layers
 from .diffusion_offload_prefetch import cross_forward_render, cross_forward_step
 from .diffusion_vae_fp16 import enable_fp16_vae_decode
 from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
@@ -12318,6 +12319,7 @@ class DiffusionBackend:
     @_with_supplied_components
     @vram_budget_scope("image", load = True)
     @te_preload_scoped_load
+    @stops_between_layers(lambda self, token: self._raise_if_load_cancelled(token))
     def load_pipeline(
         self,
         repo_id: str,
@@ -15816,6 +15818,7 @@ class DiffusionBackend:
                             logger = logger,
                         )
                     except Exception as exc:  # noqa: BLE001 - optional lever: stock modules stay
+                        self._raise_if_load_cancelled(_load_token)
                         logger.warning("diffusion.adaln_precompute: not installed: %s", exc)
                     try:
                         from .diffusion_ref_preprocess import install as install_ref_preprocess

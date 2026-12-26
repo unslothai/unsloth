@@ -72,7 +72,9 @@ export const ACCOUNT_CHROME_KEYS = new Set([
 export const ACCOUNT_CHROME_PREFIXES = [
   "unsloth_web_update_dismissed:",
 ] as const;
+export const TEMPORARY_CHAT_PREFIX = "unsloth_temporary_chat:";
 export const ACCOUNT_KEYED_PREFIXES = [
+  TEMPORARY_CHAT_PREFIX,
   "unsloth_scheduled_tasks_seen:",
   "unsloth_scheduled_tasks_unseen:",
   "unsloth_model_picker_intro_dismissed:",
