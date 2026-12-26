@@ -3034,7 +3034,7 @@ _MMPROJ_SUFFIX = re.compile(r"-mmproj(-\d{5}-of-\d{5})?\.gguf$", re.IGNORECASE)
 
 
 def _prefix_mmproj_names(files):
-    """`X-mmproj.gguf` -> `mmproj-X.gguf`: LM Studio only pairs a projector whose name starts with `mmproj`."""
+    """LM Studio only pairs a projector whose name starts with `mmproj`."""
     renamed = []
     for path in files:
         head, name = os.path.split(path)
