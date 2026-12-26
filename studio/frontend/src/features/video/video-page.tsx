@@ -137,6 +137,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { SpinnerInView } from "@/components/ui/spinner-in-view";
 import { readAfterUnload } from "@/lib/read-after-unload";
 import { DeferredTextarea } from "@/components/deferred-textarea";
 import { Textarea } from "@/components/ui/textarea";
@@ -1141,10 +1142,7 @@ const VideoStripTile = memo(function VideoStripTile({
             />
           </span>
         ) : (
-          // Rests the spinner while the tile is scrolled out of view.
-          <span className="absolute inset-0 flex items-center justify-center [content-visibility:auto]">
-            <Spinner className="size-4 text-muted-foreground" />
-          </span>
+          <SpinnerInView className="absolute inset-0" />
         )}
         {/* A terse caption strip so cards read at a glance. Left/bottom padding clears the rounded
             corner and the selection border. */}
@@ -6004,9 +6002,7 @@ function VideoGenerator({
               ))}
               {/* Tail spinner while older pages stream in on scroll. */}
               {hasMore && (
-                <div className="flex size-16 shrink-0 items-center justify-center">
-                  <Spinner className="size-4 text-muted-foreground" />
-                </div>
+                <SpinnerInView className="size-16 shrink-0" />
               )}
               {/* Clear-all, tucked at the end so it never sits under a hover. */}
               {videos.length > 0 && (

@@ -88,6 +88,7 @@ import {
 import { Slider } from "@/components/ui/slider";
 import { useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
+import { SpinnerInView } from "@/components/ui/spinner-in-view";
 import { readAfterUnload } from "@/lib/read-after-unload";
 import { Switch } from "@/components/ui/switch";
 import { DeferredTextarea } from "@/components/deferred-textarea";
@@ -1917,10 +1918,7 @@ const GalleryStripTile = memo(function GalleryStripTile({
             className="size-full object-cover"
           />
         ) : (
-          // Rests the spinner while the tile is scrolled out of view.
-          <span className="flex size-full items-center justify-center [content-visibility:auto]">
-            <Spinner className="size-4 text-muted-foreground" />
-          </span>
+          <SpinnerInView className="size-full" />
         )}
         {/* Selection marker on a non-focusable overlay, so the button's focus state cannot mask it. */}
         {selected && (
@@ -8632,9 +8630,7 @@ export function ImagesPage({
                 />
               ))}
               {hasMore && (
-                <div className="flex size-16 shrink-0 items-center justify-center">
-                  <Spinner className="size-4 text-muted-foreground" />
-                </div>
+                <SpinnerInView className="size-16 shrink-0" />
               )}
             </div>
           )}
