@@ -630,10 +630,11 @@ test("a draft that becomes the shared one never shows the choice of the draft it
 test("switching Memory in a tab that shows older files leaves the choice of the newer ones alone", async () => {
   const rows = new Map<string, { key: string }>();
   let saving: Promise<void> | undefined;
+  let broken = false;
   class FakeDexie {
     version = () => ({ stores: () => undefined });
     drafts = {
-      get: async (key: string) => rows.get(key),
+      get: async (key: string) => (broken ? Promise.reject(new Error("disk I/O error")) : rows.get(key)),
       put: async (row: { key: string }) => (await saving, void rows.set(row.key, row)),
       delete: async (key: string) => void rows.delete(key),
       orderBy: () => ({ reverse: () => ({ primaryKeys: async () => [...rows.keys()] }) }),
@@ -668,6 +669,11 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
   first.keepDraftMemoryOff(key, true);
   await first.keepDraftFiles(key, [new File(["x"], "lease.pdf", { lastModified: 1 })]);
   assert.equal(await switchOn(old), false, "the first tab has another file since");
+  broken = true;
+  Object.assign(globalThis, { indexedDB: {} });
+  assert.equal(await switchOn(old), false, "what is saved cannot be read");
+  Reflect.deleteProperty(globalThis, "indexedDB");
+  broken = false;
   assert.equal(await switchOn(first), true);
 
   const attachments = [{ id: "a", file: (await first.draftFiles(key))[0]! }];

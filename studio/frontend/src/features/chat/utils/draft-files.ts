@@ -33,7 +33,7 @@ export function draftFilesRead(key: string): boolean {
   return kept.has(key);
 }
 
-export async function savedDraftFiles(key: string): Promise<File[]> {
+export async function savedDraftFiles(key: string, orThrow = false): Promise<File[]> {
   try {
     const saved = await drafts().get(key);
     return (saved?.files ?? []).map(({ pasted, file, bytes, name, type, lastModified, annotations, projectPlace }) => {
@@ -41,7 +41,8 @@ export async function savedDraftFiles(key: string): Promise<File[]> {
       if (annotations) return createAnnotationsFile(annotations);
       return withProjectPlace(file ?? new File([bytes ?? ""], name, { type, lastModified }), projectPlace);
     });
-  } catch {
+  } catch (error) {
+    if (orThrow) throw error;
     return [];
   }
 }
@@ -58,8 +59,13 @@ export async function draftFiles(key: string): Promise<readonly File[]> {
 export async function savedFilesAreOurs(key: string): Promise<boolean> {
   await draftFiles(key);
   await writes;
-  const saved = await savedDraftFiles(key);
-  return saved.every((file) => kept.get(key)?.some((ours) => sameFile(ours, file)));
+  try {
+    const saved = await savedDraftFiles(key, true);
+    return saved.every((file) => kept.get(key)?.some((ours) => sameFile(ours, file)));
+  } catch {
+    // Without a store no tab can have saved any.
+    return typeof indexedDB === "undefined";
+  }
 }
 
 export function unsentFiles(key: string, shown: readonly File[], refused: readonly File[]): File[] {
