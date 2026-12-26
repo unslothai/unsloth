@@ -187,8 +187,7 @@ class PPConfig:
     frozen_table_memo_slots: Optional[int] = None
     # Train a multimodal checkpoint on text, without its towers; None refuses such a checkpoint.
     text_only: Optional[bool] = None
-    # Full finetuning with tied embeddings: the caller runs send_tied_grad before and send_tied_weight
-    # after every optimizer step (pp_env.py).
+    # Tied embeddings: the caller (pp_env.py) runs send_tied_grad before and send_tied_weight after each step.
     sync_tied: bool = False
 
 
@@ -3555,7 +3554,6 @@ class PipelineParallel:
         return grad, (grad.to_local() if local is None else local), stage_ranks // shards
 
     def _tied_weight(self):
-        """The trained embedding this rank shares with the other end of the pipeline, or None."""
         parts = self.parts
         if not parts.tied or self.num_stages < 2 or self.is_first == self.is_last:
             return None
@@ -3563,13 +3561,10 @@ class PipelineParallel:
         return weight if weight.requires_grad else None
 
     def tied_copy(self):
-        """The last stage's copy of a trained tied embedding, or None: the first stage owns the weight."""
         return None if self.is_first else self._tied_weight()
 
     def send_tied_grad(self):
-        """The last stage's gradient of a tied embedding goes to the first stage, which adds it to its own, as one
-        process does. The first stage alone steps the weight (an optimizer's random rounding would part two copies),
-        and the norm for clipping counts it once. Called again before the same step, it does nothing."""
+        """Last stage's grad moves to the first, which alone steps the weight (random rounding would part two copies)."""
         import torch.distributed as dist
 
         weight = self._tied_weight()
@@ -3586,7 +3581,6 @@ class PipelineParallel:
             weight.grad = None
 
     def send_tied_weight(self):
-        """After the step: the first stage's embedding replaces the last stage's copy."""
         import torch.distributed as dist
 
         self._tied_grad_sent = False

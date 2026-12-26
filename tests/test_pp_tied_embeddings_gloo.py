@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Full finetuning over pipeline stages of a model whose input and output embeddings are one weight (Qwen3 up to 4B,
-Llama 3.2, Gemma): the first and the last stage hold a copy each; the first adds up both gradients, takes the step and sends the weight back. Losses,
-every gradient, the weights and the saved model equal one process. CPU gloo, fp32, tiny random checkpoints."""
-
 import os
 
 import pytest
@@ -48,21 +44,20 @@ def test_tied_embeddings_train_as_in_one_process(layout, world, trainer, clip, t
     first = [r for r in ranks if "stage 0" in r["stage"]]
     final = [r for r in ranks if f"stage {last}" in r["stage"]]
     embed = "model.embed_tokens.weight"
-    for a, b in zip(first, final):  # one weight: the first stage's gradient holds both parts
+    for a, b in zip(first, final):
         assert torch.equal(a["weights"][embed], b["weights"].pop("lm_head.weight"))
         for grads in b["grads"].values():
             grad = grads.pop("lm_head.weight")
             assert not clip or grad is None
-    if clip:  # the norm counts the weight once
+    if clip:
         norms = [[x["grad_norm"] for x in r["log"]] for r in (one, *ranks)]
         for other in norms[1:]:
             assert other == pytest.approx(norms[0], rel = 1e-5)
-    else:  # sent inside optimizer.step, after the test reads the gradients
+    else:  # no clip: tied grad and (on transformers 4.57) replica average both run in optimizer.step, after the reads
         for res in (*ranks, one):
             res["grads"] = {
                 k: {n: g for n, g in v.items() if n != embed} for k, v in res["grads"].items()
             }
-        # So does the average over the replicas on transformers 4.57: read then, each replica holds its own half.
         for replicas in (first, final) if ddp else ():
             for k, grads in replicas[0]["grads"].items():
                 other = replicas[1]["grads"][k]
@@ -83,7 +78,7 @@ def test_other_tied_families_train_and_save_as_in_one_process(family, tmp_path):
     pytest.importorskip("trl")
     from safetensors.torch import load_file
 
-    if family == "gemma4":  # with its vision and audio towers, trained on text
+    if family == "gemma4":
         pytest.importorskip("transformers.models.gemma4")
     wide = {} if family == "gemma4" else dict(tie_word_embeddings = True)
     if family == "llama3.2":

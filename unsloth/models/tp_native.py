@@ -9932,7 +9932,7 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
     rank = dist.get_rank() if dist.is_initialized() else 0
     path = _ckpt_path(output_dir, rank)
     stage = self.__dict__.get("_unsloth_pipeline_parallel")
-    copy = stage.tied_copy() if stage is not None else None  # the first stage writes this weight
+    copy = stage.tied_copy() if stage is not None else None
     trainables = {
         name: (p._local_tensor if _is_dtensor(p) else p).detach()
         for name, p in self.model.named_parameters()
@@ -10111,7 +10111,7 @@ def _tp_load_from_checkpoint(
         )
         return
     stage = self.__dict__.get("_unsloth_pipeline_parallel")
-    copy = stage.tied_copy() if stage is not None else None  # the first stage sends its weight next
+    copy = stage.tied_copy() if stage is not None else None
     with torch.no_grad():
         for name, p in target.named_parameters():
             if p.requires_grad and p is not copy:
