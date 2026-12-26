@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clean up the Unsloth compiled cache directory. unsloth_compiled_cache (created by unsloth_zoo/compiler.py during FastModel.from_pretrained) holds model-type-specific compiled files; clear it selectively between model loads, preserving model-agnostic components (Trainers) that spawned subprocesses need."""
-
 import contextlib
 import errno
 import os
@@ -28,13 +26,13 @@ _DEFAULT_COMPILE_LEAF = "unsloth_compiled_cache"
 
 
 def _configured_location() -> str:
-    """UNSLOTH_COMPILE_LOCATION verbatim, as os.makedirs in unsloth_zoo.compiler takes it (no ``~``, no strip). Blank = unset, as in setup_cache_env."""
+    """No ~ expansion or strip, matching unsloth_zoo.compiler's os.makedirs."""
     configured = os.environ.get("UNSLOTH_COMPILE_LOCATION") or ""
     return configured if configured.strip() else ""
 
 
 def _configured_cache_dirs() -> List[Path]:
-    """Where unsloth_zoo.compiler writes (``_get_compile_folder``), a relative location anchored at the CWD as os.makedirs takes it. Never the CWD default beside a configured location (somebody else's folder), nor the compiler's ``<tempdir>/<leaf>`` fallback: every user on the machine shares that name, so it is not ours to clear or import from."""
+    """Skip the CWD default if a location is configured, and never add the <tempdir> fallback: may not be ours."""
     raw = Path(_configured_location() or _DEFAULT_COMPILE_LEAF)
     try:
         return [raw if raw.is_absolute() else Path.cwd() / raw]
@@ -43,7 +41,6 @@ def _configured_cache_dirs() -> List[Path]:
 
 
 def get_existing_cache_dirs() -> List[Path]:
-    """Return known compiled-cache directories that currently exist on disk."""
     seen: set = set()
     found: List[Path] = []
     for candidate in [*_CACHE_DIRS, *_configured_cache_dirs()]:
@@ -59,19 +56,17 @@ def get_existing_cache_dirs() -> List[Path]:
     return found
 
 
-# Written when Unsloth creates the directory, so "we made this" is a fact rather than an inference from the contents.
 CACHE_MARKER = ".unsloth_compiled_cache"
 
-# Names only the compiler produces, so a cache Unsloth did not create is still recognised once it has been written into.
 import re as _re
 
 _GENERATED_NAME_RE = _re.compile(r"\A(unsloth_compiled_module_.+|Unsloth.+Trainer)\.py\Z")
-# What may be deleted from a directory we do not own. Unsloth*Trainer.py is a convention a user's own subclass can match, and there the marker is the only thing that would say we wrote it.
+# Narrower for dirs we don't own: a user's subclass may be named Unsloth*Trainer.py.
 _OWNED_DELETE_RE = _re.compile(r"\Aunsloth_compiled_module_.+\.py\Z")
 
 
 def _is_dedicated_cache(path: Path) -> bool:
-    """True only for a directory Unsloth created for the cache and nothing else. A real file, not a link: exists() follows one, so a marker symlinked at any existing path would license the rmtree below over somebody's own directory."""
+    """A marker symlink must not count, or rmtree could delete a user's directory."""
     marker = path / CACHE_MARKER
     try:
         return marker.is_file() and not marker.is_symlink()
@@ -80,7 +75,6 @@ def _is_dedicated_cache(path: Path) -> bool:
 
 
 def _trusted_cache_paths() -> set:
-    """Where a cache is ours by where it is: the source-tree candidates, and whatever UNSLOTH_COMPILE_LOCATION names, since that is the caller's answer to where the cache lives. Never the launch directory."""
     trusted = _builtin_cache_paths()
     if _configured_location():
         trusted.update(str(path) for path in _configured_cache_dirs())
@@ -95,7 +89,6 @@ def _entries(path: Path) -> list:
 
 
 def _holds_generated_modules(path: Path) -> bool:
-    """True when the compiler has written into this directory. A shape test is not enough to own the directory: a directory of plain .py files is someone's package, and this decides what gets deleted."""
     try:
         return any(
             item.is_file() and _GENERATED_NAME_RE.match(item.name) for item in path.iterdir()
@@ -105,16 +98,16 @@ def _holds_generated_modules(path: Path) -> bool:
 
 
 def _builtin_cache_paths() -> set:
-    """Paths that are ours by construction, so they need no marker. The CWD candidate is deliberately not one: Unsloth is launched from wherever the shell happens to be, and a directory there is only ours if it says so."""
+    """A CWD directory is ours only if marked."""
     return {str(p) for p in _CACHE_DIRS}
 
 
 def _cleanable_cache_dirs() -> "List[tuple]":
-    """``(directory, dedicated)`` for every cache dir something may be removed from. UNSLOTH_COMPILE_LOCATION is a user-set variable, so it can name a directory that holds other things (`$HOME/.cache`). Built-in paths, and any directory carrying the marker, are ours whole; anywhere else only the generated files are ours, so only those may go."""
+    """Non-dedicated dirs lose only generated files."""
     builtin = _builtin_cache_paths()
     cleanable: "List[tuple]" = []
     for cache_dir in get_existing_cache_dirs():
-        # A built-in path is ours by construction only while it IS the directory. Through a link, the marker on the target is the only proof, since the clearing below resolves it and would take whatever it points at.
+        # A symlinked built-in path needs the marker: clearing resolves the link.
         owned_by_path = str(cache_dir) in builtin and not cache_dir.is_symlink()
         if owned_by_path or _is_dedicated_cache(cache_dir):
             cleanable.append((cache_dir, True))
@@ -131,14 +124,13 @@ def _cleanable_cache_dirs() -> "List[tuple]":
 
 
 def register_compiled_cache_on_path() -> None:
-    """Add all existing compiled-cache directories to sys.path and PYTHONPATH, so spawned workers (on 'spawn'-start platforms, i.e. Windows and macOS) can import dynamically compiled modules such as UnslothSFTTrainer."""
     import os
     import sys
 
     pypath = os.environ.get("PYTHONPATH", "")
     pypath_entries = [p for p in pypath.split(os.pathsep) if p]
 
-    # Iterate in reverse so earlier _CACHE_DIRS entries (higher priority) are inserted last and thus end up first in sys.path / PYTHONPATH. Same ownership test as cleanup: a directory in the launch dir needs a file only the compiler writes, since Unsloth*Trainer.py is a name a user's own subclass can carry and that directory goes on sys.path.
+    # Only owned dirs may go on sys.path; reversed so higher priority ends up first.
     trusted = _trusted_cache_paths()
     registrable = [
         d
@@ -158,21 +150,19 @@ def register_compiled_cache_on_path() -> None:
 
 
 def cache_coordination_dir() -> Path:
-    """Where backends of this install find each other: the studio home, the same scope the startup markers use. Two backends of one install share an install-tree compiled cache and that is the case this coordinates; two SEPARATE installs pointed at one UNSLOTH_COMPILE_LOCATION are not coordinated, and clearing is best effort there, as it was before."""
     from utils.paths.storage_roots import studio_root
     return studio_root()
 
 
-# Held: we may probe and clear. Busy: someone else is in that critical section. Unavailable means no lock could be taken at all, which must not mean "never clear the cache again", so the caller falls back to the unserialized probe it used before this lock.
+# On LOCK_UNAVAILABLE the caller still probes, unserialized, so the cache can still be cleared.
 LOCK_HELD = "held"
 LOCK_BUSY = "busy"
 LOCK_UNAVAILABLE = "unavailable"
 
-# Long enough to outlast a real clear (an rmtree of a few dozen files), short enough that a wedged holder cannot stall lifespan startup behind it.
 _LOCK_TIMEOUT = 10.0
 
 
-# flock/msvcrt report contention through these; anything else is the lock being unsupported (ENOSYS, or EOPNOTSUPP on a network mount), and retrying for ten seconds to answer "busy" pins the cache forever, since busy proves a sibling.
+# Other errnos mean no lock support; treating them as busy would pin the cache.
 _CONTENTION_ERRNOS = frozenset(
     code
     for code in (
@@ -209,7 +199,7 @@ def _unlock(fd: int) -> None:
 
 @contextlib.contextmanager
 def compiled_cache_lock(timeout: float = _LOCK_TIMEOUT):
-    """Serialize a sibling probe plus cache clear against a sibling's publication. Without it the probe is a check-then-act race with a real window: A probes and finds nobody, B publishes its startup marker and begins compiling, A then clears and deletes the modules B just wrote. Holding this across both halves (the probe plus clear here, the marker write in run.py) closes it. Never raises at the caller and never waits indefinitely: startup runs through here, so a lock that cannot be taken has to degrade rather than block."""
+    """Hold across sibling probe plus clear, and run.py's marker write."""
     import time
 
     try:
@@ -217,7 +207,6 @@ def compiled_cache_lock(timeout: float = _LOCK_TIMEOUT):
         lock_dir.mkdir(parents = True, exist_ok = True)
         fd = os.open(str(lock_dir / "compiled-cache.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     except Exception as exc:  # noqa: BLE001
-        # Resolving or opening it is part of taking it, so it degrades the same way rather than aborting a startup that only wanted to know about siblings.
         logger.debug(f"Could not open the compiled-cache lock ({exc})")
         yield LOCK_UNAVAILABLE
         return
@@ -257,13 +246,12 @@ def compiled_cache_lock(timeout: float = _LOCK_TIMEOUT):
 
 
 def clear_compiled_cache_unless_shared(sibling_probe = None) -> None:
-    """Clear the compiled cache, unless another backend of this install is live. The cache sits in the install tree, not the studio home, so two of our own backends share it and the wipe would delete modules the other one is still importing, including the Unsloth*Trainer.py that the in-process clears preserve for spawn workers. run_server supplies the probe; without it (tests, an embedded app) the old unconditional clear stands. The probe and the clear run under `compiled_cache_lock` so a sibling cannot publish itself in between and lose the modules it has already compiled. Two launches that overlap from cold both keep a cache neither has cleaned, so stale modules can survive until the next start that finds itself alone: that is the deliberate direction, since the failure this replaces was the two of them deleting each other's modules mid-run."""
+    """Sibling backends share this cache and may be importing from it."""
     if not callable(sibling_probe):
         clear_unsloth_compiled_cache()
         return
     with compiled_cache_lock() as lock_state:
         if lock_state == LOCK_BUSY:
-            # Somebody is inside the critical section, so there is a sibling by definition; that is already the answer, no probe needed.
             logger.info(
                 "Keeping the compiled cache: another backend of this install holds the cache lock"
             )
@@ -278,10 +266,8 @@ def clear_compiled_cache_unless_shared(sibling_probe = None) -> None:
 
 
 def clear_unsloth_compiled_cache(preserve_patterns: Optional[List[str]] = None) -> None:
-    """Remove compiled files from the cache directory (idempotent). ``preserve_patterns`` are glob patterns for files to keep (e.g. ["Unsloth*Trainer.py"]); None or empty deletes the entire cache directory (legacy behavior)."""
     for cache_dir, dedicated in _cleanable_cache_dirs():
         if not dedicated:
-            # A shared directory we only ever wrote generated modules into, so they are the only thing here that may be removed.
             logger.info(f"Cleaning generated modules from shared directory: {cache_dir}")
             for item in cache_dir.iterdir():
                 if not item.is_file() or not _OWNED_DELETE_RE.match(item.name):
@@ -309,10 +295,10 @@ def clear_unsloth_compiled_cache(preserve_patterns: Optional[List[str]] = None) 
                 elif item.is_dir():
                     shutil.rmtree(item, ignore_errors = True)
         else:
-            # Legacy: remove the entire directory. Resolved first: rmtree refuses a symlink, and ignore_errors would leave the whole cache in place.
+            # Resolved first: rmtree refuses a symlink.
             logger.info(f"Removing unsloth compiled cache: {cache_dir}")
             shutil.rmtree(Path(os.path.realpath(cache_dir)), ignore_errors = True)
-        # The marker goes with whatever was cleared and nothing rewrites it, so the next cleanup would demote our own cache to "shared". A built-in path needs none unless it is a dangling link. setup_cache_env writes the marker only when it first sets the variable.
+        # Restore the marker, or the next cleanup treats our cache as shared.
         if dedicated and (str(cache_dir) not in _builtin_cache_paths() or cache_dir.is_symlink()):
             try:
                 restored = Path(os.path.realpath(cache_dir))

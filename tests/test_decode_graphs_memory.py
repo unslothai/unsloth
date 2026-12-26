@@ -733,7 +733,7 @@ def _keep_env(
     allocated = 2 * GB,
     free = 10 * GB,
 ):
-    monkeypatch.setattr(G, "_held", lambda model: (GB, CUDA0))
+    monkeypatch.setattr(G, "_held", lambda model, modules = None: (GB, CUDA0))
     monkeypatch.setattr(G, "_optimizer_steps", lambda: steps[0])
     monkeypatch.setattr(G, "_allocator", lambda device: (allocated, 0, peak))
     monkeypatch.setattr(G, "_free_bytes", lambda device: free)
@@ -827,7 +827,7 @@ def test_vmm_caches_sleep_through_training_from_the_first_round(G, monkeypatch, 
     monkeypatch.setattr(G, "_vmm_module", lambda: vmm)
     monkeypatch.setattr(G, "_total_bytes", lambda device: 80 * GB)
     _keep_env(G, monkeypatch, [0], free = 0)  # no measured step, no headroom: only sleeping can keep
-    monkeypatch.setattr(G, "_held", lambda model: (0, CUDA0))
+    monkeypatch.setattr(G, "_held", lambda model, modules = None: (0, CUDA0))
     model = _Model()
     _graphed(G, model)
     caches = [bufs[0] for a in model.attns for bufs in a._unsloth_graph_buffers.values()]

@@ -196,6 +196,7 @@ const switching = stripTypeScriptTypes(
 
 function chatThreads() {
   const sent = new Set(["older"]);
+  const ended = new Set<string>();
   let main = "unsent-1";
   let made = 1;
   let slow = false;
@@ -244,6 +245,9 @@ function chatThreads() {
       run();
     },
     requestTemporaryPromptQueueStop: () => void (stops += 1),
+    endTemporaryChat(id: string) {
+      if (sent.has(id)) ended.add(id);
+    },
     isChatThreadDeleted: () => false,
     takeCarriedDraft: () => false,
     openTemporaryCharacterChat: async () => {},
@@ -277,6 +281,7 @@ function chatThreads() {
   };
   return {
     go,
+    ended,
     stops: () => stops,
     slowly: () => void (slow = true),
     late: (id: string) => adapter.initialize(id),
@@ -300,7 +305,9 @@ test("Back finds a temporary chat again when its address came after its thread",
       assert.equal(await chats.go(address), chat);
     }
     assert.equal(chats.stops(), before, "what waits in the queue is still sent");
+    assert.equal(chats.ended.has(chat), false);
     assert.notEqual(await chats.go({ new: "n9" }), chat, "a new chat is another one");
+    assert.equal(chats.ended.has(chat), true);
     assert.equal(chats.stops(), before + 1);
   }
 });

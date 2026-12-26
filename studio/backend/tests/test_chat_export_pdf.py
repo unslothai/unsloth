@@ -100,6 +100,25 @@ def test_code_and_headings_copy_as_written():
         assert needle in text
 
 
+@pytest.mark.parametrize("letter", ["ü", "ğ", "ă", "ů", "Ţ", "ĳ", "Ẽ"])
+def test_letters_the_title_font_warns_about_still_export(letter):
+    body = f"<h2>Vorteile f{letter}r <strong>alle</strong></h2><p>Text</p>"
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": f"Rezept f{letter}r Apfelkuchen", "html": body}
+    )
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF")
+    text = _text(response.content)
+    assert f"Rezept f{letter}r Apfelkuchen" in text and f"Vorteile f{letter}r alle" in text
+
+
+def test_a_link_the_library_refuses_does_not_stop_the_export():
+    body = '<p><a href="https://example.com/a)b">Careers</a></p>'
+    response = _client().post("/api/chat-export/pdf", json = {"title": "x", "html": body})
+    assert response.status_code == 200
+    assert "Careers" in _text(response.content)
+
+
 def test_long_chats_span_pages():
     body = "".join(f"<p>line {index}</p>" for index in range(400))
     response = _client().post("/api/chat-export/pdf", json = {"title": "", "html": body})

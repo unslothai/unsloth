@@ -89,6 +89,7 @@ import {
 import {
   INVENTORY_FRESHNESS_WINDOW_MS,
   listGgufVariants,
+  rereadPendingExtras,
   useDeviceInventorySources,
 } from "@/features/hub/inventory";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
@@ -3025,9 +3026,18 @@ async function engramSwitchNeedsDownload(selection: SelectedModelInput): Promise
     return false;
   }
   try {
-    const listing = await listGgufVariants(selection.id, hfApiToken(getHfToken()), {
-      signal: AbortSignal.timeout(ENGRAM_READINESS_TIMEOUT_MS),
-    });
+    const signal = AbortSignal.timeout(ENGRAM_READINESS_TIMEOUT_MS);
+    const read = () => listGgufVariants(selection.id, hfApiToken(getHfToken()), { signal });
+    let listing = await read();
+    await rereadPendingExtras(
+      listing,
+      read,
+      (complete) => {
+        listing = complete;
+      },
+      signal,
+      [500, 1_000, 2_000, 4_000, 8_000],
+    );
     const variant = listing.variants.find(
       (v) => v.quant.toLowerCase() === (selection.ggufVariant ?? "").toLowerCase(),
     );
