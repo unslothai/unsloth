@@ -6,7 +6,7 @@ import { readFastApiError } from "@/lib/format-fastapi-error";
 
 import { sandboxRoutePrefix } from "./sandbox-files";
 
-/** Sync with SANDBOX_UPLOAD_MAX_BYTES in upload_limits.py. */
+/** Match SANDBOX_UPLOAD_MAX_BYTES in upload_limits.py. */
 export const MAX_SANDBOX_UPLOAD_BYTES = 512 * 1024 * 1024;
 
 export const sandboxUploadListeners = new Set<(sessionId: string) => void>();

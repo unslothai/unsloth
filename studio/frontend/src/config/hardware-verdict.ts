@@ -95,7 +95,7 @@ export function noteHardwarePageOpened(now: number = Date.now()): void {
   try {
     localStorage.setItem(HARDWARE_PAGE_KEY, String(now));
   } catch {
-    // Storage blocked: the next first click waits for the check.
+    // Storage blocked: next first click awaits check.
   }
 }
 

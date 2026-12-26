@@ -205,7 +205,7 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
     return value if case_sensitive else value.casefold()
 
 
-# A fraction is one number: grade it by its value, not by its denominator.
+# A fraction is one number: grade it by its value, not its denominator.
 _INTEGER = r"[+-]?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)"
 _FRACTION = _re.compile(
     rf"(?<![\w.,])({_INTEGER})\s*/\s*({_INTEGER})"
@@ -808,7 +808,7 @@ class _Row:
 
 
 def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
-    """Examples that raise `empty` are left out; the schema is fixed because a batch can come out with no rows."""
+    """Examples that raise `empty` are left out; the schema is fixed because a batch can yield no rows."""
     from datasets import Features
 
     columns = list(dataset.column_names)
@@ -1297,7 +1297,7 @@ def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
     return out or None
 
 
-# Each evaluation generates num_generations completions for every eval prompt, so the prompts are capped.
+# Each evaluation generates num_generations completions for every eval prompt, so prompts are capped.
 GRPO_EVAL_MAX_PROMPTS = 64
 
 

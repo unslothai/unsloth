@@ -29,7 +29,7 @@ function announceChange(): void {
   try {
     localStorage.setItem(SCHEDULED_TASKS_WRITTEN_KEY, `${Date.now()}.${Math.random()}`);
   } catch {
-    // Without storage, another tab shows the change when it next refreshes.
+    // No storage: other tabs update on next refresh.
   }
 }
 
@@ -54,7 +54,7 @@ let refreshesDone = 0;
 
 type LastRun = ScheduledTask["lastRun"];
 
-/** A write's answer can be older than a refresh. */
+/** A write's answer may predate a refresh. */
 function newerRun(held: LastRun, incoming: LastRun): LastRun {
   if (!held || !incoming) return incoming ?? held;
   if (held.id !== incoming.id) return incoming.createdAt >= held.createdAt ? incoming : held;
@@ -75,7 +75,7 @@ export const useScheduledTasksStore = create<ScheduledTasksState>()((set, get) =
     const listedBefore = refreshesDone;
     const result = await request();
     if (getAuthSessionEpoch() === epoch) {
-      // A refresh during the write may be newer than its answer.
+      // The reply may predate a mid-write refresh.
       const stale = refreshesInFlight > 0 || refreshesDone !== listedBefore;
       refreshGeneration += 1;
       apply(result);
@@ -133,7 +133,7 @@ export const useScheduledTasksStore = create<ScheduledTasksState>()((set, get) =
         () => deleteScheduledTask(id),
         () => set((state) => ({ tasks: state.tasks.filter((task) => task.id !== id) })),
       );
-      // The results poll misses deleted runs' chats.
+      // Results poll misses deleted runs' chats.
       notifyChatHistoryUpdated();
     },
     runNow: async (id, loadModel = false) => {
@@ -155,7 +155,7 @@ if (typeof window !== "undefined") {
     const { status, refresh } = useScheduledTasksStore.getState();
     if (status !== "idle") void refresh();
   });
-  // Drop module state on sign-out, or the next account sees these tasks.
+  // Drop module state at sign-out or the next account sees these tasks.
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
     refreshGeneration += 1;
     useScheduledTasksStore.setState({

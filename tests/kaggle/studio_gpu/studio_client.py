@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-# Only `completed` means the adapter exists; the field is `phase`.
+# Only `completed` means the adapter exists (in `phase`).
 TRAINING_TERMINAL = frozenset({"completed", "error", "stopped"})
 TRAINING_OK = "completed"
 
@@ -99,7 +99,7 @@ class Studio:
         *,
         username: str = "unsloth",
     ) -> None:
-        """Retires the bootstrap password; sets self.password."""
+        """Retires bootstrap password; sets self.password."""
         status, payload = self.post(
             "/api/auth/login",
             {"username": username, "password": password},
@@ -133,7 +133,7 @@ class Studio:
 
 
 def health_is_ready(payload: Any) -> bool:
-    """Deferred hardware detection is up: it awaits a logged-in client."""
+    """Deferred hardware detection is up: it awaits a login."""
     if not isinstance(payload, dict):
         return False
     if payload.get("status") != "healthy":
@@ -188,7 +188,7 @@ def training_verdict(status: Any) -> tuple[bool, str]:
 
 
 def export_verdict(status: Any, baseline_seq: int) -> tuple[bool, str]:
-    """is_export_active is ambiguous; last_op_seq must pass baseline_seq."""
+    """Ambiguous is_export_active: last_op_seq must pass baseline_seq."""
     if not isinstance(status, dict):
         return False, ""
     seq = status.get("last_op_seq")
@@ -254,7 +254,7 @@ def _is_finite_loss(value: Any) -> bool:
 
 
 def trained_steps(status: Any) -> int:
-    """A diverged fp16 run logs NaN or inf yet completes, so count finite losses only."""
+    """Diverged fp16 runs log NaN or inf yet finish: count finite losses only."""
     return len([value for value in _loss_values(status) if _is_finite_loss(value)])
 
 
@@ -265,7 +265,7 @@ def nonfinite_losses(status: Any) -> list:
 
 
 def newest_gguf(root: str | Path) -> Path | None:
-    """Skip mmproj: llama.cpp loads a projector as a model but offloads nothing."""
+    """Skip mmproj: llama.cpp loads it as a model but offloads nothing."""
     root = Path(root)
     if not root.is_dir():
         return None

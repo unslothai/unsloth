@@ -2830,15 +2830,17 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
     assert limits(off) == limits(env_of(launch, old)) and not {CHAIN, EXPERTS_AT} & set(off)
 
 
-def test_prompt_switches_on_windows_only_for_the_timed_16_gb_launch(tmp_path, linux, monkeypatch):
+def test_prompt_switches_on_windows_only_for_the_timed_16_gb_launches(tmp_path, linux, monkeypatch):
     both = {CHAIN: "1", EXPERTS_AT: "1"}
     iq3 = [*_from_ram("1024", IQ3_GGUF), *DFLASH]
     timed = {"sm": 120, "free": (15754,), "link_gbps": 15.752}
     assert _prompt_switches(tmp_path, iq3, **timed) == {}
     monkeypatch.setattr(sys, "platform", "win32")
     assert _prompt_switches(tmp_path, iq3, **timed) == both
+    assert _prompt_switches(tmp_path, [*_from_ram("1024"), *MTP], **timed) == both
     for args in (
         [*_from_ram("1024"), *DFLASH],
+        [*_from_ram("2048"), *MTP],
         [*_from_ram("2048", IQ3_GGUF), *DFLASH],
         [*_from_ram("1024", IQ3_GGUF), *MTP],
         [*iq3, "--moe-cache-mib", "0"],

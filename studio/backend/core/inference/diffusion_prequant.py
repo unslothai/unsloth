@@ -150,7 +150,7 @@ def without_nvfp4_pickles(scheme: Any, names: Sequence[str]) -> list:
 
 
 def _tuple_safe_globals_supported() -> bool:
-    """Below torch 2.6, tuple pairs are accepted but then break every weights_only load."""
+    """Below torch 2.6, tuple pairs are accepted but break every weights_only load."""
     try:
         import torch
         parts = str(torch.__version__).split("+")[0].split(".")
@@ -387,7 +387,7 @@ _PREQUANT_TOGGLE_TOKENS = {"1", "true", "yes", "on", "0", "false", "no", "off"}
 
 
 def _allowed_prequant_roots() -> list:
-    """A bare on/off value is ignored: there is deliberately no allow-all mode."""
+    """A bare on/off value is ignored: deliberately no allow-all mode."""
     import os
 
     raw = (os.environ.get(ALLOW_LOCAL_PREQUANT_PATH_ENV) or "").strip()
@@ -426,7 +426,7 @@ def _local_prequant_path_allowed(path: str) -> bool:
 
 
 def local_prequant_path_ready(path: str) -> bool:
-    """Planning must not drop the dense weights for a file the load would refuse."""
+    """Planning must not drop dense weights for a file the load would refuse."""
     import os
 
     if not _local_prequant_path_allowed(path):
@@ -485,7 +485,7 @@ def _first_mirrored(repo_id: Optional[str], names: Sequence[str], readable: Any)
     return None
 
 
-# 1 downloads the safetensors file even when its pickle twin is cached.
+# 1 downloads the safetensors file even if its pickle twin is cached.
 PREFER_SAFETENSORS_ENV = "UNSLOTH_PREQUANT_PREFER_SAFETENSORS"
 
 _PICKLE_SUFFIXES = (".pt", ".pth")
@@ -649,7 +649,7 @@ def prefer_cached_pickle_twins(
     if not repo_id or len(out) < 2:
         return out
     try:
-        # Only roots the caller's download will reuse, else it re-fetches the pickle.
+        # Only roots the caller's download reuses, else it re-fetches the pickle.
         roots = tuple(roots) if roots is not None else _twin_cache_roots(cache_dir)
 
         def _cached(name: str) -> bool:
@@ -892,7 +892,7 @@ class PrequantSource:
 
     @property
     def fallback_filename(self) -> Optional[str]:
-        """Callers outside this module read it by name."""
+        """Other modules read it by name."""
         return self.fallback_filenames[0] if self.fallback_filenames else None
 
     @property
@@ -1000,7 +1000,7 @@ def resolve_prequant_source(
         else:
             declared = (preferred,) if preferred else ()
         if _is_nvfp4_scheme(scheme):
-            # Every hosted nvfp4 repo stores this exact name, so it is not a guess.
+            # Every hosted nvfp4 repo stores this exact name, so it is no guess.
             declared = tuple(without_nvfp4_pickles(scheme, declared)) or derived[:1]
         # The plain chain stays behind the rotated artifact for offline use and older caches.
         from .diffusion_transformer_quant import (
@@ -1054,14 +1054,14 @@ def resolve_prequant_source(
     return None
 
 
-# "0" makes an offline load without the hosted file quantise the dense shards.
+# "0" makes an offline load without the hosted file quantise dense shards.
 OFFLINE_LOCAL_BUILD_ENV = "UNSLOTH_DIFFUSION_PREQUANT_CACHE_OFFLINE"
 
 
 def _offline_local_build(
     fam: Any, scheme: str, base_repo: Optional[str], task: Optional[str], hosted: PrequantSource
 ) -> Optional[PrequantSource]:
-    """Offline, this machine's cached build avoids quantising dense shards when the hosted file is missing."""
+    """Offline, this machine's cached build avoids quantising dense shards if the hosted file is missing."""
     if (os.environ.get(OFFLINE_LOCAL_BUILD_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -1927,7 +1927,7 @@ def hosted_prequant_refusal(
         if not names:
             return None
         local = cached_checkpoint_path(source, cache_dir = cache_dir, names = names)
-        # A scoped_local_files_only load is offline too: a cache miss must not become Hub requests.
+        # A scoped_local_files_only load is offline too: a cache miss must not query the Hub.
         offline = bool(local_files_only or _LOCAL_FILES_ONLY.get() or hub_offline())
         if local is None and offline:
             return None
@@ -2141,7 +2141,7 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
         )
         for scheme in schemes:
-            # Checked first: judging loadability imports torchao, which takes seconds.
+            # Checked first: judging loadability imports torchao, taking seconds.
             if not _hosted_repo_on_disk(
                 family_prequant_repo(fam, scheme, base_repo = repo_id), (live, None)
             ):
@@ -2496,7 +2496,7 @@ def load_prequantized_transformer(
                 _prepare_outlier_buffers(transformer, state_dict)
                 transformer.load_state_dict(state_dict, strict = True, assign = True)
             if into is None and _has_meta_tensors(transformer):
-                # Non-persistent buffers stay on meta, so rebuild on CPU to give them real values.
+                # Non-persistent buffers stay on meta, so rebuild on CPU for real values.
                 transformer = transformer_cls.from_config(config)
                 # The rebuilt module needs prepare_model again or the state dict mismatches.
                 if prepare_model is not None:
@@ -3440,7 +3440,7 @@ def stream_prequantized_module(
     if not _unhook_from_manager(manager, module, logger = logger, what = "stream:hook"):
         return None
     try:
-        # assign=True leaves weights trainable, which breaks group offload on Int8Tensor.
+        # assign=True leaves weights trainable, breaking group offload on Int8Tensor.
         module.requires_grad_(False)
         install_group_offload_buffer_restore()
         install_group_offload_hooks_eager()
@@ -3527,7 +3527,7 @@ def _prepare_outlier_buffers(transformer: Any, state_dict: dict) -> int:
 
 
 def _load_into_dense(transformer: Any, state_dict: dict, prepare_model: Optional[Any]) -> None:
-    """ValueError leaves the module untouched; PrequantIntoError means it was partly assigned."""
+    """ValueError leaves the module untouched; PrequantIntoError leaves it partly assigned."""
     if prepare_model is not None:
         raise ValueError(
             "prepare_model reshapes a fresh skeleton; it cannot run on an existing transformer"

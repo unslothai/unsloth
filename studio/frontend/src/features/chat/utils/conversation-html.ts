@@ -53,7 +53,7 @@ export function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
-// Only the details/summary raw tags are unescaped; other raw HTML shows as text.
+// Only details/summary raw tags are unescaped; other raw HTML shows as text.
 const ALLOWED_RAW_TAG_PATTERN = /&lt;(\/?)(details|summary)&gt;/g;
 const DATA_IMAGE_PATTERN =
   /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
@@ -95,7 +95,7 @@ const MARKED_OPTIONS: MarkedExtension = {
       if (isDataImage(href)) {
         return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text)}">`;
       }
-      // A remote image would phone home when the file is opened, so keep it as a link.
+      // A remote image would phone home when the file opens, so link it.
       const url = safeHref(href);
       const label = escapeHtml(text || "image");
       return url
@@ -129,7 +129,7 @@ function withSide(html: string, tokens: readonly Token[]): string {
   return html.replace(/^<\w+/, `$& dir="${RTL_LETTER.test(letter) ? "rtl" : "ltr"}"`);
 }
 
-// Mirrors rehype-auto-direction.ts on the chat page.
+// Mirrors the chat page's rehype-auto-direction.ts.
 const RTL_OPTIONS: MarkedExtension = {
   renderer: {
     list(token) {
@@ -165,7 +165,7 @@ function formulaRule(drawn: readonly string[]): TokenizerAndRendererExtension {
       const match = /^(<\uE000(\d+)\uE000>)(?:[ \t]*\n)?/.exec(src);
       if (!match) return undefined;
       const html = drawn[Number(match[2])];
-      // A break after a full-line display formula leaves an empty line.
+      // A break after a full-line display formula adds an empty line.
       const raw = /^<span class="[^"]*display/.test(html) ? match[0] : match[1];
       return { type: "formula", raw, html };
     },
@@ -185,7 +185,7 @@ function formulaHtml({ source, tex, display }: Formula, draw: boolean): string {
         },
       });
     } catch {
-      // KaTeX cannot draw it: show it as written.
+      // KaTeX cannot draw it: show as written.
     }
   }
   return `<span class="formula${display ? " formula-display" : ""}">${escapeHtml(source)}</span>`;
@@ -304,7 +304,7 @@ export function hasDrawnFormulas(body: string): boolean {
   return body.includes('<span class="katex');
 }
 
-/** A standalone file: inline styles only, and a CSP so nothing in the chat can run or load. */
+/** Standalone file: inline styles only, and a CSP so nothing in the chat can run or load. */
 export function buildConversationHtmlDocument(
   title: string,
   body: string,

@@ -17,12 +17,12 @@ AMD_SERIALIZE_COPY_DEFAULT = "3"
 # Lets a spawned worker strip an inherited Studio default (#20432).
 AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
 
-# MiB. HIP otherwise keeps freed GPU memory, up to an eighth of shared memory.
+# MiB. Else HIP keeps freed GPU memory, up to an eighth of shared memory.
 GPU_RESOURCE_CACHE_ENV = "GPU_RESOURCE_CACHE_SIZE"
 GPU_RESOURCE_CACHE_DEFAULT = "64"
 GPU_RESOURCE_CACHE_MARKER_ENV = "UNSLOTH_GPU_RESOURCE_CACHE_DEFAULTED"
 LLAMA_RESOURCE_CACHE_SWITCH_ENV = "UNSLOTH_LLAMA_RESOURCE_CACHE"
-# AMD takes an eighth of the card, so 1024 MiB only limits cards above 8 GB.
+# AMD takes an eighth of the card: 1024 MiB limits only cards over 8 GB.
 LLAMA_RESOURCE_CACHE_ENV = "GPU_MAX_RESOURCE_CACHE_SIZE"
 LLAMA_RESOURCE_CACHE_MIB = "1024"
 _SMALL_PC_BYTES = 40 * 1024**3
@@ -49,7 +49,7 @@ def limit_llama_resource_cache(
     *,
     platform: Optional[str] = None,
 ) -> bool:
-    """llama-server frees a large buffer after every prompt group, and Windows counted each one until it ended."""
+    """llama-server frees a large buffer after every prompt group; Windows counted each until it ended."""
     if (platform or sys.platform) != "win32":
         return False
     if GPU_RESOURCE_CACHE_ENV in env or LLAMA_RESOURCE_CACHE_ENV in env:
@@ -63,7 +63,7 @@ def limit_llama_resource_cache(
 
 
 def training_worker_copy_serialize_env(environ: Optional[MutableMapping[str, str]] = None) -> dict:
-    """Set AMD_SERIALIZE_COPY=0, don't remove it: core.inference re-applies it."""
+    """Set AMD_SERIALIZE_COPY=0, don't unset it: core.inference re-applies it."""
     env = os.environ if environ is None else environ
     try:
         if (
@@ -94,7 +94,7 @@ def apply_windows_rocm_pal_defaults(
     platform: Optional[str] = None,
     torch_version: Optional[Callable[[], Optional[str]]] = None,
 ) -> Optional[str]:
-    """Must run before HIP initialises."""
+    """Must precede HIP init."""
     env = os.environ if environ is None else environ
     try:
         if (platform or sys.platform) != "win32":
@@ -115,7 +115,7 @@ def apply_windows_rocm_copy_serialize_default(
     platform: Optional[str] = None,
     torch_version: Optional[Callable[[], Optional[str]]] = None,
 ) -> Optional[str]:
-    """AMD_SERIALIZE_COPY=3 stops Windows ROCm varying images from one seed; must run before HIP initialises."""
+    """AMD_SERIALIZE_COPY=3 stops Windows ROCm varying same-seed images; must precede HIP init."""
     env = os.environ if environ is None else environ
     try:
         if (platform or sys.platform) != "win32":

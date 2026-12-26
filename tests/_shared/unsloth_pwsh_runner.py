@@ -10,7 +10,7 @@ import signal
 import subprocess
 import tempfile
 
-# pwsh may crash with a normal exit and empty stdout.
+# pwsh may crash yet exit normally, stdout empty.
 PWSH_CRASH_BANNER = "The PowerShell process will exit"
 
 PWSH = shutil.which("pwsh") or shutil.which("powershell")
@@ -29,7 +29,7 @@ def _pwsh_cache_dir() -> str:
 
 
 def pwsh_env(env: dict | None = None) -> dict:
-    """A long PYTEST_CURRENT_TEST stops pwsh on Linux."""
+    """Long PYTEST_CURRENT_TEST stops pwsh on Linux."""
     env = dict(os.environ if env is None else env)
     env["XDG_CACHE_HOME"] = _pwsh_cache_dir()
     env.pop("PYTEST_CURRENT_TEST", None)
@@ -60,7 +60,7 @@ def _crash_reason(proc: subprocess.CompletedProcess) -> str | None:
     return None
 
 
-# [Text.Encoding]::UTF8 would emit a BOM.
+# [Text.Encoding]::UTF8 would add a BOM.
 _UTF8_PROLOGUE = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
 
 

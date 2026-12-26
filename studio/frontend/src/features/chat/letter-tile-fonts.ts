@@ -8,12 +8,12 @@ async function settled(fonts: TileFonts, { family, letter }: TileText) {
   try {
     await fonts.load(`600 16px ${family}`, letter);
   } catch {
-    // Missing in this web view, or the font failed.
+    // Web view lacks it, or font failed.
   }
   await fonts.ready;
 }
 
-/** Waits once per font: awaiting fonts.ready each time froze WebKitGTK (#24580). */
+/** Waits once per font: repeated fonts.ready awaits froze WebKitGTK (#24580). */
 export function createFontRepaint(
   repaint: () => void,
 ): (fonts: TileFonts | undefined, drawn: readonly TileText[]) => void {

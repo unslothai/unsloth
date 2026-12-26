@@ -13,7 +13,7 @@ import { listLocalPreStreamRunReservations } from "./pre-stream-run-reservation"
 
 export interface StopRunningChatsDecision {
   proceed: boolean;
-  /** True only after explicit confirmation; the backend 409 guards other callers. */
+  /** True only after explicit confirmation; backend 409 guards other callers. */
   forceCancelActive: boolean;
   promptQueueThreadIds: string[];
   preStreamRunTokens: symbol[];
@@ -82,7 +82,7 @@ export async function confirmStopRunningChatsIfNeeded(
   let count = running.length + unnamedPreStreamRuns;
   let hasNonChat = false;
 
-  // The local map is empty after reload and blind to other tabs.
+  // Local map is empty on reload, blind to other tabs.
   try {
     const active = await getActiveGenerations(model);
     const entries = active.active ?? [];
@@ -100,7 +100,7 @@ export async function confirmStopRunningChatsIfNeeded(
       : Math.max(active.count ?? 0, running.length) + unnamedPreStreamRuns;
     hasNonChat = entries.some((entry) => (entry.kind ?? "chat") !== "chat");
   } catch {
-    // Backend unreachable / older build: fall back to the local map only.
+    // Backend unreachable or old: use only the local map.
   }
 
   if (count === 0) {
@@ -142,7 +142,7 @@ export async function confirmStopRunningChatsIfNeeded(
     };
   }
 
-  // No local stop: the backend holds the cancel until the load passes preflight.
+  // No local stop: backend holds cancel till load passes preflight.
   return {
     proceed: true,
     forceCancelActive: true,

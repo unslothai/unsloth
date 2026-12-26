@@ -213,7 +213,7 @@ def _length_varies(module: Any) -> bool:
 _REFERENCE_KWARGS = ("image_cond_hidden_states", "image_cond_ids")
 
 
-# The packed [conditioning][image] length also carries the prompt, so a canvas label is needed.
+# Packed [conditioning][image] length includes the prompt, so a canvas label is needed.
 PACKED_CANVAS_ATTR = "_unsloth_packed_canvas"
 
 
@@ -313,7 +313,7 @@ def _graph_unsafe(module: Any) -> Optional[str]:
 
 
 class CaptureExclusionTimeout(RuntimeError):
-    """A capture or a replica-side job gave up waiting on the other side of the capture exclusion."""
+    """A capture or replica-side job gave up waiting on the other side of the capture exclusion."""
 
 
 class CaptureRefused(CaptureExclusionTimeout):
@@ -375,7 +375,7 @@ def _capture_card(device: Any) -> Optional[int]:
 
 
 def _device_holds(card: Optional[int]) -> int:
-    """Call under _CAPTURE_IDLE; own hold is discounted: this thread's capture runs serially with it."""
+    """Call under _CAPTURE_IDLE; skips own hold: this thread's capture runs serially with it."""
     held = sum(_DEVICE_HOLDS.values()) if card is None else _DEVICE_HOLDS.get(card, 0)
     own = _OUTSIDE_LOCAL.device_held
     if own and (card is None or card == _OUTSIDE_LOCAL.device_card):
@@ -528,7 +528,7 @@ def device_read_outside_capture(device: Any = None):
     drain_deferred_releases()
 
 
-# A deque: append / popleft run no Python code, so a finalizer firing mid-call cannot re-enter them.
+# Deque append / popleft run no Python code, so a finalizer mid-call cannot re-enter them.
 _DEFERRED_RELEASES: "collections.deque" = collections.deque()
 
 
@@ -633,7 +633,7 @@ def hold_off_capture():
 
 @contextlib.contextmanager
 def hold_device_off_capture(index: int):
-    """The body may launch and sync on ``index`` only; on False, skip the CUDA work."""
+    """The body may launch and sync on ``index`` only; on False, skip CUDA work."""
     card = int(index)
     if not _CAPTURE_LOCK.acquire(blocking = False):
         yield False
@@ -775,7 +775,7 @@ def _settle_retired_pools(seen: int) -> None:
 
 
 def flush_now_locked(clear_cublas: bool = False) -> bool:
-    """The caller must already hold ``hold_off_capture()`` (True)."""
+    """Caller must already hold ``hold_off_capture()`` (True)."""
     with _RETIRE_LOCK:
         seen = _RETIRED_POOLS[0]
         if clear_cublas:
@@ -785,7 +785,7 @@ def flush_now_locked(clear_cublas: bool = False) -> bool:
 
 
 def release_cached_outside_capture(clear_cublas: bool = False) -> bool:
-    # Mark the flush owed first, so a capture entering now sees it due even if this flush misses the lock.
+    # Mark the flush owed first, so a capture entering now sees it even if this flush misses the lock.
     with _RETIRE_LOCK:
         _RETIRED_POOLS[0] += 1
         seen = _RETIRED_POOLS[0]
@@ -850,7 +850,7 @@ _CAPTURE_STREAMS: dict = {}
 
 
 def _capture_stream(index: int) -> Any:
-    """torch's default capture stream lives on the first card that captured: other cards would record nothing."""
+    """torch's default capture stream is on the first card that captured: others would record nothing."""
     torch = _torch()
     stream = _CAPTURE_STREAMS.get(index)
     if stream is None:
@@ -969,7 +969,7 @@ def _has_float(key: tuple) -> bool:
     return False
 
 
-# Private pools per graph OOM a dual-DiT family; graphs never replay concurrently, so they share one.
+# Per-graph pools OOM a dual-DiT family; graphs never replay concurrently, so they share one.
 _POOL_BOX: list = [None]
 # torch frees a pool only once no graph uses it, so batched graphs get their own by default.
 BATCH_POOL_ENV = "UNSLOTH_DIFFUSION_BATCH_GRAPH_POOL"
@@ -1089,7 +1089,7 @@ def note_capture(device_index: Optional[int]) -> None:
         _CAPTURES[device_index] = _CAPTURES.get(device_index, 0) + 1
 
 
-# The INT8 render check compares renders that ran on alike input shapes.
+# The INT8 render check compares renders with alike input shapes.
 _SEEN_KEYS: list = [None]
 
 
@@ -1157,7 +1157,7 @@ def capture_stream_idle(stream: Any) -> bool:
 
 
 def end_open_capture(graph: Any, stream: Any) -> bool:
-    """An open recording left on ``stream`` makes every later launch and device sync fail."""
+    """An open recording left on ``stream`` fails every later launch and device sync."""
     if stream is None:
         return False
     if (
@@ -1379,12 +1379,12 @@ def _heal_generators() -> None:
 
 
 SPEED_SAMPLES = 3
-# Eager steps are timed before a key's capture: the capture's own warm-ups would measure the replay.
+# Time eager steps before a key's capture: the capture's own warm-ups would measure the replay.
 SPEED_EAGER_SAMPLES = 2
 # Fraction slower than eager (and at least SPEED_MIN_MS) that drops a key's graph.
 SPEED_MARGIN = 0.03
 SPEED_MIN_MS = 2.0
-# Streamed recordings hold a ring and a pool, so they must be at least this much faster.
+# Streamed recordings hold a ring and a pool, so must be at least this much faster.
 SPEED_GAIN = 0.01
 SPEED_CHECK_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_GRAPH_SPEED_CHECK"
 
@@ -1413,7 +1413,7 @@ def live_pool_bytes() -> int:
 
 
 def live_pool_free_bytes() -> int:
-    """A failed capture retires the box pool while earlier graphs keep it, so count every live pool."""
+    """Count every live pool: a failed capture retires the box pool while earlier graphs keep it."""
     pools = {
         tuple(entry.pool_token)
         for w in tuple(_LIVE_WRAPPERS)
@@ -1867,7 +1867,7 @@ class GraphedForward:
         size: Optional[int] = None,
         keys: Optional[Any] = None,
     ) -> int:
-        """With BATCH_POOL_ENV=shared, size-1 graphs keep the one pool alive, so no memory returns to the card."""
+        """With BATCH_POOL_ENV=shared, size-1 graphs keep the one pool alive: no memory returns to the card."""
         batched = getattr(self, "_batched", {})
         keys = [
             k
@@ -1993,7 +1993,7 @@ class GraphedForward:
             getattr(self, "fallback", None) is None
             and getattr(self, "fallback_handle", None) is None
         ):
-            # Keep the stable re-pin for a pending or armed per-block fallback: its graphs key on those addresses.
+            # A pending or armed per-block fallback keeps the stable re-pin: its graphs key on those addresses.
             _retire_stable_placement(self.placement)
         dropped = [getattr(e, "pool_token", None) for e in self.cache.values()]
         self.cache.clear()
@@ -2053,7 +2053,7 @@ class GraphedForward:
         for key, state in list(self._judge.items()):
             if state["verdict"] is not None or len(state["graph"]) < SPEED_SAMPLES:
                 continue
-            # Event queries, syncs and frees are prohibited while another thread records.
+            # No event queries, syncs or frees while another thread records.
             with hold_off_capture() as safe:
                 if not safe or not all(end.query() for _, end in state["graph"]):
                     continue
@@ -2115,7 +2115,7 @@ class GraphedForward:
                 if not self.cache:
                     self.capture_error = {"type": "Refused", "msg": reason}
                     if not ring:
-                        # With a ring, its drop at the end of this forward flushes; a mid-forward flush fragments the cache.
+                        # A ring's drop at the end of this forward flushes; a mid-forward flush fragments the cache.
                         self._release()
 
     def _verdict_applies(self) -> bool:
@@ -2418,7 +2418,7 @@ class GraphedForward:
         return self._eager(args, kwargs)
 
     def _background_call(self, args: tuple, kwargs: dict) -> Any:
-        """Use the call a render captures: other layouts fail the compiled code's guards and recompile."""
+        """Use the call a render captures: other layouts fail compiled-code guards and recompile."""
         if (
             self.plan is not None
             and self.enabled
@@ -2582,7 +2582,7 @@ class GraphedForward:
                     if getattr(self, "length_varies", False)
                     else None
                 )
-                # A step-dependent key has variants later steps still record: its scope seals when the render ends.
+                # A step-dependent key has variants later steps still record: its scope seals at render end.
                 step_keyed = bool(self.protect_keyed) or callable(extra)
         except Exception:  # noqa: BLE001 - an unhashable tree is simply not capturable
             self.stats["refused_object"] += 1
@@ -2679,7 +2679,7 @@ class GraphedForward:
                         return self._eager_as_recorded(eager_args, eager_kwargs)
                     warm_args = warm_kwargs = None
                     if rows is None and _is_oom(exc):
-                        # Retried outside this handler, so the failed frames are gone first.
+                        # Retried outside this handler, once the failed frames are gone.
                         retry = self._reclaim_for_solo_oom("warming a size-1 graph")
                     if not retry:
                         live = None
@@ -2782,7 +2782,7 @@ class GraphedForward:
                     and _is_oom(exc)
                     and self._reclaim_for_solo_oom("recording a size-1 graph")
                 ):
-                    # Not poisoned: the key records on its next call, and a second OOM poisons.
+                    # Not poisoned: the key records on its next call; a second OOM poisons.
                     exc.__traceback__ = None
                     solo_reclaimed = True
                 else:
@@ -2800,7 +2800,7 @@ class GraphedForward:
                             type(exc).__name__,
                             exc,
                         )
-                    # The traceback pins statics and the pool slice, so the eager retry would OOM.
+                    # The traceback pins statics and the pool slice: the eager retry would OOM.
                     exc.__traceback__ = None
             if solo_reclaimed:
                 self._release()
@@ -2899,7 +2899,7 @@ class GraphedForward:
         self.stats["replays"] += 1
         skip = getattr(self.placement, "skip", None) if self.placement is not None else None
         if skip is not None and getattr(skip, "counting", False):
-            # The replay bypasses the skip layer, so count the computed step here.
+            # Replay bypasses the skip layer: count the computed step here.
             skip.stats["calls"] += 1
             skip.stats["computed"] += 1
         return _rebuild(entry.out_spec, outs)
@@ -3004,9 +3004,7 @@ class GraphedForward:
             from .diffusion_nvfp4_linear import nvfp4_prewarm
             nvfp4_prewarm(self.module, _prewarm_token_counts(live), logger = self.logger)
 
-        refuse_if_exhausted(
-            self.logger
-        )  # before the warm-ups, and before the step skip's counters are saved
+        refuse_if_exhausted(self.logger)  # before warming up or saving the step skip's counters
         if capture_refused_now():
             raise CaptureRefused("replica-side CUDA work still running; capture refused")
         await_outside_drained()
@@ -3017,7 +3015,7 @@ class GraphedForward:
             self.placement is not None and key is not None and key in self._recorded
         )
         if self.placement is not None:
-            self.placement.before_capture()  # anything the recorded copies land in exists before the capture
+            self.placement.before_capture()  # recorded copies' targets must exist before the capture
             self.valid_token = self.placement.token()
         # A pass-through skip counts every call; warm-ups and the recording are not steps.
         skip = getattr(self.placement, "skip", None) if self.placement is not None else None
