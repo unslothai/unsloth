@@ -21,6 +21,17 @@ from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
 
 _REVISION_KEY = secrets.token_bytes(32)
 _MAX_BYTES = 4 * 1024 * 1024
+# Codex strips these launch credentials from its subprocesses.
+_CODEX_NON_INHERITABLE = frozenset(
+    {
+        "CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN",
+        "NODE_REPL_AUTH_TOKEN",
+        "CODEX_GUARDIAN_DECISIONS_API_KEY",
+        "OPENAI_FEDERATION_RULE_ID",
+        "OPENAI_IDENTITY_TOKEN_FILE",
+        "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+    }
+)
 
 
 def _app_data(name: str) -> Path:
@@ -66,6 +77,19 @@ def _codex_servers(config: dict, warnings: list[str]) -> dict:
         }
         if table.get("enabled") is False:
             spec["disabled"] = True
+        if "env_vars" in table:
+            variables = table["env_vars"]
+            if isinstance(variables, list):
+                variables = [
+                    var.get("name")
+                    if isinstance(var, dict) and var.get("source", "local") == "local"
+                    else var
+                    for var in variables
+                ]
+            if not isinstance(variables, list) or not all(isinstance(v, str) for v in variables):
+                warnings.append(f"Codex · {name} has unsupported env_vars settings.")
+                continue
+            spec["env_vars"] = [v for v in variables if v.upper() not in _CODEX_NON_INHERITABLE]
         if not all(
             isinstance(table.get(k, {}), dict)
             and all(isinstance(v, str) for v in table.get(k, {}).values())
