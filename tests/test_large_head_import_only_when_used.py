@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A model without head_dim 512 layers loads without the kernel file, whose Triton autotuners need a GPU driver."""
 
 import ast
 import sys
@@ -23,7 +22,7 @@ class _Attention(torch.nn.Module):
 
 @pytest.mark.parametrize("head_dim", [64, None, torch.ones(2)], ids = ["small", "none", "tensor"])
 def test_other_head_dims_do_not_import_the_kernel(monkeypatch, head_dim):
-    monkeypatch.setitem(sys.modules, KERNEL, None)  # an import of it now raises
+    monkeypatch.setitem(sys.modules, KERNEL, None)
     assert vision._patch_large_head_attention(torch.nn.Sequential(_Attention(head_dim))) is False
 
 

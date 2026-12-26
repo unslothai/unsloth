@@ -219,7 +219,6 @@ def test_ep_before_core_supports_it():
 
 
 def test_core_refusal_is_parallel_unsupported_with_alternative():
-    # parallel_capabilities RULES: float8_training layers are not split over pipeline stages.
     with pytest.raises(pp.ParallelPlanError) as err:
         pp.plan({"parallel_mode": "pp"}, _host(2), _model(mode = "fp8"))
     payload = err.value.payload
