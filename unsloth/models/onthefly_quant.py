@@ -123,6 +123,7 @@ def no_expert_packing():
 
 
 def packed_experts_of_this_load():
+    """(stacks packed by the running load, their format), counted once."""
     state = _EXPERTS_LOADING.get() or {}
     return state.pop("count", 0), state.get("format")
 
