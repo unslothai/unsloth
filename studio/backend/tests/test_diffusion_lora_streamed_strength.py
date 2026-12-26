@@ -238,6 +238,30 @@ def test_every_lora_off_on_a_recorded_graph_still_asks_for_a_reload(monkeypatch)
     assert pipe._unsloth_loras == before and resets == []
 
 
+def test_steps_recorded_while_every_lora_was_off_ask_for_a_reload(monkeypatch):
+    # Auto speed records on the third picture, so the LoRAs can be off by then.
+    backend, state, pipe, _counter, resets, pinned = _load(monkeypatch, graph = False)
+    assert pinned
+    backend._apply_loras(state, [], threading.Event())
+    resets.clear()
+    state.cuda_graphs = (types.SimpleNamespace(placement = types.SimpleNamespace(mode = "group")),)
+    before = pipe._unsloth_loras
+    with pytest.raises(dl.LoraReloadRequiredError):
+        backend._apply_loras(state, [("a", 0.5), ("b", 1.0)], threading.Event())
+    assert pipe._unsloth_loras == before and resets == []
+
+
+def test_a_lokr_file_on_a_recorded_graph_asks_for_a_reload(monkeypatch):
+    # Its scales can be held when the model was whole on the card at load and streams since.
+    backend, state, pipe, _counter, _resets, pinned = _load(monkeypatch, graph = True)
+    assert pinned
+    monkeypatch.setattr(diff.lora_files, "kron_names", lambda _pipe: {"b"})
+    before = pipe._unsloth_loras
+    with pytest.raises(dl.LoraReloadRequiredError):
+        backend._apply_loras(state, [("a", 0.5), ("b", 1.0)], threading.Event())
+    assert pipe._unsloth_loras == before
+
+
 def test_a_scale_written_back_as_a_float_asks_for_a_reload(monkeypatch):
     backend, state, pipe, _counter, _resets, pinned = _load(monkeypatch, graph = True)
     assert pinned

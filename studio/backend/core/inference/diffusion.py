@@ -846,9 +846,16 @@ def _refuse_weight_change_on_streamed_graph(state: Any, weights: Optional[dict] 
     """Recapturing a block-streamed graph after a LoRA weight change fails, and so does every later generate."""
     handles = getattr(state, "cuda_graphs", ()) or ()
     if any(getattr(getattr(h, "placement", None), "mode", None) == "group" for h in handles):
-        # Scales on the card are read by the replay. All off still bypasses the layers, which records again.
-        if any((weights or {}).values()) and _pinned_lora_scales_ready(
-            getattr(state, "pipe", None)
+        # Scales on the card are read by the replay. Bypassing the layers, or ending a bypass, records again.
+        pipe = getattr(state, "pipe", None)
+        if (
+            any((weights or {}).values())
+            and _pinned_lora_scales_ready(pipe)
+            and not lora_files.kron_names(pipe)
+            and not any(
+                m.__dict__.get("_disable_adapters")
+                for m, _a, _base in getattr(pipe, _PINNED_LORA_SCALES_ATTR)
+            )
         ):
             return
         raise LoraReloadRequiredError(
