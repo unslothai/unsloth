@@ -803,6 +803,22 @@ def test_capitalized_roles_are_read_like_lowercase_ones():
     assert mapped[0]["answer"] == "Paris"
 
 
+@pytest.mark.parametrize("kind", ["exact_match", "numeric_match"])
+def test_zero_weight_answer_reward_allows_prompt_only_data(kind):
+    grpo = _grpo_module()
+    rows = _dataset([{"prompt": "Double 7"}])
+    rewards = [{"type": kind, "weight": 0}, {"type": "xml_format"}]
+    mapped, _, answer = grpo.build_prompt_dataset(rows, rewards = rewards)
+    assert answer is None and mapped.column_names == ["prompt"]
+    funcs, weights = grpo.build_reward_functions(rewards)
+    replies = ["<think>7+7</think><answer>14</answer>"]
+    assert sum(w * f(completions = replies)[0] for w, f in zip(weights, funcs)) == 1
+
+    rewards[0]["weight"] = -1
+    with pytest.raises(grpo.GRPOConfigError, match = "answer column"):
+        grpo.build_prompt_dataset(rows, rewards = rewards)
+
+
 def test_missing_columns_fail_clearly():
     grpo = _grpo_module()
     ds = _dataset([{"text": "hello"}])
@@ -2246,9 +2262,10 @@ def test_grpo_uses_correct_only_when_no_other_answer_is_there():
     for name in ("answer", "answerKey", "ground_truth"):
         other = rows.add_column(name, ["A", "B"])
         assert g.build_prompt_dataset(other, rewards = exact)[2] == name
-    for rewards in ([{"type": "numeric_match"}], [{"type": "exact_match", "weight": 0}]):
-        with pytest.raises(g.GRPOConfigError, match = "answer_column"):
-            g.build_prompt_dataset(rows, rewards = rewards)
+    with pytest.raises(g.GRPOConfigError, match = "answer_column"):
+        g.build_prompt_dataset(rows, rewards = [{"type": "numeric_match"}])
+    unscored = [{"type": "exact_match", "weight": 0}, {"type": "xml_format"}]
+    assert g.build_prompt_dataset(rows, rewards = unscored)[2] is None
 
 
 def test_prepare_grpo_dataset_lists_the_options_of_a_class_label_after_the_passage():
