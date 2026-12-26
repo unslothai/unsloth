@@ -142,6 +142,14 @@ def _or_terms(tokens) -> str:
     )
 
 
+_ASCII_GAPS = {c: " " for c in range(128) if not (chr(c).isalnum() or chr(c) == "_")}
+
+
+def words(text: str) -> list[str]:
+    text = text.lower()
+    return text.translate(_ASCII_GAPS).split() if text.isascii() else _TOKEN.findall(text)
+
+
 def _match_query(query: str) -> str:
     """Quoting defuses FTS5 operators; "" means no lexical results."""
     return _or_terms(_TOKEN.findall(query.lower()))
@@ -354,7 +362,7 @@ def list_documents(conn: sqlite3.Connection, scope: str) -> list[dict]:
         "num_chunks, created_at, linked_folder_id "
         "FROM documents d WHERE scope=? AND NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
-        "ORDER BY created_at DESC",
+        "ORDER BY created_at DESC, rowid DESC",
         (scope,),
     ).fetchall()
     return [dict(r) for r in rows]
@@ -367,7 +375,7 @@ def list_all_documents(conn: sqlite3.Connection) -> list[dict]:
         "FROM documents d WHERE NOT EXISTS "
         "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope) "
         "AND d.scope NOT LIKE 'convarchive#_%' ESCAPE '#' "
-        "ORDER BY created_at DESC"
+        "ORDER BY created_at DESC, rowid DESC"
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -409,7 +417,7 @@ def document_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> str |
     row = conn.execute(
         "SELECT id FROM documents WHERE scope=? AND sha256=? AND status!='failed' "
         "AND linked_folder_id IS NULL "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
         (scope, sha256),
     ).fetchone()
     return row["id"] if row else None

@@ -2444,13 +2444,23 @@ def windows_rocm_build_skipped() -> bool:
     mode = windows_rocm_build_mode()
     if mode == "force":
         return False
-    return mode == "off" or _rocm_build_crashes_here() or bool(windows_hip_runtime_missing_dlls())
+    return mode == "off" or bool(windows_hip_runtime_missing_dlls())
 
 
-def _rocm_build_crashes_here() -> bool:
-    """Windows ROCm crashed making pictures on a 16 GB PC (gfx1151); Vulkan did not."""
-    from core.inference.diffusion_memory import small_windows_radeon_pc
-    return small_windows_radeon_pc()
+def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional[str]) -> bool:
+    """Windows, gfx1151: our Vulkan build drew 1.24x to 1.45x as fast as upstream's ROCm, which also crashed twice."""
+    if windows_rocm_build_mode() != "auto" or not mirror_vulkan_preferred(accelerator, card):
+        return False
+    try:
+        import torch
+
+        from core.inference.host_pinning import device_integrated_status
+
+        # Any graphics card keeps ROCm: all share one installed engine, which must not change per pick.
+        count = torch.cuda.device_count()
+        return count > 0 and all(device_integrated_status(i) is True for i in range(count))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None) -> str:
@@ -2458,14 +2468,15 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
     global _windows_rocm_skip_logged
     chosen = accelerator or "auto"
     klass = _accelerator_class_of(accelerator) or chosen
-    if klass == "rocm" and windows_rocm_build_skipped():
+    prefers_vulkan = klass == "rocm" and _integrated_radeon_prefers_vulkan(accelerator, card)
+    if prefers_vulkan or (klass == "rocm" and windows_rocm_build_skipped()):
         if not _windows_rocm_skip_logged:
             _windows_rocm_skip_logged = True
-            if _rocm_build_crashes_here():
+            if prefers_vulkan:
                 logger.info(
-                    "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
-                    "build is not stable on a PC with 16 GB of shared memory "
-                    "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)"
+                    "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; it is faster "
+                    "than the ROCm build on a Radeon that shares the PC's memory "
+                    "(UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use ROCm)"
                 )
             else:
                 logger.info(
