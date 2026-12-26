@@ -3869,15 +3869,18 @@ def _refuse_private_push_to_public_repo(
         )
 
 
-def _refuse_private_save_push(original, args, kwargs):
+def _refuse_private_save_push(model, original, args, kwargs):
+    if isinstance(model, PeftModel):
+        return  # PEFT ignores push_to_hub in save_pretrained
     import inspect
 
     try:
         arguments = inspect.signature(original).bind_partial(*args, **kwargs).arguments
     except (TypeError, ValueError):
-        return
-    # PEFT takes push_to_hub in **kwargs and ignores it, so it is not an argument there.
-    if not arguments.get("push_to_hub") or arguments.get("save_directory") is None:
+        arguments = {}
+    # An override may take only *args and **kwargs and forward them to transformers (CSM, Granite Speech).
+    arguments = {"save_directory": args[0] if args else None, **kwargs, **arguments}
+    if not arguments.get("push_to_hub") or arguments["save_directory"] is None:
         return
     from .models.speculative import _push_repo_id
 
@@ -11856,7 +11859,7 @@ class _TokenizerBoundMethod:
 def unsloth_processor_save_pretrained(self, *args, **kwargs):
     original = self.original_save_pretrained
     if kwargs.get("private"):
-        _refuse_private_save_push(original, args, kwargs)
+        _refuse_private_save_push(self, original, args, kwargs)
     return original(*args, **kwargs)
 
 
@@ -12048,7 +12051,7 @@ def patch_saving_functions(model, vision = False):
 
         original = self.original_model_save_pretrained
         if kwargs.get("private"):
-            _refuse_private_save_push(original, args, kwargs)
+            _refuse_private_save_push(self, original, args, kwargs)
         # Adapter saves never write base weights; full saves also need fused 4-bit experts' quant state.
         if isinstance(self, PeftModel):
             quant_state = nullcontext()

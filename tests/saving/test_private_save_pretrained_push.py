@@ -70,24 +70,34 @@ class _Adapter(_Pushes):
         self.saved = save_directory
 
 
+class _Forwarding(_Model):
+    """CSM, Granite Speech, DeepSeek V4.1: the override names no push_to_hub and forwards it."""
+
+    def save_pretrained(self, *args, **kwargs):
+        super().save_pretrained(*args, **kwargs)
+
+
 def _patched(cls):
     model = cls()
     S.patch_saving_functions(model)
     return model
 
 
+_BY_NAME = [
+    (("public",), dict(push_to_hub = True)),
+    (("out/public/",), dict(push_to_hub = True)),
+    (("out",), dict(push_to_hub = True, repo_id = PUBLIC)),
+    ((), dict(save_directory = "public", push_to_hub = True)),
+]
+
+
 @pytest.mark.parametrize(
-    "args, kwargs",
-    [
-        (("public",), dict(push_to_hub = True)),
-        (("out/public/",), dict(push_to_hub = True)),
-        (("out",), dict(push_to_hub = True, repo_id = PUBLIC)),
-        (("public", True, None, True), {}),
-        ((), dict(save_directory = "public", push_to_hub = True)),
-    ],
+    "cls, args, kwargs",
+    [(cls, *case) for cls in (_Model, _Forwarding) for case in _BY_NAME]
+    + [(_Model, ("public", True, None, True), {})],
 )
-def test_a_private_save_into_a_public_repo_is_refused(hub, args, kwargs):
-    model = _patched(_Model)
+def test_a_private_save_into_a_public_repo_is_refused(hub, cls, args, kwargs):
+    model = _patched(cls)
     with pytest.raises(RuntimeError, match = "already exists and is public"):
         model.save_pretrained(*args, private = True, **kwargs)
     assert model.uploads == []
@@ -97,8 +107,9 @@ def test_a_private_save_into_a_public_repo_is_refused(hub, args, kwargs):
     "repo, private",
     [(PUBLIC, None), (PUBLIC, False), (PRIVATE, True), (MISSING, True), (MISSING, None)],
 )
-def test_other_saves_still_upload(hub, capsys, repo, private):
-    model = _patched(_Model)
+@pytest.mark.parametrize("cls", [_Model, _Forwarding])
+def test_other_saves_still_upload(hub, capsys, cls, repo, private):
+    model = _patched(cls)
     model.save_pretrained("out", push_to_hub = True, repo_id = repo, private = private)
     assert model.uploads == [repo]
     assert "Could not confirm" not in capsys.readouterr().out
@@ -111,6 +122,7 @@ def test_a_local_save_never_asks_the_hub(monkeypatch):
     monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", offline)
     monkeypatch.setattr(huggingface_hub, "whoami", offline)
     _patched(_Model).save_pretrained("public", private = True)
+    monkeypatch.setattr(S, "PeftModel", _Adapter)
     adapter = _patched(_Adapter)
     adapter.save_pretrained("public", push_to_hub = True, private = True)
     assert adapter.saved == "public"
