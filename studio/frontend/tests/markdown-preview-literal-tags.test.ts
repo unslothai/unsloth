@@ -191,7 +191,14 @@ test("research reports draw every formula that chat replies draw", () => {
     assert.equal(formulas(cited), 1, source);
     assert.match(cited, /The fee is \$5 \(<(?:a|code)[\s\S]*and the rate is/);
   }
-  assert.equal(formulas(report("$2 \\text{ calls to https://example.com}$")), 1);
+  for (const source of ["[Document: price_list.pdf, p. 2]", "[MCP: price_list]"]) {
+    const cited = report(`The fee is $5 ${source} and the rate is $r$.`);
+    assert.equal(formulas(cited), 1, source);
+    assert.ok(cited.includes(`The fee is $5 ${source} and the rate is`), source);
+  }
+  for (const words of ["calls to https://example.com", "tries to run `GET`"]) {
+    assert.equal(formulas(report(`$2 \\text{ ${words}}$`)), 1, words);
+  }
   for (const inlineMath of [undefined, true] as const) {
     const html = renderToStaticMarkup(
       React.createElement(MarkdownPreview, {
