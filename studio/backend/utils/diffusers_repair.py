@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Startup repair of pinned Diffusers before import; UNSLOTH_DISABLE_DIFFUSERS_AUTOREPAIR=1 opts out."""
-
 from __future__ import annotations
 
 import json
@@ -21,13 +19,11 @@ DISABLE_ENV_VAR = "UNSLOTH_DISABLE_DIFFUSERS_AUTOREPAIR"
 _STUDIO_DIR = Path(__file__).resolve().parents[2]
 _INSTALLER = _STUDIO_DIR / "install_python_stack.py"
 _MAIN_PIN = _STUDIO_DIR / "backend" / "requirements" / "diffusers-main.txt"
-# Inside the desktop app's 300 s start deadline, with room left for the app import after it.
+# Must fit inside the desktop app's 300 s start deadline, plus the later app import.
 _REPAIR_TIMEOUT_S = 120
-# The install from uv's cache takes about a second, so this only matters behind a slow prefetch.
 _INSTALL_MIN_TIMEOUT_S = 30
-# The installer's exit codes for --repair-diffusers-main.
 _INSTALLED, _NOTHING_TO_DO = 0, 1
-# The installer's DIFFUSERS_MAIN_MIN_PYTHON: diffusers main needs 3.11, and 3.9 / 3.10 stay supported.
+# Mirrors the installer's DIFFUSERS_MAIN_MIN_PYTHON.
 _MAIN_MIN_PYTHON = (3, 11)
 
 # Unattended, so secrets and index redirects stay out; Windows names are needed to start.
@@ -97,7 +93,6 @@ def _main_pin_active() -> bool:
 
 
 def _release_behind() -> bool:
-    """The installer's ``_diffusers_release_behind`` for an index install (the only kind repaired), metadata only."""
     try:
         from importlib.metadata import version
         from packaging.requirements import Requirement
@@ -127,7 +122,6 @@ def _release_behind() -> bool:
 
 
 def _diffusers_is_an_index_install() -> bool:
-    """Read from metadata so a healthy boot spawns nothing; direct builds record direct_url.json."""
     try:
         from importlib.metadata import distribution
         dist = distribution("diffusers")
@@ -139,7 +133,7 @@ def _diffusers_is_an_index_install() -> bool:
         payload = {}
     if not isinstance(payload, dict):
         return True
-    # dir_info is a local checkout, `pip install -e` included: the user's, not ours to replace.
+    # dir_info is a local or editable checkout: the user's, not ours to replace.
     return not ("vcs_info" in payload or "archive_info" in payload or "dir_info" in payload)
 
 
@@ -151,14 +145,13 @@ def _repair_env() -> dict[str, str]:
         uv = _uv_executable()
     except Exception:  # noqa: BLE001 - without uv the installer falls back to pip
         uv = None
-    # A GUI launch starts with a minimal PATH, and the installer looks uv up there.
+    # A GUI launch has a minimal PATH, and the installer looks uv up there.
     if uv:
         env["PATH"] = os.pathsep.join(filter(None, (str(Path(uv).parent), env.get("PATH"))))
     return env
 
 
 def _peer_holds_pass() -> bool:
-    """Whether another process (a sibling's repair, an update) is inside the dependency pass."""
     try:
         from studio.install_manifest import pass_lock
     except Exception:  # noqa: BLE001 - no lock to read is no peer to wait for
@@ -186,7 +179,6 @@ INTERRUPTED_MESSAGE = (
 
 
 def _record_failure(main_active: bool = True) -> None:
-    """Suppress startup retries until an explicit update clears the failure key."""
     key = "diffusers_main_repair" if main_active else "diffusers_release_repair"
     try:
         from studio.install_manifest import update_manifest
@@ -196,7 +188,6 @@ def _record_failure(main_active: bool = True) -> None:
 
 
 def _installer_would_skip(main_active: bool = True) -> bool:
-    """The installer's no-op gates: a start it would skip must not block or claim to install."""
     if main_active and sys.version_info[:2] < _MAIN_MIN_PYTHON:
         return True
     try:
@@ -214,7 +205,6 @@ def _installer_would_skip(main_active: bool = True) -> bool:
 
 
 def _run_installer(flag: str, timeout: float) -> "tuple[int | None, str]":
-    """Returns None as the code when stopped at timeout; raises OSError if the installer cannot start."""
     from utils.child_stdio import utf8_child_env
     from utils.process_lifetime import adopt_pid, child_popen_kwargs, forget_pid, terminate_pid
 
@@ -231,7 +221,6 @@ def _run_installer(flag: str, timeout: float) -> "tuple[int | None, str]":
         errors = "replace",
         **kwargs,
     )
-    # Tracked, so a backend that exits mid-install takes the installer and its uv/git children down.
     adopt_pid(proc.pid)
     try:
         output, _ = proc.communicate(timeout = timeout)
@@ -253,14 +242,13 @@ def _run_repair(
 ) -> bool:
     started = time.monotonic()
     if prefetch:
-        # The slow part only fills uv's cache, so stopping it leaves site-packages untouched.
         try:
             code, output = _run_installer("--prefetch-diffusers-main", _REPAIR_TIMEOUT_S)
         except OSError as exc:
             logger.warning("diffusers self-heal could not start the installer: %s", exc)
             return False
         if code is None:
-            # The prefetch takes no lock, so a peer may have started replacing packages meanwhile.
+            # The prefetch takes no lock, so a peer may have started replacing packages.
             if _peer_holds_pass():
                 logger.warning("diffusers self-heal timed out while a peer's dependency pass ran")
                 raise PeerInstallInProgress(PEER_INSTALL_MESSAGE)
@@ -272,7 +260,6 @@ def _run_repair(
             logger.warning("diffusers self-heal timed out after %ss", _REPAIR_TIMEOUT_S)
             return False
         if code not in (0, _NOTHING_TO_DO):
-            # The install below is authoritative: it fetches for itself and records its own failure.
             logger.warning("diffusers prefetch failed. Installer output:\n%s", output[-4000:])
     budget = max(_INSTALL_MIN_TIMEOUT_S, _REPAIR_TIMEOUT_S - (time.monotonic() - started))
     try:
@@ -281,7 +268,7 @@ def _run_repair(
         logger.warning("diffusers self-heal could not start the installer: %s", exc)
         return False
     if code is None:
-        # A remaining lock belongs to a peer. Abort without changing its manifest.
+        # A remaining lock is a peer's: abort without changing its manifest.
         if _peer_holds_pass():
             logger.warning("diffusers self-heal timed out behind a peer's dependency pass")
             raise PeerInstallInProgress(PEER_INSTALL_MESSAGE)
@@ -305,22 +292,17 @@ def _run_repair(
 
 
 def _loaded_replaceable_modules() -> "list[str]":
-    """Packages the repair replaces that this process has already imported."""
     return [name for name in ("huggingface_hub", "diffusers") if name in sys.modules]
 
 
 def repair_diffusers_before_imports(echo: Callable[[str], None] = lambda _line: None) -> bool:
-    """Returns True if installed; raises on a peer lock timeout or an interrupted own install."""
     main_active = _main_pin_active()
     if _opted_out(main_active) or not _MAIN_PIN.is_file() or not _INSTALLER.is_file():
         return False
-    # Release mode: only an index install older than the pin; a user's checkout or git build is theirs.
     candidate = _diffusers_is_an_index_install() and (main_active or _release_behind())
-    # Check the lock too: an active install may have temporarily removed the metadata.
     if candidate and not _installer_would_skip(main_active):
         loaded = _loaded_replaceable_modules()
         if loaded:
-            # An embedding host already imported them; replacing files under those modules is what we avoid.
             echo(
                 f"  - skipped the pinned Diffusers build: {', '.join(loaded)} is already imported "
                 "in this process; run `unsloth studio update`, then restart it"

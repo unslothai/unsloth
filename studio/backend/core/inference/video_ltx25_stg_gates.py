@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.x STG: ltx-core's per-head gate placement on perturbed self-attention.
-
-diffusers' ``LTX2PerturbedAttnProcessor`` blends the attention output with the value projection and then multiplies
-the blend by the per-head gates, so a perturbed row (``all_perturbed`` or a 0 row of ``perturbation_mask``) returns
-``gates * v``. ltx-core 1.6.0 (CHANGELOG "Fixed": STG no longer applies per-head attention gates to the value
-projection used to bypass attention, fully perturbed and mixed batches, video and audio) gates only the attention
-output: ``out = gates * attn * m + v * (1 - m)``, and ``v`` alone when every row is perturbed. Unperturbed rows and
-DiTs without gates (``to_gate_logits is None``) are unchanged.
-
-A diffusers whose ``__call__`` differs from the audited 0.42.1 body (fingerprint) is left alone.
-``UNSLOTH_LTX25_STG_GATES=0`` keeps diffusers' order (also in the fused q/k RoPE processor)."""
+"""ltx-core 1.6.0 STG order: per-head gates apply to the attention output, not the value projection."""
 
 from __future__ import annotations
 
@@ -23,7 +13,7 @@ from typing import Any, Optional
 
 STG_GATES_ENV = "UNSLOTH_LTX25_STG_GATES"
 _STOCK_CLS = "LTX2PerturbedAttnProcessor"
-# sha256 (first 16 hex) of ``inspect.getsource`` of diffusers 0.42.1 ``LTX2PerturbedAttnProcessor.__call__``.
+# First 16 hex of sha256 of diffusers 0.42.1 ``LTX2PerturbedAttnProcessor.__call__`` source.
 KNOWN_STOCK_FINGERPRINTS = frozenset({"ab3b88fd4d262072"})
 STATS = {"installed": 0}
 
@@ -42,8 +32,7 @@ def _fingerprint(cls: Any) -> Optional[str]:
 def ltxcore_gate_and_blend(
     attn: Any, hidden_states: Any, value: Any, gate_logits: Any, perturbation_mask: Any
 ):
-    """ltx-core's tail on the attention output (``[B, T, H*D]``): per-head gates first, then the perturbation blend
-    with the ungated value projection."""
+    """Gates first, then the blend with the ungated value projection. hidden_states is [B, T, H*D]."""
     import torch
 
     if gate_logits is not None:
@@ -57,8 +46,7 @@ def ltxcore_gate_and_blend(
 
 @lru_cache(maxsize = None)
 def processor_class() -> Any:
-    """The ltx-core-order subclass of diffusers' stock perturbed processor; None when diffusers lacks it or its
-    ``__call__`` is not the audited body."""
+    """None when diffusers lacks the processor or its ``__call__`` is not the audited body."""
     try:
         import torch
         from diffusers.models.transformers import transformer_ltx2 as ltx2
@@ -69,7 +57,7 @@ def processor_class() -> Any:
         return None
 
     class LtxCoreSTGPerturbedAttnProcessor(base):
-        """diffusers 0.42.1 ``LTX2PerturbedAttnProcessor.__call__`` with ltx-core's gate / blend order."""
+        """Copy of diffusers 0.42.1 ``__call__`` with ltx-core's gate / blend order."""
 
         _unsloth_ltxcore_stg = True
 
@@ -152,7 +140,6 @@ def processor_class() -> Any:
 
 
 def install_ltx2_stg_gates(pipe: Any, logger: Any = None) -> int:
-    """Swap the pipe's stock LTX-2.x perturbed processors for the ltx-core-order subclass; returns the count."""
     if not stg_gates_enabled():
         return 0
     cls = processor_class()
