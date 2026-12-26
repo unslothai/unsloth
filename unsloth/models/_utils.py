@@ -12686,6 +12686,7 @@ def _prepare_model_for_qat(
     lora_merged: Optional[bool] = None,
 ) -> torch.nn.Module:
     """Fake quantizes the frozen base weights during training to simulate post-training quantization."""
+    # https://dev-discuss.pytorch.org/t/speeding-up-qat-by-1-89x-with-lora/2700
     require_torchao("`qat_scheme` (quantization aware training)")
     try:
         from torchao.quantization import PerRow, quantize_

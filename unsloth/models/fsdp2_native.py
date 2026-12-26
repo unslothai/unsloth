@@ -2724,8 +2724,11 @@ def _wrap_generate(model):
             _generate = generate,
             **kwargs,
         ):
+            from .tp_native import is_tensor_parallel
+
             target = root()
-            if target is None or _GENERATE_DEPTH[0] > 0:
+            # Tensor parallel: tp_replica gathers these weights itself, once every rank has room for them.
+            if target is None or _GENERATE_DEPTH[0] > 0 or is_tensor_parallel(target):
                 return _generate(*args, **kwargs)
             _GENERATE_DEPTH[0] += 1
             try:
