@@ -40,7 +40,7 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
   }
 
   add(state: { file: File }): AsyncGenerator<PendingAttachment, void> {
-    // Capture before the first next().
+    // Capture before first next().
     const isCurrent = this.captureCurrent();
     cancelledAdds.delete(state.file);
     return this.addToDraft(state, isCurrent);
@@ -82,14 +82,14 @@ export class DraftScopedAttachmentAdapter implements AttachmentAdapter {
       if (!isCurrent()) cancel();
     } catch (error) {
       if (isCurrent()) throw error;
-      // A throw after a running yield makes assistant-ui resurrect the cleared chip as an error.
+      // Throws after a running yield make assistant-ui revive the cleared chip as an error.
       cancel();
     } finally {
       if (cancelled && last) {
         try {
           await this.delegate.remove(last);
         } catch {
-          // Cleanup must not become a stale error yield.
+          // Cleanup must not yield a stale error.
         }
       }
     }

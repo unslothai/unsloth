@@ -95,7 +95,7 @@ export function useTimeZone(): string | undefined {
 }
 
 export function useTimeFormat(): TimeFormat {
-  // A zone change redraws clocks too.
+  // Zone changes redraw clocks too.
   useTimeZone();
   return useSyncExternalStore(subscribeTimeFormat, getTimeFormat, getTimeFormat);
 }
@@ -138,7 +138,7 @@ function getBrowserClock(): { language: string; hourCycle: HourCycle } | null {
   return browserClock;
 }
 
-// The UI locale lacks a region, so a shared language takes the browser's clock.
+// UI locale lacks a region, so a shared language takes the browser's clock.
 function systemHourCycle(locale: string | undefined): HourCycle | undefined {
   if (!locale) {
     return undefined;
@@ -193,7 +193,7 @@ export function timeZoneChoices(
   try {
     ids = Intl.supportedValuesOf("timeZone");
   } catch {
-    // older webview: only the zones below
+    // older webview: only zones below
   }
   const all = new Set([...ids, "UTC", ...extra.filter(isTimeZone)]);
   return [...all].sort().map((id) => {
@@ -215,7 +215,7 @@ export function timeZoneChoices(
 
 const dayParts = new Map<string, Intl.DateTimeFormat>();
 
-/** Local noon of ms's day in the chosen zone; for day math only. */
+/** Local noon of ms's day in chosen zone; for day math only. */
 export function displayDay(ms: number): Date {
   const zone = getTimeZone();
   if (!(zone && Number.isFinite(ms))) {

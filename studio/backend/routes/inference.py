@@ -6844,10 +6844,11 @@ def _build_tool_action_nudge(
 
 _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
-    "passages are retrieved and provided to you automatically; base "
-    "your answer on them and cite them. You can also call "
-    "search_knowledge_base to look for more. Do not answer from "
-    "memory when the attached documents are relevant."
+    "passages are retrieved and provided to you automatically when there "
+    "are any; base your answer on them. Right after each sentence that "
+    "uses a passage, write that passage's chunk id in square brackets, "
+    "like [3]. You can also call search_knowledge_base to look for more. "
+    "Do not answer from memory when the attached documents are relevant."
 )
 
 _RAG_ROSTER_MAX_NAMES = 40
@@ -6917,10 +6918,11 @@ _ROSTER_COUNT_SQL = (
 def _roster_scopes(rag_scope: dict) -> list[str]:
     """The picked scope precedes project so a just-attached file survives truncation."""
     from core.rag.store import kb_scope, project_scope, thread_scope
+    from core.rag.document_query import picked_kb_ids
 
     scopes = []
-    if rag_scope.get("kb_id"):
-        scopes.append(kb_scope(rag_scope["kb_id"]))
+    if kb_ids := picked_kb_ids(rag_scope):
+        scopes.extend(kb_scope(kb_id) for kb_id in kb_ids)
     elif rag_scope.get("thread_id"):
         scopes.append(thread_scope(rag_scope["thread_id"]))
     if rag_scope.get("project_id"):
@@ -57518,7 +57520,11 @@ async def diffusion_download_plan(
         resolve_model_kind,
     )
     from core.inference.diffusion_local_files import resolve_local_single_file
-    from core.inference.diffusion_engine_router import predict_engine
+    from core.inference.diffusion_engine_router import (
+        NO_ENGINE_PACKAGE_CODE,
+        NativePackageMissing,
+        predict_engine,
+    )
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
     from core.inference.sd_cpp_engine import ENGINE_MLX, ENGINE_SD_CPP
     from utils.native_path_leases import redact_native_paths
@@ -57701,6 +57707,14 @@ async def diffusion_download_plan(
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)
+    except NativePackageMissing as exc:
+        # Reported, not raised: the page answers a failed plan with the load itself.
+        return DiffusionDownloadPlanResponse(
+            entries = [],
+            total_bytes = 0,
+            incompatible_reason = str(exc),
+            incompatible_code = NO_ENGINE_PACKAGE_CODE,
+        )
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
     except RuntimeError as exc:

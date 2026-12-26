@@ -16,7 +16,7 @@ from typing import Any, Iterable, Optional
 
 from .diffusion_load_stop import raise_if_load_stopped
 
-# Shared with core/inference/diffusion.py so both backends describe a baked set the same way.
+# Shared with core/inference/diffusion.py so both backends describe a baked set alike.
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
@@ -68,7 +68,8 @@ _WAN_NONBLOCK_RENAMES |= {
 _H3_FAMILY = "minimax-h3"
 _H3_COMMUNITY_MODULE = re.compile(
     r"^(?:blocks\.\d+\.(?:attn\.(?:qkv_proj|out_proj)|mlp\.(?:fc1|fc2)|adaln_proj\.linear)"
-    r"|token_refiner\.blocks\.\d+\.(?:attn\.(?:qkv_proj|out_proj)|mlp\.(?:fc1|fc2)))$"
+    r"|token_refiner\.blocks\.\d+\.(?:attn\.(?:qkv_proj|out_proj)|mlp\.(?:fc1|fc2))"
+    r"|final_layer\.adaln_proj\.linear)$"
 )
 
 
@@ -245,6 +246,8 @@ def h3_community_key_map(
     per_head_qkv: bool = False,
 ) -> list:
     """qkv splits into to_q / to_k / to_v; gated fc1 [gate; value] becomes ff.net.0.proj [value; gate]."""
+    if module == "final_layer.adaln_proj.linear":
+        return [("norm_out.linear", None)]
     if module.startswith("token_refiner.blocks."):
         name = "token_refiner.refiner_blocks." + module[len("token_refiner.blocks.") :]
     else:
@@ -420,8 +423,15 @@ _H3_CURVE_REPLACED = re.compile(
 )
 
 
+_H3_CURVE_FOLDED = re.compile(
+    r"^(?:(?:transformer_)?blocks\.\d+\.adaln_proj|final_layer\.adaln_proj|norm_out)\.linear$"
+)
+
+_DIFF_SUFFIXES = (".bias.diff", ".diff", ".diff_b")
+
+
 def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
-    """Reads safetensors headers only; an unreadable file is left for the load to report."""
+    """Reads safetensors headers only; the load reports an unreadable file."""
     from .diffusion_lora import lora_file_keys
 
     for path in filter(None, files):
@@ -450,8 +460,21 @@ def _adapted_modules(keys: Iterable[str]) -> Iterable[str]:
 
 
 def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
+    """The first layer that needs the released denoiser; None if the hosted int8 one takes the whole LoRA."""
+    from .video_minimax_h3_adaln import h3_modulation_lora_enabled
+
+    keys = list(keys)
     names = (h3_kohya_module(name) or name for name in _adapted_modules(keys))
-    return next((name for name in names if _H3_CURVE_REPLACED.search(name)), None)
+    hits = [name for name in names if _H3_CURVE_REPLACED.search(name)]
+    if not hits:
+        return None
+    cut = ((key, next((s for s in _DIFF_SUFFIXES if key.endswith(s)), None)) for key in keys)
+    whole = (key[: -len(suffix)] for key, suffix in cut if suffix)
+    if not h3_modulation_lora_enabled() or any(
+        _H3_CURVE_REPLACED.search(h3_kohya_module(name) or name) for name in whole
+    ):
+        return hits[0]
+    return next((name for name in hits if not _H3_CURVE_FOLDED.match(name)), None)
 
 
 _LTX2_BLOCK = re.compile(rf"transformer_blocks\.\d+\.(?:{_LTX2_ATTN}|ff|audio_ff)\.")
@@ -478,7 +501,7 @@ def _not_wan_module(keys: Iterable[str]) -> Optional[str]:
     return None
 
 
-# huggingface_hub lists a repo without a time limit of its own.
+# huggingface_hub sets no time limit on listing a repo.
 _HUB_PLAN_SECONDS = 15.0
 _HUB_PLAN_READERS = threading.BoundedSemaphore(8)
 
@@ -511,7 +534,7 @@ def _hub_curve_replaced_target(
     stalled = f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s"
     if not slots.acquire(timeout = _HUB_PLAN_SECONDS):
         raise TimeoutError(stalled)
-    # Daemon: a stalled connection holds up neither the plan nor Studio's exit.
+    # Daemon: a stalled connection delays neither the plan nor Studio's exit.
     context = contextvars.copy_context()
     reader = threading.Thread(target = context.run, args = (read,), name = "h3-lora-plan", daemon = True)
     try:
@@ -528,7 +551,7 @@ def _hub_curve_replaced_target(
 
 
 def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
-    """An unreadable header is left to the load, which checks every layer again."""
+    """An unreadable header is left to the load, which rechecks every layer."""
     from .video_gguf_lora import WAN_FAMILIES
 
     family = getattr(fam, "name", None)
@@ -778,7 +801,7 @@ def _hub_cache_location(path: str) -> Optional[tuple[str, str, str, str]]:
 
 
 def _fetch_hub_adapter_config(path: str, hf_token: Optional[str], local_files_only: bool) -> None:
-    """lora_alpha / rsLoRA may be only in adapter_config.json, and the resolver downloads the weights alone."""
+    """lora_alpha / rsLoRA may be only in adapter_config.json, and the resolver downloads only weights."""
     if Path(str(path)).with_name("adapter_config.json").is_file():
         return
     where = _hub_cache_location(path)
@@ -823,13 +846,38 @@ def _file_metadata(path: str) -> dict:
 
 
 def _studio_sidecar_alpha(path: str) -> Optional[tuple[int, float]]:
-    """Studio trainer sidecar: LTX-2 adapters lack metadata, so it alone records an alpha that differs from the rank."""
+    """Studio trainer sidecar: LTX-2 adapters lack metadata, so only it records an alpha other than the rank."""
     try:
         data = json.loads(Path(str(path)).with_suffix(".json").read_text(encoding = "utf-8"))
         rank, alpha = int(data["lora_rank"]), float(data["lora_alpha"])
     except Exception:  # noqa: BLE001 - absent or foreign sidecar
         return None
     return (rank, alpha) if rank > 0 and alpha > 0 else None
+
+
+_BAKED_ALPHA_KEYS = ("baked_scale", "alpha_tensors", "alpha_normalized")
+# Foreign loaders ignore the header: without per-layer alpha they run at alpha = rank.
+_H3_FOREIGN_KEYS = ("diffusion_model.", "lora_unet_")
+# LightX2V's first Turbo LoRA states no alpha: (rank, alpha) from its recipe.
+_H3_UNSTATED_ALPHA = {"minimax_h3_fl2v_turbo_4step_v0.1.safetensors": (128, 8.0)}
+
+
+def _h3_header_alpha(path: str) -> Optional[tuple[Optional[int], float]]:
+    try:
+        from safetensors import safe_open
+
+        with safe_open(str(path), framework = "pt", device = "cpu") as f:
+            header = f.metadata() or {}
+        if any(key in header for key in _BAKED_ALPHA_KEYS):
+            return None
+        if "alpha" not in header:
+            return _H3_UNSTATED_ALPHA.get(Path(str(path)).name)
+        alpha = float(header["alpha"])
+        rank = header.get("rank") or header.get("lora_rank")
+        rank = None if rank is None else int(rank)
+    except Exception:  # noqa: BLE001
+        return None
+    return (rank, alpha) if math.isfinite(alpha) and alpha > 0 else None
 
 
 def _pattern_value(patterns: Any, module: str, default: Any) -> Any:
@@ -858,6 +906,13 @@ def read_deltas(
         state = load_file(str(path))
         meta = _file_metadata(str(path))
         sidecar = None if meta else _studio_sidecar_alpha(str(path))
+        header = None
+        if (
+            family == _H3_FAMILY
+            and not meta
+            and not any(k.startswith(_H3_FOREIGN_KEYS) for k in state)
+        ):
+            header = _h3_header_alpha(str(path))
         parts: dict = {}
         for key, tensor in state.items():
             name = key
@@ -894,6 +949,8 @@ def read_deltas(
                 alpha = float(slots["alpha"].float().reshape(-1)[0]) or float(rank)
             elif sidecar is not None and sidecar[0] == r:
                 alpha = sidecar[1]
+            elif header is not None and header[0] in (None, r):
+                alpha = header[1]
             else:
                 alpha = float(
                     _pattern_value(meta.get("alpha_pattern"), module, meta.get("lora_alpha", rank))
@@ -1006,7 +1063,7 @@ def bake_into_module_(
                 {m[cut:]: t for m, t in deltas.items() if m.startswith(LTX2_CONNECTORS)},
             ),
         ]
-    # Every target is checked before any weight changes.
+    # Check every target before any weight changes.
     if packed:
         from . import video_gguf_lora
 
@@ -1084,12 +1141,14 @@ def _side_branch_deltas(
     import torch
 
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
+    from .video_minimax_h3_adaln import H3_TIME_EMBED_DIM, h3_curve_table
 
     modules = dict(module.named_modules())
+    curve = family == _H3_FAMILY and h3_curve_table(module) is not None
     deltas = {}
     for m, terms in read_deltas(files, family = family, **read).items():
         layer = modules.get(m)
-        # A small-M int8 layer sits inside a PadToMinM wrapper: adapt its Linear.
+        # A small-M int8 layer sits in a PadToMinM wrapper: adapt its Linear.
         while (
             layer is not None
             and not isinstance(layer, torch.nn.Linear)
@@ -1107,7 +1166,8 @@ def _side_branch_deltas(
         native = is_native_linear(layer) and getattr(layer, "scheme", None) == NATIVE_INT8
         if not isinstance(layer, torch.nn.Linear) and not native:
             raise ValueError(f"The {label} layer {m} is a {type(layer).__name__}, not a Linear.")
-        want = (int(layer.out_features), int(layer.in_features))
+        folded = curve and _H3_CURVE_FOLDED.match(m)
+        want = (int(layer.out_features), H3_TIME_EMBED_DIM if folded else int(layer.in_features))
         for a, b, _scale in terms:
             got = (int(b.shape[0]), int(a.shape[1]))
             if got != want or b.shape[1] != a.shape[0]:
@@ -1121,13 +1181,29 @@ def _stacked_b(terms: Iterable[tuple]) -> Any:
 
 
 def _side_branch_factors(
-    module: Any, files: Iterable[tuple[str, float]], *, label: str, family: Optional[str]
+    module: Any,
+    files: Iterable[tuple[str, float]],
+    *,
+    label: str,
+    family: Optional[str],
+    component: str,
 ) -> dict:
     import torch
-    return {
+
+    from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
+
+    factors = {
         m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
         for m, terms in _side_branch_deltas(module, files, label = label, family = family).items()
     }
+    table = h3_curve_table(module) if family == _H3_FAMILY else None
+    folded = [m for m in factors if table is not None and _H3_CURVE_FOLDED.match(m)]
+    if folded:
+        basis = h3_time_basis(table, component)
+        for m in folded:
+            a, b = factors[m]
+            factors[m] = (fold_modulation_lora(a, basis), b)
+    return factors
 
 
 def attach_side_branch_(
@@ -1137,8 +1213,9 @@ def attach_side_branch_(
     label: str = "denoiser",
     family: Optional[str] = None,
     dtype: Any = None,
+    component: str = "transformer",
 ) -> int:
-    """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T; the base weights are never rewritten."""
+    """LoRAs attach unmerged, as base(x) + (x @ A.T) @ B.T; base weights are never rewritten."""
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
@@ -1146,7 +1223,7 @@ def attach_side_branch_(
     from .diffusion_lora_files import _native_layers_as_linears
     from .diffusion_native_quant import is_native_linear
 
-    factors = _side_branch_factors(module, files, label = label, family = family)
+    factors = _side_branch_factors(module, files, label = label, family = family, component = component)
     if not factors:
         return 0
     ranks = {m: int(a.shape[0]) for m, (a, _b) in factors.items()}
@@ -1183,6 +1260,10 @@ def attach_side_branch_(
                 raise ValueError(
                     f"{m}: side-branch scaling is {layer.scaling[SIDE_BRANCH_ADAPTER]}, expected 1"
                 )
+            if int(a.shape[1]) == int(base.in_features) + 1:
+                # A folded modulation layer: the last column is A's bias, which B scales with the rest.
+                a, bias = a[:, :-1], a[:, -1]
+                la.bias = torch.nn.Parameter(bias.to(target).contiguous(), requires_grad = False)
             la.weight = torch.nn.Parameter(a.to(target).contiguous(), requires_grad = False)
             lb.weight = torch.nn.Parameter(b.to(target).contiguous(), requires_grad = False)
     # Must run before any trace, which cannot import PEFT.
@@ -1227,7 +1308,7 @@ def record_packed_source(
     denoiser = getattr(pipe, "transformer", None)
     if (
         not getattr(denoiser, SIDE_BRANCH_ATTR, 0)
-        # Wan 2.2 A14B: the pair's other half sits on the second expert. A distill LoRA also set the sampler.
+        # Wan 2.2 A14B: the pair's other half is on the second expert. A distill LoRA also set the sampler.
         or getattr(pipe, "transformer_2", None) is not None
         or recommended_scheduler(pipe)
         or getattr(getattr(pipe, "connectors", None), LORAS_BAKED_ATTR, False)
@@ -1325,7 +1406,7 @@ def rescale_side_branch_(
     label: str = "denoiser",
     family: Optional[str] = None,
 ) -> int:
-    """Rewrites every B in place. Not while a render runs; raises before the first write on a mismatch."""
+    """Rewrites every B in place. Never during a render; raises before the first write on a mismatch."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
@@ -1366,7 +1447,7 @@ def rescale_side_branch_(
         for group in groups
         for name in ("cpu_param_dict", TOP_GROUP_HOST_ATTR)
     ]
-    # Whole-module offload goes back to these unless it sees the card's copy change, which a write below hides from it.
+    # Whole-module offload restores these unless it sees the card's copy change, which a write below hides.
     whole = kept.get("host") or {}
     held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
@@ -1390,7 +1471,7 @@ def skip_side_branch_(module: Any, *, off: bool) -> bool:
     """True if changed. Dynamo guards on the flag, so each state compiles once."""
     changed = False
     for layer in module.modules():
-        # Its own flag: PadToMinM hands out the attributes of the LoRA layer inside it.
+        # Its own flag: PadToMinM hands out the attributes of its inner LoRA layer.
         if "_disable_adapters" in layer.__dict__ and SIDE_BRANCH_ADAPTER in getattr(
             layer, "lora_B", ()
         ):

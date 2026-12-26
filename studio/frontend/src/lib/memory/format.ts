@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Node tests can't resolve @/ imports. */
+/** @/ imports fail in Node tests. */
 
 const BYTES_PER_GIB = 1024 ** 3;
 

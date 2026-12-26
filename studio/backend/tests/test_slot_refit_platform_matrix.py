@@ -219,6 +219,8 @@ class TestWhoTheRefitIsAllowedToTouch:
         _, entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia", gpu_memory_mode = "manual")
         assert entries == 0
 
+    # Counts the steps of the one-slot plan; Auto's plan has more slots to take.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_a_single_slot_request_is_excluded(self, tmp_path):
         _, entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia", n_parallel = 1)
         assert entries == 0

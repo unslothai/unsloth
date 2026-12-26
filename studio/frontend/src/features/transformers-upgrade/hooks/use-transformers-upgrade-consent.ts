@@ -8,7 +8,7 @@ interface ConfirmArgs {
   modelName: string;
   upgrade: TransformersUpgradeInfo | null | undefined;
   trustRemoteCodeFallback?: boolean;
-  /** Pass the user's "stop N chats" answer here, or the install returns 409 for those chats. */
+  /** Pass the user's "stop N chats" answer, else install 409s for those chats. */
   forceCancelActive?: boolean;
 }
 

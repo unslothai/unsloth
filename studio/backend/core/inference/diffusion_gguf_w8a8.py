@@ -20,7 +20,7 @@ _SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3 has the same layers and widths.
 ROCM_ARCHS = frozenset({"gfx1200", "gfx1201", "gfx1151"})
 _GFX1200_MIN_BYTES = 12 << 30  # The 8 GB card is untested.
 _GROUP = 256
-# Below this the conversions cost as much as the INT8 multiply saves.
+# Below this, conversions cost as much as the INT8 multiply saves.
 MIN_ROWS = 256
 _MARK = "_unsloth_gguf_w8a8"  # fewest input rows for the INT8 multiply (0 / absent: never)
 _KEEP = "_unsloth_gguf_w8a8_keep"  # another Linear reads this one's input next (Q / K / V)

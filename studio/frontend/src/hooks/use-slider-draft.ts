@@ -14,7 +14,7 @@ export function useSliderDraft(
     stored = value,
   }: {
     preview?: boolean;
-    /** What the owner holds, when `value` stands in for an unset one. */
+    /** Owner's value when `value` stands in for an unset one. */
     stored?: number | null;
   } = {},
 ) {
@@ -72,7 +72,7 @@ export function useSliderDraft(
     sliderProps: {
       value: [draft ?? value],
       onPointerDown: hold,
-      // After a release it missed, Firefox ends the old capture behind the new press.
+      // After missing a release, Firefox ends the old capture behind the new press.
       onGotPointerCapture: hold,
       onValueChange: ([next]: number[]) => {
         if (pointers.current.size === 0) return;

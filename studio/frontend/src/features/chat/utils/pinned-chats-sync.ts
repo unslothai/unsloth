@@ -8,9 +8,9 @@ export type PinOperation = {
   kind: "pin";
   ids: string[];
   pinned: boolean;
-  /** Superseded pins, acknowledged by the server without applying. */
+  /** Superseded pins, acked by server, not applied. */
   cancels?: string[];
-  /** Server replay ID: a trimmed intent keeps its original's. */
+  /** Server replay ID: trimmed intents keep the original's. */
   serverId?: string;
 };
 
@@ -27,7 +27,7 @@ export interface PinnedChatsSyncOptions {
   writePending?: (operations: PinOperation[]) => void;
   isRetryable?: (error: unknown) => boolean;
   publish: (ids: string[]) => void;
-  /** editLost: the change was discarded, else it stays queued and retries. */
+  /** editLost: change dropped, else stays queued and retries. */
   onError?: (error: unknown, editLost: boolean) => void;
 }
 
@@ -145,7 +145,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
       throw new PinnedChatsValidationError("Invalid pending pin operations");
     }
     const operations = saved.map(validatePinOperation);
-    // An intent missing from the journal was acked or cancelled elsewhere.
+    // Intents not in the journal were acked or cancelled elsewhere.
     const next = [
       ...new Map(operations.map((entry) => [entry.operationId, entry])).values(),
     ];
@@ -242,10 +242,10 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
         return;
       }
       try {
-        // A rebase must not resend an intent another tab cancelled.
+        // Rebases must not resend intents another tab cancelled.
         restore();
       } catch {
-        // An unreadable journal keeps the in-memory queue.
+        // Unreadable journal: keep the in-memory queue.
       }
       if (!pending.some((entry) => entry.operationId === operation.operationId)) {
         return;
@@ -302,7 +302,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
       confirmed = ids;
       loaded = ids !== undefined;
     } catch {
-      // Keep the last confirmed state and the durable optimistic intents.
+      // Keep last confirmed state and durable optimistic intents.
     }
     if (epoch === generation) {
       publish();
@@ -316,7 +316,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
     try {
       restore();
     } catch {
-      // An unreadable journal keeps the in-memory queue.
+      // Unreadable journal: keep the in-memory queue.
     }
     if (!pending.some((entry) => entry.operationId === operation.operationId)) {
       return;
@@ -370,7 +370,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
         ...intent,
         operationId: createNavigationNonce(),
       });
-      // Unpins strip queued pins, so an unplaceable pin cannot block.
+      // Unpins strip queued pins, so unplaceable ones can't block.
       const cancelled = new Set(operation.pinned ? [] : operation.ids);
       const superseded: string[] = [];
       const kept = pending.flatMap((entry) => {
@@ -378,7 +378,7 @@ export function createPinnedChatsSync(options: PinnedChatsSyncOptions) {
         const ids = entry.ids.filter((id) => !cancelled.has(id));
         if (ids.length === entry.ids.length) return [entry];
         const serverId = entry.serverId ?? entry.operationId;
-        // Another tab may have sent it, so the unpin fences it.
+        // The unpin fences it: another tab may have sent it.
         superseded.push(serverId);
         // New journal ID, same server ID, queued before the fencing unpin.
         return ids.length === 0

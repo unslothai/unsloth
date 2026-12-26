@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export const THREAD_SCROLLED_ATTR = "data-thread-scrolled";
-// Not set by ref: child refs attach and sync first.
+// Not set by ref: child refs attach/sync first.
 export const HOST_ATTR = "data-thread-scroll-host";
 const SCROLLERS = ".aui-thread-viewport, [data-header-fade-scroller]";
 
