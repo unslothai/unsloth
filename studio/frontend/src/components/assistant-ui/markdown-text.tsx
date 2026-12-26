@@ -19,7 +19,7 @@ import {
   isHtmlFence,
   isSvgFence,
 } from "@/features/chat/artifacts/html-fences";
-// Leaf module, not the barrel: SEARCH_IMAGE_TAG is read at module scope and the barrel cycles (TDZ).
+// Not the barrel: SEARCH_IMAGE_TAG is read at module scope and the barrel cycles (TDZ).
 // eslint-disable-next-line no-restricted-imports
 import {
   EMPTY_SEARCH_IMAGES,
@@ -37,6 +37,7 @@ import {
 } from "@/components/assistant-ui/message-derived";
 import { useMessagePartTextSafe } from "@/components/assistant-ui/stale-safe-scopes";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
+import { cjk } from "@/lib/cjk-emphasis";
 import {
   type SettledEscapedMath,
   normalizeEscapedInlineMath,
@@ -55,6 +56,7 @@ import {
 } from "@/lib/api-base";
 import { openLink } from "@/lib/open-link";
 import { videoMimeForName } from "@/lib/video-utils";
+import { REPLY_REMARK_PLUGINS } from "@/lib/remark-line-breaks";
 import { safeMarkdownUrl } from "@/lib/safe-markdown-url";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
@@ -151,7 +153,10 @@ import {
 import { MARKDOWN_TABLE_ICONS, MarkdownTable } from "./markdown-table";
 import { SearchImageElement, SearchImagesContext } from "./search-image";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
+import { VersionNote } from "./version-note";
 import { rehypeAutoDirection } from "./rehype-auto-direction";
+import { rehypeFootnotePosition } from "./rehype-footnote-position";
 import { rehypeSandboxImages } from "./rehype-sandbox-images";
 import { unslothDarkTheme, unslothLightTheme } from "./code-themes";
 import { stabilizeStreamingMarkdown } from "./streaming-markdown";
@@ -171,8 +176,7 @@ import {
 } from "./streaming-render-schedule";
 
 const baseMath = createMathPlugin({ singleDollarTextMath: true });
-// Composed onto the maths plugin's rehype pass: the only hook after Streamdown's sanitizer, which
-// strips unknown classes. See math-block-marker.ts.
+// Composed onto the maths rehype pass: the only hook after Streamdown's sanitizer.
 const math = {
   ...baseMath,
   rehypePlugin: withMathBlockMarker(baseMath.rehypePlugin),
@@ -180,10 +184,10 @@ const math = {
 const code = createCodePlugin({
   themes: [unslothLightTheme, unslothDarkTheme],
 });
-const STREAMDOWN_PLUGINS = { code, math, mermaid } satisfies NonNullable<
+const STREAMDOWN_PLUGINS = { cjk, code, math, mermaid } satisfies NonNullable<
   StreamdownProps["plugins"]
 >;
-const STREAMDOWN_PLAIN_CODE_PLUGINS = { math, mermaid } satisfies NonNullable<
+const STREAMDOWN_PLAIN_CODE_PLUGINS = { cjk, math, mermaid } satisfies NonNullable<
   StreamdownProps["plugins"]
 >;
 const STREAMDOWN_CONTROLS = {
@@ -230,20 +234,14 @@ const afterFrame = (callback: () => void): void => {
   channel.port2.postMessage(null);
 };
 
-// Streamdown 2.5 schedules ordinary streaming blocks in an interruptible React transition, and a continuous token
-// stream can starve that transition for seconds. Its animated path commits every block update directly.
-// StreamdownBlock removes the animation transformer while retaining this direct scheduling path.
+// Streamdown 2.5 transitions can starve while streaming; the animated path commits directly.
 const STREAMDOWN_IMMEDIATE_UPDATES = {
   duration: 0,
   stagger: 0,
 } satisfies NonNullable<StreamdownProps["animated"]>;
 
-/*
- * Registering `img` replaces Streamdown's renderer wholesale, so its behaviour is restated here. A sandbox
- * image src carries no auth header and would 401, so it goes through an authed fetch to an object URL.
- */
+/* Sandbox image srcs would 401 without auth, so use an authed fetch to a blob URL. */
 const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) {
-  // `node` is Streamdown's ExtraProps; it must not reach the DOM.
   const {
     src,
     alt = "",
@@ -253,7 +251,6 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
     node: _node,
     ...dom
   } = props as ComponentProps<"img"> & { node?: unknown };
-  // Fallback scope for a src that records no session; one that does keeps it.
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
@@ -266,12 +263,11 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
   const file =
     sandboxPath ??
     (src ? desktopSignedMediaPath(src) ?? protectedBackendMediaPath(src) : null);
-  // Any other backend route stays unloaded: a plain <img> would still send its query to that route.
+  // Other backend routes stay unloaded: a plain <img> would still send its query there.
   const otherBackendRoute =
     file === null && src != null && isBackendRouteUrl(src) && !isSignedGalleryMediaUrl(src);
   const sandbox = useSandboxImage(file);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  // A sandbox src stays absent, never raw, until the authed fetch produces a blob.
   const resolved =
     file === null
       ? otherBackendRoute
@@ -285,8 +281,7 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
     (resolved != null && failedSrc === resolved) ||
     (file !== null && sandbox.state.status === "failed");
   const sized = dom.width != null || dom.height != null;
-  // A real extension on the path wins over alt; otherwise infer from blob type. Split before decoding
-  // so a raw `#`/`?` keeps its delimiter meaning.
+  // Split before decoding so a raw # or ? keeps its delimiter meaning.
   const downloadName = (blobType: string): string => {
     const tail =
       decodeSegment((file ?? src ?? "").split(/[?#]/)[0].split("/").pop() ?? "") || "";
@@ -326,7 +321,6 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
         className={`max-w-full cursor-zoom-in rounded-lg ${failedNow && !sized ? "hidden" : ""} ${className ?? ""}`}
         {...dom}
         onClick={(event) => {
-          // A linked image is the link's: the click opens that, not the viewer.
           if (failedNow || !resolved || event.currentTarget.closest("a")) return;
           const title = alt || "Image";
           openImageViewer([
@@ -352,13 +346,13 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
         </span>
       )}
       <span className="pointer-events-none absolute inset-0 hidden rounded-lg bg-black/10 group-hover:block" />
+      <VersionNote state={sandbox.state} url={file} />
       {!failedNow && resolved ? (
         <button
           type="button"
           title="Download image"
           className="aui-chat-icon-btn absolute right-2 bottom-2 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-background/90 opacity-0 backdrop-blur-sm transition-all duration-200 group-hover:opacity-100"
           onClick={async () => {
-            // Reuse fetched bytes under the desktop CSP.
             try {
               const blob =
                 file !== null && sandbox.state.status === "loaded"
@@ -410,6 +404,7 @@ function SandboxVideo({ url, label }: { url: string; label: string }) {
           className="block aspect-video w-full max-w-xl rounded-lg bg-muted/20"
         />
       )}
+      <VersionNote state={state} url={url} />
     </span>
   );
 }
@@ -443,7 +438,7 @@ const LINK_CLASS =
 function MarkdownLink({ href, children, ...props }: ComponentProps<"a">) {
   const { node: _node, ...dom } = props as ComponentProps<"a"> & { node?: unknown };
   const file = href ? sandboxFileForHref(href) : null;
-  // Only file links subscribe to the chat's scope; links re-render per streamed token.
+  // Only file links subscribe to chat scope; links re-render per streamed token.
   if (href && file !== null) {
     const link = (
       <SandboxFileLink href={href} file={file} dom={dom}>
@@ -485,7 +480,6 @@ function MarkdownLink({ href, children, ...props }: ComponentProps<"a">) {
   return target ? <WebLinkContextMenu href={target}>{link}</WebLinkContextMenu> : link;
 }
 
-/** A backend file the chat's tools linked (a saved voice sample): fetched with the session's credentials. */
 function BackendFileLink({
   href,
   dom,
@@ -632,7 +626,6 @@ const ACTION_PANEL_CLASS =
 const ACTION_BUTTON_CLASS =
   "aui-chat-icon-btn flex size-8 cursor-pointer items-center justify-center rounded-full text-chat-icon-fg transition-all hover:bg-chat-icon-bg-hover hover:text-chat-icon-fg-hover disabled:cursor-not-allowed disabled:opacity-50";
 
-/** Mermaid fence found with fence context, so a ~~~mermaid example inside an outer fence is not a diagram. */
 type MermaidFence =
   | { open: true }
   | { open: false; indent: string; body: string };
@@ -689,7 +682,6 @@ const UNSAFE_SVG_RE =
 
 function sanitizeSvg(source: string): string | null {
   if (UNSAFE_SVG_RE.test(source)) return null;
-  // Strip XML declaration: unneeded for data URIs and breaks some renderers.
   return source.replace(/^\s*<\?xml[^?]*\?>\s*/i, "");
 }
 
@@ -735,8 +727,6 @@ function MermaidCopyButton({ source }: { source: string }) {
   );
 }
 
-/** A block's own wrap and expand choices, by language and code: the thread window remounts rows
- *  it scrolls back to, and the choices would otherwise reset with the component. */
 const blockViews = new Map<string, { wrapped?: boolean; expanded?: boolean }>();
 const BLOCK_VIEWS_MAX = 500;
 
@@ -757,14 +747,13 @@ export function CodeBlockActions({
   disabled: boolean;
   language: string | null;
   source: string | (() => string);
-  /** False where the code is not one streamdown block (reasoning fragments): wrap and expand would reach nothing. */
+  /** False where code is not one streamdown block, as wrap and expand reach nothing. */
   wrappable?: boolean;
 }) {
   const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
   const actionsRef = useRef<HTMLDivElement>(null);
   const viewKey = wrappable && typeof source === "string" ? `${language ?? ""}\n${source}` : null;
   const remembered = viewKey === null ? undefined : blockViews.get(viewKey);
-  // Starts from Appearance > Code > Word wrap; the toggle overrides it for this block only.
   const [wrapped, setWrapped] = useState(
     () =>
       remembered?.wrapped ??
@@ -789,7 +778,7 @@ export function CodeBlockActions({
       if (wrapper.hasAttribute("data-code-expanded")) return;
       setOverflowing(body !== null && body.scrollHeight > body.clientHeight + 1);
     };
-    // A capped body's code can change without the wrapper resizing (a remount, a wrap toggle): recheck on hover.
+    // A capped body's code can change without the wrapper resizing, so recheck on hover.
     const observer = new ResizeObserver(check);
     observer.observe(wrapper);
     wrapper.addEventListener("pointerenter", check);
@@ -816,7 +805,7 @@ export function CodeBlockActions({
           aria-pressed={wrapped}
           onClick={() => {
             const next = !wrapped;
-            // The block is this bar's sibling; index.css keys the per-block wrap on the shared wrapper.
+            // index.css keys per-block wrap on the shared wrapper of this bar and the block.
             actionsRef.current?.parentElement?.setAttribute("data-wrap", next ? "on" : "off");
             rememberBlockView(viewKey, { wrapped: next });
             setWrapped(next);
@@ -891,8 +880,7 @@ function MarkdownPre({ children }: ComponentProps<"pre">) {
 }
 
 function useAnimationFreeBlockProps(props: BlockProps): BlockProps {
-  // Drop animated's word-wrapping rehype plugin (kept only for direct scheduling); keep the array
-  // stable so completed blocks stay memoised.
+  // Keep the array stable so finished blocks stay memoised.
   const rehypePlugins = useMemo(
     () =>
       withoutStreamdownAnimationPlugin(
@@ -908,10 +896,10 @@ function useAnimationFreeBlockProps(props: BlockProps): BlockProps {
   } satisfies BlockProps;
 }
 
-/** Asked once per message, not per block: per-block subscriptions rescanned parts on every keystroke. */
+/** Asked once per message: per-block subscriptions rescanned parts on every keystroke. */
 const RenderHtmlToolPresenceContext = createContext(false);
 
-// Diffusion keeps the raw code visible instead (MessageHtmlArtifacts appends its card).
+// Diffusion keeps HTML code visible; MessageHtmlArtifacts appends its card.
 function StreamdownBlockContent(props: BlockProps) {
   const blockProps = useAnimationFreeBlockProps(props);
   const shouldCollapseHtmlArtifacts = useChatRuntimeStore(
@@ -923,10 +911,6 @@ function StreamdownBlockContent(props: BlockProps) {
   );
   const highlightMode = useContext(CodeHighlightModeContext);
   const highlightCode = highlightMode === "all";
-  // ONE walk, both answers. `findMermaidFence` splits the block and scans every line, and asking
-  // the two questions separately walked it twice on every render of every block. Measured on a
-  // 3,000 line fence: 0.118 ms per walk, so the redundant one cost 0.092 ms per render, about
-  // 5.5 ms per second while streaming at 60 fps.
   const mermaidFence = findMermaidFence(props.content);
   const hasMermaidFence = mermaidFence.open;
   const mermaidSource = mermaidSourceOf(props.content, mermaidFence);
@@ -1026,10 +1010,8 @@ function StreamdownBlockContent(props: BlockProps) {
     );
   }
 
-  /* Streaming fences reach this bare Block, which first loads the highlighter; guard it so the block can
-   * later mount FenceBlock with its controls instead of latching the outer boundary. */
-  /* Streaming fence: same per-line FenceBody as a completed one, so the block keeps its shape. */
-  /* Fence forms getCodeFence misses (tildes, 4+ backticks, indent) stay on the bounded renderer too. */
+  /* Guard bare Block's highlighter load so it cannot latch the outer boundary. */
+  /* Tildes, 4+ backticks and indented fences, which getCodeFence misses, stay bounded. */
   const settledFence = props.isIncomplete ? null : markdownBlockFallback(props.content);
   if (settledFence?.fenced && !(settledFence.language === "mermaid" && mermaidSource)) {
     return (
@@ -1082,10 +1064,7 @@ function StreamdownBlockContent(props: BlockProps) {
   );
 }
 
-/**
- * This fence's tokens, or null while the grammar loads. Same shape as streamdown's
- * HighlightedCodeBlockBody, which latchNow relies on; `wanted` drops stale streamed callbacks.
- */
+/** Same shape as in streamdown's HighlightedCodeBlockBody, which latchNow relies on. */
 const fenceHighlightOptions = (body: string, languageToken: string | null) => ({
   code: body,
   language: (languageToken ?? "text") as never,
@@ -1358,16 +1337,6 @@ function LiveThinkingFence({
   );
 }
 
-/*
- * The fence branch, extracted so the reach latch can be a hook. With the flag off this renders exactly what the
- * branch rendered before: the same `relative isolate` wrapper, the same action bar, and inside them a body
- * whose elements and classes are streamdown's own. The wrapper is reused as the intersection target rather
- * than a new one being introduced, so the DOM the off arm produces is byte-for-byte what main produces and
- * the on arm differs only in what is INSIDE the wrapper.
- * `<Block>` is gone from this branch. It maps the WHOLE token array on every render and memoizes on the
- * identity of a result object the plugin rebuilds every frame, so the fence re-rendered end to end sixty
- * times a second. See `FenceBody` in `code-fence-defer.tsx` for what replaced it and why.
- */
 function FenceBlock({
   isIncomplete,
   language,
@@ -1380,11 +1349,11 @@ function FenceBlock({
   const host = useRef<HTMLDivElement | null>(null);
   const mode = fenceMode();
 
-  /* CODE_FENCE_RE is deliberately narrow: it also decides the SVG and HTML-artifact paths. */
-  // Only the info string's first word is the language (```python startLine=10).
+  /* Deliberately narrow: CODE_FENCE_RE also decides the SVG and HTML-artifact paths. */
+  // Only the first word is the language (```python startLine=10).
   const languageToken = language?.trim().split(/\s+/)[0] || null;
 
-  /* warm(true) tokenizes now (a sync cache hit for render); warm(false) only loads the grammar. */
+  /* warm(true) tokenizes now for a sync cache hit; warm(false) only loads the grammar. */
   const warm = useCallback(
     (tokens: boolean, inView = false) => {
       const body = trimTrailingNewlines(source);
@@ -1434,12 +1403,6 @@ function FenceBlock({
     speculate,
   );
 
-  // MEASUREMENT ARM ONLY. See `FenceMode`: this puts the tokenizer work back while leaving the document at the
-  // deferred size, so the two costs can be told apart. `code.highlight` caches on the source string, so the work
-  // happens exactly once and the discarded result is the same object the real path would have used.
-  // Asked for only once the fence is reached, so a deferred fence still tokenizes nothing. The
-  // latch calls `warm(true)` synchronously on the way in, so this is a cache hit rather than the
-  // first tokenization of the body.
   const tokens = useFenceTokens(
     source,
     languageToken,
@@ -1488,17 +1451,15 @@ function FenceBlock({
     </div>
   );
 }
-/** Every block gets a boundary, so a failed lazy chunk costs only that block, not the whole app. */
 const StreamdownBlock = memo((props: BlockProps) => (
   <MarkdownBlockBoundary content={props.content}>
     <StreamdownBlockContent {...props} />
   </MarkdownBlockBoundary>
 ));
 StreamdownBlock.displayName = "StreamdownBlock";
-// Only the adapter's inline wav: any other src (remote URL, WebKit-followed audio/mpegurl) fetches on render.
+// Only the adapter's inline wav: any other src would fetch on render.
 const AUDIO_PLAYER_RE = /<audio-player\s+src="(data:audio\/wav;base64,[A-Za-z0-9+/=]+)"\s*\/>/;
 
-// One render per paint, spaced by measured cost; incremental parsing bounds the work per paint.
 function useCoalescedStreamingText(
   text: string,
   isStreaming: boolean,
@@ -1575,12 +1536,12 @@ function useCoalescedStreamingText(
     return cancelScheduledRender;
   }, [cancelScheduledRender]);
 
-  // A running message can also be replaced (audio placeholder to player), which must show at once.
+  // A running message can also be replaced (audio placeholder to player); show that at once.
   if (
     isStreaming &&
     displayed.messageId === messageId &&
     text.length >= displayed.text.length &&
-    // Not startsWith, which scans a growing reply (see hasPrefix in streaming-render-schedule.ts).
+    // Not startsWith, which scans a growing reply.
     text.slice(0, displayed.text.length) === displayed.text
   ) {
     return displayed.text;
@@ -1588,7 +1549,6 @@ function useCoalescedStreamingText(
   return text;
 }
 
-/** False inside the reasoning block, which renders through this same component. */
 export const SearchImagesEnabledContext = createContext(true);
 
 type MarkdownTextRendererProps = {
@@ -1603,6 +1563,7 @@ type MarkdownTextRendererProps = {
   statusType: string;
   text: string;
   filePartIndex?: number;
+  partIndex?: number;
 };
 
 function MarkdownTextRenderer({
@@ -1617,6 +1578,7 @@ function MarkdownTextRenderer({
   statusType,
   text,
   filePartIndex,
+  partIndex,
 }: MarkdownTextRendererProps) {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -1625,17 +1587,19 @@ function MarkdownTextRenderer({
   // A bare link names a file in the folder the reply ran in, even after the chat moved.
   const inMessage = useAui().message.source !== null;
   const repliedIn = useAuiState((state) =>
-    inMessage ? replySandboxSession(state.message) : undefined,
+    inMessage ? replySandboxSession(state.message, partIndex) : undefined,
   );
   // Streamdown's memo comparator ignores rehypePlugins.
-  const sandboxSession =
-    repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId);
+  const sandboxSession = useSideSession(
+    repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId),
+  );
   const rehypePlugins = useMemo(
     () =>
       // Streamdown caches processors by plugin name and serialized options.
       withDataImageSupport(STREAMDOWN_ALLOWED_TAGS, [
         [rehypeSandboxImages, { threadId: sandboxSession, projectId: null }],
         rehypeAutoDirection,
+        rehypeFootnotePosition,
         rehypeChatSnippets,
       ]),
     [sandboxSession],
@@ -1733,6 +1697,7 @@ function MarkdownTextRenderer({
             }
             components={STREAMDOWN_COMPONENTS}
             allowedTags={STREAMDOWN_ALLOWED_TAGS}
+            remarkPlugins={REPLY_REMARK_PLUGINS}
             rehypePlugins={rehypePlugins}
             urlTransform={safeMarkdownUrl}
             controls={STREAMDOWN_CONTROLS}
@@ -1757,8 +1722,7 @@ const MarkdownTextImpl = () => {
       ? aui.part.query.index
       : undefined;
   const text = useCharacterReplyText(partText);
-  // Streamdown only extends parsed blocks, so key per message; the cache generation covers edits
-  // that drop retained blocks without changing the tail.
+  // Keyed per message because Streamdown only extends parsed blocks.
   const messageId = useAuiState(({ message }) => message.id);
   const messageHasRenderableRenderHtmlTool = useAuiState(({ message }) =>
     partsHaveRenderableRenderHtmlTool(message.parts),
@@ -1775,7 +1739,7 @@ const MarkdownTextImpl = () => {
   const placedTokens = useAuiState(({ message }) =>
     placeImages ? partsImageTokens(message.parts) : "",
   );
-  // Every streamed yield carries the incomplete stamp and only a normal finish clears it.
+  // Every streamed yield carries the incomplete stamp; only a normal finish clears it.
   const cut = useAuiState(
     ({ message }) =>
       message.status?.type !== "running" &&
@@ -1789,6 +1753,7 @@ const MarkdownTextImpl = () => {
       messageHasRenderableRenderHtmlTool={messageHasRenderableRenderHtmlTool}
       messageId={messageId}
       filePartIndex={allowSearchImages ? partIndex : undefined}
+      partIndex={partIndex}
       placedTokens={placedTokens}
       precedingText={precedingText}
       cut={cut}
@@ -1826,5 +1791,5 @@ const MarkdownTextSourceImpl = ({
 );
 
 export const MarkdownText = withSmoothContextProvider(MarkdownTextImpl);
-// Reasoning renders at group scope with no `part`, so this must not use the part adapter or smooth wrapper.
+// Reasoning has no `part`, so this must not use the part adapter or smooth wrapper.
 export const MarkdownTextSource = MarkdownTextSourceImpl;

@@ -7,6 +7,7 @@ import {
   saveSandboxFile,
 } from "@/components/assistant-ui/sandbox-download";
 import {
+  folderSession,
   sandboxFilePath,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
@@ -102,7 +103,7 @@ import {
 import { useChatProjectScope } from "../chat-project-scope";
 import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
-import { refreshChatProjects, useChatProjects } from "../hooks/use-chat-projects";
+import { projectFolder, refreshChatProjects, useChatProjects } from "../hooks/use-chat-projects";
 import {
   type ChatFile,
   type ChatFileSort,
@@ -120,8 +121,10 @@ import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
 import { summaryOutputs, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
 import {
+  showActivitySidebar,
   useActivitySidebar,
   useActivitySidebarFits,
+  useActivitySidebarShown,
 } from "../stores/activity-sidebar-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useSideChatFileSessions } from "../stores/side-chat-files";
@@ -159,15 +162,16 @@ export function ChatFilesBridge() {
   const projectId = useChatProjectScope();
   const threadId = remoteId ?? activeThreadId ?? undefined;
   const { projects } = useChatProjects();
-  const ownFolder = projects.some(
-    ({ id, workingFolder }) => id === projectId && Boolean(workingFolder),
-  );
+  const project = projects.find(({ id }) => id === projectId);
+  const ownFolder = Boolean(project?.workingFolder);
   const edits = useChatEdits();
-  const folderSession = sandboxSessionIdFor(threadId, projectId);
+  const chatSession = sandboxSessionIdFor(threadId, projectId);
+  const sessionNow = chatSession && folderSession({ sessionId: chatSession, folder: project?.folder });
+  const unmarkedFolder = project?.unmarkedFolder;
   const [found, setFound] = useState<ChatFile[]>([]);
   const sideSessions = useSideChatFileSessions();
   const sessionKey = [
-    ...new Set([folderSession, threadId, ...sideSessions]),
+    ...new Set([sessionNow, threadId, ...sideSessions]),
   ]
     .filter((id): id is string => Boolean(id))
     .join("\u0000");
@@ -183,7 +187,7 @@ export function ChatFilesBridge() {
   useEffect(() => {
     const sessions = sessionKey.split("\u0000");
     const listener = (uploaded: string) => {
-      if (sessions.includes(uploaded)) {
+      if (uploaded === chatSession || sessions.includes(uploaded)) {
         setUploads((count) => count + 1);
       }
     };
@@ -191,7 +195,7 @@ export function ChatFilesBridge() {
     return () => {
       sandboxUploadListeners.delete(listener);
     };
-  }, [sessionKey]);
+  }, [sessionKey, chatSession]);
 
   // Tools write to the folder without always naming the file.
   // biome-ignore lint/correctness/useExhaustiveDependencies: uploads and side chat saves only trigger a re-list.
@@ -240,20 +244,24 @@ export function ChatFilesBridge() {
   useEffect(() => {
     const messages =
       settled ?? aui.thread().getState().messages.slice(0, settledCount);
-    return scheduleChatFiles(messages, folders, setFound);
-  }, [aui, sessionKey, settled, settledCount, folders]);
+    return scheduleChatFiles(messages, folders, setFound, {
+      unmarked: chatSession && unmarkedFolder
+        ? [folderSession({ sessionId: chatSession }), folderSession({ sessionId: chatSession, folder: unmarkedFolder })]
+        : undefined,
+    });
+  }, [aui, sessionKey, settled, settledCount, folders, chatSession, unmarkedFolder]);
   useEffect(() => {
     useChatFiles.setState({
       files:
-        ownFolder && folderSession
+        ownFolder && sessionNow
           ? withoutFolderFiles(
               found,
-              folderSession,
-              new Set(edits.map(({ path }) => path)),
+              sessionNow,
+              new Set(edits.flatMap(({ path, madeIn }) => (madeIn === undefined ? [path] : []))),
             )
           : found,
     });
-  }, [found, ownFolder, folderSession, edits]);
+  }, [found, ownFolder, sessionNow, edits]);
   useEffect(() => () => useChatFiles.setState({ files: [] }), []);
 
   return null;
@@ -350,7 +358,8 @@ export async function openChatFile(
   const opaque = !blob.type || blob.type === "application/octet-stream";
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff });
+  const sandbox = file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name };
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
     useBrowserStore.getState().setFileView(tabId, { mode: options.view ?? "changes", ...(options.view === "preview" ? {} : { wrap: true }) });
@@ -1103,7 +1112,7 @@ export function ChatFilesPanel() {
   const canAddFolder = useCanAddFolder();
   const source = useFilesSource((state) => state.source) ?? (hasFiles ? "chat" : "project");
   const setSource = (value: "chat" | "project") => useFilesSource.setState({ source: value });
-  const edits = useChatEdits();
+  const edits = useChatEdits().filter(({ madeIn }) => madeIn === undefined);
   const turns = useFilesProject((state) => state.turns);
   if (!projectId && !hasFiles) {
     return <ChooseFolder title={t("browser.surfaces.filesEmpty")} onChosen={openProjectFolderFiles} />;
@@ -1162,14 +1171,19 @@ function changedByChat(edits: readonly EditedFile[]): ReadonlyMap<string, "A" | 
   return new Map(edits.map((file) => [file.path, file.created ? "A" : "M"]));
 }
 
+function editSession(madeIn?: number): string {
+  const { session, folder } = useEditsStore.getState();
+  return folderSession({ sessionId: session, folder: madeIn ?? folder });
+}
+
 export function readEditedFile(
   projectId: string | null,
-  sessionId: string,
   path: string,
+  madeIn?: number,
 ): Promise<Blob> {
   return projectId
-    ? readProjectFile(projectId, path)
-    : loadSandboxFile(sessionId, path);
+    ? readProjectFile(projectId, path, madeIn)
+    : loadSandboxFile(editSession(madeIn), path);
 }
 
 export async function openEditedFile(
@@ -1177,7 +1191,8 @@ export async function openEditedFile(
   file: EditedFile,
   view: "preview" | "changes",
 ): Promise<boolean> {
-  const sessionId = useEditsStore.getState().session;
+  const sessionId = editSession(file.madeIn);
+  const folder = file.madeIn ?? useEditsStore.getState().folder;
   return openChatFile(
     {
       id: `edit:${file.path}`,
@@ -1188,7 +1203,7 @@ export async function openEditedFile(
       sandbox: { sessionId, name: file.path },
       edits: [unifiedDiff(file)],
     },
-    { view, load: () => readEditedFile(projectId, sessionId, file.path) },
+    { view, load: () => readEditedFile(projectId, file.path, folder) },
   );
 }
 
@@ -1207,6 +1222,7 @@ export async function openProjectChange(
   status: ProjectChangeStatus,
   scope?: ProjectChangeScope,
 ): Promise<boolean> {
+  const { folder, sessionId } = projectFolder(projectId);
   const { diff } = await readProjectDiff(projectId, path, scope);
   const deleted = status === "deleted";
   if (!diff && !deleted) return openProjectFile(projectId, path);
@@ -1217,7 +1233,7 @@ export async function openProjectChange(
       kind: "file",
       messageId: null,
       prompt: null,
-      sandbox: { sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", name: path },
+      sandbox: { sessionId, name: path },
       edits: diff ? [diff] : undefined,
     },
     {
@@ -1225,13 +1241,13 @@ export async function openProjectChange(
       load: () =>
         deleted
           ? Promise.resolve(new Blob([""], { type: "text/plain" }))
-          : readProjectFile(projectId, path),
+          : readProjectFile(projectId, path, folder),
     },
   );
 }
 
 export async function openProjectFile(projectId: string, path: string): Promise<boolean> {
-  const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
+  const { folder, sessionId } = projectFolder(projectId);
   const opened = await openChatFile({
     id: `project:${path}`,
     name: path.split("/").pop() || path,
@@ -1239,7 +1255,7 @@ export async function openProjectFile(projectId: string, path: string): Promise<
     messageId: null,
     prompt: null,
     sandbox: { sessionId, name: path },
-  }, { load: () => readProjectFile(projectId, path) });
+  }, { load: () => readProjectFile(projectId, path, folder) });
   const { activeTabId, fileViews, setFileView } = useBrowserStore.getState();
   if (opened && activeTabId && fileViews[activeTabId]?.mode === "changes")
     setFileView(activeTabId, { mode: "preview" });
@@ -1421,7 +1437,8 @@ export function ChatFilesMenu() {
   const hasFiles = useChatFiles((state) => state.files.length > 0);
   const shown = useActivityShown();
   const fits = useActivitySidebarFits();
-  const docked = useActivitySidebar((state) => state.open) && fits;
+  const docked = useActivitySidebarShown();
+  const dockedPage = useActivitySidebar((state) => state.page);
   const [open, setOpen] = useState(false);
   // A new key per open resets the search without cutting the close animation.
   const [openCount, setOpenCount] = useState(0);
@@ -1439,8 +1456,12 @@ export function ChatFilesMenu() {
     "openChatFiles",
     () => {
       openedByTouch.current = false;
-      if (docked) useActivitySidebar.setState({ page: "files" });
-      else changeOpen(!open, "files");
+      if (!fits) return changeOpen(!open, "files");
+      if (docked && dockedPage === "files") return useActivitySidebar.setState({ open: false });
+      showActivitySidebar("files");
+      window.requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>('[data-slot="activity-sidebar"] input[type="search"]')?.focus(),
+      );
     },
     { enabled: hasFiles },
   );
@@ -1453,7 +1474,7 @@ export function ChatFilesMenu() {
   const filesPage = page === "files" && hasFiles;
   const title = t("chatFiles.summary.title");
   return (
-    <Popover open={open && !docked} onOpenChange={(next) => changeOpen(next)}>
+    <Popover open={open && !fits} onOpenChange={(next) => changeOpen(next)}>
       <Tooltip>
         <TooltipPrimitive.Trigger asChild={true}>
           <PopoverTrigger asChild={true}>
@@ -1471,7 +1492,8 @@ export function ChatFilesMenu() {
                 if (!fits) return;
                 event.preventDefault();
                 setOpen(false);
-                useActivitySidebar.setState({ open: !docked, page: "summary" });
+                if (docked) useActivitySidebar.setState({ open: false });
+                else showActivitySidebar("summary");
               }}
             >
               <HugeiconsIcon

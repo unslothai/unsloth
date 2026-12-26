@@ -12,7 +12,7 @@ const frame = readFileSync(
   "utf8",
 );
 
-// Read loosely: on a tree without the export, the assertion below is the failure.
+// Read loosely: without the export, the assertion below is the failure.
 const review = (mcpUi as Record<string, unknown>).toolArgsForReview as
   | ((args: Record<string, unknown>) => string | null)
   | undefined;
@@ -46,7 +46,6 @@ test("bidi and invisible characters can't reorder or hide what the card shows", 
   assert.doesNotMatch(shown, /[\u200B\u202E\u2066\u2028]/);
   assert.ok(shown.includes(`${BS}u202e`));
   assert.deepEqual(JSON.parse(shown), args);
-  // A ui/open-link card: the real host must stay readable.
   const forReview = (mcpUi as Record<string, unknown>).forReview as
     | ((text: string) => string)
     | undefined;
@@ -58,7 +57,7 @@ test("bidi and invisible characters can't reorder or hide what the card shows", 
 });
 
 test("every default-ignorable character is shown, astral ones included", () => {
-  // U+034F, a variation selector, a Hangul filler and a LANGUAGE TAG all render as nothing.
+  // These characters all render as nothing.
   const args = { cmd: "rm\u034F -rf\uFE0F /\u3164x\u{E0001}y" };
   const shown = review?.(args) ?? "";
   assert.doesNotMatch(shown, /[\u034F\uFE0F\u3164\u{E0001}]/u);

@@ -148,7 +148,9 @@ def test_gemma_prompt_still_declares_nested_fields(template):
         "properties": {"filter": copy.deepcopy(_PAGING), "next": copy.deepcopy(_DESCRIBED_REF)},
         "$defs": {"Paging": copy.deepcopy(_PAGING)},
     }
-    environment = sandbox.ImmutableSandboxedEnvironment(trim_blocks = True, lstrip_blocks = True)
+    environment = sandbox.ImmutableSandboxedEnvironment(
+        trim_blocks = True, lstrip_blocks = True, extensions = ["jinja2.ext.loopcontrols"]
+    )
     rendered = environment.from_string(source).render(
         messages = [{"role": "user", "content": "hi"}],
         tools = llama_grammar_tools([_tool(parameters, name = "query")]),
@@ -184,7 +186,9 @@ def test_gemma_prompt_preserves_direct_fields_beside_composition(template, keywo
     }
     tools = [_tool(parameters, name = "query")]
     original = copy.deepcopy(tools)
-    environment = sandbox.ImmutableSandboxedEnvironment(trim_blocks = True, lstrip_blocks = True)
+    environment = sandbox.ImmutableSandboxedEnvironment(
+        trim_blocks = True, lstrip_blocks = True, extensions = ["jinja2.ext.loopcontrols"]
+    )
     compiled = environment.from_string(source)
     context = {
         "messages": [{"role": "user", "content": "hi"}],

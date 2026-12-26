@@ -8,7 +8,7 @@ import {
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 
-// Pre-select gate like Web search / Code / MCP; the send path checks supportsTools separately.
+// Pre-select gate; the send path checks supportsTools.
 export function useRagToolDisabled(): boolean {
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,

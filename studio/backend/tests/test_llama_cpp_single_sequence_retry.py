@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio appends --kv-unified above one slot, so a single-sequence retry is the only way out."""
-
 from __future__ import annotations
 
 import os
@@ -99,7 +97,6 @@ def test_every_spelling_of_the_two_flags_is_handled():
 
 
 def test_every_alias_of_the_slot_count_is_rewritten():
-    """--n-parallel is in the denylist group too."""
     out = LlamaCppBackend._with_single_sequence(
         ["llama-server", "--parallel", "4", "--kv-unified", "--n-parallel", "8"]
     )
@@ -108,7 +105,7 @@ def test_every_alias_of_the_slot_count_is_rewritten():
 
 
 def test_a_valueless_slot_flag_does_not_swallow_the_next_flag():
-    """Malformed, but eating the token behind it would delete --kv-unified."""
+    """Eating the token after a valueless flag would delete --kv-unified."""
     out = LlamaCppBackend._with_single_sequence(["llama-server", "--parallel", "--kv-unified"])
 
     assert out == ["llama-server", "--parallel", "1"]
@@ -143,7 +140,6 @@ def test_a_clean_environment_reports_nothing_dropped():
 
 
 def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
-    """A startup crash, so the --fit rungs would take it first and waste a load."""
     import inspect
 
     import ast
@@ -151,9 +147,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
 
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert "_capability_crash = _tensor_capability_crash or self._is_kv_unified_refused" in src
-    # Every startup-crash recovery rung except HIP uses the full gate; a new rung needs no count
-    # bump.
-    full, narrow, ungated, plan_reverts = [], [], [], []
+    full, narrow, ungated, plan_reverts, own_refusal = [], [], [], [], []
     for node in ast.walk(ast.parse(textwrap.dedent(src))):
         if not (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And)):
             continue
@@ -164,10 +158,13 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
         if all(t.startswith("self._is_") for t in others):
             continue  # a crash classifier, not a retry
         if others in (["_grow_plain"], ["_grow_plain or _lend_now"]):
-            # #23953 plan revert, not a --fit rung: the stock plan it lands on meets the gated rungs below.
+            # The #23953 plan revert is not a --fit rung.
             plan_reverts.append(node.lineno)
             continue
-        if "not _capability_crash" in terms:
+        if any("_FIT_REFUSED_LOAD_MARKER" in t for t in others):
+            # Runs only when llama.cpp said that it did not load the model for want of room (#26803).
+            own_refusal.append(node.lineno)
+        elif "not _capability_crash" in terms:
             full.append(node.lineno)
         elif "not _tensor_capability_crash" in terms and "_hip_rocr_mismatch" in terms:
             narrow.append(node.lineno)
@@ -175,6 +172,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             ungated.append((node.lineno, terms))
     assert ungated == []
     assert len(plan_reverts) <= 1
+    assert len(own_refusal) <= 1
     assert len(narrow) == 1
     assert len(full) >= 4
 

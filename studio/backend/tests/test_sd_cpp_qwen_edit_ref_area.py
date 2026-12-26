@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""sd.cpp Qwen-Image-Edit sends a 384 x 384 ref area on both transports; nothing otherwise."""
-
 from __future__ import annotations
 
 import base64
@@ -126,8 +124,7 @@ def test_request_builder_only_sends_args_beside_references():
 
 
 def test_the_area_is_384_squared_and_lands_on_diffusers_grid():
-    # sd.cpp (min == max, area mode): side = max(28, round(side * sqrt(area / (h * w)) / 28) * 28).
-    # QwenImageEditPlusPipeline: CONDITION_IMAGE_SIZE = 384 * 384, then Qwen2-VL smart_resize to 28 px.
+    # sd.cpp area mode: side = max(28, round(side * sqrt(area / (h * w)) / 28) * 28).
     area = int(QWEN_EDIT_REF_IMAGE_ARGS.split("=", 1)[1])
     assert area == 384 * 384
     for h, w, expect in (

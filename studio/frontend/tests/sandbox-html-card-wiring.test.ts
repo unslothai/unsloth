@@ -13,8 +13,7 @@ const card = read("../src/features/chat/artifacts/sandbox-html-card.tsx");
 
 test("the card opens the file through the authenticated fetch and the browser panel, never a URL", () => {
   assert.match(card, /createSandboxHtmlOpener\(\{ load: loadSandboxFile, openPage: openHtmlInBrowser \}\)/);
-  // The sandbox route serves HTML as a download; a frame or tab pointed at it, with or without a
-  // token, would be the page running in Studio's origin.
+  // The sandbox route serves a download; a frame or tab would run the page in Studio's origin.
   assert.doesNotMatch(card, /sandboxFilePath|download_token|token=|<iframe|window\.open|createObjectURL/);
   const routes = read("../../backend/routes/inference.py");
   const serve = routes.slice(routes.indexOf("media_type = _SANDBOX_MEDIA_TYPES.get(ext)"));
@@ -24,8 +23,15 @@ test("the card opens the file through the authenticated fetch and the browser pa
 test("the default browser embeds only what fits its page limit, and a page whose images fail or overflow still opens", () => {
   assert.match(card, /const limit = EXTERNAL_PAGE_MAX_BYTES - 64 \* 1024;/);
   assert.match(card, /const room = Math\.floor\(\(\(limit - new Blob\(\[result\.text\]\)\.size\) \* 3\) \/ 4\);/);
-  assert.match(card, /embedSandboxImages\(result\.text, \{ sessionId, file \}, authFetch, \{ maxBytes: room, deadlineMs: 10_000 \}\)\.catch\(\(\) => result\.text\)/);
+  assert.match(card, /embedSandboxImages\(result\.text, \{ sessionId, file \}, authFetch, \{ maxBytes: room, deadlineMs: 10_000, onLaterVersion: noteLaterVersion \}\)\.catch\(\(\) => result\.text\)/);
   assert.match(card, /<= limit \? html : result\.text;/);
+});
+
+test("the Unsloth Browser says when a page shows a later version of an image", () => {
+  assert.match(
+    read("../src/features/browser/file-view.tsx"),
+    /embedSandboxImages\(text, origin, authFetch, \{ signal, onLaterVersion: noteLaterVersion \}\)/,
+  );
 });
 
 test("every way of opening a sandbox file in the browser records which sandbox file it is", () => {

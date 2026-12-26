@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto NPU context: largest KV-cache window fitting host RAM after weights, as GGUF does."""
-
 from __future__ import annotations
 
 import json
@@ -22,26 +20,26 @@ logger = logging.getLogger(__name__)
 
 _MIB = 1024 * 1024
 _GIB = 1024 * _MIB
-# Floor and fallback: the old fixed default, and GGUF's _FIT_MIN_CTX.
+# Matches GGUF's _FIT_MIN_CTX.
 DEFAULT_CONTEXT_LENGTH = 8192
-# GGUF's Auto ceiling on unified memory (_APPLE_AUTO_CTX).
+# Matches GGUF's _APPLE_AUTO_CTX.
 AUTO_CONTEXT_CEILING = 65536
 # GGUF's _HOST_RAM_HEADROOM_MIB.
 HOST_RAM_HEADROOM_MIB = 2048
 CONTEXT_STEP = 1024
 # FastFlowLM keeps K and V in bf16, for full-attention layers only.
 _KV_BYTES = 2
-# flm serve's --prefix-slots / --prefix-cache-mb defaults (FastFlowLM 1.0.12), host RAM; lemond sets neither.
+# flm serve's prefix cache defaults (FastFlowLM 1.0.12), in host RAM.
 _PREFIX_SLOTS = 8
 _PREFIX_CACHE_MIB = 4096
-# Recurrent layers in hybrid models (Qwen3.5/3.6 linear attention, LFM2 conv) keep no KV.
+# Recurrent layers in hybrid models keep no KV.
 _NO_KV_LAYER_TYPES = frozenset({"linear_attention", "conv", "mamba", "recurrent"})
 
 
 @dataclass(frozen = True)
 class ContextPlan:
     context_length: int
-    # Largest token window in budget, including zero; None when it could not be priced.
+    # Largest token window that fits the budget (may be 0); None when it could not be priced.
     fits: Optional[int]
 
 
@@ -54,7 +52,6 @@ def _npu_window_gb() -> Optional[float]:
 
 
 def _npu_window_bytes(weights: int) -> Optional[int]:
-    """Window left after weights and load margin (half of RAM on Windows); None if RAM unknown."""
     window = _npu_window_gb()
     needed = npu_memory.npu_memory_needed_gb(weights / _GIB)
     if window is None or needed is None:
@@ -81,7 +78,6 @@ class KvLayout:
 
 
 def _kv_layout(config_path: Optional[Path]) -> Optional[KvLayout]:
-    """Read the cache layout from the installed FastFlowLM checkpoint."""
     if config_path is None:
         return None
     try:
@@ -114,11 +110,10 @@ def _kv_layout(config_path: Optional[Path]) -> Optional[KvLayout]:
         sliding = cached_types.count("sliding_attention") if window else 0
         layers = sum(kind not in _NO_KV_LAYER_TYPES for kind in cached_types) - sliding
     elif window and pattern:
-        # Gemma 3 uses full attention on every sixth layer (one-based).
         full = layers // pattern
         sliding, layers = layers - full, full
     elif isinstance(indices, list) and all(type(i) is int and 0 <= i < layers for i in indices):
-        # LFM2 lists the attention layers explicitly; the others are convolutions.
+        # LFM2 lists its attention layers; the others are convolutions.
         layers = len(set(indices))
     elif interval:
         layers //= interval
@@ -143,7 +138,6 @@ def _cost(ctx: int, kv: KvLayout) -> int:
 
 
 def _largest_fitting(budget: int, kv: KvLayout, ceiling: int) -> int:
-    """Price exact token counts so an arbitrary pin and the fit estimate agree."""
     lo, hi = 0, ceiling
     while lo < hi:
         mid = (lo + hi + 1) // 2
@@ -157,8 +151,7 @@ def _largest_fitting(budget: int, kv: KvLayout, ceiling: int) -> int:
 def plan_context(
     model: NpuModel, files: Optional[FlmModelFiles], requested: Optional[int]
 ) -> ContextPlan:
-    """The context to load ``model`` with. A positive ``requested`` is honored up to the model's
-    limit; otherwise Auto. Sample RAM after releasing the previous model."""
+    """Call after releasing the previous model, since this samples free RAM."""
     limit = model.max_context_length
     requested = requested if requested and requested > 0 else None
     floor = min(DEFAULT_CONTEXT_LENGTH, limit or DEFAULT_CONTEXT_LENGTH)

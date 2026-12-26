@@ -24,6 +24,7 @@ def test_installs_unsloths_module_without_importing_unsloth():
         "sys.platform = real\n"
         "assert after is not before and E.create_module is after\n"
         "assert not {'unsloth', 'torch', 'transformers'} & set(sys.modules)\n"
+        "assert sum(hasattr(f, 'unsloth_without_scipy') for f in sys.meta_path) == 1\n"
         "import _decimal, select; print('ok')\n"
     )
     done = subprocess.run(
@@ -38,6 +39,38 @@ def test_installs_unsloths_module_without_importing_unsloth():
         timeout = 120,
     )
     assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
+
+
+@pytest.mark.parametrize("state, left_out", [(1, True), (0, False), (2, False)])
+def test_smart_app_control_leaves_scipy_of_an_older_install_out(state, left_out):
+    """State 2 is the evaluation mode: it refuses nothing."""
+    code = f"""if True:
+        import contextlib, sys, types
+        sys.modules["winreg"] = types.SimpleNamespace(
+            HKEY_LOCAL_MACHINE = 0,
+            OpenKey = lambda *a: contextlib.nullcontext(),
+            QueryValueEx = lambda key, name: ({state}, 4),
+        )
+        from utils.subprocess_compat import survive_refused_windows_libraries as survive
+        real, sys.platform = sys.platform, "win32"
+        survive()
+        sys.platform = real
+        names = ("scipy", "sklearn", "numba", "librosa")
+        assert [name in sys.modules for name in names] == [{left_out}] * 4
+        assert not any(sys.modules.get(name) for name in names)
+    """
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd = BACKEND,
+        env = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(BACKEND), str(BACKEND.parents[1])]),
+        },
+        capture_output = True,
+        text = True,
+        timeout = 120,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 @pytest.mark.parametrize(

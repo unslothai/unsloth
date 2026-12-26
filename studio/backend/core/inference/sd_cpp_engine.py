@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""sd-cli engine for CPU, Apple Silicon and low-VRAM; diffusers stays default on CUDA/ROCm/XPU;
-heavy work only in generate/version so import is free"""
-
 from __future__ import annotations
 
 import codecs
@@ -28,11 +25,14 @@ from utils.process_lifetime import (
     is_process_shutting_down,
 )
 from utils import binary_scan
+from utils.gpu_stop import begin_work, end_work, wake_card
 from utils.native_path_leases import child_env_without_native_path_secret
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
     windows_loader_error_boxes_suppressed,
 )
+from utils.windows_power import full_speed_without_window
 from core.inference.sd_cpp_args import (
     SdCppGenParams,
     SdCppModelFiles,
@@ -49,7 +49,6 @@ from core.inference.sd_cpp_args import (
 
 logger = logging.getLogger(__name__)
 
-# Lines worth keeping from a failed native process's output whatever their position.
 _DIAGNOSTIC_MARKERS = (
     "error",
     "abort",
@@ -78,25 +77,21 @@ def _diagnostic_tail(
     return "\n".join(chosen)[:limit]
 
 
-# sd-cli (sd-cli.exe on Windows); older builds shipped ``sd`` -- both probed on PATH.
 _BINARY_STEM = "sd-cli"
 _LEGACY_STEM = "sd"
-# Together these tell old stable-diffusion.cpp help text apart from unrelated tools named ``sd``.
 _LEGACY_HELP_MARKERS = ("--negative-prompt", "--cfg-scale", "--steps")
-# The persistent HTTP server target, shipped next to sd-cli in both prebuilt and cmake builds.
 _SERVER_STEM = "sd-server"
 
 # Ownership marker; setup.sh / uninstall.sh / uninstall.ps1 require it before deleting a tree.
 OWNER_MARKER = ".unsloth-studio-owned"
 
-# Only stops a WEDGED process: CPU-only runs took up to ~25 min. Matches the Images page SETTLE_MAX_MS.
+# Only stops a wedged process; matches the Images page SETTLE_MAX_MS.
 NATIVE_GENERATION_TIMEOUT_S = 6 * 60 * 60.0
 
 _PRIVATE_TEXT_OPTIONS = frozenset({"--prompt", "--negative-prompt", "-p", "-n"})
 
 
 def _verbose_native_logs() -> bool:
-    """Return whether Studio verbose logging is enabled."""
     try:
         from loggers.config import verbose_logging_requested
         return verbose_logging_requested()
@@ -105,7 +100,6 @@ def _verbose_native_logs() -> bool:
 
 
 def _last_option_value(cmd: list[str], option: str) -> Optional[str]:
-    """Return an option's effective last value, including ``--option=value`` form."""
     value = None
     prefix = f"{option}="
     for index, token in enumerate(cmd):
@@ -117,7 +111,6 @@ def _last_option_value(cmd: list[str], option: str) -> Optional[str]:
 
 
 def _sd_cpp_command_for_log(cmd: list[str]) -> list[str]:
-    """Redact prompt text from argv before logging."""
     out: list[str] = []
     index = 0
     while index < len(cmd):
@@ -148,7 +141,6 @@ def _compact_log_value(value: str, limit: int = 48) -> str:
 
 
 def _sd_cpp_command_summary(cmd: list[str], *, default_mode: str = "img_gen") -> str:
-    """Summarize argv without paths or prompt text."""
     # Prompt values can resemble options; redact them before extracting settings.
     cmd = _sd_cpp_command_for_log(cmd)
     mode = _compact_log_value(_last_option_value(cmd, "--mode") or default_mode)
@@ -175,22 +167,17 @@ def _sd_cpp_command_summary(cmd: list[str], *, default_mode: str = "img_gen") ->
     return " ".join(fields)
 
 
-# sd-cli redraws progress in place: "\r<bar> <step>/<steps> - <speed>\033[K", so \r LEADS a record
-# and the erase-to-EOL CLOSES it.
+# sd-cli redraws progress in place: \r leads a record and the erase-to-EOL closes it.
 _ANSI_ERASE = "\x1b[K"
-# Escapes mid-line corrupt on_log and the error tail.
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-# one read1() per redraw in practice; large enough that a burst of finished lines costs one read
 _READ_CHUNK = 4096
 
 
 def strip_ansi(text: str) -> str:
-    """Drop CSI escape sequences (notably the ``\\033[K`` that closes every progress redraw)."""
     return _ANSI_CSI_RE.sub("", text)
 
 
 def split_progress_records(buf: str) -> tuple[list[str], str]:
-    """Splits raw sd-cli stdout on CR, LF or a trailing erase-to-EOL, since in-place redraws carry no newline; returns records plus the unterminated remainder."""
     records: list[str] = []
     start = 0
     i = 0
@@ -199,7 +186,6 @@ def split_progress_records(buf: str) -> tuple[list[str], str]:
         ch = buf[i]
         if ch == "\r" or ch == "\n":
             records.append(buf[start:i])
-            # CRLF is one terminator, not two (Windows sd-cli builds).
             if ch == "\r" and i + 1 < n and buf[i + 1] == "\n":
                 i += 1
             i += 1
@@ -215,7 +201,7 @@ def split_progress_records(buf: str) -> tuple[list[str], str]:
 
 
 def iter_sd_cpp_records(stream) -> Iterator[str]:
-    """Reads the raw pipe with read1 so a newline-less progress redraw is not stuck behind readline."""
+    """Uses read1, since readline would hold back newline-less progress redraws."""
     raw = getattr(stream, "buffer", None)
     if raw is None or not hasattr(raw, "read1"):
         for line in stream:
@@ -241,12 +227,10 @@ def iter_sd_cpp_records(stream) -> Iterator[str]:
 
 
 class SdCppCancelled(RuntimeError):
-    """A generation cancelled via its ``cancel_event`` (unload / superseding load / arbiter
-    eviction). Distinct from a *failure* so the caller keeps cancellation semantics."""
+    """Distinct from a failure so callers keep cancellation semantics."""
 
 
 def _terminate(proc: "subprocess.Popen") -> None:
-    """Hard-stop sd-cli and its children: POSIX kills the session group, else just the process."""
     if proc.poll() is not None:
         return
     try:
@@ -259,15 +243,14 @@ def _terminate(proc: "subprocess.Popen") -> None:
             proc.kill()
         except Exception:  # noqa: BLE001 -- best-effort teardown
             pass
-    # reap the killed child: callers raise right after _terminate
     try:
         proc.wait(timeout = 5)
+        wake_card()
     except Exception:  # noqa: BLE001 -- best-effort reap; never block teardown
         pass
 
 
 def binary_accelerator(binary: Optional[str]) -> Optional[str]:
-    """Accelerator class from the install record, else a cached probe listing (no subprocess); None if unknown."""
     if not binary:
         return None
     try:
@@ -285,7 +268,6 @@ def _binary_name(stem: str) -> str:
 
 
 def _lib_path_var() -> str:
-    """The platform's shared-library search env var."""
     if sys.platform == "darwin":
         return "DYLD_LIBRARY_PATH"
     if sys.platform == "win32":
@@ -294,8 +276,9 @@ def _lib_path_var() -> str:
 
 
 def runtime_env(binary: str, base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """Child env with the binary dir on the library path for bundled libs; also strips the native-path lease secret so the child cannot mint grants."""
+    """Strips the native-path lease secret so the child cannot mint grants."""
     env = child_env_without_native_path_secret(os.environ if base_env is None else base_env)
+    strip_torch_blas_env(env)
     var = _lib_path_var()
     bindir = str(Path(binary).resolve().parent)
     dirs = [bindir]
@@ -340,8 +323,7 @@ def _llama_server_binary() -> Optional[str]:
 
 
 def host_cuda_runtime_dirs(binary: str) -> list[str]:
-    """CUDA runtime dirs llama-server's env gives ``binary`` (PyTorch's and the toolkit's). Its own dir is dropped off
-    Windows: llama.cpp's libggml*.so share sonames with the bundle's (Windows searches the executable's dir first)."""
+    """Drops llama.cpp's own dir off Windows: its libggml*.so share sonames with the bundle's."""
     try:
         from core.inference.llama_cpp import LlamaCppBackend, _llama_lib_dir
 
@@ -364,7 +346,6 @@ def host_cuda_runtime_dirs(binary: str) -> list[str]:
 
 
 def llama_cpp_cuda_major() -> Optional[str]:
-    """CUDA major the installed llama.cpp links, None when it is not a CUDA build (or unreadable)."""
     binary = _llama_server_binary()
     if binary:
         try:
@@ -380,7 +361,6 @@ def llama_cpp_cuda_major() -> Optional[str]:
 
 
 def host_cuda_runtime_major() -> Optional[str]:
-    """CUDA major the installed llama.cpp links, else torch's."""
     major = llama_cpp_cuda_major()
     if major:
         return major
@@ -389,8 +369,6 @@ def host_cuda_runtime_major() -> Optional[str]:
 
 
 def _layout_candidates(root: Path, stem: str = _BINARY_STEM) -> list[Path]:
-    """``stem`` locations under a stable-diffusion.cpp ``root``, highest priority first: the cmake
-    ``build/bin`` tree, a Windows Release subdir, the root, then the prebuilt's versioned subdir."""
     name = _binary_name(stem)
     cands = [
         root / "build" / "bin" / name,
@@ -419,21 +397,20 @@ def _first_file(paths: list[Path]) -> Optional[str]:
     return None
 
 
-# Keyed by file stat, so an in-place replace re-probes while a rebuild elsewhere on PATH is unaffected.
 _IDENTITY_MEMO: dict[tuple[str, int, int, int], tuple[bool, float]] = {}
 _IDENTITY_MEMO_LOCK = threading.Lock()
 _IDENTITY_MEMO_MAX = 32
-# No stat tuple is a content hash (Windows st_ctime survives overwrite), so verdicts also expire.
+# Windows st_ctime survives an overwrite, so verdicts also expire.
 _IDENTITY_MEMO_TTL_S = 60.0
 
 
 def _identity_key(binary: str) -> Optional[tuple]:
-    """(realpath, dev, ino, size, mtime_ns, ctime_ns), since restored mtimes hide same-size replacements; None when unreadable, so that candidate is never memoized."""
+    """ctime is included because restored mtimes hide same-size replacements."""
     return binary_scan.file_identity(binary)
 
 
 def help_text_identifies_sd_cpp(help_text: str) -> bool:
-    """Identity, not capability; pre-banner sd builds match on their legacy option signature."""
+    """Older sd builds without the banner match on their legacy options."""
     return "stable-diffusion.cpp" in help_text.lower() or all(
         marker in help_text for marker in _LEGACY_HELP_MARKERS
     )
@@ -481,7 +458,7 @@ def sd_cpp_binary_identifies(binary: str) -> bool:
 
 
 def _is_legacy_sd_cpp_binary(binary: str) -> bool:
-    """Bare sd on PATH is accepted only if --help identifies it; Debian/Ubuntu ship an unrelated sd."""
+    """Debian/Ubuntu ship an unrelated sd, so a bare sd must identify itself via --help."""
     identified = sd_cpp_binary_identifies(binary)
     if not identified:
         logger.warning(
@@ -493,12 +470,11 @@ def _is_legacy_sd_cpp_binary(binary: str) -> bool:
 
 
 def managed_install_root() -> Path:
-    """Installer-owned root: only copies here may be reinstalled over; it follows the studio home, and legacy ~/.unsloth paths stay found for existing installs."""
     return _studio_component_root("stable-diffusion.cpp")
 
 
 def _studio_component_root(name: str) -> Path:
-    """Home is made absolute, so a relative UNSLOTH_STUDIO_HOME cannot move the tree when cwd changes."""
+    """Made absolute so a relative UNSLOTH_STUDIO_HOME cannot move the tree when cwd changes."""
     home = (os.environ.get("UNSLOTH_STUDIO_HOME") or os.environ.get("STUDIO_HOME") or "").strip()
     legacy = Path.home() / ".unsloth" / name
     if not home:
@@ -515,7 +491,7 @@ def _studio_component_root(name: str) -> Path:
 
 
 def legacy_sibling_install_root() -> Optional[Path]:
-    """Pre-fix tree beside the home, only with the ownership marker; lexical parent tried first, since resolving symlinks first looks in the wrong place."""
+    """Lexical parent first: resolving symlinks first looks in the wrong place."""
     home = (os.environ.get("UNSLOTH_STUDIO_HOME") or os.environ.get("STUDIO_HOME") or "").strip()
     if not home:
         return None
@@ -531,7 +507,6 @@ def legacy_sibling_install_root() -> Optional[Path]:
 
 
 def _legacy_sibling_bases(home: str) -> list[Path]:
-    """The directories an older build could have taken as ``<studio home>/..``, lexical first."""
     bases: list[Path] = []
     for candidate in (lambda p: p.absolute(), lambda p: p.resolve()):
         try:
@@ -544,7 +519,6 @@ def _legacy_sibling_bases(home: str) -> list[Path]:
 
 
 def in_tree_install_root() -> Optional[Path]:
-    """Developer in-tree build root; a named function so tests can point it at an empty location."""
     try:
         return Path(__file__).resolve().parents[4] / "stable-diffusion.cpp"
     except (OSError, IndexError):
@@ -557,7 +531,7 @@ def is_managed_binary(binary: Optional[str]) -> bool:
 
 
 def owning_managed_root(binary: Optional[str]) -> Optional[Path]:
-    """Checks both roots, current first; per-install state must be read from the root the binary is in, or an installed bundle gets re-downloaded."""
+    """Per-install state must come from the root the binary is in, or an installed bundle is re-downloaded."""
     if not binary:
         return None
     roots = [managed_install_root()]
@@ -580,7 +554,6 @@ def owning_managed_root(binary: Optional[str]) -> Optional[Path]:
 def _find_binary(
     *, direct_env: str, path_stems: tuple[str, ...], layout_stem: str
 ) -> Optional[str]:
-    """Lookup order: direct env binary, UNSLOTH_SD_CPP_PATH dir, install root, in-tree build, then PATH."""
     env_bin = os.environ.get(direct_env)
     if env_bin and Path(env_bin).is_file():
         return env_bin
@@ -591,20 +564,17 @@ def _find_binary(
         if hit:
             return hit
 
-    # 3. Default install root (honors UNSLOTH_STUDIO_HOME / STUDIO_HOME like the installer).
     default_root = managed_install_root()
     hit = _first_file(_layout_candidates(default_root, layout_stem))
     if hit:
         return hit
 
-    # 3b. Marker-gated legacy tree beside the Unsloth home.
     legacy_root = legacy_sibling_install_root()
     if legacy_root is not None:
         hit = _first_file(_layout_candidates(legacy_root, layout_stem))
         if hit:
             return hit
 
-    # 4. In-tree developer build: <repo_root>/stable-diffusion.cpp.
     in_tree = in_tree_install_root()
     if in_tree is not None:
         hit = _first_file(_layout_candidates(in_tree, layout_stem))
@@ -619,8 +589,6 @@ def _find_binary(
 
 
 def find_sd_cpp_binary() -> Optional[str]:
-    """Locate the one-shot ``sd-cli`` binary (env ``SD_CLI_PATH``), or None. Probes ``sd-cli`` then
-    legacy ``sd``. The fallback engine once ``sd-server`` exists; also backs ESRGAN upscale."""
     return _find_binary(
         direct_env = "SD_CLI_PATH",
         path_stems = (_BINARY_STEM, _LEGACY_STEM),
@@ -629,9 +597,6 @@ def find_sd_cpp_binary() -> Optional[str]:
 
 
 def find_sd_server_binary() -> Optional[str]:
-    """Locate the persistent ``sd-server`` binary (env ``SD_SERVER_PATH``), or None. Same precedence
-    as ``find_sd_cpp_binary`` keyed to the ``sd-server`` stem. Preferred over the one-shot CLI: it
-    loads the model once and serves many generations without reloading."""
     return _find_binary(
         direct_env = "SD_SERVER_PATH",
         path_stems = (_SERVER_STEM,),
@@ -662,9 +627,6 @@ def _run_version(binary: str, env: dict, timeout: float) -> Optional[str]:
 
 
 class SdCppEngine:
-    """A thin handle over a located ``sd-cli`` binary. Holds no process: each generation is an
-    independent one-shot run, so there is nothing to leak or clean up."""
-
     def __init__(self, binary: Optional[str] = None) -> None:
         self.binary = binary or find_sd_cpp_binary()
         self._version: Optional[str] = None
@@ -673,16 +635,13 @@ class SdCppEngine:
         return bool(self.binary) and Path(self.binary).is_file()
 
     def version(self, *, timeout: float = 10.0) -> Optional[str]:
-        """First line of ``sd-cli --version``, cached on success. ``None`` when the binary is absent
-        OR present-but-unrunnable (missing libs / bad permissions), so callers fail a load early
-        instead of a "ready" state that crashes on first generation."""
+        """Returns None if the binary is absent or present but unrunnable, so callers fail the load early."""
         if not self.is_available():
             return None
         if self._version is not None:
             return self._version
         env = runtime_env(self.binary)
-        # Shared across instances (the router builds a fresh engine per check); keyed on the
-        # binary's version and env, and only a success is kept so a repaired install is seen at once.
+        # Only a success is kept, so a repaired install is seen at once.
         self._version = binary_scan.probe(
             self.binary,
             "sd_cli_version",
@@ -709,7 +668,6 @@ class SdCppEngine:
         cancel_event: Optional[threading.Event] = None,
         metal_vae_conv_direct: bool = False,
     ) -> Path:
-        """Speed flags skip any offload flag; a set cancel_event kills the sd-cli process tree."""
         offload = list(offload or [])
         binary = self._require_binary()
         speed = speed_flags_without(
@@ -722,7 +680,7 @@ class SdCppEngine:
             ),
             offload,
         )
-        # Module form of --diffusion-fa for the managed flags only; a user's own extra args pass through as given.
+        # Module-form --diffusion-fa applies to managed flags only; a user's own extra args pass through as given.
         merged_extra = with_module_flash_attn(speed, binary) + list(extra_args or [])
         cmd = build_sd_cpp_command(
             binary,
@@ -759,7 +717,6 @@ class SdCppEngine:
         on_log: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> Path:
-        """Upscale an image with an ESRGAN model; return the written path."""
         cmd = build_sd_cpp_upscale_command(
             self._require_binary(),
             params,
@@ -791,7 +748,6 @@ class SdCppEngine:
         on_log: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> Path:
-        """Run one ``vid_gen`` generation and return its video container."""
         cmd = build_sd_cpp_video_command(
             self._require_binary(),
             files,
@@ -823,7 +779,7 @@ class SdCppEngine:
     def _prepare_out(output_path: str) -> Path:
         out = Path(output_path)
         out.parent.mkdir(parents = True, exist_ok = True)
-        # drop a stale file so the post-run is_file() check proves THIS run produced the image
+        # A stale file would pass the post-run is_file() check.
         out.unlink(missing_ok = True)
         return out
 
@@ -837,9 +793,6 @@ class SdCppEngine:
         on_log: Optional[Callable[[str], None]],
         cancel_event: Optional[threading.Event] = None,
     ) -> Path:
-        """Run an sd-cli argv, stream output, return the image path. Raises ``RuntimeError`` on
-        nonzero exit / timeout / missing output, ``SdCppCancelled`` on cancel. Shared by generate/upscale.
-        """
         out = Path(output_path)
         base = dict(os.environ)
         if env:
@@ -853,7 +806,7 @@ class SdCppEngine:
             logger.info("sd-cli run started: %s", summary)
 
         t0 = time.time()
-        # A generation admitted before quit can reach Popen after the shutdown sweep snapshot; sd-cli would then run unreaped, holding VRAM past exit.
+        # A generation admitted before quit can reach Popen after the shutdown sweep snapshot.
         if is_process_shutting_down():
             raise SdCppCancelled("Unsloth is shutting down; not starting sd-cli.")
         proc = subprocess.Popen(
@@ -864,19 +817,19 @@ class SdCppEngine:
             encoding = "utf-8",
             errors = "replace",
             env = run_env,
-            # Own session/process group so cancellation/timeout kills the whole tree (POSIX).
             start_new_session = (os.name == "posix"),
-            # Bind sd-cli to the parent's lifetime (PR_SET_PDEATHSIG) so a crash cannot orphan it holding VRAM.
+            # A parent crash must not orphan sd-cli holding VRAM.
             **child_popen_kwargs(),
         )
+        full_speed_without_window(proc)
         # child_popen_kwargs is empty on macOS, so record the pid for the shutdown sweep too.
         adopt_pid(proc.pid)
-        # Recheck after recording: covers the window between the gate above and adopt_pid.
+        # Covers a shutdown that began between the check above and adopt_pid.
         if is_process_shutting_down():
             logger.info("shutdown began during the spawn; killing the new sd-cli")
             _terminate(proc)
             raise SdCppCancelled("Unsloth is shutting down; not starting sd-cli.")
-        # Drains stdout on a thread so the timeout holds even if the child hangs without printing.
+        # A thread drains stdout so the timeout holds even if the child prints nothing.
         tail: deque[str] = deque(maxlen = 200)
         line_q: "queue.Queue[Optional[str]]" = queue.Queue()
 
@@ -890,12 +843,12 @@ class SdCppEngine:
 
         reader = threading.Thread(target = _drain, daemon = True)
         reader.start()
+        begin_work(proc.pid)
 
         deadline = None if timeout is None else time.monotonic() + float(timeout)
         stdout_done = False
         try:
             while True:
-                # Cancellation: kill the process tree and signal cancelled, not failure.
                 if cancel_event is not None and cancel_event.is_set() and proc.poll() is None:
                     _terminate(proc)
                     raise SdCppCancelled("sd-cli generation was cancelled.")
@@ -920,6 +873,7 @@ class SdCppEngine:
         finally:
             if proc.poll() is None:
                 _terminate(proc)
+            end_work(proc.pid)
             if proc.poll() is not None:
                 forget_pid(proc.pid)
 
@@ -940,10 +894,9 @@ class SdCppEngine:
 
 ENGINE_DIFFUSERS = "diffusers"
 ENGINE_SD_CPP = "sd_cpp"
-# Opt-in Apple Silicon MLX engine (core.inference.mlx_diffusion_backend), chosen only by the router, never here.
+# Opt-in Apple Silicon MLX engine, chosen only by the router, never here.
 ENGINE_MLX = "mlx"
 
-# Backends diffusers serves well with GPU acceleration; everything else is native-engine territory.
 _GPU_BACKENDS = frozenset({"cuda", "rocm", "xpu"})
 
 
@@ -953,7 +906,6 @@ def select_diffusion_engine(
     native_available: bool,
     prefer_native: bool = False,
 ) -> str:
-    """CUDA, ROCm and XPU stay on diffusers unless native is preferred and the binary is available."""
     if prefer_native and native_available:
         return ENGINE_SD_CPP
     if backend not in _GPU_BACKENDS and native_available:

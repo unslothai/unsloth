@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Selector's install kind must pass setup.ps1's mismatch gate, or every update deletes and refetches."""
-
 from __future__ import annotations
 
 import itertools
@@ -29,7 +27,7 @@ requires_pwsh = pytest.mark.skipif(PWSH is None, reason = "PowerShell is unavail
 
 TAG = "b9334"
 
-# Everything upstream publishes for Windows; there is no ROCm or CUDA bundle for Windows ARM64.
+# Upstream publishes no ROCm or CUDA bundle for Windows ARM64.
 ASSET_NAMES = (
     f"llama-{TAG}-bin-win-cpu-arm64.zip",
     f"llama-{TAG}-bin-win-cpu-x64.zip",
@@ -41,7 +39,6 @@ ASSET_NAMES = (
 
 
 def _fixture_digest(name: str) -> str:
-    """Stand-in for the digest GitHub publishes; a fixture without one selects nothing."""
     return hashlib.sha256(name.encode()).hexdigest()
 
 
@@ -59,7 +56,7 @@ RELEASE = {
 
 
 def _host(*, arm64: bool, nvidia: bool, rocm: bool) -> ip.HostInfo:
-    """Emulated x64 Python on ARM64 reports AMD64, so it counts as an x64 host here."""
+    """Emulated x64 Python on ARM64 reports AMD64."""
     return ip.HostInfo(
         system = "Windows",
         machine = "ARM64" if arm64 else "AMD64",
@@ -80,7 +77,6 @@ def _host(*, arm64: bool, nvidia: bool, rocm: bool) -> ip.HostInfo:
 
 
 def _gate_block() -> str:
-    """setup.ps1's own expected-kinds computation, from the opt-out read to the delete."""
     start = SETUP_SRC.index("$_arm64CudaOptOut = ")
     end = SETUP_SRC.index("if ($existingKind -and", start)
     return SETUP_SRC[start:end]
@@ -90,7 +86,7 @@ def _expected_kinds(*, arm64_venv: bool, nvidia: bool, rocm: bool, opt_out: bool
     block = _gate_block()
     # Keep the parentheses: `if $true {` does not parse.
     block = block.replace("Test-WinArm64Venv", "$true" if arm64_venv else "$false")
-    # Only Test-WoaPersistableIndex reads the evidence index, so stub it.
+    # Only Test-WoaPersistableIndex reads the evidence index.
     block = re.sub(
         r"(?s)\$_woaEvidenceIndex = if.*?\n(\s*)\$_nvidiaEvidence",
         "$_woaEvidenceIndex = '{}'\n\\1$_nvidiaEvidence".format(
@@ -111,7 +107,7 @@ def _expected_kinds(*, arm64_venv: bool, nvidia: bool, rocm: bool, opt_out: bool
             "Write-Output ('<<<' + ($expectedKinds -join ',') + '>>>')",
         ]
     )
-    # run_pwsh: a shared PowerShell startup cache across xdist workers kills ~1 startup in 500.
+    # run_pwsh avoids crashes from a PowerShell cache shared by xdist workers.
     done = run_pwsh(
         [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output = True,
@@ -127,7 +123,6 @@ def _installed_kinds(host: ip.HostInfo) -> list[str]:
     return [attempt.install_kind for attempt in plan.attempts] if plan else []
 
 
-# nvidia and rocm together is not a host we ship to: the ROCm arm wins outright on both sides.
 COMBINATIONS = [
     (arm64_venv, nvidia, rocm, opt_out)
     for arm64_venv, nvidia, rocm, opt_out in itertools.product([True, False], repeat = 4)
@@ -160,9 +155,6 @@ def test_the_gate_accepts_what_the_selector_installs(arm64_venv, nvidia, rocm, o
 
 @requires_pwsh
 def test_no_arm64_row_expects_a_kind_only_published_for_x64():
-    """The shape behind both bugs: on an ARM64 venv a gate that expects an x64-only kind and
-    nothing else is a delete on every update whatever the selector does. windows-vulkan counts
-    as x64-only, since upstream's bundle is vulkan-x64."""
     x64_only = {"windows-cuda", "windows-rocm", "windows-hip", "windows-cpu", "windows-vulkan"}
     for nvidia, rocm, opt_out in itertools.product([True, False], repeat = 3):
         if nvidia and rocm:
@@ -180,8 +172,6 @@ def test_no_arm64_row_expects_a_kind_only_published_for_x64():
     [(False, False, False), (True, False, False), (True, False, True), (False, True, False)],
 )
 def test_the_gate_keeps_an_opt_in_arm64_vulkan_install(nvidia, rocm, opt_out):
-    """UNSLOTH_LLAMA_CPP_BACKEND=vulkan on Windows ARM64 installs windows-arm64-vulkan; a gate
-    without it deletes that tree on every update. An x64 venv never expects it."""
     name = f"llama-{TAG}-bin-win-vulkan-arm64.zip"
     release = {
         **RELEASE,
