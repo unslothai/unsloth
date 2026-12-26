@@ -498,6 +498,21 @@ def test_every_layer_of_a_chain_takes_the_kernel(card, before):
     assert len(card) == 36 * (1 + before)
 
 
+@pytest.mark.parametrize("capability", [75, 120])
+@pytest.mark.parametrize("rows", [1, 2, 32])
+def test_every_base_of_a_chain_takes_the_kernel_for_vllm(card, monkeypatch, capability, rows):
+    monkeypatch.setattr(L.C, "arch", lambda index: capability)
+    shapes = [(1024, 2048), (3072, 3072), (3072, 8192), (8192, 3072)] * 3
+    calls, refused = L.STATS["calls"], L.STATS["refused"]
+    for N, K in shapes:
+        x, out = _on_card(rows, K), _on_card(rows, N + 64)[:, 32 : 32 + N]
+        assert L.nf4_base_linear(x, *_layer(N, K), out) is out
+        main = card[-1][1]
+        assert (main[0], main[8], main[9], main[13]) == (x.data_ptr(), out.data_ptr(), None, rows)
+    assert L.STATS["calls"] - calls == len(card) == len(shapes)
+    assert L.STATS["refused"] == refused and not L._FAILED
+
+
 def test_other_adapters_write_to_the_same_scratch(card, before):
     """A CUDA graph captured with the first adapter still writes there when that adapter is back."""
     w, state = _layer(128, 128)
