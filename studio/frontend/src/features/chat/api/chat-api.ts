@@ -2317,10 +2317,12 @@ export function createReasoningOnlyLengthCheck({
   let promptTokens: number | null = null;
   let windowCount: number | null = null;
   let providerReportedWindow = false;
+  let repeating = false;
 
   return {
     observe(chunk: unknown) {
       if (!chunk || typeof chunk !== "object") return;
+      repeating ||= (chunk as { repeating?: unknown }).repeating === true;
       const {
         reasoning_checkpoint,
         usage: parsedUsage,
@@ -2366,6 +2368,7 @@ export function createReasoningOnlyLengthCheck({
       if (
         terminalFinishReason === "length" &&
         !checkpoint &&
+        !repeating &&
         sawReasoningContent &&
         !sawAssistantContent
       ) {
