@@ -1087,6 +1087,7 @@ class _PdfLine:
     y: float
     em: float
     spans: list[dict]
+    area: int
     kind: str = ""
 
 
@@ -1098,14 +1099,15 @@ def _meets(line: _PdfLine, extent: tuple[float, float]) -> bool:
     return line.left < extent[1] and line.right > extent[0]
 
 
-def _amounts_beside_names(blocks: list[dict], is_read) -> dict[tuple[int, int], list[_PdfLine]]:
+def _amounts_beside_names(blocks: list[dict], area_of) -> dict[tuple[int, int], list[_PdfLine]]:
     """The amounts that a page draws as a list of their own, by the line of the name each is printed beside.
     The rules are those of amountsBesideNames in the chat's attachment-content.ts."""
     lines, runs = [], [[]]
     for block_no, block in enumerate(blocks):
         for line_no, line in enumerate(block.get("lines", ())):
             spans = [span for span in line["spans"] if span["text"].strip()]
-            if not spans or not is_read((block_no, line_no), spans[-1]["bbox"]):
+            area = area_of((block_no, line_no), spans[-1]["bbox"]) if spans else None
+            if area is None:
                 continue
             text = "".join(span["text"] for span in line["spans"]).strip()
             if _RTL_TEXT.search(text):
@@ -1118,6 +1120,7 @@ def _amounts_beside_names(blocks: list[dict], is_read) -> dict[tuple[int, int], 
                 spans[0]["origin"][1],
                 spans[0]["size"],
                 spans,
+                area,
             )
             lines.append(l)
             if line["dir"][0] > 0.999:
@@ -1200,11 +1203,15 @@ def _amounts_beside_names(blocks: list[dict], is_read) -> dict[tuple[int, int], 
         )
         if not is_even and any(abs(r) > 0.3 for r in rise):
             return False
-        # The scale of a chart and the line numbers of a page count on in even steps.
+        # The scale of a chart and the line numbers of a page count on in even steps, or in powers of ten.
         if not re.search(_MONEY, amounts[0].text):
             value = [_number(l.text) for l in amounts]
             step = value[1] - value[0]
             if step and all(abs(b - a - step) < 1e-6 for a, b in zip(value, value[1:])):
+                return False
+            if len({l.text for l in amounts}) == len(amounts) and all(
+                re.fullmatch("0*10*", re.sub("[^0-9]", "", l.text)) for l in amounts
+            ):
                 return False
         leads = ends_in_name = prose = 0
         for l, name in zip(amounts, names):
@@ -1256,6 +1263,13 @@ def _amounts_beside_names(blocks: list[dict], is_read) -> dict[tuple[int, int], 
         ]
         if alone:
             unsure += [*alone, *(places[l][0] for l in amounts)]
+    # Behind a name the prices read left to right, but the headings of their columns keep the order they are read in.
+    last_of = {}
+    for l in sorted(listed, key = lambda l: l.left):
+        name = places[l][0]
+        if name in last_of and l.area < last_of[name].area:
+            unsure.append(name)
+        last_of[name] = l
     while unsure:
         for amounts in lists_of.get(unsure.pop(), ()):
             if kept.pop(id(amounts), None):
@@ -1292,12 +1306,12 @@ def _lines_beside_tables_kept():
         page.text_boxes = column_boxes(*args, **kwargs)
         return page.text_boxes
 
-    # Text in a table, or outside every text area, is not read from its line.
-    def is_read(key, box):
-        areas = page.text_boxes
-        return key not in page.outside_cells and (
-            areas is None or _covered(box, [(area, 0.8) for area in areas])
-        )
+    # The text area a line is read in, in reading order: none for text in a table or outside every area.
+    def area_of(key, box):
+        if key in page.outside_cells:
+            return None
+        areas = [box] if page.text_boxes is None else page.text_boxes
+        return next((n for n, area in enumerate(areas) if _covered(box, [(area, 0.8)])), None)
 
     def lines_beside_tables(textpage, *, clip, **kwargs):
         if page.outside_cells is None:
@@ -1305,7 +1319,7 @@ def _lines_beside_tables_kept():
                 _spans_outside_cells(textpage, page.tabs, page.tab_rects0) if page.tabs else {}
             )
         if page.amounts is None:
-            page.amounts = _amounts_beside_names(textpage.extractDICT()["blocks"], is_read)
+            page.amounts = _amounts_beside_names(textpage.extractDICT()["blocks"], area_of)
         if not page.tabs and not page.amounts:
             return get_raw_lines(textpage, clip = clip, **kwargs)
         blocks = textpage.extractDICT()["blocks"]

@@ -500,10 +500,13 @@ function amountsBesideNames(page: PdfTextItem[]): PdfTextItem[] {
     const isEven = rise.every((r, i) => !i || Math.abs(r - rise[i - 1]!) < 0.2) && Math.max(...rise) - Math.min(...rise) < 0.4;
     if (!isEven && rise.some((r) => Math.abs(r) > 0.3)) return false;
     const share = (test: (l: PdfLine, index: number) => boolean) => list.filter(test).length / list.length;
-    // The scale of a chart and the line numbers of a page count on in even steps.
+    // The scale of a chart and the line numbers of a page count on in even steps, or in powers of ten.
     const value = list.map((l) => Number(l.text.replace(",", ".").replace(/[\u2212\u2013]/g, "-").replace(/[^\d.-]/g, "")));
     const step = value[1]! - value[0]!;
-    if (step && !/\p{Sc}/u.test(list[0]!.text) && value.every((v, i) => !i || Math.abs(v - value[i - 1]! - step) < 1e-6)) return false;
+    const isEvenScale = step && value.every((v, i) => !i || Math.abs(v - value[i - 1]! - step) < 1e-6);
+    const isLogScale =
+      new Set(list.map((l) => l.text.trim())).size === list.length && list.every((l) => /^0*10*$/.test(l.text.replace(/\D/g, "")));
+    if (!/\p{Sc}/u.test(list[0]!.text) && (isEvenScale || isLogScale)) return false;
     // A number close to the words on its right can be theirs: a form number and its title.
     const leads = (l: PdfLine) => {
       const { next } = places.get(l)!;
@@ -539,6 +542,12 @@ function amountsBesideNames(page: PdfTextItem[]): PdfTextItem[] {
     const priced = new Set(near.filter((l) => meets(l, x)).map(nameOf));
     const alone = near.filter((l) => l.y > bottom && l.y < top && !priced.has(nameOf(l)) && meets(nameOf(l), namesX));
     if (alone.length) for (const l of [...list, ...alone]) unsure.push(nameOf(l));
+  }
+  // Behind a name the prices read left to right, but the headings of their columns keep the order they are read in.
+  const lastOf = new Map<PdfLine, PdfLine>();
+  for (const l of listed) {
+    if (l.left < (lastOf.get(nameOf(l))?.left ?? -Infinity)) unsure.push(nameOf(l));
+    lastOf.set(nameOf(l), l);
   }
   for (let name = unsure.pop(); name; name = unsure.pop()) {
     for (const list of listsOf.get(name) ?? []) if (kept.delete(list)) unsure.push(...list.map(nameOf));

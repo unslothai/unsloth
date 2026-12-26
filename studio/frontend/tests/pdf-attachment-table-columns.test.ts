@@ -693,6 +693,8 @@ const LEFT_ALONE: [what: string, placed: Placed[]][] = [
   ["the scale of a chart", [...column(40, NAILS), ...column(200, ["10", "5", "0", "-5"])]],
   ["prices printed before their names", [...column(40, NAIL_PRICES), ...column(70, NAILS), ...column(300, FACE_PRICES), ...column(370, FACE)]],
   ["form numbers before their titles", [...column(40, NAILS), ...column(200, ["501", "503", "519", "526"]), ...column(225, FACE)]],
+  ["the logarithmic scale of a chart", [...column(40, NAILS), ...column(200, ["1,000", "100", "10", "1"])]],
+  ["two columns of prices, the right one drawn first,", [...column(40, NAILS), ...column(260, ["Large", ...FACE_PRICES], 315), ...column(200, ["Small", ...NAIL_PRICES], 315)]],
   ["running text beside a column of numbers", [...column(40, ["The rate rose again in", "the last quarter, while", "wages did not follow", "as the bank expected"]), ...column(200, ["31", "8", "55", "12"])]],
   ["prices between the lines of the names", [...column(40, NAILS), ...column(200, NAIL_PRICES, 308)]],
   ["a price above the first name", [...column(40, NAILS), ...column(200, ["$20", ...NAIL_PRICES], 315)]],

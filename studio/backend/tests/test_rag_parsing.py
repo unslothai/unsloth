@@ -714,6 +714,15 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
     "columns",
     [
         [(40, _NAILS), (400, ["10", "5", "0", "\u20135"])],
+        [(40, _NAILS), (400, ["1,000", "100", "10", "1"])],
+        [
+            *[(40, _NAILS), (330, ["Small", *_NAIL_PRICES], 85, 15)],
+            (450, ["Large", *_FACE_PRICES], 85, 15),
+        ],
+        [
+            *[(40, _NAILS), (450, ["Large", *_FACE_PRICES], 85, 15)],
+            (330, ["Small", *_NAIL_PRICES], 85, 15),
+        ],
         [(40, _NAIL_PRICES), (70, _NAILS), (330, _FACE_PRICES), (400, _FACE)],
         [(40, _NAILS), (330, ["501", "503", "519", "526"]), (355, _FACE)],
         [
@@ -737,6 +746,9 @@ def test_pdf_markdown_keeps_prices_behind_their_names(tmp_path, monkeypatch, col
     ],
     ids = [
         "scale of a chart",
+        "logarithmic scale of a chart",
+        "the right column of prices read first",
+        "the right column of prices read and drawn first",
         "prices before names",
         "form numbers",
         "running text",
