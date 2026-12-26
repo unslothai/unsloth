@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whether two model names mean the same model: Hub ids fold case, local paths and ref: handles keep it, and repo:variant names one GGUF quant of a repo. Names only; callers probe what is resident."""
-
 from __future__ import annotations
 
 import os
@@ -10,7 +8,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 REF_PREFIX = "ref:"
-# audio.cpp folder ids name a GGUF repo plus a model folder: three segments, still a Hub id.
+# audio.cpp ids have three segments but are still Hub ids.
 AUDIO_CPP_PREFIX = "audio-cpp/audio.cpp-gguf/"
 
 
@@ -19,7 +17,7 @@ def _text(name: Optional[str]) -> str:
 
 
 def looks_like_path(name: Optional[str], *, strict: bool = False) -> bool:
-    """A host path by its spelling: rooted, home, dot-relative, a backslash, or a drive letter. ``strict`` takes only rooted, home and backslash names, as the OpenAI route has always read them."""
+    """strict matches how the OpenAI route reads names."""
     if strict:
         text = str(name)
         return text.startswith(("/", "~")) or "\\" in text
@@ -30,7 +28,6 @@ def looks_like_path(name: Optional[str], *, strict: bool = False) -> bool:
 
 
 def on_disk(name: Optional[str]) -> bool:
-    """A relative path (models/Foo.gguf) reads like a Hub id; one that exists is a path."""
     text = _text(name)
     if not text:
         return False
@@ -41,7 +38,6 @@ def on_disk(name: Optional[str]) -> bool:
 
 
 def is_local(name: Optional[str], *, probe: bool = False) -> bool:
-    """A host path or the ref:<digest> handle of a local model: whole, never repo:variant. ``probe`` also counts a relative name that exists on disk."""
     text = _text(name)
     if text.startswith(REF_PREFIX) or looks_like_path(text):
         return True
@@ -53,19 +49,17 @@ def is_audio_cpp(name: Optional[str]) -> bool:
 
 
 def path_key(name: Optional[str]) -> str:
-    """normcase, not lower: on a case-sensitive filesystem /srv/models/Foo and /srv/models/foo differ."""
     # Replace after normcase: on Windows normcase rewrites '/' to a backslash.
     return os.path.normcase(_text(name)).replace("\\", "/").rstrip("/")
 
 
 def identity_key(name: Optional[str], *, probe: bool = False) -> str:
-    """A key that groups names of one model; compare two names with same_model, which keeps a path's case when either side is one."""
+    """Compare two names with same_model, which keeps a path's case when either is local."""
     text = _text(name)
     return path_key(text) if is_local(text, probe = probe) else text.lower()
 
 
 def split_variant(name: Optional[str], *, probe: bool = False) -> tuple[str, Optional[str]]:
-    """``repo:Q4_K_M`` into the repo and the variant. A path's drive letter or colon and a ref: handle are not a variant."""
     text = _text(name)
     if is_local(text, probe = probe):
         return text, None
@@ -81,7 +75,6 @@ def same_model(
     *,
     probe: bool = False,
 ) -> bool:
-    """Hub ids match in any case; when either name is local both compare as paths."""
     left, right = _text(left), _text(right)
     if not left or not right:
         return False
@@ -113,7 +106,6 @@ def matches_any(
 
 
 def same_variant(left: Optional[str], right: Optional[str]) -> bool:
-    """GGUF quants match in any case; no variant on both sides is a match."""
     return _text(left).lower() == _text(right).lower()
 
 
@@ -123,7 +115,7 @@ def resident_quant_matches(
     *,
     settled: bool = True,
 ) -> Optional[bool]:
-    """Whether a status that names only a quant holds the GGUF ``wanted_filename``; None when the file names no quant to compare. Status drops a -3.97bpw style suffix, so until the load settles a bpw build is not taken as resident: a sibling build matches its quant too."""
+    """Status drops a bpw suffix, so until the load settles a bpw build is not resident: a sibling matches too."""
     from hub.utils.gguf import extract_quant_token, quant_token_with_bpw
 
     quant = (

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""First-Block-Cache on FLUX.2, whose dual-stream head feeds a single-stream tail.
-
-Uses the REAL diffusers hooks on tiny random transformers (CPU, seconds). Stock diffusers raises
-"unsupported operand type(s) for -: 'Tensor' and 'list'" in the tail hook on the first cached step.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -15,7 +9,7 @@ from core.inference import diffusion_cache as dc
 
 
 def _diffusers():
-    # Importing diffusers drags in optional integrations that can raise non-ImportErrors.
+    # diffusers' optional integrations can raise non-ImportErrors on import.
     try:
         import torch
         from diffusers.hooks import FirstBlockCacheConfig
@@ -34,7 +28,6 @@ def _diffusers():
 
 @pytest.fixture
 def stock_tail_hook(monkeypatch):
-    """Start from diffusers' own tail hook and put back whatever was there afterwards."""
     *_, FBCBlockHook = _diffusers()
     current = FBCBlockHook.new_forward
     stock = getattr(current, "_unsloth_original", current)
@@ -128,11 +121,10 @@ def _render(
     *,
     threshold = None,
 ):
-    """One forward per timestep inside a cache context, FBCache on when ``threshold`` is set."""
     torch, FirstBlockCacheConfig, *_ = _diffusers()
     if threshold is not None:
         model.enable_cache(FirstBlockCacheConfig(threshold = threshold))
-        # diffusers 0.39/0.40 cache the child-registry list across renders, as apply_step_cache does
+        # diffusers 0.39/0.40 cache the child-registry list across renders.
         dc._invalidate_child_registry_cache(model)
     tail_attn = model.single_transformer_blocks[-1].attn
     calls = []
@@ -150,7 +142,6 @@ def _render(
 
 
 def test_stock_fbcache_on_flux2_fails_with_tensor_minus_list(stock_tail_hook):
-    """The bug itself, pinned so a diffusers that fixes it upstream is noticed."""
     model, inputs = _tiny_flux2()
     with pytest.raises(TypeError, match = "'Tensor' and 'list'"):
         _render(model, inputs, (1.0, 1.0), threshold = 0.5)
@@ -159,16 +150,14 @@ def test_stock_fbcache_on_flux2_fails_with_tensor_minus_list(stock_tail_hook):
 def test_fbcache_on_flux2_skips_and_matches_the_full_pass(stock_tail_hook):
     torch, *_ = _diffusers()
     assert dc.install_fbcache_mixed_stream_tail() is True
-    assert dc.install_fbcache_mixed_stream_tail() is True  # idempotent
+    assert dc.install_fbcache_mixed_stream_tail() is True
     model, inputs = _tiny_flux2()
     steps = (1.0, 1.0, 1.0)
     full, full_calls = _render(model, inputs, steps)
     cached, cached_calls = _render(model, inputs, steps, threshold = 0.5)
     assert full_calls == 3
-    # Same input every step: the head residual does not move, so steps 2 and 3 skip the stack.
     assert cached_calls == 1
     assert torch.equal(full[0], cached[0])
-    # A skip reapplies the stored tail residual, which must rebuild the full pass's output.
     for a, b in zip(full[1:], cached[1:]):
         torch.testing.assert_close(b, a, rtol = 1e-5, atol = 1e-5)
 
@@ -181,7 +170,6 @@ def test_fbcache_on_flux2_recomputes_when_the_residual_moves(stock_tail_hook):
 
 
 def test_unmappable_tail_never_skips(stock_tail_hook):
-    """A tail output that is not the joint [encoder, hidden] sequence cannot seed a skip."""
     torch, *_ = _diffusers()
     hidden, encoder = torch.zeros(1, 4, 8), torch.zeros(1, 3, 8)
     assert dc._split_mixed_stream_tail_residuals(torch.zeros(1, 9, 8), [hidden, encoder]) is None
@@ -194,7 +182,6 @@ def test_unmappable_tail_never_skips(stock_tail_hook):
 
 
 def test_working_family_output_is_byte_identical(stock_tail_hook):
-    """FLUX.1 (dual-stream tuple head and tail) must not see the patch at all."""
     torch, *_ = _diffusers()
     steps = (1.0, 1.0, 0.5)  # step 2 skips, step 3 computes
     model, inputs = _tiny_flux1()
@@ -208,8 +195,6 @@ def test_working_family_output_is_byte_identical(stock_tail_hook):
 
 
 class _Flux2Pipe:
-    """Stands in for Flux2KleinPipeline: a denoise loop that opens ``cache_context``."""
-
     def __init__(self, transformer, inputs):
         self.transformer = transformer
         self.inputs = inputs
@@ -230,7 +215,6 @@ class _Flux2Pipe:
 
 
 def test_apply_step_cache_on_flux2_renders(stock_tail_hook):
-    """The Studio entry point: FBCache engages on FLUX.2 and the cached render completes."""
     torch, *_ = _diffusers()
     model, inputs = _tiny_flux2()
     pipe = _Flux2Pipe(model, inputs)
@@ -247,7 +231,6 @@ def test_apply_step_cache_on_flux2_renders(stock_tail_hook):
 
 
 def test_apply_step_cache_adopts_a_cache_enabled_before_the_patch(stock_tail_hook):
-    """Adopted FBCache must run the patched tail, not the stock method diffusers captured."""
     torch, FirstBlockCacheConfig, *_ = _diffusers()
     model, inputs = _tiny_flux2()
     pipe = _Flux2Pipe(model, inputs)

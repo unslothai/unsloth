@@ -22,7 +22,7 @@ export async function confirmLlmCompressorInstallIfNeeded(
   try {
     probe = await fetchLlmCompressorProbe();
   } catch {
-    // An unreachable probe must not swallow the click: the export then fails with the install command.
+    // ok if the probe fails: export then reports the install command.
     return { ok: true, installMissingDependencies: false };
   }
   if (probe.ready) {

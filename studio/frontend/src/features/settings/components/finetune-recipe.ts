@@ -9,7 +9,6 @@ import { uploadTrainingDataset } from "@/features/training/api/datasets-api";
 import { useTrainingConfigStore } from "@/features/training/stores/training-config-store";
 import { toast } from "@/lib/toast";
 
-/** btoa cannot handle code points above latin-1, so encode UTF-8 bytes. */
 function base64FromString(value: string): string {
   const bytes = new TextEncoder().encode(value);
   let binary = "";
@@ -20,7 +19,6 @@ function base64FromString(value: string): string {
   return btoa(binary);
 }
 
-/** Returns the new recipe id, or null when there is nothing to export. */
 export async function createFineTuneRecipeFromChats(
   format: FineTuneFormat = "openai",
 ): Promise<string | null> {
@@ -66,7 +64,6 @@ export async function createFineTuneRecipeFromChats(
   return record.id;
 }
 
-/** Returns false when there is nothing to export. */
 export async function loadFineTuneDatasetInTrainTab(
   format: FineTuneFormat = "openai",
 ): Promise<boolean> {
@@ -84,7 +81,6 @@ export async function loadFineTuneDatasetInTrainTab(
     { type: "application/x-ndjson" },
   );
   const uploaded = await uploadTrainingDataset(file);
-  // Selecting also starts the format check, so Train shows it on mount.
   useTrainingConfigStore.getState().selectLocalDataset(uploaded.stored_path);
   return true;
 }

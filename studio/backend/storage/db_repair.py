@@ -99,8 +99,7 @@ def _is_sound(conn: sqlite3.Connection) -> bool:
 
 
 def _read_ahead(db_path: Path) -> None:
-    """integrity_check walks the trees page by page, so on a cold disk nearly every page is a separate read.
-    One pass over the file first puts them all in the system's cache."""
+    """Warms the OS cache for integrity_check."""
     try:
         import psutil
 

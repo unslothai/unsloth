@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression coverage for Unsloth's PowerShell resolution and launch arguments."""
-
 import ntpath
 import os
 import sys
@@ -24,7 +22,6 @@ def test_resolves_through_path_when_available(monkeypatch):
 
 
 def test_falls_back_to_the_builtin_location_when_path_lacks_powershell(monkeypatch, tmp_path):
-    # Simulate the stripped PATH from a GUI launch.
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("SystemRoot", os.environ.get("SystemRoot", r"C:\Windows"))
 
@@ -70,7 +67,6 @@ class _Process:
 
 
 def test_the_setup_handoff_spawns_the_resolved_interpreter(monkeypatch, tmp_path):
-    """_run_setup_script is the gate's own next line, and its Popen has no OSError handler."""
     studio = _windows_studio(monkeypatch)
     monkeypatch.setattr(studio, "_probe_profile_proxy_defaults", lambda hosts: None)
     repo_root = tmp_path / "repo"
@@ -84,15 +80,14 @@ def test_the_setup_handoff_spawns_the_resolved_interpreter(monkeypatch, tmp_path
 
     studio._run_setup_script(repo_root = repo_root)
 
-    # The uv cache probe also lands here (subprocess.run uses Popen); only the handoff counts.
+    # The uv cache probe also lands in this Popen fake; only the handoff counts.
     handoffs = [argv for argv in spawned if argv and argv[-1].endswith("*>&1")]
     assert len(handoffs) == 1, spawned
     assert handoffs[0][0] == _RESOLVED, spawned
 
 
 def test_the_profile_probe_falls_back_to_the_resolved_interpreter(monkeypatch, tmp_path):
-    """_profile_probe_hosts() keeps only hosts shutil.which finds, so the PATH that broke the
-    gate empties it and the fallback is the only host the proxy probe gets."""
+    """shutil.which finds no host on the broken PATH, so the fallback is the only proxy probe host."""
     studio = _windows_studio(monkeypatch)
     monkeypatch.setattr(studio, "_profile_probe_hosts", list)
     monkeypatch.delenv("_UNSLOTH_PS_PROXY_DEFAULTS", raising = False)
@@ -112,8 +107,6 @@ def test_the_profile_probe_falls_back_to_the_resolved_interpreter(monkeypatch, t
 
 
 def test_the_launcher_refresh_spawns_the_resolved_interpreter(monkeypatch, tmp_path):
-    """update() ends in _refresh_desktop_shortcuts. It degrades instead of crashing, so a bare
-    name silently drops the refresh -- after fetching an installer it cannot launch either."""
     studio = _windows_studio(monkeypatch)
     installer = tmp_path / "install.ps1"
     installer.write_text("")
@@ -143,7 +136,7 @@ def test_the_launcher_refresh_spawns_the_resolved_interpreter(monkeypatch, tmp_p
 def test_windows_launch_uses_process_flags_without_windowstyle(
     monkeypatch, tmp_path, interactive, flow
 ):
-    """Python-side argv checks, since the shell-script scan cannot see args assembled across functions."""
+    """The shell-script scan cannot see argv assembled across functions."""
     studio = _windows_studio(monkeypatch)
     monkeypatch.setattr(studio.sys.stdout, "isatty", lambda: interactive)
     monkeypatch.setattr(studio.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising = False)

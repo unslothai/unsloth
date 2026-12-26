@@ -1,4 +1,4 @@
-"""HfFileSystem().glob() is skipped when is_model or is_peft is False (redundant, risks hanging on slow networks)."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import os
 import unittest
@@ -6,8 +6,6 @@ from unittest.mock import MagicMock, patch
 
 
 class TestGlobSkippedWhenNotBothConfigs(unittest.TestCase):
-    """glob is not called when is_model or is_peft is False."""
-
     def _run_both_exist_block(
         self,
         is_model,
@@ -16,7 +14,7 @@ class TestGlobSkippedWhenNotBothConfigs(unittest.TestCase):
         model_name,
         is_local_dir = False,
     ):
-        """Mirror loader.py's both_exist detection block; returns (both_exist, glob_called)."""
+        """Mirrors loader.py's both_exist detection block."""
         from unittest.mock import MagicMock
 
         both_exist = (is_model and is_peft) and not supports_llama32
@@ -103,10 +101,7 @@ class TestGlobSkippedWhenNotBothConfigs(unittest.TestCase):
 
 
 class TestLoaderSourceHasGuard(unittest.TestCase):
-    """The actual loader.py source has the is_model/is_peft guard."""
-
     def test_loader_source_has_guard(self):
-        """Both SUPPORTS_LLAMA32 checks in loader.py include is_model and is_peft."""
         loader_path = os.path.join(
             os.path.dirname(__file__), os.pardir, "unsloth", "models", "loader.py"
         )
