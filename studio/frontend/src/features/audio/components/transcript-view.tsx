@@ -17,14 +17,18 @@ import { prefersReducedMotion } from "@/features/settings";
 import { cn } from "@/lib/utils";
 import {
   type ReactNode,
+  type Ref,
+  type RefObject,
+  memo,
   useCallback,
   useEffect,
   useId,
   useRef,
   useState,
 } from "react";
-import { fetchAudioBlob } from "../api";
-import { sourceFileUrl } from "../audio-run-request";
+import { AudioApiError } from "../api";
+import { AudioPlaybackLinks } from "../audio-playback-links";
+import { openSourceAudio, renewSourceLink } from "../source-audio";
 import {
   type TranscriptView as TranscriptViewMode,
   useAudioTranscribeStore,
@@ -32,6 +36,7 @@ import {
 import {
   SPEAKER_NAME_MAX_LENGTH,
   type TranscriptDetails,
+  type TranscriptSegment,
   type TranscriptSource,
   activeSegmentIndex,
   formatTimestamp,
@@ -48,7 +53,6 @@ import {
 } from "./clips-card";
 import { FieldLabel } from "./field";
 import { Waveform, type WaveformControl } from "./waveform";
-import { decodePeaks } from "./waveform-decode";
 
 const VIEW_TABS = [
   { value: "text", label: "Text" },
@@ -57,46 +61,80 @@ const VIEW_TABS = [
 
 const SPEAKER_COLORS = 5;
 
-type SourceAudio =
-  | { status: "idle" | "loading" | "missing" }
-  | {
-      status: "ready";
-      url: string;
-      peaks: number[] | null;
-      durationS: number | null;
-    };
+type SourceAudio = {
+  status: "idle" | "loading" | "missing" | "ready";
+  /** Null while a link is renewed. */
+  url: string | null;
+  peaks: number[] | null;
+  durationS: number | null;
+};
 
-function useSourceAudio(source: TranscriptSource | null): SourceAudio {
-  const [state, setState] = useState<SourceAudio>({ status: "idle" });
+const NO_AUDIO = { url: null, peaks: null, durationS: null };
+
+function useSourceAudio(source: TranscriptSource | null) {
+  const [state, setState] = useState<SourceAudio>({
+    status: "idle",
+    ...NO_AUDIO,
+  });
   const kind = source?.kind ?? null;
   const id = source?.id ?? null;
+  const links = useRef(new AudioPlaybackLinks());
+  const current = useRef<AbortSignal | null>(null);
   useEffect(() => {
     if (!(kind && id)) {
-      setState({ status: "idle" });
+      setState({ status: "idle", ...NO_AUDIO });
       return;
     }
     const controller = new AbortController();
+    const { signal } = controller;
+    current.current = signal;
+    // Revoking a signed link instead of an object URL does nothing.
     let url: string | null = null;
-    setState({ status: "loading" });
-    fetchAudioBlob(
-      sourceFileUrl({ kind, id, name: "", durationS: null }),
-      controller.signal,
-    )
-      .then(async (blob) => {
-        const decoded = await decodePeaks(blob);
-        if (controller.signal.aborted) return;
-        url = URL.createObjectURL(blob);
-        setState({ status: "ready", url, ...decoded });
+    setState({ status: "loading", ...NO_AUDIO });
+    openSourceAudio({ kind, id }, links.current, signal)
+      .then(async (audio) => {
+        url = audio.url;
+        if (signal.aborted) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        setState({ status: "ready", ...NO_AUDIO, url });
+        const decoded = await audio.decode();
+        if (!signal.aborted) setState((prev) => ({ ...prev, ...decoded }));
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ status: "missing" });
+        if (!signal.aborted) setState({ status: "missing", ...NO_AUDIO });
       });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
   }, [kind, id]);
-  return state;
+
+  const { url } = state;
+  /** True when the audio failed because its link ran out, and a new one is on its way. */
+  const renew = useCallback((): boolean => {
+    if (!(kind && id && url)) return false;
+    const signal = current.current;
+    const renewed = renewSourceLink({ kind, id }, links.current, url);
+    if (!renewed) return false;
+    const show = (next: Partial<SourceAudio>) => {
+      if (!signal?.aborted) setState((prev) => ({ ...prev, ...next }));
+    };
+    // Unmount first: a link signed in the same second is the same URL, which would not reload.
+    show({ url: null });
+    renewed.then(
+      (next) => show({ url: next }),
+      (error: unknown) =>
+        show(
+          error instanceof AudioApiError && error.status === 404
+            ? { status: "missing" }
+            : { url },
+        ),
+    );
+    return true;
+  }, [kind, id, url]);
+  return { ...state, renew };
 }
 
 function SpeakerChip({
@@ -181,6 +219,71 @@ function SpeakerChip({
   );
 }
 
+// An hour has about 1,000 rows, and playback moves the active one every few seconds.
+const SegmentRow = memo(function SegmentRow({
+  segment,
+  rowRef,
+  stampClass,
+  speakersOn,
+  speakers,
+  names,
+  onRename,
+  player,
+}: Pick<TranscriptDetails, "speakers"> & {
+  segment: TranscriptSegment;
+  /** Set on the row being played. */
+  rowRef?: Ref<HTMLLIElement>;
+  stampClass: string;
+  speakersOn: boolean;
+  names: Readonly<Record<string, string>>;
+  onRename: (id: string, name: string) => void;
+  player: RefObject<WaveformControl | null> | null;
+}) {
+  const current = rowRef !== undefined;
+  const stamp = formatTimestamp(segment.start);
+  return (
+    <li
+      ref={rowRef}
+      aria-current={current ? "true" : undefined}
+      className={cn(
+        // No side bar: on a rounded row it reads as a stray edge.
+        "flex items-start gap-2 rounded-md px-2 py-1 transition-colors duration-150 motion-reduce:transition-none",
+        current && "bg-muted",
+      )}
+    >
+      {player ? (
+        <button
+          type="button"
+          title={`Play from ${stamp}`}
+          aria-label={`Play from ${stamp}`}
+          onClick={() => player.current?.seek(segment.start, true)}
+          className={cn(
+            stampClass,
+            "rounded-sm text-left underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          )}
+        >
+          {stamp}
+        </button>
+      ) : (
+        <span className={stampClass}>{stamp}</span>
+      )}
+      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
+        {speakersOn && segment.speaker ? (
+          <SpeakerChip
+            id={segment.speaker}
+            speakers={speakers}
+            names={names}
+            onRename={onRename}
+          />
+        ) : null}
+        <p className="min-w-0 flex-1 basis-[calc(160px*var(--ui-space-scale,1))] text-sm leading-relaxed text-foreground">
+          {segment.text}
+        </p>
+      </div>
+    </li>
+  );
+});
+
 export function TranscriptView({
   text,
   details,
@@ -203,20 +306,43 @@ export function TranscriptView({
   const { segments, speakers, source } = details;
   const view = useAudioTranscribeStore((state) => state.view);
   const audio = useSourceAudio(source);
-  const ready = audio.status === "ready" ? audio : null;
   const control = useRef<WaveformControl | null>(null);
-  const player = ready ? control : null;
-  const [position, setPosition] = useState(0);
+  const player = audio.status === "ready" ? control : null;
+  const position = useRef(0);
+  const [active, setActive] = useState(-1);
   const [playing, setPlaying] = useState(false);
-  const handlePosition = useCallback((seconds: number, isPlaying: boolean) => {
-    setPosition(seconds);
-    setPlaying(isPlaying);
-  }, []);
+  // State only for the row: the position itself changes about four times a second.
+  const handlePosition = useCallback(
+    (seconds: number, isPlaying: boolean) => {
+      position.current = seconds;
+      setPlaying(isPlaying);
+      setActive(
+        isPlaying || seconds > 0 ? activeSegmentIndex(seconds, segments) : -1,
+      );
+    },
+    [segments],
+  );
+  // A link lasts an hour, so it can run out inside a long recording: play on from there.
+  const resume = useRef<{ at: number; play: boolean } | null>(null);
+  const handleError = () => {
+    const at = position.current;
+    if (audio.renew()) resume.current = { at, play: playing };
+  };
+  useEffect(
+    () => () => {
+      resume.current = null;
+    },
+    [source?.id],
+  );
+  useEffect(() => {
+    if (!(audio.url && resume.current)) return;
+    const { at, play } = resume.current;
+    resume.current = null;
+    control.current?.seek(at, play);
+  }, [audio.url]);
   const hasSegments = segments.length > 0;
   const speakersOn = hasSpeakers(details);
   const shown = hasSegments ? view : "text";
-  const active =
-    playing || position > 0 ? activeSegmentIndex(position, segments) : -1;
   // A fixed width in ch keeps rows aligned at any UI size; h:mm:ss needs 7.
   const stampWidth =
     hasSegments && segments[segments.length - 1].start >= 3600
@@ -265,7 +391,7 @@ export function TranscriptView({
             className={cn(CLIP_PLAY_BUTTON, CLIP_ICON_COLUMN)}
             title={playing ? "Pause" : "Play"}
             aria-label={playing ? "Pause the audio" : "Play the audio"}
-            disabled={!ready}
+            disabled={!audio.url}
             onClick={() => control.current?.toggle()}
           >
             {playing ? (
@@ -293,9 +419,10 @@ export function TranscriptView({
         </p>
       ) : (
         <Waveform
-          peaks={ready?.peaks ?? null}
-          durationS={ready?.durationS ?? durationS}
-          src={ready?.url ?? null}
+          peaks={audio.peaks}
+          durationS={audio.durationS ?? durationS}
+          src={audio.url}
+          onError={handleError}
           label={source.name || "Transcript audio"}
           size="lg"
           hidePlay={true}
@@ -332,48 +459,20 @@ export function TranscriptView({
         </div>
         {shown === "segments" ? (
           <ol className="flex flex-col gap-0.5">
-            {segments.map((segment, index) => {
-              const current = index === active;
-              const stamp = formatTimestamp(segment.start);
-              return (
-                <li
-                  // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional and never reorder.
-                  key={index}
-                  ref={current ? activeRow : undefined}
-                  aria-current={current ? "true" : undefined}
-                  className={cn(
-                    // No side bar: on a rounded row it reads as a stray edge.
-                    "flex items-start gap-2 rounded-md px-2 py-1 transition-colors duration-150 motion-reduce:transition-none",
-                    current && "bg-muted",
-                  )}
-                >
-                  {player ? (
-                    <button
-                      type="button"
-                      title={`Play from ${stamp}`}
-                      aria-label={`Play from ${stamp}`}
-                      onClick={() => player.current?.seek(segment.start, true)}
-                      className={cn(
-                        stampClass,
-                        "rounded-sm text-left underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                      )}
-                    >
-                      {stamp}
-                    </button>
-                  ) : (
-                    <span className={stampClass}>{stamp}</span>
-                  )}
-                  <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
-                    {speakersOn && segment.speaker
-                      ? chip(segment.speaker)
-                      : null}
-                    <p className="min-w-0 flex-1 basis-[calc(160px*var(--ui-space-scale,1))] text-sm leading-relaxed text-foreground">
-                      {segment.text}
-                    </p>
-                  </div>
-                </li>
-              );
-            })}
+            {segments.map((segment, index) => (
+              <SegmentRow
+                // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional and never reorder.
+                key={index}
+                segment={segment}
+                rowRef={index === active ? activeRow : undefined}
+                stampClass={stampClass}
+                speakersOn={speakersOn}
+                speakers={speakers}
+                names={names}
+                onRename={onRename}
+                player={player}
+              />
+            ))}
           </ol>
         ) : speakersOn ? (
           <div className="flex flex-col gap-3">

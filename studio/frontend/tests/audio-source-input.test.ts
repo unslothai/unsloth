@@ -247,11 +247,12 @@ test("the whole card is the drop target, with every way in", () => {
   }
   assert.doesNotMatch(section, /bg-card|ring-1/);
   assert.doesNotMatch(card, /shadow-/);
+  // The picked file plays and draws while it uploads.
+  assert.ok(hook.includes("void draw(localKey, "));
   assert.ok(
-    hook.indexOf('void drawBlob("local", file)') <
-      hook.indexOf("await uploadAudioInput("),
+    hook.indexOf("void draw(localKey, ") < hook.indexOf("await upload;"),
   );
-  assert.match(hook, /await decodePeaks\(blob\)/);
+  assert.match(hook, /decodePeaks\(file, /);
 });
 
 test("a superseded microphone request releases its stream", () => {
