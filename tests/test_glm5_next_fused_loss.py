@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Text-only GLM-5.3-Flash trains with the fused loss: no logits of every token over the 151,552 word vocabulary."""
+"""Text-only GLM-5.3-Flash trains with the fused loss: no logits of every token over the 154,880 word vocabulary."""
 
 import importlib.metadata
 import json
