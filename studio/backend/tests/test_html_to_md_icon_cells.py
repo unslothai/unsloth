@@ -164,3 +164,15 @@ def test_a_column_named_by_an_icon_keeps_its_name_beside_a_button(cell, name, ma
     html = _parts_table(f"<th>Name</th><th>{cell}</th><th>Stock</th>")
     out = html_to_markdown(html, main_content = main_content)
     assert f"| Name | {name} | Stock |\n" in out
+
+
+def test_headings_with_buttons_inside_a_cell_are_written_once():
+    questions = "".join(f"<h3><button>Question {n}</button></h3><p>Answer {n}</p>" for n in (1, 2))
+    html = _table(f'<img src="faq.svg" alt="FAQ">{questions}')
+    row = html_to_markdown(html).splitlines()[-1]
+    assert [row.count(text) for text in ("Question 1", "Answer 1", "Question 2", "FAQ")] == [
+        1,
+        1,
+        1,
+        0,
+    ]

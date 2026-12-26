@@ -2230,7 +2230,7 @@ class _MarkdownRenderer(HTMLParser):
             if label:
                 self._emit(f"\n\n**{label}**\n\n")
 
-        if self._in_cell and title_button:
+        if self._in_cell and title_button and not self._heading_marks:
             self._cell_icons.append(None)
         elif (
             self._in_cell
