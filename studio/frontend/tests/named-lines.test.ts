@@ -25,6 +25,7 @@ const added = (...messages: ReturnType<typeof user>[]) => {
   const text = extra.map((attachment) => attachment.content[0].text).join("\n");
   return [...text.matchAll(/<attachment_lines name=(.*?)>\n([\s\S]*?)\n<\/attachment_lines>/g)].map(([, name, lines]) => [name, lines]);
 };
+const numbers = (count: number) => Array.from({ length: count }, (_, i) => i + 1).join(", ");
 const code = file("app.py", rows("row", 182));
 const row = (n: number, prefix = "row") => `Line ${n}:\n${prefix}_${n}`;
 const span = (a: number, b: number) =>
@@ -215,7 +216,7 @@ test("a question or an error message about another file adds none of its lines",
     ...["What does line 12 of app.py.bak do?", "What does line 12 of report.pdf say?", "Unlike app.py, what does line 12 of report.docx say?", "line 12 of notes.epub"],
     ...["What does line 12 of .env do?", "What does line 12 of config/settings.unknown do?"],
     ...["What does line 12 of C:\\src\\other.py do?", 'What does line 12 of "C:\\src\\other.py" do?', "What does line 12 of the file C:\\src\\other.py do?"],
-    ...["Explain line 12 to 40th line of other.py", "line 12th line of other.py"],
+    ...["Explain line 12 to 40th line of other.py", "line 12th line of other.py", `Explain lines ${numbers(150)} of other.py`],
   ]);
   expect(lines(row(12)), [code], [
     ...["app.py:12:5: error: bad", 'File "/srv/app.py", line 12, called from other.py', "In app.py, why does line 12 import other.py?"],
@@ -257,7 +258,7 @@ test("a question that names no line is sent as it was", () => {
 
 test("long pastes are read in linear time", () => {
   const big = file("app.py", rows("row", 2000));
-  const numbers = Array.from({ length: 12_000 }, (_, i) => i % 2000).join(", ").slice(0, 50_000);
+  const long = numbers(12_000).slice(0, 50_000);
   const frames = (name: string) => Array.from({ length: 2000 }, (_, i) => `  File "${name}", line ${i + 1}, in f${i}`).join("\n");
   const took = (...asked: string[]) => {
     const messages = [user("What is this?", big), ...asked.map((text) => user(text))];
@@ -270,10 +271,10 @@ test("long pastes are read in linear time", () => {
     `line ${"1, ".repeat(1000)}x`,
     `line${" ".repeat(1000)}x 1`,
     `line 5${" ".repeat(1000)}x`,
-    numbers,
-    `lines ${numbers}`,
-    `lines ${numbers}x`,
-    `lines ${numbers.replaceAll(" ", "")}`,
+    long,
+    `lines ${long}`,
+    `lines ${long}x`,
+    `lines ${long.replaceAll(" ", "")}`,
     frames("app.py"),
     frames("other.py"),
     "linea 1a ".repeat(5000),

@@ -8,8 +8,6 @@ import { isTextAttachmentName } from "./text-attachment-accept.ts";
 const MAX_CHARS = 8000;
 const GAP = " ?";
 const NUMBER = "\\d{1,6}(?!\\d)";
-// Keeps the search linear in a long paste.
-const UP_TO = "{0,99}";
 const DASH = "[-–—−~〜～]";
 // "line 1,234" is one number: a comma before three digits does not separate.
 const COMMA = "[&،、，]|,(?!\\d{3}(?!\\d))";
@@ -33,8 +31,8 @@ const language = (line: string, start: string, before: string, between: string, 
     any: lazy(() => new RegExp(`${line}|${after}`, "u")),
     // "line 12 to line 40" sets group 1, "12th to 40th line" does not.
     numbers: lazy(() => {
-      const wordFirst = `(${start}(?:${line}))${LABEL}${NUMBER}(?:${join}(?:${line})?${LABEL}${NUMBER})${UP_TO}`;
-      const numberFirst = `${before}(?<!\\d[.,]?)${NUMBER}(?:${GAP}(?:${between})?${join}(?:${before})?${NUMBER})${UP_TO}`;
+      const wordFirst = `(${start}(?:${line}))${LABEL}${NUMBER}(?:${join}(?:${line})?${LABEL}${NUMBER})*`;
+      const numberFirst = `${before}(?<!\\d[.,]?)${NUMBER}(?:${GAP}(?:${between})?${join}(?:${before})?${NUMBER})*`;
       return new RegExp(`${wordFirst}|${numberFirst}`, "gu");
     }),
     after: lazy(() => new RegExp(`${GAP}(?:${after})`, "uy")),
@@ -108,9 +106,8 @@ function mentionsIn(line: string, languages: typeof LANGUAGES): Mention[] {
       const endOf = (at: number) => (word && matchesAt(NUMBER_END, line, at) ? at : matchesAt(after(), line, at) ? after().lastIndex : 0);
       let end = 0;
       while (tokens.length > 0 && !(end = endOf(tokens.at(-1)!.end))) tokens.pop();
-      // A word that starts no list may still end one: "lines 4th line".
-      pattern.lastIndex = tokens.at(-1)?.end ?? (word ? index + word.length : pattern.lastIndex);
       if (tokens.length === 0) continue;
+      pattern.lastIndex = tokens.at(-1)!.end;
       const ranges: Range[] = [];
       for (const [i, { value, start }] of tokens.entries()) {
         const joined = i > 0 ? line.slice(tokens[i - 1].end, start) : "";
