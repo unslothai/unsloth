@@ -7,6 +7,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import {
+  acrossRows,
   balancedRows,
   gridRows,
   justifiedRows,
@@ -17,7 +18,7 @@ import type { LibraryItem } from "../src/features/library/api.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./bundler-resolver.mjs", import.meta.url);
-const { pastPrompts, tileMembers, wallItems, wallPrompt, wallRatio, wallStacks } =
+const { pastPromptItems, tileMembers, wallItems, wallPrompt, wallRatio, wallStacks } =
   await import("../src/features/create/wall-items.ts");
 
 const item = (id: string, extra: Partial<LibraryItem> = {}) =>
@@ -66,6 +67,23 @@ test("only the rows near the viewport render", () => {
     shown.length < 12 &&
       shown.some((row) => row.top <= 10_000 && row.top + row.height > 10_000),
   );
+});
+
+test("up and down go to the tile most nearly above or below", () => {
+  const row = (from: number, widths: number[]) => ({
+    from,
+    to: from + widths.length,
+    top: 0,
+    height: 100,
+    widths,
+  });
+  const rows = [row(0, [100, 100, 400]), row(3, [300, 300]), row(5, [100])];
+  assert.equal(acrossRows(rows, 0, 1), 3);
+  assert.equal(acrossRows(rows, 2, 1), 4);
+  assert.equal(acrossRows(rows, 4, 1), 5);
+  assert.equal(acrossRows(rows, 3, -1), 1);
+  assert.equal(acrossRows(rows, 1, -1), null);
+  assert.equal(acrossRows(rows, 5, 1), null);
 });
 
 test("sounds sit in even cells", () => {
@@ -205,7 +223,7 @@ test("up in an empty prompt walks back through what was made, each prompt once",
   const made = (id: string, prompt: string, createdAt: number) =>
     item(id, { createdAt, media: { prompt } } as Partial<LibraryItem>);
   assert.deepEqual(
-    pastPrompts(
+    pastPromptItems(
       [
         made("image:1", "a fox", 1),
         made("image:3", " a fox ", 3),
@@ -219,7 +237,7 @@ test("up in an empty prompt walks back through what was made, each prompt once",
         } as Partial<LibraryItem>),
       ],
       "image",
-    ),
+    ).map((made) => wallPrompt(made).trim()),
     ["a fox", "a barn"],
   );
 });
@@ -263,4 +281,75 @@ test("the example pictures stay small enough to ship", () => {
     0,
   );
   assert.ok(files.length > 0 && bytes < 3_000_000, `${bytes} bytes`);
+});
+
+test("a menu over the prompt bar moves up when the bar grows", () => {
+  const popover = readSrc("features/create/composer.tsx")
+    .split("export function ComposerPopover")[1]
+    .split("export function ")[0];
+  assert.match(
+    popover,
+    /get contextElement\(\) \{\s*return button\.current\?\.closest\("\.create-composer"\)/,
+  );
+});
+
+test("an icon on its own in the prompt bar is round", () => {
+  const css = readSrc("features/create/create.css");
+  assert.match(
+    css,
+    /button:has\(> \[data-chip-name\]\) \{\s*width: calc\(34px[^}]*padding-inline: 0;/,
+  );
+  assert.match(readSrc("features/create/composer.tsx"), /COMPOSER_CHIP =\s*"h-\[calc\(34px/);
+});
+
+test("glass gets more body on the pages where pictures scroll behind it", () => {
+  for (const page of ["images", "video", "audio"])
+    assert.match(
+      readSrc(`features/${page}/${page}-page.tsx`),
+      /useOverPictures\(active\);/,
+    );
+  const css = readSrc("features/create/create.css");
+  assert.match(
+    css,
+    /html\[data-glass\]\[data-over-pictures\] \{\s*--glass-composer-floor/,
+  );
+  assert.match(
+    readSrc("features/create/over-pictures.ts"),
+    /owners\.size === 0\) document\.documentElement\.removeAttribute/,
+  );
+});
+
+test("the bare phone header leaves the tabs under it sharp in glass mode", () => {
+  assert.match(
+    readSrc("components/navbar.tsx"),
+    /data-floating-bar=\{title === null \|\| undefined\}/,
+  );
+  assert.match(readSrc("index.css"), /\.sticky\[data-floating-bar\]/);
+});
+
+test("the tools and the picture strip share one glass pane", () => {
+  for (const file of ["create-tools", "picture-thumbs"])
+    assert.match(
+      readSrc(`features/create/${file}.tsx`),
+      /create-pane (rounded-xl )?bg-card/,
+    );
+  // The page's --card is see-through in glass, so the fill starts from the solid one.
+  assert.match(
+    readSrc("features/create/create.css"),
+    /--lift: color-mix\(\s*in oklab,\s*var\(--glass-page-card\)/,
+  );
+});
+
+test("the Library shows the examples by the same rule as Create", () => {
+  const source = readSrc("features/create/library-examples.tsx");
+  assert.match(source, /\["images", "suggested", "all"\]\.includes\(tab\)/);
+  assert.match(source, /if \(!starred && items\.some\(madeHere\)\) return \[\];/);
+  assert.match(source, /!starred \|\| marks\[example\.id\] === "starred"/);
+  const page = readSrc("features/library/library-page.tsx");
+  assert.match(page, /\{!onlyExamples && renderBody\(\)\}/);
+  // A prompt picked there has to reach the prompt bar once Images is open.
+  assert.match(
+    readSrc("features/images/images-page.tsx"),
+    /takeExample\(pendingExample\.example, pendingExample\.use\)/,
+  );
 });

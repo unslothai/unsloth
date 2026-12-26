@@ -4002,7 +4002,6 @@ from models.inference import (
     ImageGenerationData,
     ImageGenerationResponse,
     AudioSpeechRequest,
-    AudioGalleryFlagsPatch,
     AudioGalleryItem,
     AudioGalleryListResponse,
     AudioGenerateRequest,
@@ -60797,9 +60796,7 @@ async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGener
 
         def _save_grid() -> dict:
             grid = diffusion_xy.compose_grid(pictures, plan)
-            meta = first.model_dump(
-                exclude = {"id", "url", "archived", "order_at", "schema_version"}
-            )
+            meta = first.model_dump(exclude = {"id", "url", "archived", "order_at", "schema_version"})
             meta.update(
                 width = grid.width,
                 height = grid.height,
@@ -61688,9 +61685,7 @@ async def update_gallery_image_flags(
     from core.inference import image_gallery
 
     try:
-        record = await asyncio.to_thread(
-            image_gallery.set_flags, image_id, archived = patch.archived
-        )
+        record = await asyncio.to_thread(image_gallery.set_flags, image_id, archived = patch.archived)
     except OSError as exc:
         # The client applied this optimistically, so a silent miss would undo on reload.
         logger.warning("image_gallery.set_flags_failed: %s", exc)
@@ -61867,15 +61862,13 @@ async def get_gallery_audio_source_file(
 @studio_router.patch("/audio/gallery/{audio_id}", response_model = AudioGalleryItem)
 async def update_gallery_audio_flags(
     audio_id: str,
-    patch: AudioGalleryFlagsPatch,
+    patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import audio_gallery
 
     try:
-        record = await asyncio.to_thread(
-            audio_gallery.set_flags, audio_id, archived = patch.archived
-        )
+        record = await asyncio.to_thread(audio_gallery.set_flags, audio_id, archived = patch.archived)
     except OSError as exc:
         logger.warning("audio_gallery.set_flags_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not save the change to this clip.")

@@ -226,9 +226,11 @@ def _prune_to_cap() -> int:
                 and not gallery_flags.is_archived(flags, record["id"])
             ]
             in_use = _sources_in_use(directory, set(victims))
+            # A star does not wait for this lock, so one may have come in while the sidecars were read.
+            favorites = library_db.favorite_ids()
             pruned: list[str] = []
             for audio_id in victims:
-                if audio_id in in_use:
+                if audio_id in in_use or f"audio:{audio_id}" in favorites:
                     continue
                 path = audio_path(audio_id, directory)
                 if path is None or _read_meta(_sidecar_path(audio_id, directory)) is None:
@@ -558,11 +560,7 @@ def list_audio_page(
     return _list_audio_entries(limit, offset, before = before, valid = valid, archived = archived)
 
 
-def set_flags(
-    audio_id: str,
-    *,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
+def set_flags(audio_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
     """Archive or restore one owned clip; None when the id is not an Unsloth-owned clip."""
     directory = gallery_dir()
     with gallery_flags.exclusive(directory):

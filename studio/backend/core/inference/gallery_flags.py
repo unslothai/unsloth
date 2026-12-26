@@ -114,7 +114,8 @@ def _save(directory: Path, data: dict[str, Any]) -> None:
     tmp = directory / f".{_STORE_NAME}.tmp-{os.getpid()}"
     try:
         with open(tmp, "w", encoding = "utf-8") as f:
-            json.dump(data, f, indent = 2)
+            # In one piece: json.dump writes token by token, slow with thousands of entries.
+            f.write(json.dumps(data))
         os.replace(tmp, path)
     except Exception as exc:
         logger.warning("gallery_flags.write_failed: %s", exc)
@@ -234,6 +235,8 @@ def pins_to_favorites(directory: Path, kind: str) -> None:
         data = _load_repaired(directory)
         items = data["items"]
         pinned = [i for i, entry in items.items() if "pinned_at" in entry]
+        # Raises where this folder cannot be written, before a star that every listing would bring back.
+        _save(directory, data)
         library_db.add_favorites([f"{kind}:{i}" for i in pinned])
         for item_id in pinned:
             del items[item_id]["pinned_at"]

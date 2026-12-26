@@ -15,10 +15,18 @@ export function nameFor(text: string): string {
   return `${space > NAME_LENGTH / 2 ? cut.slice(0, space) : cut}…`;
 }
 
+const TILE_LENGTH = 500;
+/** As the Library lists a prompt, so a long one that was saved whole is still known by its tile. */
+const asListed = (text: string) =>
+  [...text.trim().split(/\s+/).join(" ")]
+    .slice(0, TILE_LENGTH)
+    .join("")
+    .trimEnd();
+
 export const savedAs = (entries: readonly PromptEntry[], text: string) => {
-  const wanted = text.trim();
+  const wanted = asListed(text);
   return wanted
-    ? entries.find((entry) => entry.text.trim() === wanted)
+    ? entries.find((entry) => asListed(entry.text) === wanted)
     : undefined;
 };
 
@@ -43,7 +51,7 @@ export function pictureOf(
 ): LibraryItem | undefined {
   const own = items.find(({ id }) => id === entry.itemId);
   if (own) return own;
-  const text = entry.text.trim();
+  const text = asListed(entry.text);
   return items
     .filter((item) => !item.archived && item.media?.prompt?.trim() === text)
     .sort((a, b) => b.createdAt - a.createdAt)[0];

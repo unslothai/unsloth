@@ -15,7 +15,7 @@ const modeStep: TourStep = {
       recording, Convert makes a recording sound like another voice, Music
       makes songs and sound effects, Separate splits a track into vocals and
       instruments, and Transcribe turns a recording into text. Each lists only
-      the models that can do it, so the picker above follows the tool.
+      the models that can do it, so the model list follows the tool.
     </>
   ),
 };

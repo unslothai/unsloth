@@ -120,10 +120,20 @@ export async function deleteFromWall(items: readonly LibraryItem[]) {
         await setArchived(gone, false, "Could not restore");
       },
       commit: async (leaving) => {
+        const library = useLibraryStore.getState;
+        if (!leaving) await library().refresh();
+        // Restored from the archive in Settings meanwhile: it stays.
+        const kept = new Set(
+          library()
+            .items.filter(({ archived }) => !archived)
+            .map(({ id }) => id),
+        );
         await Promise.all(
-          gone.map((id) =>
-            send(id, "DELETE", { keepalive: leaving, mayBeGone: true }),
-          ),
+          gone
+            .filter((id) => !kept.has(id))
+            .map((id) =>
+              send(id, "DELETE", { keepalive: leaving, mayBeGone: true }),
+            ),
         );
         if (!leaving) announce(gone, true);
       },

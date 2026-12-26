@@ -51,14 +51,27 @@ export const COMPOSER_CHIPS =
   "create-chips flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]!";
 export const COMPOSER_CHIP =
   "h-[calc(34px*var(--ui-space-scale,1))] shrink-0 gap-1.5 rounded-full border-0 bg-wash-5 px-3 text-ui-13 font-medium text-foreground/85 hover:bg-wash-10 hover:text-foreground aria-expanded:bg-wash-10 aria-expanded:text-foreground dark:hover:bg-wash-10";
-export const COMPOSER_CHOOSE =
-  "h-9 shrink-0 gap-1.5 rounded-full bg-foreground px-3 py-0 text-ui-13 font-medium text-background transition-[opacity,transform] hover:bg-foreground hover:opacity-90 active:scale-[0.97] motion-reduce:active:scale-100";
 export const COMPOSER_STOP =
   "h-9 shrink-0 gap-1.5 rounded-full border-0 bg-wash-8 px-3 py-0 text-ui-13 font-medium text-foreground hover:bg-wash-10 dark:hover:bg-wash-10";
 export const COMPOSER_ESTIMATE =
   "shrink-0 whitespace-nowrap pl-1 pr-0.5 text-ui-12 tabular-nums text-muted-foreground @max-[30rem]/composer:hidden";
 export const COMPOSER_NOTE =
   "line-clamp-2 min-w-0 max-w-80 shrink-[999] px-1 text-right text-ui-12 leading-snug tabular-nums text-muted-foreground @max-[44rem]/composer:order-last @max-[44rem]/composer:max-w-none @max-[44rem]/composer:basis-full";
+
+/** The box to type in. Some Audio tools have other fields, such as a transcript, above it. */
+export function promptBox(
+  from: HTMLElement | null,
+): HTMLTextAreaElement | null {
+  const boxes = from
+    ?.closest(".create-composer")
+    ?.querySelectorAll<HTMLTextAreaElement>("textarea:not(:disabled)");
+  if (!boxes) return null;
+  return (
+    [...boxes].find((box) => box.dataset.typeToActivate === "prompt") ??
+    boxes[boxes.length - 1] ??
+    null
+  );
+}
 
 export function RunArrow({
   label,
@@ -97,7 +110,7 @@ export function ComposerModel({
       className={cn(
         "flex min-w-0 shrink-0 items-center gap-1.5",
         className,
-        choosing && "order-last",
+        choosing ? "order-last" : "-mr-1.5",
       )}
     >
       {children}
@@ -125,14 +138,22 @@ export function ComposerPrompt({
       <div className="flex min-w-0 items-start gap-2 pl-1.5">
         <div className="relative min-w-0 flex-1">{children}</div>
         {(hint || typed) && (
-          <span className="flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 items-center">
+          <span
+            className={cn(
+              "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 items-center",
+              !hint && "@max-[30rem]/composer:hidden",
+            )}
+          >
             {hint && (
               <span className="grid w-8 place-items-center">
                 <InfoHint>{hint}</InfoHint>
               </span>
             )}
             {save && typed && (
-              <SavePromptButton {...save} className="create-pop" />
+              <SavePromptButton
+                {...save}
+                className="create-pop @max-[30rem]/composer:hidden"
+              />
             )}
           </span>
         )}
@@ -188,6 +209,10 @@ export function ComposerPopover({
   button: RefObject<HTMLElement | null>;
 }) {
   const spot = useRef({
+    // What it watches, to stay clear of a bar that grows with its text.
+    get contextElement() {
+      return button.current?.closest(".create-composer") ?? undefined;
+    },
     getBoundingClientRect: () => {
       const own = button.current?.getBoundingClientRect() ?? new DOMRect();
       const bar =

@@ -89,9 +89,12 @@ test("a row shows a one-line prompt snippet and the settings that tell jobs apar
 
 test("while a render runs the page offers Queue beside Stop, and Generate queues behind waiting jobs", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /\{canQueue && compareRun === null && \(\s*<RunArrow label="Queue" onClick=\{handleQueue\}/);
+  assert.match(page, /\{canQueue && compareRun === null && \(\s*<RunArrow label="Queue" onClick=\{queueAnother\}/);
+  assert.match(page, /const queueAnother = \(\) => \{[\s\S]{0,400}?void handleQueue\(\);/);
   // generate-gate.ts turns the button into Queue while jobs wait (tests/images-generate-during-switch.test.ts).
-  assert.match(page, /onClick=\{generateButton\.action === "queue" \? handleQueue : handleGenerateWithRecall\}/);
+  assert.match(page, /if \(generateButton\.action === "queue"\) return void handleQueue\(\);/);
+  // Enter while one renders queues too, as the arrow does.
+  assert.match(page, /if \(busy === "generating"\) \{\s*if \(canQueue && compareRun === null\) queueAnother\(\);\s*return;/);
   assert.match(page, /queueWaiting,\s*canQueue,\s*computerProblem,/);
   // Queue reuses Generate's validation and request, then hands the runs to the server.
   assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\)\)/);

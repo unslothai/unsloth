@@ -3,9 +3,10 @@
 
 import { type KeyboardEvent, useRef } from "react";
 
+import { fullPrompt } from "@/features/library/api";
 import { useLibraryStore } from "@/features/library/store";
 
-import { type WallMedia, pastPrompts } from "./wall-items";
+import { type WallMedia, pastPromptItems, wallPrompt } from "./wall-items";
 
 export function usePromptHistory(
   kind: WallMedia,
@@ -22,17 +23,28 @@ export function usePromptHistory(
       event.nativeEvent.isComposing
     )
       return false;
-    const { value } = event.currentTarget;
+    const box = event.currentTarget;
+    const { value } = box;
     if (value !== "" && value !== recalled.current?.text) return false;
-    const past = pastPrompts(useLibraryStore.getState().items, kind);
+    const past = pastPromptItems(useLibraryStore.getState().items, kind);
     const from = value === "" ? -1 : (recalled.current?.at ?? -1);
     const at = from + (event.key === "ArrowUp" ? 1 : -1);
     if (at >= past.length || at < -1 || (at === -1 && from === -1))
       return false;
     event.preventDefault();
-    const text = at === -1 ? "" : past[at];
-    recalled.current = at === -1 ? null : { at, text };
+    const item = past[at];
+    const text = item ? wallPrompt(item).trim() : "";
+    recalled.current = item ? { at, text } : null;
     setPrompt(text);
+    if (item?.media?.promptCut)
+      void fullPrompt(item).then(
+        (whole) => {
+          if (recalled.current?.at !== at || box.value !== text) return;
+          recalled.current = { at, text: whole };
+          setPrompt(whole);
+        },
+        () => undefined,
+      );
     return true;
   };
 }

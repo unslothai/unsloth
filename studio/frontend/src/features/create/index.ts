@@ -5,7 +5,6 @@ export {
   COMPOSER_CARD,
   COMPOSER_CHIP,
   COMPOSER_CHIPS,
-  COMPOSER_CHOOSE,
   COMPOSER_ESTIMATE,
   COMPOSER_INPUT,
   COMPOSER_NOTE,
@@ -54,8 +53,10 @@ export {
   ToolBar,
   ToolRail,
 } from "./create-tools";
+export { keptExamples, useLoadedExampleMarks } from "./example-marks";
 export type { ExampleUse, WallExample } from "./example-viewer";
 export { IdeasButton, IdeasLine, usePromptIdeas } from "./ideas";
+export { useOverPictures } from "./over-pictures";
 export { promptKindOf } from "./saved-prompts";
 export { TRAIN_TOOL } from "./create-tools";
 export { DictateButton } from "./dictate-button";

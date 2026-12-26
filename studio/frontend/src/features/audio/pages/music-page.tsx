@@ -13,9 +13,9 @@ import { PillTabs } from "@/features/model-picker/components/model-selector/pill
 import {
   Clock01Icon,
   Layers01Icon,
+  MusicThreeIcon,
   TextAlignLeft01Icon,
 } from "@hugeicons/core-free-icons";
-import { MicIcon } from "@/lib/mic-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ComponentProps, useState } from "react";
 import type { AudioGalleryClip } from "../api";
@@ -181,7 +181,11 @@ function SongInputs({
           label="Lyrics"
           optional={!required}
           value={lyrics}
-          onChange={setLyrics}
+          onChange={(next) => {
+            // Stays open once typed in, or clearing it would take it away.
+            setWriting(true);
+            setLyrics(next);
+          }}
           sectionCase={rule.section_case}
           disabled={disabled}
           placeholder={exampleLyrics(
@@ -194,7 +198,13 @@ function SongInputs({
         {instrumental.shown ? (
           <ComposerToggle
             id="music-instrumental"
-            icon={<MicIcon className="size-4" />}
+            icon={
+              <HugeiconsIcon
+                icon={MusicThreeIcon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            }
             label="Instrumental"
             title={
               instrumental.reason ?? "No vocals; the lyrics are kept for later."

@@ -8234,10 +8234,6 @@ class AudioCatalogResponse(BaseModel):
     models: List[AudioCatalogModel] = Field(default_factory = list)
 
 
-class AudioGalleryFlagsPatch(BaseModel):
-    archived: Optional[bool] = Field(None, description = "Archive (True) or restore (False) the clip")
-
-
 class AudioGalleryListResponse(BaseModel):
     """A window of the audio gallery for infinite scroll, newest first."""
 

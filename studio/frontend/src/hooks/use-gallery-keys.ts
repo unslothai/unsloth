@@ -9,6 +9,8 @@ const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu], [role=listbox]"
 
 export interface GalleryKeyActions {
   step: (delta: 1 | -1) => void;
+  /** To the row above or below. False leaves the key to scrolling. */
+  row: (delta: 1 | -1) => boolean;
   remove: () => void;
   escape: () => boolean;
 }
@@ -29,6 +31,8 @@ export function useGalleryKeys(enabled: boolean, strip: RefObject<HTMLElement | 
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();
         latest.current.step(event.key === "ArrowLeft" ? -1 : 1);
+      } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        if (inPane && latest.current.row(event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
       } else if ((event.key === "Delete" || event.key === "Backspace") && inPane) {
         event.preventDefault();
         latest.current.remove();

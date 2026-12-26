@@ -33,7 +33,9 @@ const item = (id: string, prompt: string, extra: Partial<LibraryItem> = {}) =>
 
 test("a prompt nobody named is called by how it starts, cut between words", () => {
   assert.equal(nameFor("  a red\n fox "), "a red fox");
-  const long = nameFor("a quiet harbour town at blue hour with coloured houses mirrored in still water");
+  const long = nameFor(
+    "a quiet harbour town at blue hour with coloured houses mirrored in still water",
+  );
   assert.ok(long.length <= 61 && long.endsWith("…"));
   assert.doesNotMatch(long, /\s…$/);
   assert.equal(nameFor("x".repeat(80)).length, 61);
@@ -46,6 +48,16 @@ test("a prompt is saved once, whatever space is around it", () => {
   assert.equal(savedAs([entry("b", { text: "" })], "  "), undefined);
 });
 
+test("a long prompt saved whole is known by its shortened tile", () => {
+  const whole = `Line one.\n\n${"word ".repeat(200)}`;
+  const listed = [...whole.trim().split(/\s+/).join(" ")]
+    .slice(0, 500)
+    .join("");
+  const saved = entry("long", { text: whole });
+  assert.equal(savedAs([saved], listed)?.id, "long");
+  assert.equal(pictureOf(saved, [item("image:a", listed)])?.id, "image:a");
+});
+
 test("the page's own prompts come first, and a search looks at names and words", () => {
   const entries = [
     entry("chat"),
@@ -54,7 +66,10 @@ test("the page's own prompts come first, and a search looks at names and words",
   ];
   const ids = (list: PromptEntry[]) => list.map(({ id }) => id);
   const all = savedFor(entries, "image", "");
-  assert.deepEqual([ids(all.own), ids(all.others)], [["fox"], ["chat", "song"]]);
+  assert.deepEqual(
+    [ids(all.own), ids(all.others)],
+    [["fox"], ["chat", "song"]],
+  );
   const found = savedFor(entries, "image", "PIANO");
   assert.deepEqual([ids(found.own), ids(found.others)], [[], ["song"]]);
 });
@@ -67,6 +82,9 @@ test("a saved prompt shows the picture it came from, or the latest made with it"
   ];
   const saved = entry("a", { text: "a fox", itemId: "image:old" });
   assert.equal(pictureOf(saved, items)?.id, "image:old");
-  assert.equal(pictureOf({ ...saved, itemId: "image:deleted" }, items)?.id, "image:new");
+  assert.equal(
+    pictureOf({ ...saved, itemId: "image:deleted" }, items)?.id,
+    "image:new",
+  );
   assert.equal(pictureOf(entry("b", { text: "a cat" }), items), undefined);
 });

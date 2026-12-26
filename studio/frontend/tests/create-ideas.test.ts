@@ -4,8 +4,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { PART_GROUPS, hasPart, shuffleParts, takesParts, togglePart } =
-  await import("../src/features/create/prompt-parts.ts");
+const {
+  PART_GROUPS,
+  SUBJECTS,
+  hasPart,
+  madeUp,
+  shuffleParts,
+  surprise,
+  takesParts,
+  togglePart,
+} = await import("../src/features/create/prompt-parts.ts");
 
 const [look, light] = PART_GROUPS.image;
 const [photo, film] = look.parts;
@@ -70,6 +78,43 @@ test("a surprise takes one part from every group, never the ones already there",
         (part) => !(hasPart(first, part) && hasPart(second, part)),
       ),
     );
+});
+
+test("Surprise me fills an empty box with a whole idea, and another each time", () => {
+  for (const kind of ["image", "video"] as const) {
+    const groups = PART_GROUPS[kind];
+    let prompt = "";
+    const subjects = new Set<string>();
+    for (let i = 0; i < 40; i += 1) {
+      assert.equal(madeUp(prompt, groups), true);
+      const next = surprise(prompt, groups, () => (i % 10) / 10);
+      const subject = SUBJECTS.find((one) => next.startsWith(`${one}, `));
+      assert.ok(subject, next);
+      assert.ok(
+        !prompt.startsWith(subject),
+        "never the same subject twice running",
+      );
+      for (const group of groups)
+        assert.equal(
+          group.parts.filter((part) => hasPart(next, part)).length,
+          1,
+        );
+      assert.doesNotMatch(next, /extreme close-up/);
+      subjects.add(subject);
+      prompt = next;
+    }
+    assert.ok(subjects.size > 5);
+  }
+});
+
+test("Surprise me never writes over what the user typed", () => {
+  const groups = PART_GROUPS.image;
+  assert.equal(madeUp("A fox", groups), false);
+  assert.equal(madeUp(`${SUBJECTS[0]}, at noon`, groups), false);
+  assert.equal(madeUp("cinematic film still, neon glow", groups), true);
+  assert.equal(new Set(SUBJECTS).size, SUBJECTS.length);
+  // Commas part the pieces of a prompt.
+  for (const subject of SUBJECTS) assert.match(subject, /^[A-Z][^,.;]+$/);
 });
 
 test("every part has its own words, and a filled-in form takes none", () => {

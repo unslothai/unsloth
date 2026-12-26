@@ -217,6 +217,17 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
     return {"ok": True}
 
 
+@router.get("/items/prompt")
+def get_item_prompt(
+    id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
+) -> dict:
+    """The whole prompt of a picture, video or clip; the listing shortens it."""
+    try:
+        return {"prompt": library.item_prompt(id)}
+    except LookupError:
+        raise HTTPException(status_code = 404, detail = "Item not found")
+
+
 @router.post("/items/opened")
 def mark_item_opened(body: ItemRef, current_subject: str = Depends(get_current_subject)) -> dict:
     # Mark only items still present; a late open after delete leaves no row for a later same-path file.

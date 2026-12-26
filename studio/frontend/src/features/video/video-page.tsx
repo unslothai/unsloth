@@ -90,6 +90,7 @@ import {
   sameSettings,
   useCreateView,
   usePromptHistory,
+  useOverPictures,
   usePromptIdeas,
   IdeasButton,
   IdeasLine,
@@ -1850,13 +1851,21 @@ function VideoGenerator({
         revert.appliedSteps = recommended.steps;
         revert.appliedGuidance = recommended.guidance;
       }
-      const before = formSettings.current;
-      const after = { steps: recommended.steps, guidance: recommended.guidance };
-      if (sameSettings(before, after) || sameSettings(before, VIDEO_DEFAULT_GEN)) return;
+      const [width, height] = resolutionIntentRef.current;
+      const before = { ...formSettings.current, ...(savedSize && { width, height }) };
+      const after = {
+        steps: recommended.steps,
+        guidance: recommended.guidance,
+        ...(savedSize && { width: savedSize[0], height: savedSize[1] }),
+      };
+      const untouched =
+        sameSettings(formSettings.current, VIDEO_DEFAULT_GEN) && !(savedSize && resolutionChosen.current);
+      if (sameSettings(before, after) || untouched) return;
       announceModelSettings("video", model, after, () => {
         claimVideoRecipe().commit();
         setSteps(before.steps);
         setGuidance(before.guidance);
+        if (savedSize) showResolution([width, height]);
       });
     },
     [claimVideoRecipe, familyOverride, showResolution, videoFormClaimId],
@@ -4524,7 +4533,15 @@ function VideoGenerator({
       : []),
   ].filter((frame) => frame.src || "icon" in frame);
   const recallPrompt = usePromptHistory("video", setPrompt);
-  const ideas = usePromptIdeas({ kind: "video", active, generating, prompt, setPrompt });
+  useOverPictures(active);
+  const ideas = usePromptIdeas({
+    kind: "video",
+    active,
+    generating,
+    subject: frames.length === 0 && !continuationClip,
+    prompt,
+    setPrompt,
+  });
   const describe = (picture: string) => void ideas.write({ picture });
   const describeTarget: DropTarget = { id: "describe", label: "Write its prompt", icon: ScanImageIcon };
   const dropTargets: DropTarget[] = supportsReferences
@@ -4549,6 +4566,7 @@ function VideoGenerator({
     takePicture.current = (file) => dropPicture(supportsReferences ? "add" : "start", { file });
   });
   const generateNow = () => {
+    if (ideas.writing) return;
     if (needsModel && prompt.trim()) {
       setSelectorOpen(true);
       return;
@@ -4934,7 +4952,7 @@ function VideoGenerator({
                     <AddMenu
                       active={active}
                       choices={addChoices}
-                      picking={picking === "animate" ? "start" : picking === "continue" ? "clip" : adding}
+                      picking={picking === "animate" ? (supportsReferences ? "picture" : "start") : picking === "continue" ? "clip" : adding}
                       onPicking={(id) => {
                         setAdding(id);
                         setPicking(null);
@@ -5222,7 +5240,7 @@ function VideoGenerator({
                           muted={true}
                           preload="metadata"
                           src={entry.video.dataUrl}
-                          className="max-h-36 w-full rounded-lg bg-black object-contain"
+                          className="max-h-36 w-full bg-black object-contain"
                         />
                         <div className="grid grid-cols-2 gap-2">
                           <div className="grid gap-1 text-ui-11 text-muted-foreground">
@@ -5425,7 +5443,7 @@ function VideoGenerator({
                         muted={true}
                         preload="metadata"
                         src={continuationClip.dataUrl}
-                        className="max-h-36 w-full rounded-lg bg-black object-contain"
+                        className="max-h-36 w-full bg-black object-contain"
                       />
                       {continuationDurationWarning(continuationClip.durationSeconds) && (
                         <p className="text-ui-11 leading-snug text-destructive">

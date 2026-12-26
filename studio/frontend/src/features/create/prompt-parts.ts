@@ -201,6 +201,87 @@ export const shuffleParts = (
     return togglePart(text, fresh[Math.floor(random() * fresh.length)], group);
   }, prompt);
 
+const WHO = [
+  "a red fox in a yellow raincoat",
+  "an old astronaut",
+  "a tiny robot",
+  "a corgi in round glasses",
+  "a family of ducks",
+  "a knight in shining armor",
+  "a sleepy bear",
+  "a cat in a bow tie",
+  "a gentle giant made of moss",
+  "a penguin in a red scarf",
+  "a pair of otters",
+  "a grandmother in neon sneakers",
+  "a small green dragon",
+  "a cheerful snowman",
+  "a raccoon in a chef's hat",
+  "a hedgehog with a backpack",
+  "a marble statue",
+  "a friendly ghost",
+  "a llama in a knitted sweater",
+  "a baby elephant",
+];
+const DOING = [
+  "running a noodle stand on a rainy street",
+  "riding a paper boat down a mountain stream",
+  "playing a grand piano on a frozen lake",
+  "having tea on top of a cloud",
+  "fishing for stars from a crescent moon",
+  "driving a tiny red car along the coast",
+  "reading in a library overgrown with ferns",
+  "watching fireworks from a rooftop",
+  "baking bread in a cozy treehouse",
+  "painting a sunset on a cliff by the sea",
+  "waiting for a train in a field of sunflowers",
+  "dancing in a flooded ballroom",
+  "flying a kite in the desert",
+  "napping in a giant teacup",
+  "exploring a cave full of glowing mushrooms",
+  "surfing a wave of autumn leaves",
+  "watering plants on a rooftop above a busy city",
+  "floating past the window of a space station",
+  "carrying a lantern through a snowy forest",
+  "opening a door in the middle of the ocean",
+];
+/** Any of the one can be doing any of the other. */
+export const SUBJECTS: readonly string[] = WHO.flatMap((who) =>
+  DOING.map((doing) => `${who[0].toUpperCase()}${who.slice(1)} ${doing}`),
+);
+// A scene like these needs room around it.
+const TOO_CLOSE = "extreme close-up";
+
+const withoutParts = (prompt: string, groups: readonly PartGroup[]) =>
+  groups
+    .flatMap(({ parts }) => parts)
+    .reduce(withoutPart, prompt)
+    .trim();
+
+/** Nothing here is the user's own: empty, only looks, or an earlier surprise. */
+export function madeUp(prompt: string, groups: readonly PartGroup[]): boolean {
+  const bare = withoutParts(prompt, groups);
+  return bare === "" || SUBJECTS.includes(bare);
+}
+
+export function surprise(
+  prompt: string,
+  groups: readonly PartGroup[],
+  random: () => number = Math.random,
+): string {
+  const last = withoutParts(prompt, groups);
+  const fresh = SUBJECTS.filter((subject) => subject !== last);
+  const roomy = groups.map((group) => ({
+    ...group,
+    parts: group.parts.filter(({ words }) => words !== TOO_CLOSE),
+  }));
+  return shuffleParts(
+    fresh[Math.floor(random() * fresh.length)],
+    roomy,
+    random,
+  );
+}
+
 /** Fields in braces are filled in, not described: loose words would break them. */
 export const takesParts = (prompt: string): boolean =>
   !prompt.trimStart().startsWith("{");

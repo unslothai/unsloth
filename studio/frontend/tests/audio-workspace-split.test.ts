@@ -30,7 +30,7 @@ test("the host calls its hooks in the order their effects ran in the single page
 test("only the page commits a workflow; the sidebar's request goes through the same gate", () => {
   assert.match(
     host,
-    /if \(!active \|\| requestedWorkflow === null\) return;\s*transitionWorkflow\(requestedWorkflow\);\s*\}, \[active, busy, requestedWorkflow, transitionWorkflow\]\);/,
+    /if \(!active \|\| requestedWorkflow === null \|\| busy === "generating"\) return;\s*transitionWorkflow\(requestedWorkflow\);\s*\}, \[active, busy, requestedWorkflow, transitionWorkflow\]\);/,
   );
   assert.doesNotMatch(host, /clearRequestedWorkflow\(\)/);
   assert.match(
@@ -207,5 +207,15 @@ test("trained checkpoints are split between Speak and Music like the catalog", (
   assert.match(
     host,
     /trainedTtsModels\.filter\(\s*\(model\) =>\s*isMusicGenerationModel\(model\.id, model\.audioType\) ===\s*\(ttsWorkflow === "music"\),\s*\)/,
+  );
+});
+
+test("nothing but picking a tool ends a run: not a search, nor a clip used again", () => {
+  assert.match(host, /const showWall = \(\) => \{\s*if \(!runBusy\(\)\) void transitionWorkflow\("speak"\);/);
+  assert.match(host, /if \(target !== ttsWorkflow && runBusy\(\)\) return;\s*if \(!transitionWorkflow\(target\)\) return;/);
+  // The first letter leaves the open tool; the rest only search.
+  assert.match(
+    readSrc("features/create/create-layout.tsx"),
+    /if \(query === "" && event\.target\.value !== ""\) onUse\?\.\(\);/,
   );
 });

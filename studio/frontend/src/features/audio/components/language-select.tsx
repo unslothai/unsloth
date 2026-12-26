@@ -12,7 +12,6 @@ import { QWEN3_LANGUAGE_NAMES } from "../clone-policy";
 import { FieldLabel } from "./field";
 
 // Radix Select cannot hold an empty value, so "no language" travels as this.
-/** Radix Select cannot hold an empty value. */
 export const AUTO_LANGUAGE = "__auto__";
 
 export const languageNames = (picked: string): string[] =>

@@ -14,6 +14,7 @@ import {
   TRAIN_TOOL,
   IdeasButton,
   IdeasLine,
+  useOverPictures,
   usePromptIdeas,
   promptKindOf,
   COMPOSER_ROW,
@@ -35,9 +36,12 @@ import {
   CREATE_PANEL_BODY,
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
+import { fullPrompt } from "@/features/library/api";
 import { Copy01Icon } from "@/lib/copy-icon";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { Button } from "@/components/ui/button";
 import { RailAdvancedSlot } from "./components/rail-advanced";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -73,7 +77,6 @@ import {
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
 import { toast } from "@/lib/toast";
-import { useSidebar } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
 import { useShallow } from "zustand/react/shallow";
 
@@ -111,7 +114,7 @@ import {
 } from "./catalog";
 import { audioFailureActions } from "./audio-failure-actions";
 import { useLlamaUpdateCheck } from "@/hooks/use-llama-update-check";
-import type { ClipSendHandlers } from "./components/clip-card";
+import { ClipCard, type ClipSendHandlers } from "./components/clip-card";
 import { sendClipToMusic } from "./components/music-send-to";
 import { SaveVoiceDialog } from "./components/save-voice-dialog";
 import { WithClip } from "./components/with-clip";
@@ -188,6 +191,7 @@ import {
 } from "./stores/audio-clone-store";
 import { useAudioConvertStore } from "./stores/audio-convert-store";
 import { useAudioEditStore } from "./stores/audio-edit-store";
+import { useAudioMusicStore } from "./stores/audio-music-store";
 import { useAudioSeparateStore } from "./stores/audio-separate-store";
 import { useAudioVoicesStore } from "./stores/audio-voices-store";
 import { useAudioWorkspaceStore } from "./stores/audio-workspace-store";
@@ -551,7 +555,6 @@ export function AudioPage({
 
   const {
     replayQueuedTtsPick,
-    transitionMode,
     transitionWorkflow,
     pendingTranscribeRelease,
     handleModelSelect,
@@ -833,7 +836,8 @@ export function AudioPage({
   );
   // A refused request stays pending (the commit clears it) and is retried when busy settles.
   useEffect(() => {
-    if (!active || requestedWorkflow === null) return;
+    // Switching would stop the run.
+    if (!active || requestedWorkflow === null || busy === "generating") return;
     transitionWorkflow(requestedWorkflow);
   }, [active, busy, requestedWorkflow, transitionWorkflow]);
 
@@ -998,13 +1002,14 @@ export function AudioPage({
   const handleUseTextAgain = useCallback(
     (clip: AudioGalleryClip) => {
       const target = clipWorkflow(clip);
+      if (target !== ttsWorkflow && runBusy()) return;
       if (!transitionWorkflow(target)) return;
       if (target === "clone") useAudioCloneStore.getState().setText(clip.prompt);
       else if (target === "convert") reuseConvertInputs(clip);
       else if (target === "edit") useAudioEditStore.getState().setEdited(clip.prompt);
       else setPrompt(clip.prompt);
     },
-    [transitionWorkflow, setPrompt],
+    [transitionWorkflow, runBusy, ttsWorkflow, setPrompt],
   );
   const handleReuseSeed = useCallback(
     (seed: number) => {
@@ -1824,7 +1829,7 @@ export function AudioPage({
       ? connection
         ? `Speaks through ${connection.providerName}, a saved connection.`
         : showLastPageModel
-        ? `${lastPageModel.split("/").pop()} is not loaded. Pick it above to load it.`
+        ? `${lastPageModel.split("/").pop()} is not loaded. Pick it again to load it.`
         : ttsLoaded
         ? pageModelLoaded
           ? audioCapabilityLine(
@@ -1887,17 +1892,32 @@ export function AudioPage({
     );
     void navigateSelf({ to: "/studio" });
   };
+  // Edit has nothing to type in before a recording is there.
+  const editing = useAudioEditStore((s) => s.source !== null);
   const stageShown = pageWorkflow !== "speak" && pageWorkflow !== "music";
-  const showWall = () => void transitionWorkflow("speak");
+  const showWall = () => {
+    if (!runBusy()) void transitionWorkflow("speak");
+  };
   const cloneText = useAudioCloneStore((s) => s.text);
   const setCloneText = useAudioCloneStore((s) => s.setText);
   const described = ttsWorkflow === "music";
+  // Sound effects and edits have a box of their own.
+  const musicDraft = described && (music.rule?.id === "sfx" || music.rule?.id === "edit") ? music.rule.id : null;
+  const [ideasPrompt, setIdeasPrompt] = musicDraft
+    ? ([music[musicDraft].prompt, (text: string) => useAudioMusicStore.getState().patchDraft(musicDraft, { prompt: text })] as const)
+    : described
+      ? ([audioInstructions, setAudioInstructions] as const)
+      : ttsWorkflow === "clone"
+        ? ([cloneText, setCloneText] as const)
+        : ([prompt, setPrompt] as const);
+  useOverPictures(active);
   const ideas = usePromptIdeas({
     kind: described ? "music" : "audio",
     active: active && mode === "speak",
     generating: busy === "generating",
-    prompt: described ? audioInstructions : ttsWorkflow === "clone" ? cloneText : prompt,
-    setPrompt: described ? setAudioInstructions : ttsWorkflow === "clone" ? setCloneText : setPrompt,
+    tool: musicDraft ?? ttsWorkflow,
+    prompt: ideasPrompt,
+    setPrompt: setIdeasPrompt,
   });
   const choosing = Boolean(
     (mode === "transcribe" ? transcribeBlocker : generateBlocker)?.actions?.some(({ primary }) => primary),
@@ -2082,7 +2102,13 @@ export function AudioPage({
               </WithClip>
             )}
             more={(item) => (
-              <DropdownMenuItem onClick={() => void handleCopyPrompt(wallPrompt(item))}>
+              <DropdownMenuItem onClick={() =>
+                  void fullPrompt(item).then(
+                    (text) => handleCopyPrompt(text || wallPrompt(item)),
+                    () => toast.error("Could not read the whole text"),
+                  )
+                }
+              >
                 <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} className="size-icon" />
                 Copy text
               </DropdownMenuItem>
@@ -2238,6 +2264,34 @@ export function AudioPage({
             )}
           </div>
           <CreateDock>
+            {!stageShown && pageFallbackClip?.saved === false && (
+              <div
+                role="status"
+                className="create-rise create-notice w-full max-w-lg rounded-xl bg-white shadow-[var(--composer-shadow)] dark:bg-card"
+              >
+                <ClipCard
+                  title={pageFallbackClip.prompt}
+                  model={pageFallbackClip.model}
+                  durationS={null}
+                  src={pageFallbackClip.url}
+                  peaks={null}
+                  status="Not saved. Download to keep."
+                  onDownload={handleDownloadFallbackClip}
+                  menu={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title="Dismiss"
+                      aria-label="Dismiss unsaved clip"
+                      onClick={() => setFallbackClip(null)}
+                      className="rounded-full text-muted-foreground"
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-4" />
+                    </Button>
+                  }
+                />
+              </div>
+            )}
             <ToolBar {...tools} dataTour="audio-mode" />
             <div data-tour="audio-settings" data-testid="audio-composer" className={COMPOSER_CARD}>
               <IdeasLine ideas={ideas} />
@@ -2373,7 +2427,7 @@ export function AudioPage({
                   {mode === "speak" && TYPED.has(ttsWorkflow) && <IdeasButton ideas={ideas} again={!described && isSpoken} />}
                 </div>
                   {modelPicker}
-                  {mode === "speak" && SPOKEN.has(ttsWorkflow) && <DictateButton active={active} className="order-2" />}
+                  {mode === "speak" && SPOKEN.has(ttsWorkflow) && (ttsWorkflow !== "edit" || editing) && <DictateButton active={active} className="order-2" />}
                   {mode === "speak" ? (
                     <>
                       {ttsWorkflow === "edit" ? (

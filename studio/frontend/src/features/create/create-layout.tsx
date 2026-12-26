@@ -12,10 +12,7 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import {
-  ChevronDownStandardIcon,
-  ChevronLeftStandardIcon,
-} from "@/lib/chevron-icons";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { useNavigate } from "@tanstack/react-router";
 import {
   type ReactNode,
@@ -29,7 +26,6 @@ import {
 import { StripMenu } from "@/components/gallery-strip-parts";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
-import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { PanelResizeHandle } from "@/components/ui/panel-resize-handle";
 import { useSidebar } from "@/components/ui/sidebar";
@@ -62,7 +58,9 @@ import { cn } from "@/lib/utils";
 import { EVEN_LABELS } from "./composer";
 import { TILE_HEIGHT, useCreateView } from "./create-store";
 import type { ToolList } from "./create-tools";
-import { hasFavoriteImages } from "./wall-items";
+import { useLoadedExampleMarks } from "./example-marks";
+import { useWallStacks } from "./use-wall-stacks";
+import { type WallMedia, hasFavoriteImages } from "./wall-items";
 
 const ORIGINS = [
   { value: "all", label: "Created and edited", icon: ImageIcon },
@@ -71,7 +69,7 @@ const ORIGINS = [
 ] as const;
 
 export const COMPOSER_MODEL =
-  "!h-9 min-w-0 max-w-56 shrink rounded-full !px-3 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child]:hidden";
+  "!h-9 min-w-0 max-w-56 shrink rounded-full !pl-3 !pr-2 @max-[30rem]/composer:!pl-2 @max-[30rem]/composer:!pr-1 text-foreground/85 hover:bg-wash-8 hover:text-foreground aria-expanded:bg-wash-8 @max-[44rem]/composer:max-w-36 @max-[30rem]/composer:max-w-28 @max-[30rem]/composer:[&_[data-eject-hit]]:!hidden [&_.text-ui-16]:!text-ui-13 [&_.text-xs]:!hidden [&>span:last-child]:hidden";
 export const COMPOSER_MODEL_CHOOSE =
   "!h-9 max-w-56 shrink-0 rounded-full !bg-foreground !pl-3.5 !pr-3 transition-opacity hover:opacity-90 [&_.text-ui-16]:!text-ui-13 [&_.text-ui-16]:!text-background [&_svg]:!text-background";
 
@@ -110,6 +108,12 @@ const SHELF: Record<MediaRailKind, GalleryKind> = {
   audio: "audio",
 };
 
+const WALL: Record<MediaRailKind, WallMedia> = {
+  images: "image",
+  video: "video",
+  audio: "audio",
+};
+
 const SWITCH_TAB =
   "flex h-[calc(36px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center rounded-full px-4 text-ui-14 font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--background))] aria-[current=page]:text-foreground @max-[44rem]/header:px-2.5";
 
@@ -120,10 +124,12 @@ function MediaSwitch({
   const navigate = useNavigate();
   const items = useLibraryStore((s) => s.items);
   const starred = useLibraryFavoritesStore((s) => s.ids);
-  const examples = useCreateView((s) => s.starredExamples.length > 0);
+  const { marks } = useLoadedExampleMarks(true);
   const any = useMemo(
-    () => examples || hasFavoriteImages(items, starred),
-    [examples, items, starred],
+    () =>
+      Object.values(marks).includes("starred") ||
+      hasFavoriteImages(items, starred),
+    [marks, items, starred],
   );
   const favorites = useCreateView((s) => s.favorites);
   const setFavorites = useCreateView((s) => s.setFavorites);
@@ -194,7 +200,7 @@ function TileSize() {
       onKeyDown={(event) =>
         event.key.startsWith("Arrow") && event.stopPropagation()
       }
-      className="flex h-9 items-center gap-2.5 px-2.5 text-ui-13"
+      className="flex h-9 items-center gap-2.5 px-3.5 text-ui-13"
     >
       <HugeiconsIcon
         icon={GridViewIcon}
@@ -208,7 +214,7 @@ function TileSize() {
         max={TILE_HEIGHT.max}
         value={[tileHeight]}
         onValueChange={([next]) => setTileHeight(next)}
-        className="ml-1 min-w-0 flex-1"
+        className="ml-1 min-w-0 flex-1 [--slider-thumb-size:calc(13px*var(--ui-space-scale,1))]"
       />
     </div>
   );
@@ -259,6 +265,8 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
   } = useCreateView();
   const tab = favorites && kind === "images";
   const shelf = SHELF[kind];
+  // Not the examples, which cannot be picked.
+  const any = useWallStacks(true, WALL[kind]).length > 0;
   const page = MEDIA.find(({ value }) => value === kind);
   return (
     <StripMenu
@@ -301,7 +309,9 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
               },
             ]),
       ]}
-      onSelect={() => setPicked({ ...NO_SELECTION, on: true })}
+      onSelect={
+        any ? () => setPicked({ ...NO_SELECTION, on: true }) : undefined
+      }
       onOpenArchive={() =>
         useSettingsDialogStore.getState().openArchivedMedia(shelf)
       }
@@ -415,7 +425,7 @@ function WallSearch({
       <label
         className={cn(
           isMobile ? "left-12" : "left-(--create-edge)",
-          "flex h-[calc(36px*var(--ui-space-scale,1))] cursor-text items-center gap-2.5 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @min-[44rem]/header:min-w-32 @min-[44rem]/header:w-84",
+          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @min-[44rem]/header:min-w-32 @min-[44rem]/header:w-84 @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
           open
             ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
             : "@max-[44rem]/header:hidden",
@@ -424,7 +434,7 @@ function WallSearch({
         <HugeiconsIcon
           icon={Search01Icon}
           strokeWidth={1.75}
-          className="size-4 shrink-0 text-muted-foreground"
+          className="size-3.5 shrink-0 text-muted-foreground"
         />
         <input
           ref={input}
@@ -433,8 +443,9 @@ function WallSearch({
           placeholder={label}
           value={query}
           onChange={(event) => {
+            // Once, not on every letter: it leaves the open tool.
+            if (query === "" && event.target.value !== "") onUse?.();
             setQuery(event.target.value);
-            onUse?.();
           }}
           onKeyDown={(event) => event.key === "Escape" && leave()}
           onBlur={() => query.trim() === "" && setOpen(false)}
@@ -465,7 +476,7 @@ export function CreateHeader({
   children,
 }: {
   kind: MediaRailKind;
-  tools: Pick<ToolList, "tools" | "value" | "apart" | "onPick">;
+  tools: Pick<ToolList, "tools" | "value" | "apart">;
   subject?: ReactNode;
   onHome?: () => void;
   back?: boolean;
@@ -519,13 +530,7 @@ export function CreateHeader({
               back && "@max-[44rem]/header:hidden",
             )}
           >
-            <MediaSwitch
-              kind={kind}
-              onAgain={() => {
-                if (back) onHome?.();
-                tools.onPick(tools.tools[0].id);
-              }}
-            />
+            <MediaSwitch kind={kind} onAgain={() => onHome?.()} />
           </div>
           {!back && <WallSearch kind={kind} onUse={onHome} />}
         </div>

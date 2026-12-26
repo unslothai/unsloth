@@ -26,9 +26,25 @@
     border-radius: calc(24px * var(--ui-space-scale, 1)) !important;
   }
 }
-.create-menu.create-menu.create-pill-menu [data-slot="dropdown-menu-item"] {
+.create-menu.create-menu.create-pill-menu
+  :is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="dropdown-menu-radio-item"],
+    [data-slot="dropdown-menu-sub-trigger"]
+  ) {
+  gap: calc(10px * var(--ui-space-scale, 1));
   border-radius: 999px !important;
-  padding-inline: calc(14px * var(--ui-space-scale, 1));
+  padding-block: calc(6px * var(--ui-space-scale, 1));
+  padding-left: calc(14px * var(--ui-space-scale, 1));
+  font-size: var(--text-ui-13);
+}
+.create-menu.create-menu.create-pill-menu
+  :is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-sub-trigger"]
+  ) {
+  padding-right: calc(14px * var(--ui-space-scale, 1));
 }
 
 .create-menu[data-slot="select-content"][data-side="bottom"] {
@@ -41,7 +57,7 @@
 [data-media-rail-root] {
   --create-edge: calc(1.5rem * var(--ui-space-scale, 1));
   --create-panel-pad: calc(24px * var(--ui-space-scale, 1));
-  --create-air: calc(10px * var(--ui-space-scale, 1));
+  --create-air: calc(4px * var(--ui-space-scale, 1));
   --create-pad: calc(
     var(--studio-chat-header-padding-top, 11px) +
     var(--create-air)
@@ -49,7 +65,9 @@
   --create-top: calc(
     var(--studio-chat-header-height, 48px) +
     2 *
-    var(--create-air)
+    var(--create-air) +
+    6px *
+    var(--ui-space-scale, 1)
   );
 }
 [data-media-rail-root]:has([data-create-header="shared"]) {
@@ -77,8 +95,9 @@
 
 .create-rail-clear {
   --dock: calc(140px * var(--ui-space-scale, 1));
+  /* The space left above, so it sits in the middle of the page; more only to clear the prompt bar. */
   bottom: clamp(
-    0px,
+    var(--create-top),
     var(--create-top) +
     390px *
     var(--ui-space-scale, 1) +
@@ -89,21 +108,20 @@
   );
 }
 
+.dark .create-rail {
+  --composer-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 5%, transparent), 0 2px 8px -2px
+    rgb(0 0 0 / 0.16);
+}
 .create-rail-over {
   --tint: 42%;
   background-color: color-mix(in oklab, var(--card) var(--tint), transparent);
   transition: background-color 200ms ease-out;
   backdrop-filter: blur(14px) saturate(1.6) brightness(1.2);
-  box-shadow: 0 8px 28px -10px rgb(0 0 0 / 0.35), inset 0 1px 0
-    rgb(255 255 255 / 0.4), inset 0 0 0 1px
-    color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 .dark .create-rail-over {
   --tint: 20%;
   backdrop-filter: blur(14px) saturate(1.6) brightness(0.6);
-  box-shadow: 0 8px 28px -10px rgb(0 0 0 / 0.5), inset 0 1px 0
-    rgb(255 255 255 / 0.16), inset 0 0 0 1px
-    color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 .create-rail-over:is(:hover, :focus-within) {
   --tint: 62%;
@@ -120,8 +138,31 @@
   .create-chips [data-chip-name] {
     display: none;
   }
+  .create-chips button:has(> [data-chip-name]) {
+    width: calc(34px * var(--ui-space-scale, 1));
+    padding-inline: 0;
+  }
+}
+/* Too narrow for one row: the choices get their own, so none is cut off. */
+@container composer (width < 22rem) {
+  .create-chips:has(> button:nth-of-type(3)) {
+    flex-basis: 100%;
+  }
 }
 @container composer (width < 30rem) {
+  /* First after the +, so it is in sight before the row scrolls. */
+  .create-chips > button:first-of-type {
+    order: -2;
+  }
+  .create-chips > .create-ideas {
+    order: -1;
+  }
+  .create-chips [data-chip-unit] {
+    display: none;
+  }
+  .create-chips button:not(:first-of-type):not(.create-ideas) {
+    padding-inline: calc(10px * var(--ui-space-scale, 1));
+  }
   .create-chips button > svg:last-child:not(:first-child) {
     display: none;
   }
@@ -221,6 +262,22 @@
   animation: create-develop 7s ease-in-out infinite;
 }
 
+@keyframes create-wait {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.7;
+  }
+}
+
+.create-wait {
+  animation: create-rise 300ms ease-out 400ms backwards, create-wait 1.8s
+    ease-in-out 700ms infinite;
+  opacity: 0.35;
+}
+
 .create-ring-spin {
   animation: create-spin 1.1s linear infinite;
   transform-origin: center;
@@ -314,13 +371,118 @@
 }
 
 html.force-reduced-motion
-  :is(.create-rise, .create-pop, .create-develop, .idea-tile[data-move]) {
+  :is(
+    .create-rise,
+    .create-pop,
+    .create-develop,
+    .create-wait,
+    .idea-tile[data-move]
+  ) {
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   html:not(.force-motion)
-    :is(.create-rise, .create-pop, .create-develop, .idea-tile[data-move]) {
+    :is(
+      .create-rise,
+      .create-pop,
+      .create-develop,
+      .create-wait,
+      .idea-tile[data-move]
+    ) {
     animation: none;
   }
+}
+
+/* Glass is tuned to the wallpaper. Here pictures scroll behind it, so it needs more body to stay readable. */
+html[data-glass][data-over-pictures] {
+  --glass-composer-floor: 76%;
+  --glass-menu-floor: 84%;
+}
+html.dark[data-glass][data-over-pictures] {
+  --glass-composer-floor: 64%;
+  --glass-menu-floor: 74%;
+}
+html[data-glass][data-glass-menus][data-over-pictures]
+  :is(
+    [data-slot$="menu-content"],
+    [data-slot$="menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="popover-content"],
+    .create-popover
+  ),
+html[data-glass][data-over-pictures] .create-composer {
+  --muted-foreground: color-mix(in oklab, var(--foreground) 74%, transparent);
+  --color-muted-foreground: var(--muted-foreground);
+}
+html[data-glass][data-glass-menus][data-glass-plain][data-over-pictures]:not(
+    .dark
+  )
+  :is(
+    [data-slot$="menu-content"],
+    [data-slot$="menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="popover-content"]
+  ) {
+  --glass-menu-fill: color-mix(
+    in srgb,
+    var(--glass-page-popover)
+      min(96%, calc(var(--glass-menu-floor) * var(--glass-opacity, 1))),
+    transparent
+  );
+}
+/* Plain glass is the color of the page, so on it the tools lost their shape: a small lift in tone and a faint line. */
+html[data-glass] .create-pane.create-pane.create-pane.create-pane.create-pane {
+  --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 4%);
+  background-color: color-mix(
+    in oklab,
+    var(--lift) calc(36% + 26% * var(--glass-opacity, 1)),
+    transparent
+  );
+  background-image: none;
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 5%, transparent), 0 6px 20px -12px
+    rgb(0 0 0 / 0.3);
+}
+html.dark[data-glass]
+  .create-pane.create-pane.create-pane.create-pane.create-pane {
+  --lift: color-mix(in oklab, var(--glass-page-card), var(--foreground) 3%);
+}
+
+html[data-glass] .create-select-bar.create-select-bar.create-select-bar {
+  background-color: color-mix(
+    in srgb,
+    var(--glass-composer-fill) max(var(--glass-composer-floor), 72%),
+    transparent
+  );
+  -webkit-backdrop-filter: blur(var(--glass-blur))
+    saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+/* The model name sits in a glass bar already: a second pane would stand out from the choices beside it. */
+html[data-glass]
+  [data-wallpaper-route="page"]
+  .create-composer.create-composer.create-composer.create-composer
+  .unsloth-model-selector-trigger {
+  background-color: transparent !important;
+  background-image: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-glass]
+  [data-wallpaper-route="page"]
+  .create-composer.create-composer.create-composer.create-composer
+  .unsloth-model-selector-trigger:is(
+    :hover:not(:has([data-eject-hit]:hover)),
+    [aria-expanded="true"]
+  ) {
+  background-color: var(--glass-hover) !important;
+}
+html[data-glass]
+  [data-wallpaper-route="page"]
+  .create-composer.create-composer.create-composer.create-composer
+  .unsloth-model-selector-trigger::before {
+  content: none;
 }

@@ -641,3 +641,21 @@ def test_saved_model_settings_survive_a_damaged_store_and_drop_the_oldest(monkey
     for name in ("a/1", "a/2", "a/3"):
         saved = presets.set_media_model_settings("image", name, {"steps": 4, "guidance": 0})
     assert [row["model"] for row in saved["image"]] == ["a/2", "a/3"]
+
+
+def test_example_marks_change_one_by_one_and_survive_a_damaged_store(monkeypatch):
+    stored = {"image_examples": {"fox": "starred", "cat": 3}}
+    client = _client(monkeypatch, stored)
+    url = "/api/settings/image-examples"
+
+    def put(examples):
+        return client.put(url, json = {"examples": examples})
+
+    assert client.get(url).json() == {"examples": {"fox": "starred"}}
+    assert put({"cake": "removed"}).json() == {"examples": {"fox": "starred", "cake": "removed"}}
+    assert put({"fox": None}).json() == {"examples": {"cake": "removed"}}
+    assert client.get(url).json() == {"examples": {"cake": "removed"}}
+    for bad in ({"../x": "starred"}, {"fox": "loved"}):
+        assert put(bad).status_code == 422
+    stored["image_examples"] = "broken"
+    assert client.get(url).json() == {"examples": {}}

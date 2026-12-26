@@ -733,6 +733,20 @@ def test_what_was_pinned_is_a_favorite_from_the_first_listing(client, monkeypatc
     assert client.get("/api/library/favorites").json()["ids"] == []
 
 
+def test_a_prompt_the_listing_shortens_is_there_in_full(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._audio_items,))
+    script = "First line.\n\n" + "word " * 200
+    whole, short = _gallery_audio(script), _gallery_audio("Hello")
+    items = _items(client)[0]
+    listed = items[f"audio:{whole}"]["media"]
+    assert listed["promptCut"] and len(listed["prompt"]) == 500 and "\n" not in listed["prompt"]
+    assert items[f"audio:{short}"]["media"]["promptCut"] is False
+    url = "/api/library/items/prompt"
+    assert client.get(url, params = {"id": f"audio:{whole}"}).json() == {"prompt": script.strip()}
+    for missing in ("audio:gone", "upload:x", "nonsense"):
+        assert client.get(url, params = {"id": missing}).status_code == 404
+
+
 def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     import routes.video as video_routes
     from core.inference import audio_gallery, video_gallery
@@ -753,6 +767,7 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
         "height": 1,
         "durationS": 1,
         "prompt": "A calm sea",
+        "promptCut": False,
         "draft": False,
         "edited": False,
         "sourceId": None,

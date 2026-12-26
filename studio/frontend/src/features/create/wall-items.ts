@@ -68,12 +68,6 @@ export function pastPromptItems(
     });
 }
 
-export const pastPrompts = (
-  items: readonly LibraryItem[],
-  kind: WallMedia,
-): string[] =>
-  pastPromptItems(items, kind).map((item) => wallPrompt(item).trim());
-
 const placeOf = (item: LibraryItem) =>
   item.media?.orderAt ?? item.createdAt / 1000;
 

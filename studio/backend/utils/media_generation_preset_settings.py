@@ -9,6 +9,7 @@ MediaGenerationKind = Literal["image", "video", "training"]
 _settings_lock = RLock()
 _MAX_PRESETS = 100
 _MODEL_SETTINGS_KEY = "media_model_settings"
+_EXAMPLES_KEY = "image_examples"
 _MAX_MODEL_SETTINGS = 300
 
 
@@ -115,3 +116,22 @@ def set_media_model_settings(
         saved[kind] = rows[-_MAX_MODEL_SETTINGS:]
         upsert_app_settings({_MODEL_SETTINGS_KEY: saved})
         return saved
+
+
+def get_image_examples() -> dict[str, str]:
+    """The pictures Images opens on that the user starred or removed: ``{"fox": "starred"}``."""
+    from storage.studio_db import get_app_setting
+    with _settings_lock:
+        stored = get_app_setting(_EXAMPLES_KEY, {})
+        stored = stored if isinstance(stored, dict) else {}
+        return {name: mark for name, mark in stored.items() if mark in ("starred", "removed")}
+
+
+def set_image_examples(changes: dict[str, Optional[str]]) -> dict[str, str]:
+    """Changes only the examples named, so two open pages keep each other's; None clears one."""
+    from storage.studio_db import upsert_app_settings
+    with _settings_lock:
+        marks = {**get_image_examples(), **changes}
+        marks = {name: mark for name, mark in marks.items() if mark is not None}
+        upsert_app_settings({_EXAMPLES_KEY: marks})
+        return marks

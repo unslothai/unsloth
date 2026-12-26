@@ -77,7 +77,7 @@ export function StripMenu<T extends string>({
   filters: readonly StripFilter<T>[];
   onFilter: (filter: T) => void;
   toggles: readonly { label: string; icon: IconSvgElement; checked: boolean; onChange: (on: boolean) => void }[];
-  onSelect: () => void;
+  onSelect?: () => void;
   onOpenArchive: () => void;
   buttonClassName: string;
   children?: ReactNode;
@@ -110,14 +110,16 @@ export function StripMenu<T extends string>({
         sideOffset={8}
         // Focus returned after a mouse click would draw the keyboard ring.
         onCloseAutoFocus={(event) => !byKeyboard.current && event.preventDefault()}
-        className="unsloth-plus-menu sidebar-row-menu create-menu w-64"
+        className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-64"
       >
         {children}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={onSelect}>
-          <MenuIcon icon={CheckListIcon} />
-          Select {noun}
-        </DropdownMenuItem>
+        {onSelect && (
+          <DropdownMenuItem onClick={onSelect}>
+            <MenuIcon icon={CheckListIcon} />
+            Select {noun}
+          </DropdownMenuItem>
+        )}
         {toggles.map(({ label: name, icon, checked, onChange }) => (
           <DropdownMenuCheckboxItem key={name} checked={checked} onCheckedChange={(on) => onChange(on === true)}>
             <MenuIcon icon={icon} />
@@ -209,7 +211,7 @@ export function StripSelectionBar({
     <div
       role="toolbar"
       aria-label="Selected items"
-      className="pointer-events-auto flex items-center gap-0.5 rounded-full bg-background p-1 pl-4 shadow-lg ring-1 ring-border"
+      className="create-select-bar pointer-events-auto flex items-center gap-0.5 rounded-full bg-background p-1 pl-4 shadow-lg ring-1 ring-border"
     >
       <span aria-live="polite" className="mr-2 whitespace-nowrap text-sm font-medium tabular-nums">
         {count}

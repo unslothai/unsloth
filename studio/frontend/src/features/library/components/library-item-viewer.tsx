@@ -20,11 +20,12 @@ import {
 } from "../actions";
 import { type LibraryItem, errorMessage, libraryItemFile } from "../api";
 import { runSiblings } from "../audio-items";
+import { useLibraryFavoritesStore } from "../favorites-store";
 import { useLibraryStore } from "../store";
 import { LibraryPreview } from "./library-preview";
 
 export function LibraryItemViewer({
-  item,
+  item: listed,
   pictures,
   onClose,
   onOpenItem,
@@ -45,6 +46,12 @@ export function LibraryItemViewer({
   const items = useLibraryStore((s) => s.items);
   const refresh = useLibraryStore((s) => s.refresh);
   const patchItem = useLibraryStore((s) => s.patchItem);
+  // A star set on a tile reaches the list only with its next refresh.
+  const favorite = useLibraryFavoritesStore((s) => listed !== null && s.ids.has(listed.id));
+  const item = useMemo(
+    () => (listed && listed.favorite !== favorite ? { ...listed, favorite } : listed),
+    [listed, favorite],
+  );
   const run = useMemo(
     () => (item ? runSiblings(items, item) : []),
     [items, item],

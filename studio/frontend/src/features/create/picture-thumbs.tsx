@@ -15,6 +15,8 @@ import { useLibraryThumbnail } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
 import { cn } from "@/lib/utils";
 
+import { keptExamples, useLoadedExampleMarks } from "./example-marks";
+import type { WallExample } from "./example-viewer";
 import { usePictures } from "./use-wall-stacks";
 import { wallName } from "./wall-items";
 
@@ -34,6 +36,14 @@ export function useNearThumbnail<T extends HTMLElement>(item: LibraryItem) {
   }, [near]);
   return { ref, url };
 }
+
+const thumbClass = (current?: boolean) =>
+  cn(
+    "relative aspect-square shrink-0 overflow-hidden rounded-md bg-muted outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
+    current
+      ? "ring-2 ring-foreground ring-offset-2 ring-offset-card"
+      : "opacity-75 hover:opacity-100 focus-visible:opacity-100",
+  );
 
 function Thumb({
   item,
@@ -55,13 +65,7 @@ function Thumb({
       aria-pressed={current}
       title={wallName(item)}
       onClick={() => onPick(item)}
-      className={cn(
-        "relative aspect-square shrink-0 overflow-hidden rounded-md bg-muted outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
-        current
-          ? "ring-2 ring-foreground ring-offset-2 ring-offset-card"
-          : "opacity-75 hover:opacity-100 focus-visible:opacity-100",
-        className,
-      )}
+      className={cn(thumbClass(current), className)}
     >
       {url && (
         <img
@@ -149,6 +153,11 @@ export function PictureGrid({
       }
     >
       {onFile && <UploadTile onFile={onFile} />}
+      {stacks.length === 0 && (
+        <p className="col-span-3 self-center px-2 text-ui-13 text-muted-foreground">
+          Pictures you make show up here too.
+        </p>
+      )}
       {stacks.slice(0, shown).map(({ item }) => (
         <Thumb key={item.id} item={item} onPick={onPick} />
       ))}
@@ -159,22 +168,32 @@ export function PictureGrid({
 export function PictureStrip({
   active,
   current,
+  examples,
   onFile,
   onPick,
+  onExample,
 }: {
   active: boolean;
+  /** Library id of the picture in use, or the id of an example. */
   current: string | null;
+  /** Stand in while there are no pictures. */
+  examples: readonly WallExample[];
   onFile: (file: File) => void;
   onPick: (item: LibraryItem) => void;
+  onExample: (example: WallExample) => void;
 }) {
   const stacks = usePictures(active);
+  const ready = useLibraryStore((s) => s.status === "ready");
+  const { marks } = useLoadedExampleMarks(active);
+  const offered =
+    ready && stacks.length === 0 ? keptExamples(examples, marks) : [];
   const ref = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
   const at = stacks.findIndex(({ versions }) =>
     versions.some(({ id }) => id === current),
   );
   const refresh = useLibraryStore((s) => s.refresh);
-  const unlisted = active && current !== null && at < 0;
+  const unlisted = active && current?.startsWith("image:") && at < 0;
   useEffect(() => {
     if (unlisted) void refresh();
   }, [unlisted, refresh]);
@@ -184,9 +203,9 @@ export function PictureStrip({
         ?.querySelector("[aria-pressed=true]")
         ?.scrollIntoView({ block: "nearest" });
   }, [active, current]);
-  if (stacks.length === 0) return null;
+  if (stacks.length === 0 && offered.length === 0) return null;
   return (
-    <div className="pointer-events-none absolute top-(--create-top) bottom-0 right-(--create-edge) z-20 hidden items-center py-2 @[44rem]:flex">
+    <div className="pointer-events-none absolute inset-y-(--create-top) right-(--create-edge) z-20 hidden items-center py-2 @[44rem]:flex">
       <div
         ref={ref}
         role="toolbar"
@@ -197,9 +216,27 @@ export function PictureStrip({
           shown < stacks.length &&
           setShown(shown + PAGE)
         }
-        className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto rounded-xl bg-card p-2 shadow-[var(--composer-shadow)] [scrollbar-width:none]!"
+        className="pointer-events-auto flex max-h-[min(100%,calc(600px*var(--ui-space-scale,1)))] w-[calc(68px*var(--ui-space-scale,1))] flex-col gap-2 overflow-y-auto create-pane rounded-xl bg-card p-2 shadow-[var(--composer-shadow)] [scrollbar-width:none]!"
       >
         <UploadTile onFile={onFile} />
+        {offered.map((example) => (
+          <button
+            key={example.id}
+            type="button"
+            aria-label={example.name}
+            aria-pressed={example.id === current}
+            title={example.name}
+            onClick={() => onExample(example)}
+            className={thumbClass(example.id === current)}
+          >
+            <img
+              src={example.src}
+              alt=""
+              draggable={false}
+              className="size-full object-cover"
+            />
+          </button>
+        ))}
         {stacks
           .slice(0, Math.max(shown, at + 1))
           .map(({ item, versions }, index) =>

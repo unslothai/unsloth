@@ -402,6 +402,21 @@ def test_a_pin_stays_until_its_favorite_is_stored(gdir, monkeypatch):
     assert _favorites() == {"audio:a"}
 
 
+def test_a_folder_that_cannot_be_written_gives_no_star_that_would_come_back(gdir, monkeypatch):
+    _pinned_store(gdir, a = {"pinned_at": 5.0})
+
+    def _read_only(_directory, _data):
+        raise PermissionError("read only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(flags, "_save", _read_only)
+        with pytest.raises(PermissionError):
+            flags.pins_to_favorites(gdir, "image")
+    assert _favorites() == set()
+    flags.pins_to_favorites(gdir, "image")
+    assert _favorites() == {"image:a"}
+
+
 def test_an_unreadable_store_is_left_as_it_is(gdir):
     _store(gdir).write_text("garbage", encoding = "utf-8")
     flags.pins_to_favorites(gdir, "image")

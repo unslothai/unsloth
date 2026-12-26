@@ -558,13 +558,16 @@ def _media_details(record: dict) -> dict:
     """What a wall of mixed media needs to place a tile before its thumbnail arrives."""
     from core.inference import image_sources
 
-    prompt = " ".join(str(record.get("prompt") or record.get("text") or "").split())
+    full = str(record.get("prompt") or record.get("text") or "").strip()
+    prompt = " ".join(full.split())[:_MEDIA_PROMPT_CHARS]
     source = image_sources.entry(record.get("sources"), "init")
     return {
         "width": record.get("width"),
         "height": record.get("height"),
         "durationS": record.get("duration_s"),
-        "prompt": prompt[:_MEDIA_PROMPT_CHARS],
+        "prompt": prompt,
+        # Shortened for the tile: ask for the item's prompt before using it as one.
+        "promptCut": prompt != full,
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
         "edited": source is not None,
@@ -574,7 +577,6 @@ def _media_details(record: dict) -> dict:
 
 def pins_to_favorites() -> None:
     from core.inference import gallery_flags
-
     for kind in ("image", "video", "audio"):
         try:
             gallery_flags.pins_to_favorites(_gallery(kind).module.gallery_dir(), kind)
@@ -1681,6 +1683,14 @@ def _gallery_file(kind: str, ref: str) -> tuple[Path, str]:
     if path is None or meta is None:
         raise LookupError(f"{kind}:{ref}")
     return path, str(meta.get("prompt") or "")
+
+
+def item_prompt(item_id: str) -> str:
+    """The prompt as it was sent; the listing shortens it. LookupError for an item without one."""
+    kind, _, ref = item_id.partition(":")
+    if kind not in _GALLERIES:
+        raise LookupError(item_id)
+    return _gallery_file(kind, ref)[1].strip()
 
 
 def _open_owned(path: Path, item_id: str) -> BinaryIO:

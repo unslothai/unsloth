@@ -282,8 +282,10 @@ from utils.llama_cpp_path_settings import (
 from utils.media_generation_preset_settings import (
     delete_media_generation_preset,
     get_media_generation_preset_settings,
+    get_image_examples,
     get_media_model_settings,
     set_media_generation_preset_settings,
+    set_image_examples,
     set_media_model_settings,
     upsert_media_generation_preset,
 )
@@ -746,6 +748,29 @@ def update_media_model_settings(
 ) -> dict[str, list]:
     settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None
     return set_media_model_settings(payload.kind, payload.model, settings)
+
+
+class ImageExamplesUpdate(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    examples: dict[
+        Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")],
+        Optional[Literal["starred", "removed"]],
+    ] = Field(max_length = 100)
+
+
+@_account_settings_router.get("/image-examples")
+def read_image_examples(
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, dict[str, str]]:
+    return {"examples": get_image_examples()}
+
+
+@_account_settings_router.put("/image-examples")
+def update_image_examples(
+    payload: ImageExamplesUpdate, current_subject: str = Depends(get_current_subject)
+) -> dict[str, dict[str, str]]:
+    return {"examples": set_image_examples(payload.examples)}
 
 
 class MultiModelPayload(BaseModel):

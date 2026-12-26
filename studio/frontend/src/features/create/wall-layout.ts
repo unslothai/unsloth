@@ -101,6 +101,23 @@ export function gridRows(
   });
 }
 
+/** The tile in the next row that sits most nearly under (or over) this one. */
+export function acrossRows(
+  rows: readonly WallRow[],
+  index: number,
+  delta: 1 | -1,
+): number | null {
+  const at = rows.findIndex(({ from, to }) => index >= from && index < to);
+  const next = rows[at + delta];
+  if (at < 0 || !next) return null;
+  const middle = ({ widths }: WallRow, tile: number) =>
+    widths.slice(0, tile).reduce((sum, width) => sum + width, 0) +
+    widths[tile] / 2;
+  const from = middle(rows[at], index - rows[at].from);
+  const off = next.widths.map((_, tile) => Math.abs(middle(next, tile) - from));
+  return next.from + off.indexOf(Math.min(...off));
+}
+
 export function visibleRows(
   rows: readonly WallRow[],
   scrollTop: number,

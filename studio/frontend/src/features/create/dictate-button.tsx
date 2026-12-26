@@ -13,13 +13,9 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { MicIcon } from "@/lib/mic-icon";
 import { cn } from "@/lib/utils";
 
+import { promptBox } from "./composer";
 import { useCreateView } from "./create-store";
 import { withSpoken } from "./spoken-text";
-
-const promptOf = (button: HTMLElement | null) =>
-  button
-    ?.closest(".create-composer")
-    ?.querySelector<HTMLTextAreaElement>("textarea:not(:disabled)") ?? null;
 
 export function DictateButton({
   active,
@@ -28,7 +24,7 @@ export function DictateButton({
   const t = useT();
   const button = useRef<HTMLButtonElement>(null);
   const { dictating, finalizing, start, stop } = useDictation((transcript) => {
-    const box = promptOf(button.current);
+    const box = promptBox(button.current);
     if (!box || box.readOnly) return;
     // Through the box itself, so each page's own state takes it as typing.
     Object.getOwnPropertyDescriptor(

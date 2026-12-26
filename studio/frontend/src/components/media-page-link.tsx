@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { FlimSlateIcon, ImageIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -12,7 +11,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { LibraryTab } from "@/features/library";
-import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ArrowRightIcon } from "lucide-react";
 
@@ -126,22 +124,5 @@ export function MediaPageLink({
         </TooltipContent>
       </Tooltip>
     </>
-  );
-}
-
-export function SiblingMediaPageLink({ to }: { to: "/images" | "/video" }) {
-  const t = useT();
-  const label = t(
-    to === "/images" ? "shell.navigation.images" : "shell.navigation.video",
-  );
-  return (
-    <MediaPageLink
-      to={to}
-      label={label}
-      icon={to === "/images" ? ImageIcon : FlimSlateIcon}
-      tooltip={label}
-      iconOnly={true}
-      iconArrow={true}
-    />
   );
 }

@@ -78,9 +78,14 @@ import {
   type WallExample,
   downloadExample,
   exampleKey,
-  removeExample,
+  exampleOf,
   useExampleStar,
 } from "./example-viewer";
+import {
+  markExamples,
+  removeExample,
+  useLoadedExampleMarks,
+} from "./example-marks";
 import { useWallStacks } from "./use-wall-stacks";
 import {
   archiveFromWall,
@@ -96,6 +101,7 @@ import {
   wallRatio,
 } from "./wall-items";
 import {
+  acrossRows,
   gridRows,
   balancedRows,
   justifiedRows,
@@ -124,6 +130,11 @@ const ON_HOVER =
   "opacity-0 transition-opacity group-data-[keyboard]/tile:opacity-100 group-hover/tile:opacity-100";
 const HOVER_PLAY_MS = 180;
 const MAX_WAVE_BYTES = 12 * 1024 * 1024;
+const FILES: Record<WallMedia, string> = {
+  image: "pictures",
+  video: "videos",
+  audio: "clips",
+};
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
 
 const formatClock = (seconds: number) =>
@@ -318,6 +329,23 @@ function openOnRightClick(
     });
 }
 
+/** Level with the edit icon, and as far from its own side. */
+function VersionCount({
+  count,
+  className,
+}: { count: number; className?: string }) {
+  return (
+    <span
+      className={cn(
+        "pointer-events-none absolute bottom-2 left-3.5 flex h-8 items-center",
+        className,
+      )}
+    >
+      <span className={TILE_NOTE}>{count} versions</span>
+    </span>
+  );
+}
+
 const WallTile = memo(function WallTile({
   item,
   versions,
@@ -419,11 +447,7 @@ const WallTile = memo(function WallTile({
       {picking ? (
         <>
           <TileTick ticked={ticked} />
-          {versions > 1 && (
-            <span className={cn(TILE_NOTE, "absolute right-2.5 bottom-2.5")}>
-              {versions} versions
-            </span>
-          )}
+          {versions > 1 && <VersionCount count={versions} />}
         </>
       ) : (
         <>
@@ -483,12 +507,10 @@ const WallTile = memo(function WallTile({
               />
             )}
           </div>
-          <div className="pointer-events-none absolute right-2 bottom-2 flex items-center gap-1.5">
-            {versions > 1 && (
-              <span className={cn(TILE_NOTE, ON_HOVER)}>
-                {versions} versions
-              </span>
-            )}
+          {versions > 1 && (
+            <VersionCount count={versions} className={ON_HOVER} />
+          )}
+          <div className="pointer-events-none absolute right-2 bottom-2 flex">
             {visual && action && (
               <TileButton
                 label={action.label}
@@ -509,13 +531,37 @@ const WallTile = memo(function WallTile({
   );
 });
 
+const WAITING = [1, 16 / 9, 2 / 3, 1, 4 / 3, 1, 3 / 4, 16 / 9, 1, 4 / 3];
+
+/** Shows only when the files take a moment. */
+function WaitingTiles({ width, height }: { width: number; height: number }) {
+  return (
+    <div aria-hidden="true" className="create-wait relative">
+      {balancedRows(WAITING, width, height, GAP).flatMap((row) => {
+        let left = 0;
+        return row.widths.map((tile, index) => {
+          const style = { left, top: row.top, width: tile, height: row.height };
+          left += tile + GAP;
+          return (
+            <div
+              key={row.from + index}
+              style={style}
+              className="absolute rounded-[14px] bg-muted"
+            />
+          );
+        });
+      })}
+    </div>
+  );
+}
+
 export interface WallAction {
   label: string;
   icon: IconSvgElement;
   run: (item: LibraryItem) => void;
 }
 
-function ExampleTile({
+export function ExampleTile({
   example,
   active,
   onUse,
@@ -551,6 +597,7 @@ function ExampleTile({
       />
       <button
         type="button"
+        data-open=""
         aria-label={
           toolStart ? `${toolStart.label}: ${example.name}` : example.name
         }
@@ -578,7 +625,7 @@ function ExampleTile({
             favorite={star.favorite}
             onToggleFavorite={star.toggle}
             onDownload={() => downloadExample(example)}
-            onDelete={() => removeExample(example.id)}
+            onDelete={() => void removeExample(example.id)}
             deleteLabel="Remove example"
             leadingItems={<ExampleEntries example={example} onUse={onUse} />}
           />
@@ -593,19 +640,14 @@ function ExampleTile({
           }
         />
       </div>
-      <div className="pointer-events-none absolute right-2 bottom-2 flex items-center gap-1.5">
-        {versions > 1 && !toolStart && (
-          <span className={TILE_NOTE}>{versions} versions</span>
-        )}
+      {versions > 1 && !toolStart && <VersionCount count={versions} />}
+      <div className="pointer-events-none absolute right-2 bottom-2 flex">
         <TileButton
           label={action.label}
           icon={action.icon}
           side="top"
           onClick={act}
-          className={cn(
-            ON_HOVER,
-            "pointer-events-auto hidden group-hover/tile:grid group-data-[keyboard]/tile:grid pointer-coarse:hidden",
-          )}
+          className={cn(ON_HOVER, "pointer-events-auto pointer-coarse:hidden")}
         />
       </div>
     </div>
@@ -697,7 +739,6 @@ export function MediaWall({
   );
 
   const scrollTop = useRef(0);
-  const [scrolled, setScrolled] = useState(false);
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element || !active) return;
@@ -741,8 +782,13 @@ export function MediaWall({
     [active, setPicked],
   );
   const navigate = useNavigate();
-  const page = useRef({ action, onEnhance });
-  page.current = { action, onEnhance };
+  const page = useRef({ action, onEnhance, menuItems });
+  page.current = { action, onEnhance, menuItems };
+  // One function for good, or every tile would draw again with each progress tick.
+  const tileMenu = useCallback(
+    (item: LibraryItem) => page.current.menuItems?.(item),
+    [],
+  );
   const tileAction = useCallback(
     (item: LibraryItem): WallAction | null => {
       const { action: own, onEnhance: enhance } = page.current;
@@ -791,9 +837,21 @@ export function MediaWall({
       tile.focus({ preventScroll: true });
     });
   useGalleryKeys(active, scroller, {
-    step: (delta) => focusTile(neighbour(order, focusedId(), delta)),
+    step: (delta) => focusTile(neighbour(places, focusedId(), delta)),
+    row: (delta) => {
+      const at = places.indexOf(focusedId() ?? "");
+      if (at < 0) return false;
+      const next = acrossRows(rows, at + shown.length, delta);
+      if (next !== null) focusTile(places[next - shown.length] ?? null);
+      return next !== null;
+    },
     remove: () => {
       const at = focusedId();
+      const example = !picked.on && exampleOf(offered, at);
+      if (example) {
+        const next = neighbour(places, at, 1) ?? neighbour(places, at, -1);
+        return void removeExample(example.id).then(() => focusTile(next));
+      }
       const doomed = picked.on
         ? pickedItems
         : items
@@ -871,27 +929,26 @@ export function MediaWall({
   const shown = narrowed ? [] : pending;
   // Progress ticks change `shown` but never its shape.
   const pendingRatios = shown.map((tile) => tile.ratio).join();
-  const starredExamples = useCreateView((s) => s.starredExamples);
-  const removedExamples = useCreateView((s) => s.removedExamples);
-  const setExamples = useCreateView((s) => s.setExamples);
+  const { marks, loaded: marked } = useLoadedExampleMarks(Boolean(examples));
+  const removed = Object.keys(marks).filter((id) => marks[id] === "removed");
   const none = items.length === 0;
   const forTool = Boolean(toolStart);
   const offered = useMemo(() => {
-    // Never while the user's own are still loading.
-    if (!examples || status === "idle" || status === "loading") return;
-    const kept = examples.filter(({ id }) => !removedExamples.includes(id));
+    // Never while the user's own, or what they did with these, is still loading.
+    if (!examples || !marked || status !== "ready") return;
+    const kept = examples.filter(({ id }) => marks[id] !== "removed");
     const plain = origin === "all" && query.trim() === "";
     let some: readonly WallExample[] = [];
-    if (forTool) some = kept;
+    if (forTool) some = none ? kept : [];
     else if (starred && plain)
-      some = kept.filter(({ id }) => starredExamples.includes(id));
+      some = kept.filter(({ id }) => marks[id] === "starred");
     else if (none && !narrowed) some = kept;
     return some.length > 0 ? some : undefined;
   }, [
     examples,
     status,
-    removedExamples,
-    starredExamples,
+    marked,
+    marks,
     origin,
     query,
     forTool,
@@ -899,6 +956,10 @@ export function MediaWall({
     none,
     narrowed,
   ]);
+  const places = useMemo(
+    () => [...order, ...(offered ?? []).map((example) => exampleKey(example))],
+    [order, offered],
+  );
   const rows = useMemo(() => {
     const height = tileHeight * wideScale(view.width);
     const ratios = pendingRatios.split(",").filter(Boolean).map(Number);
@@ -922,35 +983,50 @@ export function MediaWall({
   }, [pendingRatios, items, offered, starred, kind, view.width, tileHeight]);
   const last = rows[rows.length - 1];
   const nothing = items.length === 0 && shown.length === 0 && !offered;
+  const waiting =
+    nothing &&
+    status !== "error" &&
+    (status !== "ready" || Boolean(examples && !marked));
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
-      <div
-        aria-hidden="true"
-        data-shown={scrolled || undefined}
-        className="pointer-events-none absolute inset-x-0 top-(--create-top) z-10 h-px bg-border opacity-0 transition-opacity duration-150 data-[shown]:opacity-100"
-      />
       <div
         ref={scroller}
         data-testid="media-wall"
         onScroll={(event) => {
           const top = event.currentTarget.scrollTop;
           scrollTop.current = top;
-          setScrolled(top > 0);
           setView((prev) =>
             Math.abs(prev.top - top) < 40 ? prev : { ...prev, top },
           );
         }}
         className={cn(
           "hover-scrollbar isolate min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-[calc(var(--create-edge)-var(--scrollbar,0px))] mt-(--create-top) pt-1 scroll-pt-1 pb-[calc(var(--create-dock-height,180px)+2.5rem)]",
-          nothing
+          // Pictures run under the tools; words stay clear of them.
+          nothing && !waiting
             ? "pl-[calc(var(--tool-rail,0px)+var(--create-edge))]"
             : "pl-[calc(var(--wall-rail,var(--tool-rail,0px))+var(--create-edge))]",
         )}
       >
         {nothing ? (
-          status === "loading" ? null : narrowed &&
-            (all.length > 0 || examples) ? (
+          status === "error" ? (
+            // Not the examples: it would look as if everything made here were gone.
+            <div className="grid justify-items-center gap-4 pt-[18vh] text-center text-ui-14 text-muted-foreground">
+              Could not load your {FILES[kind]}.
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void refresh()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : waiting ? (
+            <WaitingTiles
+              width={view.width}
+              height={tileHeight * wideScale(view.width)}
+            />
+          ) : narrowed && (all.length > 0 || examples) ? (
             <div className="grid justify-items-center gap-4 pt-[18vh] text-center text-ui-14 text-muted-foreground">
               {query.trim()
                 ? "Nothing matches your search."
@@ -963,12 +1039,16 @@ export function MediaWall({
             </div>
           ) : (
             <>
-              {examples && none && removedExamples.length > 0 && (
+              {examples && none && removed.length > 0 && (
                 <div className="flex justify-center pt-[18vh]">
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setExamples({ removedExamples: [] })}
+                    onClick={() =>
+                      void markExamples(
+                        Object.fromEntries(removed.map((id) => [id, null])),
+                      )
+                    }
                   >
                     Bring back the examples
                   </Button>
@@ -1000,7 +1080,12 @@ export function MediaWall({
                   left += width + GAP;
                   if (example)
                     return (
-                      <li key={example.src} className="absolute" style={style}>
+                      <li
+                        key={example.src}
+                        className="absolute"
+                        style={style}
+                        data-wall-id={exampleKey(example)}
+                      >
                         <ExampleTile
                           example={example}
                           active={active}
@@ -1040,7 +1125,7 @@ export function MediaWall({
                           fresh={fresh.has(item.id)}
                           tileAction={tileAction}
                           onPress={press}
-                          menuItems={menuItems}
+                          menuItems={tileMenu}
                         />
                       )}
                     </li>

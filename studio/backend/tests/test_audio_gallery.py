@@ -409,27 +409,27 @@ def test_prune_spares_archived_clips(monkeypatch):
 
 def test_flags_route_archives_and_restores():
     from fastapi import HTTPException
-    from models.inference import AudioGalleryFlagsPatch
+    from models.inference import GalleryFlagsPatch
     from routes.inference import update_gallery_audio_flags
 
     record = gallery.save(_wav(), _meta())
     archived = asyncio.run(
         update_gallery_audio_flags(
-            record["id"], AudioGalleryFlagsPatch(archived = True), current_subject = "tester"
+            record["id"], GalleryFlagsPatch(archived = True), current_subject = "tester"
         )
     )
     assert archived.archived is True
     assert gallery.list_audio() == []
     restored = asyncio.run(
         update_gallery_audio_flags(
-            record["id"], AudioGalleryFlagsPatch(archived = False), current_subject = "tester"
+            record["id"], GalleryFlagsPatch(archived = False), current_subject = "tester"
         )
     )
     assert restored.archived is False
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(
             update_gallery_audio_flags(
-                "missing", AudioGalleryFlagsPatch(archived = True), current_subject = "tester"
+                "missing", GalleryFlagsPatch(archived = True), current_subject = "tester"
             )
         )
     assert excinfo.value.status_code == 404

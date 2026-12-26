@@ -30,7 +30,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import {
-  ImageIcon,
   ScanImageIcon,
   Edit03Icon,
   FlimSlateIcon,
@@ -85,7 +84,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { readAfterUnload } from "@/lib/read-after-unload";
 import { DeferredTextarea } from "@/components/deferred-textarea";
@@ -201,7 +199,10 @@ import {
   readPicture,
   useCreateView,
   usePromptHistory,
+  useOverPictures,
   usePromptIdeas,
+  keptExamples,
+  useLoadedExampleMarks,
   IdeasButton,
   IdeasLine,
   ModelSettingsBar,
@@ -281,6 +282,7 @@ import {
   type StarterOption,
   useImageCatalog,
 } from "@/features/media-catalog";
+import { useExampleHandoff } from "@/features/create/library-examples";
 import { IMAGE_EXAMPLES } from "./examples";
 import { StarterGallery } from "./starter-gallery";
 import { imageModelNote } from "./lib/model-note";
@@ -602,6 +604,8 @@ import {
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
 import { recipeTimeLabel } from "./lib/recipe-time";
+import { toolTakesStage } from "./lib/tool-source";
+import { upscaledSize } from "./lib/upscale-size";
 import {
   LORA_FUSE_CONTROL_HINT,
   LORA_FUSE_CONTROL_LABEL,
@@ -734,12 +738,12 @@ const CONTROL_TYPE_LABELS: Record<string, string> = {
   pose: "Pose (map)",
 };
 
-// The number box accepts higher typed values on purpose.
 const STAGE_BAR =
   "absolute bottom-7 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted";
 const pictureFoot = ({ width, height }: { width: number; height: number }) => ({
   bottom: `calc(1.75rem + (100cqh - min(100cqh, 100cqw * ${height / width}, ${height}px)) / 2)`,
 });
+// The number box accepts higher typed values on purpose.
 const RUNS_SLIDER_MAX = 128;
 const COUNTS = [1, 2, 4, 8];
 const DIM_OPTIONS = [
@@ -766,7 +770,6 @@ const galleryCache: {
   inflight: Set<string>;
   thumbById: BlobUrlCache;
   thumbInflight: Set<string>;
-  deleted: Set<string>;
 } = {
   images: [],
   hasMore: false,
@@ -776,7 +779,6 @@ const galleryCache: {
   inflight: new Set(),
   thumbById: new BlobUrlCache(32 * 1024 * 1024),
   thumbInflight: new Set(),
-  deleted: new Set(),
 };
 
 const PAGE_SIZE = 20;
@@ -2700,7 +2702,7 @@ export function ImagesPage({
   );
   const pickVersion = useCallback(
     (image: GalleryImage) => {
-      setOlderVersion(image);
+      setOlderVersion(galleryCache.images.some(({ id }) => id === image.id) ? null : image);
       pickImage(image.id);
     },
     [pickImage],
@@ -2736,10 +2738,6 @@ export function ImagesPage({
     });
     try {
       const { url, bytes } = await fetchGalleryObjectUrl(image.url);
-      if (galleryCache.deleted.has(image.id)) {
-        URL.revokeObjectURL(url);
-        return;
-      }
       galleryCache.srcById.set(image.id, url, bytes);
       const evicted = galleryCache.srcById.prune(
         new Set([image.id, galleryCache.selectedId ?? ""]),
@@ -2750,9 +2748,7 @@ export function ImagesPage({
         return next;
       });
     } catch {
-      if (!galleryCache.deleted.has(image.id)) {
-        setSrcErrors((prev) => ({ ...prev, [image.id]: true }));
-      }
+      setSrcErrors((prev) => ({ ...prev, [image.id]: true }));
     } finally {
       galleryCache.inflight.delete(image.id);
     }
@@ -2768,10 +2764,6 @@ export function ImagesPage({
     galleryCache.thumbInflight.add(image.id);
     try {
       const { url, bytes } = await fetchGalleryObjectUrl(galleryThumbnailUrl(image.url));
-      if (galleryCache.deleted.has(image.id)) {
-        URL.revokeObjectURL(url);
-        return;
-      }
       galleryCache.thumbById.set(image.id, url, bytes);
       const evicted = galleryCache.thumbById.prune(
         new Set([image.id, galleryCache.selectedId ?? ""]),
@@ -3361,8 +3353,6 @@ export function ImagesPage({
     [importSettingsFromFile],
   );
 
-  // A locked ratio keeps the paired dimension in step; "custom" frees both, Flip swaps W/H. ratioHW is h/w for [a,b].
-  const ratioHW = (a: number, b: number) => (portrait ? a / b : b / a);
   const applyDimensions = (nextWidth: number, nextHeight: number) => {
     const matched = matchAspect(nextWidth, nextHeight);
     setWidth(nextWidth);
@@ -4183,21 +4173,24 @@ export function ImagesPage({
 
   // Only the newest click applies: the gallery fetch can outlive a second one.
   const editRequest = useRef(0);
+  const showSource = useCallback(
+    (galleryId?: string, then?: (image: GalleryImage) => void) => {
+      if (!galleryId) return;
+      const claimed = editRequest.current;
+      void imageRecord(galleryId).then(
+        (image) => {
+          if (claimed !== editRequest.current) return;
+          pickVersion(image);
+          setStageView("paint");
+          then?.(image);
+        },
+        () => undefined,
+      );
+    },
+    [pickVersion],
+  );
   const applyEditSource = useCallback(
     (dataUrl: string, galleryId?: string, tool?: ImageEditTool) => {
-      const claimed = editRequest.current;
-      const show = (then?: (image: GalleryImage) => void) => {
-        if (!galleryId) return;
-        void imageRecord(galleryId).then(
-          (image) => {
-            if (claimed !== editRequest.current) return;
-            pickVersion(image);
-            setStageView("paint");
-            then?.(image);
-          },
-          () => undefined,
-        );
-      };
       if (tool) {
         if (!isWorkflowEnabled(tool, supported)) {
           toast.info("The loaded model cannot do this. Pick another model.");
@@ -4205,10 +4198,10 @@ export function ImagesPage({
         }
         setWorkflow(tool);
         handleInitChange(dataUrl, galleryId);
-        show((image) => tool === "upscale" && setPromptFor("upscale", image.prompt));
+        showSource(galleryId, (image) => tool === "upscale" && setPromptFor("upscale", image.prompt));
         return true;
       }
-      show();
+      showSource(galleryId);
       // FLUX.2 klein edits through Reference; without this fallback the source lands hidden on Create.
       const target: WorkflowId | null = isWorkflowEnabled("edit", supported)
         ? "edit"
@@ -4230,7 +4223,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [supported, setWorkflow, setPromptFor, handleInitChange, pickVersion],
+    [supported, setWorkflow, setPromptFor, handleInitChange, showSource],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until the loaded model's workflows are known, or a later snap to Create drops the source.
@@ -6017,6 +6010,10 @@ export function ImagesPage({
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
     let runsLeft = runTotal;
+    // The wall refreshes itself once everything is done; between runs it has to be told.
+    const showOnWall = () => {
+      if (runsLeft > 0) void useLibraryStore.getState().refresh();
+    };
     try {
       for (let i = 0; i < runTotal; i++) {
         // Stop issuing more GPU generations once the page unmounted or Stop was pressed: the backend
@@ -6050,6 +6047,7 @@ export function ImagesPage({
           await settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive);
           if (!isMounted.current) break;
           await loadGallery();
+          showOnWall();
           // A compare cell takes its record from what the gallery gained (matched by seed in compare/).
           const gained = recoveredGalleryItems(probeBaseline, [...galleryCache.images, ...pending.archived()]);
           compare?.onImages(i, gained);
@@ -6073,6 +6071,7 @@ export function ImagesPage({
         // Deduplicated: a resync may already have fetched the record.
         const visibleImages = pending.remaining(res.images);
         setImages((prev) => mergeGenerated(prev, visibleImages));
+        showOnWall();
         res.images.forEach((image) => knownIds.add(image.id));
         if (visibleImages[0] && !pickedDuringRunRef.current) {
           setSelectedId(visibleImages[0].id);
@@ -6248,6 +6247,8 @@ export function ImagesPage({
   const compareAvailable = runsHere && Boolean(status?.loaded) && workflow === "create";
   const canQueue = runsHere && Boolean(status?.loaded);
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
+  const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
+  const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
   const generateButton = generateGate({
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -6263,8 +6264,11 @@ export function ImagesPage({
       workflow !== "create" && !initImage
         ? // The prompt bar shows where it goes.
           ""
-        : workflow === "inpaint" && !maskImage
-          ? "Paint over the part to change."
+        : needsPaint
+          ? // The empty prompt bar says so, and the arrow does once there is text.
+            ""
+        : workflow === "upscale" && sourceDims && !upscaled
+          ? "This picture is already as large as it can get."
           : prompt.trim()
             ? null
             : "",
@@ -6901,18 +6905,46 @@ export function ImagesPage({
   };
   // A tool opened before the gallery has loaded still works on the picture the stage then shows.
   const pictureAwaited = useRef(false);
+  // With no pictures yet it starts on an example.
+  const [stageExample, setStageExample] = useState<{ id: string; dataUrl: string } | null>(null);
+  const { loaded: examplesReady } = useLoadedExampleMarks(active);
+  const noPictures =
+    useLibraryStore(
+      (s) =>
+        s.status === "ready" &&
+        !s.items.some(({ id, source, archived }) => source === "generated" && !archived && id.startsWith("image:")),
+    ) && examplesReady;
   useEffect(() => {
-    if (!stagePicture || !pictureAwaited.current) return;
+    if (!pictureAwaited.current || !(stagePicture || noPictures)) return;
     pictureAwaited.current = false;
-    if (workflow !== "create" && !initImage) takePicture(stagePicture);
+    if (workflow === "create" || initImage) return;
+    if (stagePicture) takePicture(stagePicture);
+    else workOnExample(keptExamples(IMAGE_EXAMPLES)[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stagePicture]);
+  }, [stagePicture, noPictures, workflow]);
+  // Deleted or archived from the open viewer: the tool moves on to the picture the stage shows next.
+  const shelved = useLibraryStore((s) => {
+    const ids = [initSourceId, olderVersion?.id].filter(Boolean).map((id) => `image:${id}`);
+    return ids.length > 0 && s.items.some((item) => item.archived && ids.includes(item.id));
+  });
+  const watched = `${initSourceId} ${olderVersion?.id}`;
+  const lastWatched = useRef({ watched, shelved });
+  useEffect(() => {
+    const before = lastWatched.current;
+    lastWatched.current = { watched, shelved };
+    // One that was archived already may still be worked on.
+    if (!shelved || before.shelved || before.watched !== watched) return;
+    setOlderVersion(null);
+    if (initSourceId === null) return;
+    pictureAwaited.current = true;
+    handleInitChange(null);
+  }, [watched, shelved, initSourceId, handleInitChange]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
     setWorkflow(next);
     pictureAwaited.current = next !== "create" && !stagePicture;
-    if (next === "create" || !stagePicture || (initImage && initSourceId === stagePicture.id)) return;
-    takePicture(stagePicture);
+    const source = initImage ? { id: initSourceId, onStage: stageUpload !== null } : null;
+    if (stagePicture && toolTakesStage({ next, open: workflow, stageId: stagePicture.id, source })) takePicture(stagePicture);
   };
   const tools = {
     label: "Tools",
@@ -6924,20 +6956,10 @@ export function ImagesPage({
   };
   const workOn = (dataUrl: string, galleryId?: string) => {
     handleInitChange(dataUrl, galleryId);
-    if (!galleryId) return;
-    const claimed = editRequest.current;
-    void imageRecord(galleryId).then(
-      (image) => {
-        if (claimed !== editRequest.current) return;
-        pickVersion(image);
-        setStageView("paint");
-      },
-      () => undefined,
-    );
+    showSource(galleryId);
   };
-  const takesMoreImages =
-    (workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit))) &&
-    referenceImages.length < maxExtras;
+  const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
+  const takesMoreImages = usesExtras && referenceImages.length < maxExtras;
   const addSource = (dataUrl: string, galleryId?: string) => {
     if (workflow === "create") applyEditSource(dataUrl, galleryId);
     else if (initImage && takesMoreImages) setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
@@ -6948,11 +6970,26 @@ export function ImagesPage({
     const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
     if (dataUrl && claimed === editRequest.current) onRead(dataUrl);
   };
-  const readExample = ({ src, name }: WallExample, onRead: (dataUrl: string) => void) =>
-    void fetch(src)
-      .then((answer) => answer.blob())
-      .then((blob) => readFile(new File([blob], name, { type: blob.type }), onRead))
-      .catch(() => toast.error("Could not open the example"));
+  const readExample = async ({ src, name }: WallExample, onRead: (dataUrl: string) => void) => {
+    const claimed = ++editRequest.current;
+    try {
+      const answer = await fetch(src);
+      if (!answer.ok) throw new Error(answer.statusText);
+      // Named here: some systems serve .webp without a type.
+      const file = new File([await answer.blob()], name, { type: "image/webp" });
+      if (claimed === editRequest.current) await readFile(file, onRead);
+    } catch {
+      toast.error("Could not open the example");
+    }
+  };
+  const workOnExample = (example?: WallExample, onRead: (dataUrl: string) => void = workOn) =>
+    void (
+      example &&
+      readExample(example, (dataUrl) => {
+        setStageExample({ id: example.id, dataUrl });
+        onRead(dataUrl);
+      })
+    );
   const readItem = (item: LibraryItem, onRead: (dataUrl: string, galleryId?: string) => void) => {
     const claimed = ++editRequest.current;
     void openLibraryImage(item, (dataUrl) => claimed === editRequest.current && onRead(dataUrl, galleryIdOf(item)));
@@ -6966,18 +7003,29 @@ export function ImagesPage({
     };
   });
   const removePicture = (index: number) => {
-    if (index === 0) handleInitChange(null);
-    else setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
+    if (index > 0) return setReferenceImages((prev) => prev.filter((_, i) => i !== index - 1));
+    // The next picture takes the place of the first: without one the rest would be hidden.
+    const [next, ...rest] = usesExtras ? referenceImages.filter(Boolean) : [];
+    handleInitChange(next ?? null);
+    if (next) setReferenceImages(rest);
   };
-  const composerImages = workflow === "create" || !initImage ? [] : [initImage, ...referenceImages.filter(Boolean)];
+  const composerImages =
+    workflow === "create" || !initImage
+      ? []
+      : [initImage, ...(usesExtras ? referenceImages : [])].flatMap((src, at) => (src ? [{ src, at }] : []));
   const shownSources = composerImages.length > 1 || !sourceOnStage ? composerImages : [];
+  useOverPictures(active);
   const ideas = usePromptIdeas({
     kind: workflow === "edit" ? "edit" : "image",
     active,
     generating: busy === "generating",
+    tool: workflow,
+    subject: workflow === "create",
     prompt,
-    setPrompt,
+    setPrompt: (next) => setPromptFor(workflow, next),
   });
+  const latestIdeas = useRef(ideas);
+  latestIdeas.current = ideas;
   const describe = (picture: string) => void ideas.write({ picture });
   const [adding, setAdding] = useState<string | null>(null);
   const missingPicture = workflow !== "create" && !initImage && !openingPicture;
@@ -6992,6 +7040,7 @@ export function ImagesPage({
       id: "picture",
       label: "Choose from your pictures",
       icon: ImagesIcon,
+      blocked: noPictures || undefined,
       grid: {
         title: workflow === "create" ? "Start from a picture" : "Add a picture",
         onFile: (file) => void addPicture(file),
@@ -7008,23 +7057,17 @@ export function ImagesPage({
   ];
   const recallPrompt = usePromptHistory("image", setPrompt);
   const takeExample = (example: WallExample, use: ExampleUse) => {
-    if (use === "edit" || use === "video") {
-      const blocked = use === "edit" && toolList.find(({ id }) => id === "edit")?.blocked;
-      if (blocked) return void toast.info(blocked, { id: "create-tool", action: tools.fix });
-      if (use === "edit") setWorkflow("edit");
-      return readExample(
-        example,
-        use === "edit" ? workOn : (dataUrl) => {
-          useVideoStartHandoffStore.getState().offer({ dataUrl });
-          void navigateSelf({ to: "/video" });
-        },
-      );
-    }
+    if (use === "edit") return workOnExample(example, applyEditSource);
+    if (use === "video")
+      return void readExample(example, (dataUrl) => {
+        useVideoStartHandoffStore.getState().offer({ dataUrl });
+        void navigateSelf({ to: "/video" });
+      });
     const { prompt: words, style, size: [w, h] } = example;
-    if (stageShown) showWall();
-    const typed = prompt.trim().replace(/[\s,.;]+$/, "");
+    if (stageShown) flushSync(showWall);
+    const typed = prompts.create.trim().replace(/[\s,.;]+$/, "");
     const subject = typed || "Your subject";
-    ideas.reuse(use === "prompt" ? words : `${subject}, ${style}`, false, use === "prompt" ? "Example prompt added" : "Style added");
+    latestIdeas.current.reuse(use === "prompt" ? words : `${subject}, ${style}`, false, use === "prompt" ? "Example prompt added" : "Style added");
     if (use === "prompt") applyDimensions(w, h);
     // Once the viewer has gone and given focus back.
     setTimeout(() => {
@@ -7033,6 +7076,14 @@ export function ImagesPage({
       if (use === "style" && !typed) box?.setSelectionRange(0, subject.length);
     }, 250);
   };
+  const pendingExample = useExampleHandoff((s) => s.pending);
+  useEffect(() => {
+    if (!active || !pendingExample || !imagePresets.hydrated) return;
+    useExampleHandoff.setState({ pending: null });
+    setViewing(null);
+    takeExample(pendingExample.example, pendingExample.use);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, pendingExample, imagePresets.hydrated]);
   const canUse = (id: WorkflowId) => isWorkflowEnabled(id, supported);
   const dropTargets: DropTarget[] =
     workflow !== "create"
@@ -7067,20 +7118,37 @@ export function ImagesPage({
       ? batchSize * count > 1 ? "Generate drafts" : "Generate draft"
       : generateButton.label;
   const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
+  const starting = useRef(false);
+  const startedAt = useRef(0);
+  const queueAnother = () => {
+    // The second half of a double click on Generate lands on the Queue arrow that took its place.
+    const doubled = performance.now() - startedAt.current < 500;
+    if (!doubled && imagePresets.hydrated && prompt.trim()) void handleQueue();
+  };
   const generateNow = () => {
     if (ideas.writing) return;
     if (noModel && !pickInFlight && prompt.trim()) {
       setSelectorOpen(true);
       return;
     }
-    if (generateButton.disabled || useCreateView.getState().dictating) return;
+    if (useCreateView.getState().dictating) return;
     if (busy === "generating") {
-      if (canQueue && compareRun === null) handleQueue();
-    } else if (generateButton.action === "queue") handleQueue();
-    else void handleGenerateWithRecall();
+      if (canQueue && compareRun === null) queueAnother();
+      return;
+    }
+    if (generateButton.disabled) return;
+    // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
+    if (generateButton.action === "queue") return void handleQueue();
+    // Extend prepares its picture before the page turns busy.
+    if (starting.current) return;
+    starting.current = true;
+    startedAt.current = performance.now();
+    void handleGenerateWithRecall().finally(() => {
+      starting.current = false;
+    });
   };
   const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
-  const [enhanceQueued, setEnhanceQueued] = useState(false);
+  const [enhanceQueued, setEnhanceQueued] = useState<{ count: number; batchSize: number } | null>(null);
   const enhanceDraft = async (image: GalleryImage) => {
     const full = image.draft;
     if (!full || busy !== null) return;
@@ -7103,12 +7171,18 @@ export function ImagesPage({
     setUpscaleModel(null);
     setSteps(full.steps);
     setGuidance(image.guidance);
-    setEnhanceQueued(true);
+    // One draft makes one picture, however many the form asks for.
+    setEnhanceQueued({ count, batchSize: pickedBatchSize });
+    setCount(1);
+    setBatchSize(1);
   };
   useEffect(() => {
     if (!enhanceQueued || busy !== null || workflow !== "upscale" || !initImage) return;
-    setEnhanceQueued(false);
-    void handleGenerate();
+    setEnhanceQueued(null);
+    void handleGenerate().finally(() => {
+      setCount((now) => (now === 1 ? enhanceQueued.count : now));
+      setBatchSize((now) => (now === 1 ? enhanceQueued.batchSize : now));
+    });
     setWorkflow("create");
   }, [enhanceQueued, busy, workflow, initImage, handleGenerate, setWorkflow]);
   // Enter flushes the typed prompt first; the run starts from the render that has it.
@@ -7363,7 +7437,15 @@ export function ImagesPage({
             {!wallShown && (
               <PictureStrip
                 active={active}
-                current={stageUpload || !selected ? null : `image:${selected.id}`}
+                current={
+                  stageExample && stageExample.dataUrl === initImage
+                    ? stageExample.id
+                    : stageUpload || !selected
+                      ? null
+                      : `image:${selected.id}`
+                }
+                examples={IMAGE_EXAMPLES}
+                onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readFile(file, workOn)}
                 onPick={(item) => readItem(item, workOn)}
               />
@@ -7433,7 +7515,7 @@ export function ImagesPage({
                     : {
                         label: activeWorkflowTab.label,
                         icon: activeWorkflowTab.icon,
-                        onPick: (example) => readExample(example, workOn),
+                        onPick: (example) => workOnExample(example),
                       }
                 }
                 empty={
@@ -7501,7 +7583,7 @@ export function ImagesPage({
                       onToggle={(side) => setExtendSides((now) => ({ ...now, [side]: !now[side] }))}
                     />
                   ) : stageUpload ? (
-                    <img src={stageUpload} alt="The picture to work on" className="max-h-full max-w-full rounded-[18px] object-contain" />
+                    <img src={stageUpload} alt="The picture to work on" className="max-h-full max-w-full object-contain" />
                   ) : selected && selectedSrc ? (
                     <>
                       {comparing && before ? (
@@ -7521,7 +7603,7 @@ export function ImagesPage({
                               setViewing(`image:${selected.id}`);
                             }
                           }}
-                          className="media-stage-shadow max-h-full max-w-full cursor-zoom-in rounded-[18px] object-contain shadow-sm"
+                          className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
                         />
                       )}
                       {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
@@ -7546,13 +7628,7 @@ export function ImagesPage({
                             size="sm"
                             variant="ghost"
                             title="Make this result the picture the next run starts from"
-                            onClick={() => {
-                              const claimed = ++editRequest.current;
-                              stagePicture
-                                .read()
-                                .then((dataUrl) => claimed === editRequest.current && workOn(dataUrl, stagePicture.id))
-                                .catch(() => toast.error("Could not read the image"));
-                            }}
+                            onClick={() => takePicture(stagePicture)}
                           >
                             Continue from this
                           </Button>
@@ -7652,12 +7728,12 @@ export function ImagesPage({
                     <>
                     <IdeasLine ideas={ideas} />
                     <ComposerPictures
-                      pictures={shownSources.map((src) => ({
+                      pictures={shownSources.map(({ src, at }) => ({
                         src,
-                        label: `${imageWord} ${composerImages.indexOf(src) + 1}`,
-                        badge: composerImages.length > 1 ? String(composerImages.indexOf(src) + 1) : undefined,
+                        label: `${imageWord} ${at + 1}`,
+                        badge: composerImages.length > 1 ? String(at + 1) : undefined,
                       }))}
-                      onRemove={(index) => removePicture(composerImages.indexOf(shownSources[index]))}
+                      onRemove={(index) => removePicture(shownSources[index].at)}
                     />
                     </>
                   }
@@ -7718,9 +7794,9 @@ export function ImagesPage({
                     ) : workflow === "upscale" ? (
                       <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" popover={upscaleControls}>
                         {upscaleFactor}×
-                        {sourceDims && (
+                        {upscaled && (
                           <span className="ml-1.5 font-normal text-muted-foreground">
-                            {Math.round(sourceDims.width * upscaleFactor)} × {Math.round(sourceDims.height * upscaleFactor)}
+                            {upscaled.width} × {upscaled.height}
                           </span>
                         )}
                       </ComposerChip>
@@ -7734,7 +7810,8 @@ export function ImagesPage({
                       label="How many"
                       popover={howManyField}
                     >
-                      {howMany === 1 ? "1 image" : `${howMany} images`}
+                      {howMany}
+                      <span data-chip-unit={true}>{howMany === 1 ? " image" : " images"}</span>
                     </ComposerChip>
                     <IdeasButton
                       ideas={ideas}
@@ -7781,7 +7858,7 @@ export function ImagesPage({
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (
-                          <RunArrow label="Queue" onClick={handleQueue} disabled={!imagePresets.hydrated || !prompt.trim()} />
+                          <RunArrow label="Queue" onClick={queueAnother} disabled={!imagePresets.hydrated || !prompt.trim()} />
                         )}
                       </>
                     ) : choosing ? null : (
@@ -7806,10 +7883,9 @@ export function ImagesPage({
                         )}
                         <RunArrow
                           type="submit"
-                          // Jobs still waiting: a new one lines up behind them instead of jumping the queue.
-                          onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
                           disabled={generateButton.disabled || ideas.writing}
                           label={runLabel}
+                          hint={needsPaint ? "Paint an area first" : undefined}
                         />
                       </>
                     )}

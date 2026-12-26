@@ -34,7 +34,7 @@ export interface ToolList {
 }
 
 const SURFACE =
-  "bg-card shadow-[var(--composer-shadow)] [scrollbar-width:none]!";
+  "create-pane bg-card shadow-[var(--composer-shadow)] [scrollbar-width:none]!";
 
 export const TOOL_RAIL_PANE =
   "-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(88px*var(--ui-space-scale,1))]";
@@ -103,8 +103,10 @@ function ToolButtons({
           <span
             aria-hidden={true}
             className={cn(
-              "shrink-0 bg-border",
-              rail ? "mx-2.5 my-0.5 h-px" : "mx-0.5 h-4.5 w-px",
+              "shrink-0",
+              rail
+                ? "mx-2.5 my-0.5 h-px bg-wash-8"
+                : "mx-0.5 h-4.5 w-px bg-border",
             )}
           />
           {button(apart, apart.onOpen)}
@@ -134,7 +136,7 @@ export function ToolRail({
           aria-label={label}
           data-tour={dataTour}
           className={cn(
-            "group/rail pointer-events-auto flex max-h-full flex-col gap-0.5 overflow-y-auto rounded-[26px] p-1.5",
+            "create-rail group/rail pointer-events-auto flex max-h-full flex-col gap-0.5 overflow-y-auto rounded-[26px] p-1.5",
             SURFACE,
             floating && "create-rail-over",
           )}

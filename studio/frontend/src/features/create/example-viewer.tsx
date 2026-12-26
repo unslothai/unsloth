@@ -12,12 +12,14 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { MediaViewer } from "@/components/media-viewer";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { translate } from "@/i18n";
 import { BookmarkIcon } from "@/lib/hugeicons-derived";
 import { downloadUrl, isDownloadCancelled } from "@/lib/native-files";
 import { neighbour } from "@/lib/strip-selection";
 import { toast } from "@/lib/toast";
 
 import { useCreateView } from "./create-store";
+import { markExamples, removeExample, useExampleMarks } from "./example-marks";
 import { useSavedPrompt } from "./saved-prompts";
 
 export interface WallExample {
@@ -38,6 +40,14 @@ export const exampleKey = (example: WallExample, version = 0) =>
 export const isExampleKey = (key: string | null) =>
   key?.startsWith(PREFIX) ?? false;
 
+export const exampleOf = (
+  examples: readonly WallExample[] | undefined,
+  key: string | null,
+) =>
+  isExampleKey(key)
+    ? examples?.find(({ id }) => key?.startsWith(`${PREFIX}${id}:`))
+    : undefined;
+
 export function downloadExample({ src, id }: Pick<WallExample, "src" | "id">) {
   void downloadUrl(src, `${id}.webp`).catch((error) => {
     if (!isDownloadCancelled(error)) toast.error("Could not download it");
@@ -45,35 +55,18 @@ export function downloadExample({ src, id }: Pick<WallExample, "src" | "id">) {
 }
 
 export function useExampleStar(id: string | undefined) {
-  const favorite = useCreateView((s) =>
-    id ? s.starredExamples.includes(id) : false,
-  );
-  const toggle = () => {
-    const { starredExamples: all, setExamples } = useCreateView.getState();
-    if (!id) return;
-    setExamples({
-      starredExamples: favorite
-        ? all.filter((one) => one !== id)
-        : [...all, id],
-    });
-    toast.success(favorite ? "Removed from favorites" : "Added to favorites");
+  const favorite = useExampleMarks((s) => id && s.marks[id]) === "starred";
+  const toggle = async () => {
+    if (id && (await markExamples({ [id]: favorite ? null : "starred" })))
+      toast.success(
+        translate(
+          favorite
+            ? "library.toast.removedFromFavorites"
+            : "library.toast.addedToFavorites",
+        ),
+      );
   };
-  return { favorite, toggle };
-}
-
-export function removeExample(id: string) {
-  const { removedExamples, starredExamples, setExamples } =
-    useCreateView.getState();
-  setExamples({
-    removedExamples: [...removedExamples, id],
-    starredExamples: starredExamples.filter((one) => one !== id),
-  });
-  toast("Example removed", {
-    action: {
-      label: "Undo",
-      onClick: () => setExamples({ removedExamples, starredExamples }),
-    },
-  });
+  return { favorite, toggle: () => void toggle() };
 }
 
 function Entry({
@@ -138,11 +131,7 @@ export function ExampleViewer({
 }) {
   const viewing = useCreateView((s) => s.viewing);
   const setViewing = useCreateView((s) => s.setViewing);
-  const open = examples.find(
-    (example) =>
-      isExampleKey(viewing) &&
-      viewing?.slice(PREFIX.length).split(":")[0] === example.id,
-  );
+  const open = exampleOf(examples, viewing);
   const pictures = examples.flatMap((example) => {
     const first = { example, key: exampleKey(example), change: "", ...example };
     if (example !== open) return [first];
@@ -182,7 +171,7 @@ export function ExampleViewer({
         onToggleFavorite: star.toggle,
         onDelete: () => {
           setViewing(null);
-          removeExample(example.id);
+          void removeExample(example.id);
         },
         deleteLabel: "Remove example",
       }}

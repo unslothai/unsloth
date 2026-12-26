@@ -14,7 +14,7 @@ import {
   makeVideoFromLibraryImage,
 } from "@/features/library/actions";
 import type { LibraryItem } from "@/features/library/api";
-import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
+import { setFavorites } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
 
@@ -57,7 +57,10 @@ export function WallTileMenu({
       archived={false}
       favorite={favorite}
       onToggleFavorite={() =>
-        void useLibraryFavoritesStore.getState().setFavorite(item.id, !favorite)
+        void setFavorites(
+          members().map(({ id }) => id),
+          !favorite,
+        )
       }
       onToggleArchive={() =>
         void archiveFromWall(

@@ -132,7 +132,7 @@ export const WORKFLOW_PLACEHOLDERS: Record<WorkflowId, string> = {
   create: "Describe your picture",
   edit: "Say what to change",
   transform: "Describe how the picture should look",
-  inpaint: "Describe what goes in the painted area",
+  inpaint: "Paint an area, then describe the change",
   extend: "Describe the new space",
   upscale: "Describe the picture, to guide the new detail",
   reference: "Describe the new picture",

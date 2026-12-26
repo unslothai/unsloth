@@ -12,7 +12,9 @@ import {
   savePromptEntry,
 } from "@/features/chat/api/prompts-api";
 import type { LibraryItem } from "@/features/library";
+import { fullPrompt } from "@/features/library/api";
 import { audioWorkflow } from "@/features/library/audio-items";
+import { useLibraryStore } from "@/features/library/store";
 import { toast } from "@/lib/toast";
 
 import { nameFor, savedAs } from "./saved-prompt-list";
@@ -59,7 +61,17 @@ export const useSavedPrompts = create<SavedPrompts>((set, get) => {
         // The next open of the list asks again.
       }
     },
-    save: (text, kind, itemId) => {
+    save: async (listed, kind, itemId) => {
+      const item = useLibraryStore
+        .getState()
+        .items.find(({ id }) => id === itemId);
+      let text = listed;
+      try {
+        if (item?.media?.promptCut) text = await fullPrompt(item);
+      } catch (error) {
+        failed("Could not save the prompt", error);
+        return false;
+      }
       const now = Date.now();
       return put({
         id: crypto.randomUUID().replace(/-/g, "").slice(0, 12),

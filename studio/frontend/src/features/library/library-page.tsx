@@ -64,6 +64,7 @@ import { ChatsLibrary } from "./chats/chats-library";
 import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionProvider } from "./components/card-selection";
+import { LibraryExamples, useLibraryExamples } from "@/features/create/library-examples";
 import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
@@ -928,6 +929,17 @@ function LibraryView({
     );
   }
 
+  const examples = useLibraryExamples(
+    tab,
+    status === "ready" && !folderId && !filtersActive(filters),
+    (example) => nameMatches(example, terms),
+  );
+  const onlyExamples =
+    examples.length > 0 &&
+    visibleItems.length === 0 &&
+    visibleFolders.length === 0 &&
+    favoriteChats === 0;
+
   function renderBody() {
     if (status === "loading" || status === "idle") return <LoadingGrid />;
     if (status === "error") {
@@ -1100,7 +1112,10 @@ function LibraryView({
           }
           tabs={folderId ? null : headerTabs}
         />
-        <div className="pl-3 max-md:pl-0">{renderBody()}</div>
+        <div className="pl-3 max-md:pl-0">
+          {!onlyExamples && renderBody()}
+          {examples.length > 0 && <LibraryExamples examples={examples} />}
+        </div>
 
         {dragging && (
           <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-sm">

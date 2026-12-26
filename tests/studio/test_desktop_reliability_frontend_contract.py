@@ -2213,14 +2213,12 @@ def test_compact_media_link_keeps_accessible_name_and_truncation():
     assert 'cn("min-w-0 truncate", labelClassName)' in labelled[0]
     assert "arrowClassName" in labelled[0]
 
-    # The icon button's own label (`iconArrow`, the sibling media page) truncates and only
+    # The icon button's own label (`iconArrow`) truncates and only
     # shows on a wide header, which the header used to pass in as labelClassName.
     icon_button = next(button for button in buttons if button is not labelled[0])
     icon_label = icon_button.split("{iconArrow && (", 1)[1]
     assert "min-w-0 truncate" in icon_label
     assert "hidden" in icon_label and "@[50rem]:inline" in icon_label
-    sibling = source.split("export function SiblingMediaPageLink", 1)[1]
-    assert "iconArrow={true}" in sibling
 
 
 def test_media_page_link_tooltip_drops_below_titlebar_controls():

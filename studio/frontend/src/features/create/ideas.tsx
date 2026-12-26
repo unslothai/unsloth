@@ -35,6 +35,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import type { PromptEntry, PromptKind } from "@/features/chat/api/prompts-api";
 import type { LibraryItem } from "@/features/library";
+import { fullPrompt } from "@/features/library/api";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { BulbIcon } from "@/lib/bulb-icon";
@@ -46,7 +47,7 @@ import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 
-import { COMPOSER_CHIP, ComposerPopover } from "./composer";
+import { COMPOSER_CHIP, ComposerPopover, promptBox } from "./composer";
 import tiles from "./idea-tiles.webp";
 import { PictureGrid, useNearThumbnail } from "./picture-thumbs";
 import {
@@ -56,7 +57,9 @@ import {
   type PartGroup,
   type PromptPart,
   hasPart,
+  madeUp,
   shuffleParts,
+  surprise,
   takesParts,
   togglePart,
 } from "./prompt-parts";
@@ -90,12 +93,18 @@ export function usePromptIdeas({
   kind,
   active,
   generating,
+  tool = kind,
+  subject = false,
   prompt,
   setPrompt,
 }: {
   kind: IdeaKind | "audio" | "music";
   active: boolean;
   generating: boolean;
+  /** Names the box `prompt` is, where a page has one for every tool. */
+  tool?: string;
+  /** Nothing else says what to make, so Surprise me may choose it too. */
+  subject?: boolean;
   prompt: string;
   setPrompt: (prompt: string) => void;
 }) {
@@ -118,6 +127,15 @@ export function usePromptIdeas({
     return () => request.abort();
   }, [open, sound]);
   useEffect(() => () => run.current?.abort(), []);
+  const leave = useRef<(() => void) | null>(null);
+  // Another tool has another box: words still coming in belong to the last one, which gets its own back.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the tool; the prompt is the new tool's by then
+  useEffect(() => {
+    mine.current = new Set([prompt]);
+    setWritten(null);
+    return () => leave.current?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool]);
   useEffect(() => {
     if (mine.current.has(prompt)) return;
     mine.current = new Set([prompt]);
@@ -140,6 +158,7 @@ export function usePromptIdeas({
     run.current?.abort();
     const request = new AbortController();
     run.current = request;
+    leave.current = () => request.abort();
     mine.current = new Set([prompt]);
     const found = writers ?? (await listPromptWriters(request.signal));
     if (request.signal.aborted) return;
@@ -151,6 +170,10 @@ export function usePromptIdeas({
     }
     setView(null);
     setWritten({ source, before, writing: true });
+    leave.current = () => {
+      request.abort();
+      setPrompt(before);
+    };
     try {
       const ready =
         "picture" in source
@@ -178,6 +201,8 @@ export function usePromptIdeas({
       toast.error("Could not write the prompt", {
         description: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      if (run.current === request) leave.current = null;
     }
   };
   const reuse = (text: string, saved = false, note?: string) => {
@@ -202,6 +227,7 @@ export function usePromptIdeas({
   };
   return {
     kind,
+    subject,
     prompt,
     setPrompt,
     view: active ? view : null,
@@ -325,6 +351,33 @@ function PartTile({
   );
 }
 
+function SurpriseButton({
+  ideas: { prompt, setPrompt, subject },
+  groups,
+}: { ideas: Ideas; groups: readonly PartGroup[] }) {
+  const whole = subject && madeUp(prompt, groups);
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      className="-my-1.5 ml-auto h-8 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-muted-foreground hover:text-foreground"
+      title={whole ? "Make up a whole prompt" : "Pick one of each"}
+      onClick={() =>
+        setPrompt(
+          whole ? surprise(prompt, groups) : shuffleParts(prompt, groups),
+        )
+      }
+    >
+      <HugeiconsIcon
+        icon={DiceFaces05Icon}
+        strokeWidth={1.75}
+        className="size-4"
+      />
+      Surprise me
+    </Button>
+  );
+}
+
 function PromptParts({
   ideas,
   groups,
@@ -365,30 +418,9 @@ function PromptParts({
             Common changes
           </p>
         )}
-        {(leaves || !group.many) && (
-          <span className="relative flex shrink-0 items-center">
-            {leaves && (
-              <span className="absolute inset-0 grid place-items-center text-ui-12 text-muted-foreground">
-                Opens Edit
-              </span>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              className={cn(
-                "h-8 gap-1.5 rounded-full px-3 text-ui-13 font-medium text-muted-foreground hover:text-foreground",
-                leaves && "invisible",
-              )}
-              title="Pick one of each"
-              onClick={() => setPrompt(shuffleParts(prompt, groups))}
-            >
-              <HugeiconsIcon
-                icon={DiceFaces05Icon}
-                strokeWidth={1.75}
-                className="size-4"
-              />
-              Surprise me
-            </Button>
+        {leaves && (
+          <span className="pr-1 text-ui-12 text-muted-foreground">
+            Opens Edit
           </span>
         )}
       </div>
@@ -616,7 +648,7 @@ function PastPrompts({
 }: {
   items: readonly LibraryItem[];
   kind: PromptKind;
-  onPick: (prompt: string) => void;
+  onPick: (item: LibraryItem) => void;
 }) {
   const [shown, setShown] = useState(PAGE);
   const [query, setQuery] = useState("");
@@ -639,7 +671,7 @@ function PastPrompts({
             text={wallPrompt(item).trim()}
             item={item}
             kind={kind}
-            onPick={onPick}
+            onPick={() => onPick(item)}
           />
         ))}
       </PromptScroll>
@@ -858,7 +890,12 @@ export function IdeasButton({
       <PastPrompts
         items={past}
         kind={saveAs}
-        onPick={(text) => ideas.reuse(text)}
+        onPick={(item) =>
+          void fullPrompt(item).then(
+            (text) => ideas.reuse(text),
+            () => toast.error("Could not read the whole prompt"),
+          )
+        }
       />
     ),
     saved: () => (
@@ -896,7 +933,7 @@ export function IdeasButton({
             variant="ghost"
             aria-label="Ideas"
             disabled={ideas.writing}
-            className={COMPOSER_CHIP}
+            className={cn(COMPOSER_CHIP, "create-ideas")}
           >
             <BulbIcon className="size-4" />
             <span data-chip-name={true}>Ideas</span>
@@ -907,7 +944,7 @@ export function IdeasButton({
           aria-label={TITLES[view ?? "home"]}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            focusPrompt(button.current);
+            promptBox(button.current)?.focus();
           }}
           className="hover-scrollbar max-h-(--radix-popover-content-available-height) w-120 overflow-y-auto outline-none"
         >
@@ -927,6 +964,9 @@ export function IdeasButton({
               </button>
             )}
             <p className="text-ui-14 font-medium">{TITLES[view ?? "home"]}</p>
+            {view === "home" && groups && kind !== "edit" && (
+              <SurpriseButton ideas={ideas} groups={groups} />
+            )}
           </div>
           <div key={view} className="create-rise flex min-w-0 flex-col gap-4">
             {views[view ?? "home"]()}
@@ -938,9 +978,6 @@ export function IdeasButton({
 }
 
 const LINE_BUTTON = "h-8 rounded-full px-3 text-ui-13 font-medium";
-
-const focusPrompt = (from: HTMLElement | null) =>
-  from?.closest("form")?.querySelector("textarea")?.focus();
 
 export function IdeasLine({ ideas }: { ideas: Ideas }) {
   const { written } = ideas;
@@ -1002,7 +1039,7 @@ export function IdeasLine({ ideas }: { ideas: Ideas }) {
           variant="ghost"
           className={LINE_BUTTON}
           onClick={(event) => {
-            focusPrompt(event.currentTarget);
+            promptBox(event.currentTarget)?.focus();
             ideas.stop();
           }}
         >
@@ -1025,7 +1062,7 @@ export function IdeasLine({ ideas }: { ideas: Ideas }) {
             variant="ghost"
             className={LINE_BUTTON}
             onClick={(event) => {
-              focusPrompt(event.currentTarget);
+              promptBox(event.currentTarget)?.focus();
               ideas.undo();
             }}
           >

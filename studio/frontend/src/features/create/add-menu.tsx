@@ -18,14 +18,15 @@ import { Popover } from "@/components/ui/popover";
 import type { LibraryItem } from "@/features/library";
 import { cn } from "@/lib/utils";
 
-import { COMPOSER_CHIP, ComposerPopover } from "./composer";
+import { COMPOSER_CHIP, ComposerPopover, promptBox } from "./composer";
 import { PictureGrid } from "./picture-thumbs";
 
 export interface AddChoice {
   id: string;
   label: string;
   icon: IconSvgElement;
-  blocked?: string;
+  /** Text says why; true only dims the row. */
+  blocked?: string | true;
   apart?: boolean;
   file?: { accept: string; onFile: (file: File) => void };
   grid?: {
@@ -60,8 +61,7 @@ export function AddMenu({
   const [gap, setGap] = useState(8);
   const opened = active && choices.find(({ id }) => id === picking);
   const grid = opened ? opened.grid : undefined;
-  const focusPrompt = () =>
-    button.current?.closest("form")?.querySelector("textarea")?.focus();
+  const focusPrompt = () => promptBox(button.current)?.focus();
 
   const pick = ({ id, file, grid }: AddChoice) => {
     if (grid) next.current = id;
@@ -140,7 +140,7 @@ export function AddMenu({
               >
                 <HugeiconsIcon icon={choice.icon} strokeWidth={1.75} />
                 <span className="flex-1 whitespace-nowrap">{choice.label}</span>
-                {choice.blocked && (
+                {typeof choice.blocked === "string" && (
                   <span className="whitespace-nowrap pl-4 text-ui-12 text-muted-foreground">
                     {choice.blocked}
                   </span>

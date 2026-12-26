@@ -56,7 +56,7 @@ function ToolsMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="unsloth-plus-menu sidebar-row-menu create-menu w-56"
+        className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-56"
       >
         {picture &&
           WORKFLOW_TABS.map(

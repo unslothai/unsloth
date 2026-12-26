@@ -16,7 +16,6 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider } from "@/features/chat";
 import {
-  COMPOSER_CHOOSE,
   COMPOSER_INPUT,
   COMPOSER_NOTE,
   COMPOSER_RUN,
@@ -28,7 +27,6 @@ import {
 } from "@/features/create";
 import { formatRelativeShort } from "@/features/hub/lib/format";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
-import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
