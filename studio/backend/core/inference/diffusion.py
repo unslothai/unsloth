@@ -22223,7 +22223,7 @@ class DiffusionBackend:
                 if peak_probe is None and state.speed_deferred:
                     _open_deferred_peak_window(state)
 
-                shown = _shown_pick(state)
+                loaded_pick = _shown_pick(state)
 
                 def _result_so_far() -> dict[str, Any]:
                     result = {
@@ -22231,9 +22231,9 @@ class DiffusionBackend:
                         "seed": int(seed),
                         "seeds": [int(s) for s in per_image_seeds],
                         "negative_prompt": kwargs.get("negative_prompt") or None,
-                        "repo_id": shown["display_repo_id"] or shown["repo_id"],
-                        "model_kind": shown["model_kind"],
-                        "gguf_filename": shown["gguf_filename"],
+                        "repo_id": loaded_pick["display_repo_id"] or loaded_pick["repo_id"],
+                        "model_kind": loaded_pick["model_kind"],
+                        "gguf_filename": loaded_pick["gguf_filename"],
                         "transformer_quant": _reported_transformer_quant(state),
                         "text_encoder_quant": state.text_encoder_quant,
                         "memory_mode": state.memory_mode,
