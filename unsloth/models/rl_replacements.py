@@ -10195,6 +10195,30 @@ def kto_trainer_align_completion_logps(function_name, function):
 RL_FUNCTIONS["kto_trainer"].append(kto_trainer_align_completion_logps)
 
 
+# Backport TRL #7707 before neighbouring answers become KTO's KL pairs.
+def kto_trainer_shuffle_rows_once(function_name, function):
+    if "dataset.shuffle(" in function:
+        return function
+    if function_name == "__init__":
+        shuffle = "train_dataset = train_dataset.shuffle(seed = args.seed)"
+    elif function_name == "_prepare_dataset":
+        shuffle = (
+            'if dataset_name == "train" and isinstance(dataset, Dataset): '
+            "dataset = dataset.shuffle(seed = args.seed)"
+        )
+    else:
+        return function
+    return re.sub(
+        r"(?m)^([ \t]+)if self\.calculate_KL:",
+        rf"\g<1>{shuffle}\n\g<0>",
+        function,
+        count = 1,
+    )
+
+
+RL_FUNCTIONS["kto_trainer"].append(kto_trainer_shuffle_rows_once)
+
+
 def grpo_trainer_fix_batch_size(RLTrainer_source, RLConfig_source):
     if "divisible by the number of generations" not in RLTrainer_source:
         return ""
