@@ -288,7 +288,13 @@ from ._custom_dtype import cast_mixed_linear_inputs, resolve_dtype, trusted_cust
 from ._mamba_lora import patch_mamba_fused_lora
 from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
-from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
+from . import (
+    _decode_graphs,
+    _generic_decode_graphs,
+    _flex_decode,
+    _decode_row_compaction,
+    _prompt_compile,
+)
 from .inkling2 import inkling2_owns_modelopt_quantization
 from .inkling2_default_load import inkling2_nf4_experts_only
 from .inkling2_packed import convert_inkling2_packed_experts_to_nf4
@@ -3058,11 +3064,13 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL); skip it when the caller passed a cache.
         if _caller_cache is None and not rejects_cache_fields:
             _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
+        prompt_pass = _prompt_compile.PromptPass(self, input_ids, kwargs)
         try:
             with (
                 _get_inference_mode_context_manager(self),
                 autocaster,
                 _lora_fold_generate(self, args, kwargs),
+                prompt_pass,
             ):
                 return self._old_generate(*args, **kwargs)
         except torch.cuda.OutOfMemoryError:
@@ -3077,6 +3085,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 _get_inference_mode_context_manager(self),
                 autocaster,
                 _lora_fold_generate(self, args, kwargs, retry = True),
+                prompt_pass,
             ):
                 return self._old_generate(*args, **kwargs)
         finally:
@@ -3166,6 +3175,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         _set_generate_param(kwargs, "compile_config", compile_config)
 
     decode_scope = _CompileDecodeOnRepeat(self) if compile_decode else contextlib.nullcontext()
+    prompt_pass = _prompt_compile.PromptPass(self, input_ids, kwargs)
 
     def _eager_scope():
         return _EagerDecodeSteps(self) if _eager_decodes(self) else contextlib.nullcontext()
@@ -3190,6 +3200,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             autocaster,
             # retry: the eager redo after an OOM runs unfolded.
             _lora_fold_generate(self, args, kwargs, retry = retry),
+            prompt_pass,
         ):
             out = self._old_generate(*args, **kwargs)
             if isinstance(scope, _GraphDecodeSteps):
