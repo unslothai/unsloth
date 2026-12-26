@@ -111,10 +111,12 @@ from .diffusion_families import (
 )
 from .diffusion_compat import (
     assert_flux2_pick_compatible,
+    klein_base_for_pick,
     assert_flux3_pick_compatible,
     assert_pick_is_not_speech,
     flux2_pick_mismatch,
     flux3_pick_mismatch,
+    single_file_pick_refusal,
     speech_pick_refusal,
 )
 from .diffusion_device import (
@@ -632,6 +634,7 @@ from . import diffusion_sd_controls as sd_controls_mod
 from .diffusion_single_file_converters import (
     CONVERTERS as _ORIGINAL_LAYOUT_CONVERTERS,
     load_original_layout_transformer,
+    reads_saved_names,
 )
 from .diffusion_text_length import (
     IDEOGRAM4_COMFY_GUIDANCE,
@@ -2689,32 +2692,16 @@ def _component_pins_fp32(folder: Path, load_dtype: Any) -> tuple[str, ...]:
     )
 
 
-def _install_gguf_prefix_strip(transformer_cls: Any, logger: Any) -> None:
-    """Strips sd.cpp GGUFs' model.diffusion_model. prefix, since diffusers handles it inconsistently."""
+def _install_saved_names(transformer_cls: Any, logger: Any) -> None:
     try:
         from diffusers.loaders import single_file_model as sfm
 
-        entry = sfm.SINGLE_FILE_LOADABLE_CLASSES.get(
-            getattr(transformer_cls, "__name__", str(transformer_cls))
-        )
-        if not isinstance(entry, dict):
-            return
-        original = entry.get("checkpoint_mapping_fn")
-        if not callable(original) or getattr(original, "_unsloth_prefix_strip", False):
-            return
-        prefix = "model.diffusion_model."
-
-        def _stripped_mapping_fn(checkpoint = None, **kwargs):
-            checkpoint = {
-                (key[len(prefix) :] if key.startswith(prefix) else key): value
-                for key, value in (checkpoint or {}).items()
-            }
-            return original(checkpoint = checkpoint, **kwargs)
-
-        _stripped_mapping_fn._unsloth_prefix_strip = True
-        entry["checkpoint_mapping_fn"] = _stripped_mapping_fn
+        name = getattr(transformer_cls, "__name__", str(transformer_cls))
+        entry = sfm.SINGLE_FILE_LOADABLE_CLASSES.get(name)
+        if isinstance(entry, dict) and callable(entry.get("checkpoint_mapping_fn")):
+            entry["checkpoint_mapping_fn"] = reads_saved_names(name, entry["checkpoint_mapping_fn"])
     except Exception as exc:  # noqa: BLE001 - loader-compat shim only, never fail the load
-        logger.warning("diffusion.gguf: prefix-strip shim not installed: %s", exc)
+        logger.warning("diffusion.single_file: saved-names shim not installed: %s", exc)
 
 
 def _qwen_image_21_checkpoint_to_diffusers(checkpoint = None, **kwargs):
@@ -3468,6 +3455,41 @@ def _layer_split_expected(
     except Exception:  # noqa: BLE001 - the one-card plan decides
         return False
     return getattr(preview, "layer_split", None) is not None
+
+
+def _note_measured_seeds(pipe: Any, fam: Any, target: Any) -> None:
+    pipe._unsloth_phase_seeds = (
+        _calibrated_activation(fam, target, unpriced_references_ok = True) is not None
+    )
+    pipe._unsloth_dense_tier_seeds = _measured_target(target)
+    from .diffusion_rocm_discrete import rocm_native_int8_seed_ok
+
+    pipe._unsloth_rocm_native_int8_seed = rocm_native_int8_seed_ok(fam, target)
+    pipe._unsloth_unpriced_references = _references_unpriced(fam)
+    pipe._unsloth_peak_expects_cfg = bool(getattr(fam, "uses_negative_prompt", False))
+
+
+def _cut_expected(pipe: Any, plan: Any, fam: Any, target: Any, refine: Any, speed: str) -> bool:
+    """Measured ``_layer_split_expected``: a cut or whole answer is noted on the pipe for the placement to keep to."""
+    from .diffusion_multigpu import SET_UP_FOR_CUT_ATTR
+
+    pipe.__dict__.pop(SET_UP_FOR_CUT_ATTR, None)
+    if not _layer_split_expected(pipe, plan, refine):
+        return False
+    try:
+        _note_measured_seeds(pipe, fam, target)
+        measured = refine_plan_from_loaded_weights(
+            pipe, plan, family = fam.name, speed_mode = speed, attention = "native", graphs = "on"
+        )
+        placed = refine_plan_for_multigpu(pipe, measured, None)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.multigpu: the measured split preview was skipped (%s)", exc)
+        return True
+    cut = getattr(placed, "layer_split", None) is not None
+    if not cut and placed.offload_policy == OFFLOAD_NONE:
+        return True
+    pipe.__dict__[SET_UP_FOR_CUT_ATTR] = cut
+    return cut
 
 
 def _companion_split_expected(
@@ -5786,7 +5808,12 @@ def _single_file_plain_fp8_native(fam: Any, *, lora: bool = False) -> bool:
 
     if (os.environ.get(PLAIN_FP8_ENV) or "").strip().lower() not in ("1", "on", "true", "yes"):
         return False
-    if lora or getattr(fam, "single_file_is_pipeline", False) or is_anima_family(fam):
+    return not lora and _single_file_widens_plain_fp8(fam)
+
+
+def _single_file_widens_plain_fp8(fam: Any) -> bool:
+    """Only from_single_file widens; the other loaders keep FP8 stored when RAM is short."""
+    if fam is None or getattr(fam, "single_file_is_pipeline", False) or is_anima_family(fam):
         return False
     try:
         import diffusers
@@ -5794,6 +5821,23 @@ def _single_file_plain_fp8_native(fam: Any, *, lora: bool = False) -> bool:
     except Exception:  # noqa: BLE001 -- no class: the generic load decides
         return False
     return hasattr(cls, "from_single_file") and cls.__name__ != "Krea2Transformer2DModel"
+
+
+def _single_file_refusal(
+    fam: Any,
+    repo_id: str,
+    filename: Optional[str],
+    hf_token: Any,
+    allow_network: bool = True,
+) -> Optional[str]:
+    return single_file_pick_refusal(
+        repo_id,
+        filename,
+        hf_token,
+        allow_network,
+        widens_plain_fp8 = _single_file_widens_plain_fp8(fam)
+        and not _single_file_plain_fp8_native(fam),
+    )
 
 
 def _comfy_keep_fp32_pricing(fam: Any, target: Any) -> dict:
@@ -6173,7 +6217,9 @@ def _zimage_rows_spread(pipe: Any, guided: bool = True) -> bool:
         return False
     try:
         from . import diffusion_multigpu as mg
-        if mg.is_split(pipe):
+
+        # an encoder parked on the other card leaves every denoiser block on the primary
+        if mg.is_split(pipe) and not mg.parked_components(pipe):
             return True
         if mg._CFG_ROUTERS.get(pipe) is None:
             return False
@@ -7142,6 +7188,10 @@ class DiffusionBackend:
         if model_kind != "pipeline" and not (base_repo or "").strip() and fam is not None:
             # On the family default, the int8 gate would check the wrong encoder for a FLUX.2 Klein 9B pick.
             base_repo = named_variant_base(fam, repo_id, gguf_filename) or base_repo
+            if repo_id:
+                base_repo = klein_base_for_pick(
+                    fam, base_repo, repo_id, gguf_filename, allow_network = False
+                )
         with diffusion_device_scope(gpu_ordinal):
             target = self._target_for_ordinal(fam, gpu_ordinal)
             return self._assert_precision_for_target(
@@ -8177,8 +8227,18 @@ class DiffusionBackend:
                 f"'{repo_id}' hosts pre-quantised checkpoints for {shown}; it is not a pipeline to pick "
                 f"directly. Pick {shown} and set {' and '.join(knobs) or 'a precision'} instead."
             )
+        # Ahead of the per-format refusals, which would each advise the other format.
+        if kind in ("gguf", "single_file") and fam.pipeline_only:
+            raise ValueError(
+                f"'{fam.name}' loads only as a full diffusers pipeline, not from a single-file or GGUF "
+                f"checkpoint; select the pipeline repo ({fam.base_repo})."
+            )
         # Imported here: the router imports this module's siblings.
-        from .diffusion_engine_router import family_buildable_here
+        from .diffusion_engine_router import (
+            NativePackageMissing,
+            family_buildable_here,
+            native_package_refusal,
+        )
 
         if kind == "single_file" and not getattr(fam, "single_file_loadable", True):
             raise ValueError(
@@ -8195,6 +8255,9 @@ class DiffusionBackend:
                 and not family_buildable_here(fam, model_kind = kind, gguf_filename = gguf_filename)
             )
         ):
+            missing = native_package_refusal(fam, model_kind = kind)
+            if missing is not None:
+                raise NativePackageMissing(missing)
             first_build = _NATIVE_ONLY_FIRST_BUILD.get(fam.name, "a current upstream build")
             raise ValueError(
                 f"'{fam.name}' runs a {'GGUF' if kind == 'gguf' else 'single-file'} transformer only on the native "
@@ -8226,12 +8289,6 @@ class DiffusionBackend:
         if kind == "gguf" and not fam.gguf_loadable:
             raise ValueError(
                 f"'{fam.name}' GGUF files are not supported yet; load its .safetensors single file instead."
-            )
-        if kind in ("gguf", "single_file") and fam.pipeline_only:
-            raise ValueError(
-                f"'{fam.name}' loads only as a full diffusers pipeline (it assembles "
-                f"multiple transformers), not from a single-file or GGUF checkpoint; "
-                f"select the pipeline repo."
             )
         # Non-GGUF loads deserialise weights, so they are repo-gated except a lone .safetensors file.
         if kind != "gguf" and not single_file_load_allowed(
@@ -8378,6 +8435,9 @@ class DiffusionBackend:
         # FLUX.2 size check, before teardown: needs the UPSTREAM base, as size tables key on vendor ids; fails open.
         assert_flux2_pick_compatible(fam, repo_id, gguf_filename, base, hf_token)
         assert_flux3_pick_compatible(fam, repo_id, gguf_filename, hf_token)
+        refusal = _single_file_refusal(fam, repo_id, gguf_filename, hf_token, allow_network)
+        if refusal:
+            raise ValueError(refusal)
         # A speech GGUF beside a denoiser is detected as the denoiser's family; cache-only without allow_network.
         assert_pick_is_not_speech(repo_id, gguf_filename, hf_token, allow_network)
 
@@ -9278,6 +9338,15 @@ class DiffusionBackend:
                 kwargs.get("hf_token"),
                 allow_network = not local_files_only,
             )
+            refusal = _single_file_refusal(
+                fam,
+                kwargs["repo_id"],
+                kwargs.get("gguf_filename"),
+                kwargs.get("hf_token"),
+                not local_files_only,
+            )
+            if refusal:
+                raise ValueError(refusal)
             assert_pick_is_not_speech(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -11170,6 +11239,7 @@ class DiffusionBackend:
         incompatible = (
             flux2_pick_mismatch(fam, repo_id, gguf_filename, base, hf_token)
             or flux3_pick_mismatch(fam, repo_id, gguf_filename, hf_token)
+            or _single_file_refusal(fam, repo_id, gguf_filename, hf_token)
             or speech_pick_refusal(repo_id, gguf_filename, hf_token)
         )
         component_overrides = None
@@ -14882,6 +14952,7 @@ class DiffusionBackend:
                             }
                             # Before the prefix shim, which cannot wrap an unregistered class.
                             _register_unregistered_single_file_classes(logger)
+                            _install_saved_names(transformer_cls, logger)
                             if kind == "gguf":
                                 # diffusers' table lacks IQ1 / IQ2 / IQ3 and would refuse the file.
                                 install_lowbit_iq(logger)
@@ -14890,8 +14961,6 @@ class DiffusionBackend:
                                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                                     compute_dtype = dtype
                                 )
-                                # sd.cpp GGUFs prefix tensors with model.diffusion_model.; the converters reject it.
-                                _install_gguf_prefix_strip(transformer_cls, logger)
                                 _install_gguf_dim_restore(logger)
                             anima_conditioner = None
                             if is_anima_family(fam):
@@ -15601,7 +15670,10 @@ class DiffusionBackend:
                         fam.name,
                     )
                     split_refine = _SplitPreviewRefine()
-                    split_expected = _layer_split_expected(pipe, plan, split_refine)
+                    split_speed = effective_speed if effective_speed != SPEED_OFF else SPEED_DEFAULT
+                    split_expected = _cut_expected(
+                        pipe, plan, fam, target, split_refine, split_speed
+                    )
                     # A torchao (or torchao-free resident) int8 DiT compiles where it can.
                     if (comfy_compile or pipeline_seed_scheme is not None) and _has_active_lora(
                         loras
@@ -15642,6 +15714,9 @@ class DiffusionBackend:
                                 len(baked),
                                 "ComfyUI-quantized" if comfy_compile else "hosted int8",
                             )
+                        split_expected = _cut_expected(
+                            pipe, plan, fam, target, split_refine, split_speed
+                        )
                     quant_forces_compile = (
                         transformer_quant_engaged is not None or comfy_compile
                     ) and (
@@ -16242,24 +16317,13 @@ class DiffusionBackend:
                         # unpriceable adapters: a build the key cannot name; priced ones' renders still record nothing
                         peak_model = "unknown"
                     try:
-                        pipe._unsloth_phase_seeds = (
-                            _calibrated_activation(fam, target, unpriced_references_ok = True)
-                            is not None
-                        )
-                        pipe._unsloth_dense_tier_seeds = _measured_target(target)
-                        from .diffusion_rocm_discrete import rocm_native_int8_seed_ok
-
-                        pipe._unsloth_rocm_native_int8_seed = rocm_native_int8_seed_ok(fam, target)
+                        _note_measured_seeds(pipe, fam, target)
                         if pipe._unsloth_rocm_native_int8_seed:
                             logger.info(
                                 "diffusion.memory: the measured native int8 seed may place %s on this discrete "
                                 "ROCm card (UNSLOTH_ROCM_DISCRETE_AUTO_INT8=0 keeps the learned peak only)",
                                 fam.name,
                             )
-                        pipe._unsloth_unpriced_references = _references_unpriced(fam)
-                        pipe._unsloth_peak_expects_cfg = bool(
-                            getattr(fam, "uses_negative_prompt", False)
-                        )
                     except Exception:  # noqa: BLE001
                         pass
                     peak_vae = planned_vae_saver_tag(pipe, plan)
@@ -24277,6 +24341,8 @@ def _resolve_base_repo(
                 _CHECKPOINT_BASES.pop(next(iter(_CHECKPOINT_BASES)))
     # Returns the UPSTREAM id; the swap happens at the fetch sites only.
     resolved = resolve_base_repo(fam, base)
+    if not (base_repo or "").strip():
+        resolved = klein_base_for_pick(fam, resolved, repo_id, gguf_filename, hf_token)
     _remember_companion_base(repo_id, resolved)
     return resolved
 

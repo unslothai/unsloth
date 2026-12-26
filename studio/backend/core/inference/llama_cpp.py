@@ -701,6 +701,7 @@ from core.inference.tool_call_parser import (
     is_reprompt_repeat as _is_reprompt_repeat,
     is_reprompt_restatement as _is_reprompt_restatement,
     is_short_intent_without_action as _is_short_intent_without_action,
+    no_answer_message,
     continue_after_length_message as _continue_after_length_message,
     repeated_result_message as _repeated_result_message,
     starved_result_message as _starved_result_message,
@@ -3857,10 +3858,6 @@ _CALLS_TAKEN_BACK = "calls_taken_back"
 _CONTINUE_AFTER_LENGTH_STATUS = "Continuing after a long thought..."
 _CONTINUE_TRUNCATED_ANSWER_STATUS = "Continuing the answer..."
 _CONTINUE_CUT_CALL_STATUS = "Continuing the tool call..."
-_FINAL_ANSWER_TOOL_LIMIT_MESSAGE = (
-    "The model asked for another tool after its tools ran out, so it gave no answer. "
-    "Ask again, or raise Max Tool Calls Per Message if it hit that limit."
-)
 # The route display strip only hides a whole opener literal, so a partial one is held here.
 _FINAL_ANSWER_CALL_OPENERS = (
     "<tool_call>",
@@ -6936,6 +6933,9 @@ _CPU_AUTO_RAM_SHARE = 0.5
 _CPU_FILE_CACHE_MARGIN_MIB = 512
 # Serving slots are cut only below this context: chats sharing a slot read their prompts again.
 _CPU_AUTO_SLOT_CUT_CTX = 16384
+# Below this, more than two slots are cut only if that at least doubles the context: four chats on two slots run far slower.
+_CPU_AUTO_MANY_SLOTS_CTX = 32768
+_CPU_MANY_SLOTS_NEED_CTX_ENV = "UNSLOTH_CPU_MANY_SLOTS_NEED_CTX"
 # A checkpoint count the user chose costs no context below this.
 _CPU_CHOSEN_CKPT_MIN_CTX = 32768
 
@@ -13269,6 +13269,7 @@ def _vulkan_launch_is_nvidia_only(
 # Lookup table on disk: read prompt rows ahead; whole table once when idle, if table + 4 GiB RAM is available.
 _LAZY_LOOKAHEAD_ENV = "LLAMA_LAZY_LOOKAHEAD"
 _LAZY_READ_ONCE_ENV = "LLAMA_LAZY_READ_ONCE"
+_LAZY_READ_ONCE_SPARE_MIB = 4096
 _LAZY_TABLE_READ_SWITCH_ENV = "UNSLOTH_LOOKUP_TABLE_READ_AHEAD"
 
 
@@ -15853,7 +15854,10 @@ class _PinOptIn:
     markers: tuple = ()
     hip_archs: frozenset = frozenset()
     cuda_sms: frozenset = frozenset()
+    # Host link (GB/s) of the launch's single NVIDIA GPU; unknown = off.
     min_link_gbps: Optional[float] = None
+    max_link_gbps: Optional[float] = None
+    table_in_ram: bool = False
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
 
@@ -17062,6 +17066,32 @@ def _qwen4_16gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# PCIe 3 x8 and 4 x4 are 7.88 GB/s, PCIe 3 x16 and 4 x8 15.75.
+_SLOW_LINK_MAX_GBPS = 9.0
+# Batch 16384 left 175 MiB VRAM free. llama.cpp's defaults for the last two (1, 400) changed replies and left 223 MiB.
+_ONE_PASS_SETS = (
+    ("LLAMA_SERVER_CKPT_INCALL", "1"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    ("LLAMA_MOE_LAYER_MAJOR_BATCH", "12288"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "480"),
+)
+
+
+def _qwen4_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+        and _extra_args_requests_mtp(cmd, env)
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _ONE_PASS_SETS)))
+    )
+
+
 def _moe_cache_near_compute(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "0").strip() in ("", "0")
 
@@ -17964,6 +17994,21 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         hip_archs = frozenset({"gfx1200"}),
     ),
+    # llama.cpp#896: experts outside the cache upload once per 12288 tokens, not 4096. RTX 40 is untimed with the table in RAM.
+    _PinOptIn(
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        "UNSLOTH_MOE_PROMPT_ONE_PASS",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_one_pass_prompts,
+        host = _x86_64_linux,
+        value = "auto",
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = _ONE_PASS_SETS,
+        cuda_sms = frozenset({120}),
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+        table_in_ram = True,
+    ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
         "UNSLOTH_MOE_PROMPT_CHAIN",
@@ -18691,6 +18736,7 @@ def _pin_opt_in_env(
     hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
     cuda_sm: Union[Optional[int], Callable[[], Optional[int]]] = None,
     link_gbps: Union[Optional[float], Callable[[], Optional[float]]] = None,
+    table_in_ram: Union[bool, Callable[[], bool]] = False,
 ) -> list:
     binary = binary or (cmd[0] if cmd else None)
     if not architecture or not binary:
@@ -18758,9 +18804,13 @@ def _pin_opt_in_env(
                 sm = cuda_sm() if callable(cuda_sm) else cuda_sm
                 if sm not in row.cuda_sms:
                     continue
-            if switch != "on" and row.min_link_gbps is not None:
+            if switch != "on" and (row.min_link_gbps or row.max_link_gbps):
                 link = link_gbps() if callable(link_gbps) else link_gbps
-                if link is None or link < row.min_link_gbps:
+                lo, hi = row.min_link_gbps or 0.0, row.max_link_gbps or math.inf
+                if link is None or not lo <= link <= hi:
+                    continue
+            if switch != "on" and row.table_in_ram:
+                if not (table_in_ram() if callable(table_in_ram) else table_in_ram):
                     continue
             if row.cpu_only and not (_args_keep_target_on_cpu(cmd, env) or _weights_on_cpu()):
                 continue
@@ -42953,6 +43003,18 @@ class LlamaCppBackend:
         )
         return kept if moved else None
 
+    def _lookup_table_in_ram(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+        if _effective_lazy_mode(cmd, env) == "off":
+            return True
+        scan = self._gguf_tensor_scan(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        available = self._host_ram_budget_mib()
+        if scan is None or available is None or env.get(_LAZY_READ_ONCE_ENV) != "1":
+            return False
+        architecture, named, experts = scan
+        table = _lazy_read_bytes(architecture, named, "auto")
+        spare = (_LAZY_READ_ONCE_SPARE_MIB + _HOST_RAM_HEADROOM_MIB) * 1024 * 1024
+        return available * 1024 * 1024 >= experts + table + spare
+
     def _pin_opt_in_spawn_env(
         self,
         cmd: Sequence[str],
@@ -43042,6 +43104,7 @@ class LlamaCppBackend:
             hip_arch = _pin_hip_arch,
             cuda_sm = _pin_cuda_sm,
             link_gbps = _pin_link_gbps,
+            table_in_ram = lambda: self._lookup_table_in_ram(cmd, env),
         )
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None
@@ -51693,12 +51756,21 @@ class LlamaCppBackend:
                             and _extra_args_n_parallel(extra_args, env = {}) is None
                         ):
                             _cpu_slots_before = _cpu_slots = n_parallel
+                            _many_slots_ctx = (
+                                _CPU_AUTO_SLOT_CUT_CTX
+                                if _moe_switch(_CPU_MANY_SLOTS_NEED_CTX_ENV) == "off"
+                                else _CPU_AUTO_MANY_SLOTS_CTX
+                            )
                             for _s in _reasoning_floor_slot_steps(n_parallel):
-                                if _cpu_ctx >= min(effective_ctx, _CPU_AUTO_SLOT_CUT_CTX):
+                                _cut_ctx = _many_slots_ctx if _s >= 2 else _CPU_AUTO_SLOT_CUT_CTX
+                                if _cpu_ctx >= min(effective_ctx, _cut_ctx):
                                     break
+                                _short = _cpu_ctx < min(effective_ctx, _CPU_AUTO_SLOT_CUT_CTX)
                                 _set_floor_slots(_s)
                                 _cpu_ctx_cut = _cpu_ctx_with_checkpoints()
-                                if _cpu_ctx_cut > _cpu_ctx:
+                                if _cpu_ctx_cut > _cpu_ctx and (
+                                    _short or _cpu_ctx_cut >= 2 * _cpu_ctx
+                                ):
                                     _cpu_slots, _cpu_ctx = _s, _cpu_ctx_cut
                             _set_floor_slots(_cpu_slots)
                             if _cpu_slots < _cpu_slots_before:
@@ -74751,7 +74823,10 @@ class LlamaCppBackend:
                         if _answer_is_call_only(answer_text):
                             # Its own segment: the shown snapshot may hold an unclosed call that would swallow this.
                             yield {"type": "status", "text": "", "new_pass": True}
-                            _last_emitted = _FINAL_ANSWER_TOOL_LIMIT_MESSAGE
+                            _last_emitted = no_answer_message(
+                                limit_reached = _append_budget_exhausted_nudge,
+                                stopped = tool_controller.force_final_answer,
+                            )
                             yield {"type": "content", "text": _last_emitted}
                         _cut = _quote_cut_event(
                             reasoning_text,

@@ -222,6 +222,11 @@ def gguf_outgrows_torch(
                 return False
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))
+        if not (base_repo or "").strip():
+            from core.inference.diffusion_compat import klein_base_for_pick
+            base = klein_base_for_pick(
+                fam, base, repo_id, gguf_filename, hf_token, allow_network = allow_network
+            )
         best = None if target.backend == "mps" else apu_memory_at_best(target, gpu_ordinal)
         if target.backend != "mps" and best is None:
             return False
