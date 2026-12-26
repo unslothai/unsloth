@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Graph decode KV growth and non-current-GPU capture, each bitwise equal to eager."""
+import contextlib
 
 import pytest
 
@@ -9,13 +9,18 @@ import unsloth  # noqa: F401  (must precede transformers)
 from unsloth import FastLanguageModel
 import torch
 from real_accelerator import has_real_cuda
+from transformers import AutoModelForCausalLM, LogitsProcessor, LogitsProcessorList
 from transformers import StoppingCriteria, StoppingCriteriaList
 
 import unsloth.models._decode_graphs as G
+from tests.test_decode_cuda_graphs import same_length
 
 cuda = pytest.mark.skipif(not has_real_cuda(), reason = "CUDA only")
 MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 PROMPTS = ["Once upon a time there was", "The capital of France is Paris and"] * 4
+BITWISE = pytest.mark.parametrize(
+    "padded", [False, True], ids = ["no padding", "padding, own kernel off"]
+)
 
 
 class _StopAfter(StoppingCriteria):
@@ -38,6 +43,19 @@ def _load(device = 0):
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     return model, tok
+
+
+def _bitwise_batch(
+    tok,
+    padded,
+    monkeypatch,
+    device = "cuda",
+):
+    if padded:
+        monkeypatch.setattr(G, "PADDED_GRAPH", False)
+    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to(device)
+    assert bool((enc.attention_mask == 0).any())
+    return enc if padded else same_length(enc)
 
 
 def _run(
@@ -91,9 +109,10 @@ def _run(
 
 
 @cuda
-def test_early_stop_does_not_hold_max_new_tokens(monkeypatch):
+@BITWISE
+def test_early_stop_does_not_hold_max_new_tokens(padded, monkeypatch):
     model, tok = _load()
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
+    enc = _bitwise_batch(tok, padded, monkeypatch)
     ids_e, logits_e, _, _ = _run(model, tok, enc, False, monkeypatch, 32768, stop = 20)
     ids_g, logits_g, rows, delta = _run(model, tok, enc, True, monkeypatch, 32768, stop = 20)
     assert torch.equal(ids_e, ids_g) and torch.equal(logits_e, logits_g)
@@ -102,9 +121,10 @@ def test_early_stop_does_not_hold_max_new_tokens(monkeypatch):
 
 
 @cuda
-def test_long_rollout_grows_and_stays_bitwise(monkeypatch):
+@BITWISE
+def test_long_rollout_grows_and_stays_bitwise(padded, monkeypatch):
     model, tok = _load()
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda")
+    enc = _bitwise_batch(tok, padded, monkeypatch)
     new = 1500
     ids_e, logits_e, _, _ = _run(model, tok, enc, False, monkeypatch, new, min_new = new)
     ids_g, logits_g, _, delta = _run(model, tok, enc, True, monkeypatch, new, min_new = new)
@@ -211,13 +231,68 @@ def test_eager_growth_does_not_replay_a_retained_graph(monkeypatch):
         G.release(model)
 
 
+class _Force(LogitsProcessor):
+    def __init__(self, tokens, reference):
+        self.tokens, self.reference, self.errors = tokens, reference, []
+
+    def __call__(self, input_ids, scores):
+        t = len(self.errors)
+        want = self.reference[:, t]
+        self.errors.append((scores.float() - want).norm(dim = -1) / want.norm(dim = -1))
+        return torch.full_like(scores, float("-inf")).scatter_(1, self.tokens[:, t : t + 1], 0.0)
+
+
+@cuda
+def test_padded_long_rollout_is_as_close_to_float32_as_without_graphs(monkeypatch):
+    model, tok = _load()
+    enc = tok(PROMPTS[:2], return_tensors = "pt", padding = True).to("cuda")
+    assert bool((enc.attention_mask == 0).any())
+    new, prompt = 1200, enc.input_ids.shape[1]
+    tokens = torch.randint(10, 1000, (2, new), generator = torch.Generator().manual_seed(0)).cuda()
+    exact = AutoModelForCausalLM.from_pretrained(MODEL, dtype = torch.float32).cuda().eval()
+    with torch.no_grad():
+        mask = torch.cat([enc.attention_mask, torch.ones_like(tokens)], 1)
+        reference = exact(
+            input_ids = torch.cat([enc.input_ids, tokens], 1), attention_mask = mask,
+            position_ids = (mask.cumsum(-1) - 1).clamp(min = 0), use_cache = False,
+        ).logits[:, prompt - 1 : -1].float()  # fmt: skip
+
+    def errors(graphs):
+        monkeypatch.delenv("UNSLOTH_DECODE_CUDA_GRAPHS", raising = False)
+        monkeypatch.setattr(G, "ENABLED", None if graphs else False)
+        force = _Force(tokens, reference)
+        before = dict(G.stats(model))
+        with G.rl_generation() if graphs else contextlib.nullcontext():
+            model.generate(
+                **enc, max_new_tokens = new, do_sample = False,
+                pad_token_id = tok.pad_token_id, logits_processor = LogitsProcessorList([force]),
+            )  # fmt: skip
+        after = G.stats(model)
+        G.release(model)
+        return torch.stack(force.errors, 1), {
+            k: after.get(k, 0) - before.get(k, 0) for k in ("captures", "replays")
+        }, after.get("padded_off")  # fmt: skip
+
+    eager, delta, _ = errors(False)
+    assert delta["replays"] == 0, delta
+    graph, delta, padded_off = errors(True)
+    assert (
+        padded_off is None and 2 <= delta["captures"] <= 4 and delta["replays"] >= new - 10
+    ), delta
+    # By position: the cache grows after about 512 and 1024 new tokens.
+    for start in range(0, new, 200):
+        ours, plain = (float(x[:, start : start + 200].mean()) for x in (graph, eager))
+        assert ours < 1.5 * plain + 1e-4, (start, ours, plain)
+
+
 @pytest.mark.skipif(
     not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs 2 CUDA GPUs"
 )
-def test_model_on_a_non_current_gpu_replays(monkeypatch):
+@BITWISE
+def test_model_on_a_non_current_gpu_replays(padded, monkeypatch):
     torch.cuda.set_device(0)
     model, tok = _load(device = 1)
-    enc = tok(PROMPTS, return_tensors = "pt", padding = True).to("cuda:1")
+    enc = _bitwise_batch(tok, padded, monkeypatch, "cuda:1")
     assert torch.cuda.current_device() == 0
     ids_e, logits_e, _, _ = _run(model, tok, enc, False, monkeypatch, 48, min_new = 48)
     ids_g, logits_g, _, delta = _run(model, tok, enc, True, monkeypatch, 48, min_new = 48)

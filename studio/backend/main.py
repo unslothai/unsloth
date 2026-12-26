@@ -118,6 +118,14 @@ if sys.platform == "win32":
 
     let_mcp_run_without_pywin32()
 
+    # Pictures, search and tokenizing run in this process, and Studio often has no visible window.
+    from utils.windows_power import full_speed_without_window
+
+    full_speed_without_window()
+else:
+    from utils.subprocess_compat import run_without_science_packages
+    run_without_science_packages()
+
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()
 _system_gpu_cache: Optional[tuple[float, tuple[dict[str, Any], dict[str, Any]]]] = None
@@ -439,6 +447,11 @@ from utils.hub_settings import apply_hub_settings as _apply_hub_settings
 
 _apply_hub_settings()
 del _apply_hub_settings
+
+from utils.hub_http_timeout import install as _bound_hub_reads
+
+_bound_hub_reads()
+del _bound_hub_reads
 
 from utils.security.hub_data_files import install as _guard_hub_data_files
 
@@ -1629,6 +1642,7 @@ _SWAGGER_INIT_TAG = _re.compile(r"<script>(?=\s*const ui = SwaggerUIBundle)")
 _OAUTH2_REDIRECT_TAG = _re.compile(r"<script>")
 
 
+# Only the page's own inline script gets the nonce, never an injected one.
 def _nonced_docs_response(html: str, *, tag: "_re.Pattern[str]") -> HTMLResponse:
     nonce = _secrets_for_docs.token_urlsafe(16)
     nonced, replaced = tag.subn(f'<script nonce="{nonce}">', html, count = 1)
@@ -2303,6 +2317,7 @@ app.add_middleware(
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
         "X-Unsloth-Refusal",
+        "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
         "X-Unsloth-Monitor-ID",
         "Retry-After",
@@ -2745,9 +2760,14 @@ async def health_check(request: Request, detect_hardware: bool = False):
 
 
 @app.get("/api/studio/install-source")
-def studio_install_source(_current_subject: str = Depends(get_current_subject)):
+def studio_install_source(
+    _current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
     """Return source-aware install metadata without remote update checks."""
-    return get_studio_install_source_status(UNSLOTH_VERSION)
+    return redact_inventory_host_paths(
+        get_studio_install_source_status(UNSLOTH_VERSION), via_api_key = via_api_key
+    )
 
 
 @app.get("/api/studio/update-status")
@@ -3847,6 +3867,7 @@ def _host_header_is_colab_proxy(host_header: Optional[str]) -> bool:
     return host.endswith(_COLAB_PROXY_HOST_SUFFIXES)
 
 
+# Bootstrap injection is allowed only through Colab's single-user notebook proxy.
 def _is_colab_notebook_request(request: Request) -> bool:
     for header in _PROXIED_CLIENT_HEADERS:
         if header in _COLAB_TOLERATED_PROXY_HEADERS:

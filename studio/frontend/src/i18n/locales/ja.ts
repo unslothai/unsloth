@@ -110,6 +110,7 @@ export const ja = {
     revealFolder: "フォルダに表示",
     pathCopied: "パスをコピーしました",
     contentsCopied: "内容をコピーしました",
+    versionNotKept: "この回答の {name} は保存されていません。これは現在プロジェクトのフォルダーにあるものです。",
     openFailed: "{name} を開けませんでした。",
     revealFailed: "{name} をフォルダに表示できませんでした。",
   },
@@ -3797,6 +3798,7 @@ export const ja = {
             matplotlib: "Matplotlibフォントキャッシュ",
             vllm: "vLLMキャッシュ",
             unslothCompiled: "Unslothのコンパイル済みモジュール",
+            mlxDiffusion: "Mac向けに変換した画像モデル",
             hfXet: "Hugging Face転送キャッシュ",
             hfAssets: "Hugging Faceアセットキャッシュ",
             hfDatasets: "Hugging Faceデータセットキャッシュ",
@@ -4196,6 +4198,8 @@ export const ja = {
         size: "{used} / {max} KB",
         save: "保存",
         saved: "メモリーを保存しました",
+        changedElsewhere: "このテキストは別の場所で変更されたため、入力した内容は保存されませんでした。保存済みのテキストは下に表示されています。もう一度保存すると入力した内容に置き換わり、キャンセルすると保存済みのテキストがそのまま残ります。",
+        savedText: "保存済みのテキスト",
         loadError: "メモリーを読み込めませんでした。",
         saveError: "メモリーを保存できませんでした。",
         keywords: "memory remember personalization personalisation profile preferences notes facts custom instructions about me agents.md claude.md メモリー 記憶 覚える パーソナライズ プロフィール メモ",
@@ -4876,6 +4880,8 @@ export const ja = {
         dockerCopyData: "残しておくには、最新のイメージに移行する前に新しいボリュームへコピーしてください。このコマンドは最初に Unsloth を停止します。コンテナ内のほかのフォルダーに保存したファイルはコピーされません。Windows では、PowerShell だとコピーが壊れることがあるため、コマンド プロンプト (cmd) で実行してください:",
         dockerCopyDataCommand: "Docker コピーコマンド",
         dockerPullThenAddVolume: "次に、最新のイメージを pull してからコンテナを削除し、同じ docker run コマンドに下のボリュームオプションを加えて起動し直してください:",
+        dockerModelsNotKept: "ダウンロードしたモデルは名前付きボリュームにもホストのフォルダーにもないため、このコンテナを削除すると失われます。下のボリュームオプションを加えると、それ以降にダウンロードしたモデルは残ります。このボリュームは空の状態で始まり、今あるモデルは戻りません。",
+        dockerPullAndAddVolume: "最新のイメージに移行するには、イメージを pull してからコンテナを削除し、同じ docker run コマンドと同じボリュームに下のボリュームオプションを加えて起動し直してください:",
         dockerVolumeOption: "docker run のボリュームオプション",
         desktopReady: "デスクトップアプリのアップデート",
         desktopReadyDescription:
@@ -6162,7 +6168,7 @@ export const ja = {
       presencePenalty: "プレゼンスペナルティ",
       modelDefaultHint: "オフにするとチャット自体の設定を使います。",
       webFetch: "ウェブページを読む",
-      webFetchHint: "新しいチャットでリンクを開いて読めるようにします。",
+      webFetchHint: "新しいチャットでリンクを開いて読めるようにします。モデルに必要な場合は「検索」をオンにします。",
       deepResearch: "ディープリサーチ",
       deepResearchHint: "新しいチャットでディープリサーチをオンにします。",
       settings: "設定",
@@ -8074,6 +8080,10 @@ export const ja = {
         "一致する DFlash サイドカーファイルが見つかりませんでした。dflash-*.gguf をモデルの横に置いてから、モデルを再読み込みしてください。",
       dflashNotFoundRemote:
         "DFlash サイドカーファイルをダウンロードできなかったため、このモデルは投機的デコードなしで実行しています。ネットワークまたは Hugging Face へのアクセスを確認してから、再読み込みしてください。",
+      drafterNotPublished:
+        "このモデルのリポジトリには {drafter} ドラフターがないため、投機的デコードなしで実行しています。投機的デコードで「自動」または別の方式を選んでください。",
+      mtpNotInModel:
+        "このモデルには MTP ヘッドも MTP ドラフターもないため、MTP は使われません。投機的デコードで「自動」または別の方式を選んでください。",
       mtpNotFoundLocal:
         "このローカルモデルは MTP に対応していますが、一致するドラフターファイルが見つかりませんでした。mtp-*.gguf をモデルの横、または MTP フォルダーに置いてから、モデルを再読み込みしてください。",
       mtpNotFoundRemote:
@@ -8610,6 +8620,7 @@ export const ja = {
       fastVerifyHint: "ドラフターのトークンをより速く検証して、投機的デコードを高速化します。回答は通常のデコードとわずかに異なる場合がありますが、毎回同じように変わります。ドラフターが読み込まれる場合にのみ適用され、変更するとモデルが再読み込みされます。",
       ggufHint: "生成を高速化します。「自動」ではモデルとプラットフォームに最適な方式を選びます。方式を選ぶと強制的に使います。DSpark と DFlash はドラフターのサイドカー（約 11 GB と 1.5 GB）をダウンロードし、VRAM と引き換えに速度を上げます。MTP と ngram は出力を変えません。",
       ggufDraftTokensHint: "ステップあたりの最大ドラフトトークン数です。空欄にするとデフォルト（方式とデバイスに応じて 2 または 3）になります。",
+      noDrafter: "このモデルには {drafter} ドラフターがありません。",
     },
     npu: {
       powerSaver: "省電力",
@@ -9627,6 +9638,20 @@ export const ja = {
     newFolder: "新しいフォルダー",
     folderName: "フォルダー名",
     confirm: "このフォルダーを使用",
+  },
+  recipePackages: {
+    title: "Data Recipes を準備しています",
+    body: "Data Recipes には追加のパッケージがいくつか必要です。これは最初の 1 回だけで、約 30 秒かかります。その後、レシピが続行されます。",
+    preparing: "準備中...",
+    waiting: "別のインストールが終わるのを待っています...",
+    downloading: "{packages} をダウンロード中...",
+    installing: "インストール中...",
+    failedTitle: "Data Recipes を準備できませんでした",
+    offline: "Unsloth がパッケージサーバーに接続できませんでした。インターネット接続を確認してください。",
+    diskFull: "ディスクの空き容量が足りません。",
+    failed: "インストールが完了しませんでした。詳細はサーバーログにあります。",
+    retry: "再試行",
+    notInstalled: "Data Recipes のパッケージはまだインストールされていません。",
   },
   projectDialog: {
     removeItem: "{name} を削除",

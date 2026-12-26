@@ -1386,8 +1386,10 @@ def _driver_training_step(
 ):
     stage = self.__dict__["_unsloth_pipeline_parallel"]
     driver = stage.__dict__[_DRIVER]
+    from .int8_lora_stage import settle
     from .pp_env import _note_trained
 
+    settle(self, stage, inputs)
     _note_trained(stage)
     if not driver.is_driver:  # the driver's own training step sets its modes
         model.train()
