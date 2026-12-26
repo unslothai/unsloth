@@ -35,10 +35,9 @@ logger = logging.getLogger(__name__)
 
 _ARCHIVE_EMBED_BATCH = 64
 _ARCHIVE_EMBED_MAX_CHUNKS_DEFAULT = 256
-# A question embeds no more than this and writes the vectors of few turns; the gap worker does the rest.
-_QUESTION_MAX_CHUNKS = 8
-_QUESTION_MAX_TURNS = 64
-_STORE_EVERY = 256
+# With more missing chunks or turns than this, a question leaves all vectors to the gap worker.
+_QUESTION_MAX = 8
+_STORE_EVERY = 64
 # Remote embedders only, billed by request; a local one gets single chunks so generation waits less.
 _PREWARM_BATCH = 16
 # Before a chat's first compaction, an embedder this slow for a chunk, twice in a row, is left alone.
@@ -815,7 +814,7 @@ def _prewarm_turns(
     chunk_limit = embeddings.chunk_tokens(model)
     conn = rag_db.get_connection()
     try:
-        budget, todo, done, slow, kept = _PREWARM_MAX_CHUNKS, [], 0, 0, 0
+        budget, todo, done, slow, ready = _PREWARM_MAX_CHUNKS, [], 0, 0, 0
         size = _PREWARM_BATCH if config.is_connection_model(model) else 1
 
         def embed(least: int) -> None:
@@ -850,8 +849,9 @@ def _prewarm_turns(
             todo += misses[:budget]
             budget -= len(misses)
             embed(size)
-            if done - kept >= _STORE_EVERY:
-                kept = done
+            ready += len(texts)
+            if ready >= _STORE_EVERY:
+                ready = 0
                 keep()
         embed(1)
         keep()
@@ -1116,7 +1116,7 @@ def _archive_groups(
             if vectors_only and not copies:
                 continue
             if collected >= max_chunks or (
-                rest_later and (skipped or len(pending) >= _QUESTION_MAX_TURNS)
+                rest_later and (skipped or len(pending) >= _QUESTION_MAX)
             ):
                 skipped += 1
                 continue
@@ -1131,7 +1131,7 @@ def _archive_groups(
                 if vectors_only and need:
                     # The worker goes through the turns in this order.
                     break
-                if rest_later and collected + need > _QUESTION_MAX_CHUNKS:
+                if rest_later and collected + need > _QUESTION_MAX:
                     skipped += 1
                     continue
                 pending.append(
@@ -1148,14 +1148,9 @@ def _archive_groups(
                 needs.append(need)
                 snapshots.append(hits)
                 collected += need
-        if rest_later and skipped and collected:
-            # Embedding a few of many turns would only make this question wait.
-            ready = [index for index, need in enumerate(needs) if not need]
-            skipped += len(pending) - len(ready)
-            pending, needs, snapshots = ([x[i] for i in ready] for x in (pending, needs, snapshots))
+        if rest_later and skipped:
+            raise _LeftToTheGap
         if not pending:
-            if rest_later and skipped:
-                raise _LeftToTheGap
             return 0
 
         if cancel_check is not None and cancel_check():
