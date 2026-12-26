@@ -67,6 +67,7 @@ export async function loadPickerGgufVariants<T extends GgufVariantsResponse>(
       variants: [...variants.values()],
       has_vision: cached.has_vision || remote.has_vision,
       default_variant: remote.default_variant ?? cached.default_variant,
+      extras_pending: cached.extras_pending || remote.extras_pending,
     };
   } catch {
     return cached;

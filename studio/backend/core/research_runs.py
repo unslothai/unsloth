@@ -36,6 +36,7 @@ from core.inference.message_content import (
 from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.sse_control_frames import delta_reasoning_text
 from core.inference.stream_errors import LlamaStreamError, stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
@@ -2487,8 +2488,8 @@ class ResearchSupervisor:
                                 text = (text if isinstance(text, str) else "") + delta["refusal"]
                         except (AttributeError, IndexError, json.JSONDecodeError, TypeError):
                             continue
-                        thought = delta.get("reasoning_content")
-                        if isinstance(thought, str) and thought:
+                        thought = delta_reasoning_text(delta)
+                        if thought:
                             semantic_output_at = loop.time()
                             if not pending_reasoning:
                                 pending_reasoning_offset = len(reasoning)
