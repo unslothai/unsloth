@@ -13,7 +13,7 @@ from threading import Event, current_thread
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from own_thread_clock import patch_own_clock  # tests/_shared, on sys.path via tests/conftest.py
+from own_thread_clock import patch_own_clock
 
 try:
     from ._muon_stand_in import use_muon_stand_in

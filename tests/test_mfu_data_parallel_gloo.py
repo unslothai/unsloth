@@ -44,7 +44,7 @@ def _window(
         calls.append(None)
         return 0.0 if len(calls) == 1 else ELAPSED[rank]
 
-    mfu.time = types.SimpleNamespace(perf_counter = clock)  # not the time module of the process
+    mfu.time = types.SimpleNamespace(perf_counter = clock)
     callback = mfu.UnslothMFUCallback(peak_tflops = peak, gradient_checkpointing = False)
     model = _model().train()
     if mark:

@@ -9,7 +9,7 @@ import sys
 import types
 
 import pytest
-from own_thread_clock import patch_own_clock  # tests/_shared, on sys.path via tests/conftest.py
+from own_thread_clock import patch_own_clock
 
 from core.inference import tools
 

@@ -200,7 +200,7 @@ def test_rounding_with_these_factors_keeps_the_lora(tmp_path, fmt):
     path = str(tmp_path / "lora.safetensors")
     grid, block = (rounding.FP8_GRID, 32) if fmt == "mxfp8" else (rounding.FP4_GRID, 16)
     kept, nearest, total = 0.0, 0.0, 0.0
-    # One LoRA on these tiny experts says little: rounding by chance keeps 0.6 to 1.3 of it, and all together 0.9.
+    # One LoRA's rounding is too noisy alone, so the ratios are pooled over DRAWS draws.
     for draw in range(DRAWS):
         torch.manual_seed(draw)
         for part in (wrapper.lora_A, wrapper.lora_B):

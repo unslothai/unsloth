@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from own_thread_clock import patch_own_clock  # tests/_shared, on sys.path via tests/conftest.py
+from own_thread_clock import patch_own_clock
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import skills, tools

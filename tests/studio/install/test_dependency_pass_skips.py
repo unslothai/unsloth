@@ -16,7 +16,7 @@ import tempfile
 import types
 
 import pytest
-from own_thread_clock import patch_own_clock  # tests/_shared, on sys.path via tests/conftest.py
+from own_thread_clock import patch_own_clock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 STACK_PATH = REPO_ROOT / "studio" / "install_python_stack.py"

@@ -9,7 +9,7 @@ import stat
 import threading
 
 import pytest
-from own_thread_clock import patch_own_clock  # tests/_shared, on sys.path via tests/conftest.py
+from own_thread_clock import patch_own_clock
 
 from core.inference import engine_install as install
 from core.inference import wsl_host

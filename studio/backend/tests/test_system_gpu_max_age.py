@@ -3,7 +3,7 @@
 
 import types
 
-from own_thread_clock import patch_own_clock  # tests/_shared, on sys.path via tests/conftest.py
+from own_thread_clock import patch_own_clock
 
 
 def test_requested_gpu_age_is_clamped_to_one_to_ten_seconds():

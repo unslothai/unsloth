@@ -6,7 +6,7 @@ import pathlib
 
 import pytest
 import torch
-from own_thread_clock import patch_own_clock  # tests/_shared, on sys.path via tests/conftest.py
+from own_thread_clock import patch_own_clock
 
 pytest.importorskip("transformers")
 
